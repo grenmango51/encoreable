@@ -139,7 +139,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       b.actions.getDamage = function (source, target, ...rest) {
         const outer = current, mine = current = { source, target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
-          behind: target?.volatiles?.substitute?.hp, maker: target?.volatiles?.substitute?.madeBy, reads: [], cuts: [] };
+          behind: target?.volatiles?.substitute?.hp, maker: target?.volatiles?.substitute?.madeBy, used: rest[0], reads: [], cuts: [] };
         // Some amounts go by the HP the two have and not by a stat (Endeavor).
         const [move] = rest, { damageCallback } = move || {};
         if (damageCallback) {
@@ -236,6 +236,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
           portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
           clamped = null;
+          // Some give back a share of all that a move dealt, here with a single hit (Shell Bell).
+          const { totalDamage } = this.activeMove || {}, dealt = totalDamage > 0 && amount > 0 ? hits.filter(x => x.used === this.activeMove && !x.behind) : [];
+          if (portion && by === 'heal' && dealt.length === 1 && dealt[0].source === target && Object.values(this.effect || {}).some(fn => typeof fn === 'function' && /\.totalDamage\b/.test(String(fn)))) {
+            portion.dealt = [1, totalDamage / amount];
+          }
           try { return inner.call(this, amount, target, ...args); } finally { portion = outer; }
         };
       }
@@ -270,7 +275,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.heal = function (amount, ...args) {
           // Some are a stat the move has just read (Strength Sap).
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null, raised: raised?.made === amount ? raised : null });
+          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null, raised: raised?.made === amount ? raised : null, dealt: portion?.dealt });
           raised = null;
           return heal.call(this, amount, ...args);
         };
@@ -349,7 +354,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.healed = line.kind === '-heal' ? healed.get(line.at - 1) : undefined;
-      const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by ||
+      const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by || line.healed?.dealt ||
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
@@ -362,13 +367,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       line.by = line.healed && line.now === max ? line.healed.amount : line.now - last?.now;
       const cutAt = line.now === max && !line.healed;
       // A drain or a recoil is a share of the hit before it, shown out of the other
-      // maximum. Off a knockout it goes by the HP that was left. Struggle's, printed
-      // in lower case, is a share of its own maximum.
-      const shares = /\[from\] (?:drain|Recoil)/.test(log[line.at]), own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
+      // maximum. Off a knockout it goes by the HP that was left, and off a hit that was
+      // held at 1 HP by all but that one. Struggle's, printed in lower case, is a share of
+      // its own maximum.
+      const shares = line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]), own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
       const before = shares && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit), broken = own?.behind && before?.hit !== own && own;
       // No line shows a hit on a Substitute, so the one before it is another's.
       const dealt = !broken && before;
-      if (dealt?.turn === line.turn && !dealt.now && last && line.now && !cutAt) {
+      if (dealt?.turn === line.turn && (!dealt.now || dealt.held) && last && line.now && !cutAt) {
         dealt.spent = line;
         line.left = dealt;
       } else if (dealt?.turn === line.turn && last && line.now && !cutAt) {
@@ -435,9 +441,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Half of an even hit is the same however a half is cut. Another drain or recoil says how
     // it is, also one of another trial.
     const cutting = sign => halves[sign] ??= cutsIn(stream.battle)[sign];
+    const partOf = (line, hit, gained) => line.healed?.dealt || (gained ? hit.drain : hit.recoil);
+    const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(sign));
     for (const { by, healed, shared, left } of lines) {
-      const hit = (shared || left)?.hit, sign = Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? hit.amount : hit?.hp;
-      if (!part || !(whole > 0)) continue;
+      const hit = (shared || left)?.hit, sign = Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? hit.amount : hit?.hp - left?.now;
+      if (!part || healed?.dealt || !(whole > 0)) continue;
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
     }
@@ -447,8 +455,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const [raises, against] = hit.reads;
       if (shared) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
-        const { dealt } = shared, share = shared.sign > 0 ? hit.drain : hit.recoil, full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
-        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutting(shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit);
+        const { dealt } = shared, share = partOf(line, hit, shared.sign > 0), full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
+        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
           ...(amounts && is[1] > 0 && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
@@ -496,26 +504,26 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const { last, left, turn, index } = line, fallen = left?.last;
       const [was, is, had] = [last, line, fallen].map(x => x && behind(x));
-      if (!was || !is || !had || !(left.hit.hp > 0) || !left.hit.max) continue;
+      if (!was || !is || !had || !(left.hit.hp > left.now) || !left.hit.max) continue;
       const gained = line.by > 0, between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
       const [from, to] = between(was, is), full = gained && FULL.test(tokenOf(line.line)), { raised } = line.healed || {};
-      const [part, of] = (gained ? left.hit.drain : left.hit.recoil) || [], given = left.hit.max;
+      const [part, of] = partOf(line, left.hit, gained) || [], given = left.hit.max;
       // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
       const amounts = times => {
         const [least, most] = wholes(fallen, Math.round(given * times)) || [1, 0], all = new Set();
-        for (let hp = least; hp <= most; hp++) for (const cut of cutting(gained ? 1 : -1)) {
-          const share = Math.max(1, cut(hp * part / of));
+        for (let hp = least; hp <= most; hp++) for (const cut of cutsOf(line, gained ? 1 : -1)) {
+          const share = Math.max(1, cut((hp - left.now) * part / of));
           all.add(raised ? raised.apply(share) : share);
         }
         return all.size ? [[...all].sort((a, b) => a - b)] : [];
       };
       found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max,
         given: { slot: holders.get(left.who), value: given },
-        top: had[1] * given * Math.abs(line.by) / left.hit.hp, low: had[0] / had[1],
+        top: had[1] * given * Math.abs(line.by) / (left.hit.hp - left.now), low: had[0] / had[1],
         takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
         ...(part && { exact: { amounts, room: whole => {
           const [before, after] = [wholes(last, whole), wholes(line, whole)], room = before && after && between(before, after);
-          return room && [room[0], full ? whole : room[1]];
+          return room && [room[0], full ? Infinity : room[1]];
         } } }) });
     }
     for (const entry of lines) {
@@ -532,7 +540,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           takes: [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
           exact: { room: whole => {
             const [before, after] = [wholes(last, whole), wholes(entry, whole)], room = before && after && between(before, after);
-            return room && [room[0], full ? whole : room[1]];
+            return room && [room[0], full ? Infinity : room[1]];
           }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
       }
     }
@@ -876,12 +884,12 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         // What was left of it here is what the drain or the recoil went by. What
         // came of it tells the share only to a rounding, except for the HP played.
         const { last: before, now: after, max: whole, room: fits } = line.spent, some = Math.abs(after - before.now);
-        const least = hp => (hp === last.now ? some : Math.round(hp * (some - 0.5) / last.now)) / whole;
-        const most = hp => (hp === last.now ? some : Math.round(hp * (some + 0.5) / last.now)) / whole;
+        const dealt = hp => (hp - now) / (last.now - now), least = hp => (hp === last.now ? some : Math.round(dealt(hp) * (some - 0.5))) / whole;
+        const most = hp => (hp === last.now ? some : Math.round(dealt(hp) * (some + 0.5))) / whole;
         const was = before.now / whole;
         for (const state of states.values()) {
           const hp = state.hps[k], [from, to] = after > before.now ? [was + least(hp), was + most(hp)] : [was - most(hp), was - least(hp)];
-          if (!fits || to >= fits[0] - 1e-9 && from <= fits[1] + 1e-9) add(0, state.changes, state);
+          if (!fits || to >= fits[0] - 1e-9 && from <= fits[1] + 1e-9) add(now, state.changes, state);
         }
       } else if (!states || !last || max !== last.max || now === max || !now || line.kind === '-sethp') {
         // From any HP before it. The rolls that led there still count.

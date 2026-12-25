@@ -5806,6 +5806,20 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const [bare, worn] = [fit(guess, read), fit(guess, read, { gear })];
     assert(bare.unfit > 0 && worn.unfit === 0 && worn.find(x => x.slot === slot).patch.item === '', JSON.stringify([bare.unfit, worn.unfit, worn]));
   }
+  // What a Shell Bell gives goes by what the hit before it dealt: at the real spreads every line comes
+  // out, however much less the guess dealt. Off a hit that was endured it, or a drain, goes by the HP before it.
+  const [ringer, drainer] = [{ species: 'Infernape', ability: 'Blaze', item: 'Shell Bell', moves: ['Mach Punch', 'Close Combat', 'Bulk Up'] },
+    { species: 'Conkeldurr', ability: 'Sheer Force', nature: 'Adamant', moves: ['Mach Punch', 'Drain Punch', 'Bulk Up'] }];
+  for (const [user, choices, one, other] of [[ringer, [[1, 1], [1, 2], [1, 1], [1, 2]], { atk: 0, spe: 252 }, {}], [ringer, [[3, 1], [2, 3]], {}, { hp: 4 }],
+    [drainer, [[3, 1], [3, 1], [2, 3]], {}, { hp: 4 }]]) {
+    const play = (one, other) => duel([
+      { ...user, evs: { atk: 252, ...one } },
+      { species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252, def: 252, ...other }, moves: ['Seismic Toss', 'Soft-Boiled', 'Endure'] },
+    ], choices.map(both => both.map(n => `move ${n}`)));
+    const real = play({}, {}), guess = play(one, other), read = await guess.read(real.turns);
+    const left = fit({ ...guess, sets: real.sets }, read, { health: true, steps: 0 }).unfit;
+    assert(!left && real.observed.some(line => /^\|-heal\|p1a: /.test(line)), `${user.species} ${left}`);
+  }
   // Where few steps leave a hit wrong, it is put right by what costs the others the least.
   {
     let found = 0;
