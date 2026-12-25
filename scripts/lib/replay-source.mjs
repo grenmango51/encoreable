@@ -28,6 +28,7 @@ import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, replayMov
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST } from './rounded-hp.mjs';
+import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -134,12 +135,16 @@ function roundedDown(dex, lines) {
 const SHARED_FIRST = Date.UTC(2025, 5, 26), NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
 const sharedFirst = (dex, lines) => Date.parse(battleDateOf(lines)) < SHARED_FIRST && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 
+// Gen 3 OU allowed Quick Claw until 12 June 2026.
+const CLAWS_GONE = Date.UTC(2026, 5, 13);
+const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE && outOfOrder(dex, lines);
+
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
- * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move or an effect
- * that only an item lets last so long. Showdown takes such exceptions in the format's
- * name, so its own validator and battles apply them.
+ * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move, an effect
+ * that only an item lets last so long or an order that no Speeds give. Showdown takes
+ * such exceptions in the format's name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines) {
   if (!expandedFormat(formatid)) return formatid;
@@ -149,6 +154,7 @@ export function formatWhenPlayed(formatid, lines) {
     ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
+    ...(clawed(dex, rules, lines) ? ['+item:quickclaw'] : []),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {

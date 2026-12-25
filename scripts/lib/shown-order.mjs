@@ -1,0 +1,111 @@
+/**
+ * Whether any Speeds at all give the orders a log shows.
+ *
+ * Gen 3's Quick Claw prints nothing: its holder only acts first. Where it was
+ * allowed, an order that no EVs, IVs and natures allow is all that tells of it.
+ */
+
+const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3, 7 / 2, 4];
+
+/**
+ * True where no Speeds allow the orders in `lines`, a singles battle of a generation
+ * that settles the order of a turn before it begins. An order counts when it goes by
+ * Speed alone: two moves of one priority, two replacements, and two lines that one
+ * weather or effects of one place at the end of a turn wrote.
+ */
+export function outOfOrder(dex, lines) {
+  const mons = new Map(), active = {}, rules = [], turn = { acts: [], before: null, off: false };
+  let weather = '', ended = false, last = null, fallen = {};
+  const statOf = (species, level, [iv, ev, nature]) => Math.floor(Math.floor((2 * species.baseStats.spe + iv + ev) * level / 100 + 5) * nature);
+  const effectOf = from => (from.startsWith('item: ') ? dex.items.get(from.slice(6)) : from === 'Leech Seed' ? dex.moves.get(from).condition : dex.conditions.get(from));
+  const enter = (side, who, details) => {
+    const [name, ...rest] = details.split(', '), species = dex.species.get(name), level = Number(rest.find(x => /^L\d+$/.test(x))?.slice(1) || 100);
+    const key = `${side}|${who}|${name}`;
+    if (!mons.has(key)) mons.set(key, { low: statOf(species, level, [0, 0, 0.9]), high: statOf(species, level, [31, 63, 1.1]), species, status: '' });
+    active[side] = { mon: mons.get(key), stage: 0 };
+  };
+  // What multiplies its Speed now, at the least and at the most: an ability that goes by the
+  // weather may be its own or not.
+  const pace = (one, { bare = false } = {}) => {
+    if (!one || one.changed) return null;
+    const by = bare ? 1 : STAGES[one.stage + 6] * (one.mon.status === 'par' ? 1 / 4 : 1);
+    const quick = Object.values(one.mon.species.abilities).some(a => ({ 'Swift Swim': 'RainDance', Chlorophyll: 'SunnyDay' })[a] === (weather || 'none'));
+    return { mon: one.mon, least: by, most: by * (quick ? 2 : 1) };
+  };
+  const paces = options => ({ p1: pace(active.p1, options), p2: pace(active.p2, options) });
+  const before = (a, b, strictly = false) => { if (a && b && a.mon !== b.mon) rules.push([a, b, strictly]); };
+  for (const line of lines) {
+    const [, kind, who = '', what = '', on = ''] = line.split('|'), side = who.slice(0, 2), from = /\|\[from\] ?([^|]*)/.exec(line)?.[1] || '';
+    const one = active[side];
+    if (kind === 'turn') {
+      if (ended) weather = '';
+      Object.assign(turn, { acts: [], before: paces(), off: false });
+      fallen = {}; last = null;
+    } else if (kind === 'switch' || kind === 'drag') {
+      // Of two replacements the one for the faster of the two that fainted comes first.
+      if (fallen[side] && !from) {
+        if (last?.kind === 'switch' && last.side !== side) before(last.pace, fallen[side]);
+        last = { kind: 'switch', side, pace: fallen[side] };
+      } else last = null;
+      const kept = from === 'Baton Pass' ? one?.stage : 0;
+      if (turn.acts.length < 2) turn.off ||= kind === 'drag';
+      enter(side, who.slice(5), what);
+      active[side].stage = kept || 0;
+      if (/ par\b/.test(on)) active[side].mon.status = 'par'; else active[side].mon.status = '';
+    } else if (kind === 'move') {
+      last = null;
+      if (from && from !== 'lockedmove') continue;
+      const move = dex.moves.get(what);
+      // Pursuit at one that leaves comes before the turn's own order.
+      if (move.id === 'pursuit') turn.off = true;
+      turn.acts.push({ side, priority: move.exists ? move.priority : null });
+      const [a, b] = turn.acts;
+      if (b && !turn.off && turn.acts.length === 2 && a.side !== b.side && a.priority !== null && a.priority === b.priority) before(turn.before?.[a.side], turn.before?.[b.side]);
+    } else if (kind === 'cant') {
+      turn.off = true;
+    } else if (kind === 'faint') {
+      fallen[side] = one && { ...pace(active[side], { bare: true }) };
+      if (!fallen[side]?.mon) delete fallen[side];
+      last = null;
+    } else if (kind === '-boost' || kind === '-unboost') {
+      if (what === 'spe' && one) one.stage = Math.max(-6, Math.min(6, one.stage + (kind === '-boost' ? 1 : -1) * Number(on)));
+    } else if (kind === '-setboost') {
+      if (what === 'spe' && one) one.stage = Number(on);
+    } else if (kind === '-clearallboost') {
+      for (const x of Object.values(active)) x.stage = 0;
+    } else if (/^-(?:copyboost|swapboost|clearboost|clearnegativeboost|clearpositiveboost|invertboost|transform)$/.test(kind)) {
+      if (one) one.changed = true;
+    } else if (kind === '-status') {
+      if (one) one.mon.status = what;
+    } else if (kind === '-curestatus') {
+      if (one) one.mon.status = '';
+    } else if (kind === '-cureteam') {
+      for (const [key, mon] of mons) if (key.startsWith(side)) mon.status = '';
+    } else if (kind === '-weather') {
+      // One that ends still counts for the rest of the turn: every Speed was read before.
+      if (who === 'none') ended = true; else { weather = who; ended = false; }
+      last = null;
+    }
+    // Two lines in a row at the end of a turn, one for each side, that effects of one place
+    // wrote. Among those as fast as one another a second number says which comes first.
+    const effect = /^-(?:damage|heal)$/.test(kind) && from && (from === weather ? { onResidualOrder: 'weather' } : effectOf(from));
+    if (effect?.onResidualOrder) {
+      const then = effect.onResidualSubOrder || 0;
+      if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
+      last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
+    } else if (!/^(?:switch|)$/.test(kind) && !line.includes('[silent]')) last = null;
+  }
+  // Every order bounds the two it names by one another. A changed Speed is cut to a whole
+  // number at each step, so it can be up to 2 less than what the multipliers say.
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const [a, b, strictly] of rules) {
+      const slack = a.most === 1 && b.least === 1 ? -Number(strictly) : 2;
+      const high = Math.floor((a.mon.high * a.most + slack) / b.least), low = Math.ceil((b.mon.low * b.least - slack) / a.most);
+      if (high < b.mon.high) { b.mon.high = high; moved = true; }
+      if (low > a.mon.low) { a.mon.low = low; moved = true; }
+      if (b.mon.high < b.mon.low || a.mon.high < a.mon.low) return true;
+    }
+  }
+  return false;
+}
