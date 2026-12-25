@@ -364,7 +364,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A drain or a recoil is a share of the hit before it, shown out of the other
       // maximum. Off a knockout it goes by the HP that was left. Struggle's, printed
       // in lower case, is a share of its own maximum.
-      const dealt = /\[from\] (?:drain|Recoil)/.test(log[line.at]) && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit);
+      const shares = /\[from\] (?:drain|Recoil)/.test(log[line.at]), own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
+      const before = shares && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit), broken = own?.behind && before?.hit !== own && own;
+      // No line shows a hit on a Substitute, so the one before it is another's.
+      const dealt = !broken && before;
       if (dealt?.turn === line.turn && !dealt.now && last && line.now && !cutAt) {
         dealt.spent = line;
         line.left = dealt;
@@ -381,9 +384,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (lender?.max && last && !cutAt) line.gift = { who: giver, max: lender.max };
       // What a drain or a recoil takes off a Substitute that breaks is a share of the quarter of the
       // maximum of the one that made it, if nothing hit it before.
-      const broken = apart && last && !line.shared && !line.left && /\[from\] (?:drain|Recoil)/.test(log[line.at]) &&
-        hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
-      if (broken?.behind && broken.amount >= broken.behind && broken.behind === Math.floor(broken.maker?.max / 4)) {
+      if (broken && last && broken.amount >= broken.behind && broken.behind === Math.floor(broken.maker?.max / 4)) {
         const by = line.now - last.now, [part, of] = (by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const share = cut => max => Math.max(1, cut(Math.floor(max / 4) * part / of));
         const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.maker.max) === (raised?.value ?? amount ?? -by)) : [];

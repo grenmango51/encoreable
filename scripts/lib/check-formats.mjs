@@ -5817,14 +5817,14 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
     assert(at[0] === 0 && at[1] > 0 && at[2] === 0, `${move} ${JSON.stringify(at)}`);
   }
-  // One passed on is a quarter of the one that made it (Shed Tail).
-  {
+  // One passed on is a quarter of the one that made it (Shed Tail), whatever hit was shown before.
+  for (const behind of [{ species: 'Palossand', ability: 'Water Compaction', moves: ['Iron Defense'] }, { species: 'Scizor', ability: 'Light Metal', moves: ['Bullet Punch'] }]) {
     const play = hp => duel([{ species: 'Talonflame', ability: 'Flame Body', evs: { hp: 252, atk: 4 }, moves: ['Swords Dance', 'Brave Bird'] },
       { species: 'Cyclizar', ability: 'Regenerator', evs: { hp, spe: 4 }, moves: ['Protect', 'Shed Tail'] }],
-    [['move 1', 'move 1'], ['move 1', 'move 2'], ['', 'switch 2'], ['move 2', 'move 1']], { formatid: 'gen9anythinggoes', bench: [{ species: 'Palossand', ability: 'Water Compaction', evs: { hp: 252 }, moves: ['Iron Defense'] }] });
+    [['move 1', 'move 1'], ['move 1', 'move 2'], ['', 'switch 2'], ['move 2', 'move 1']], { formatid: 'gen9anythinggoes', bench: [{ ...behind, evs: { hp: 252 } }] });
     const real = play(252), guess = play(4), read = await guess.read(real.turns);
     const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
-    assert(at[0] === 0 && at[1] > 0 && at[2] === 0, JSON.stringify(at));
+    assert(at[0] === 0 && at[1] > 0 && at[2] === 0, `${behind.species} ${JSON.stringify(at)}`);
   }
   // An Alomomola whose Defense a Download found to be the lower one takes these hits from Choice Specs
   // only: without them its Special Defense has to be lower, and that is no answer either.
