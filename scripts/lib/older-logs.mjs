@@ -28,17 +28,24 @@ const from = (lines, start, test) => {
 
 // Showdown says when Pursuit catches a Pokemon on its way out, but did not around
 // September 2026: there only the move made ahead of its turn tells, and the
-// announcement goes back before it.
+// announcement goes back before it, and before the Mega Evolution that it was told with.
 const CAUGHT = /^\|move\|[^|]*\|Pursuit\|([^|]*)\|\[from\] ?(?:move: )?Pursuit$/;
+const EVOLVED = /^\|(?:detailschange|-mega|-burst|-terastallize)\|/;
 function caught(lines) {
-  const told = new Set();
-  return lines.flatMap((line) => {
+  const told = new Set(), out = [];
+  for (const line of lines) {
     if (/^\|(turn|switch)\|/.test(line)) told.clear();
-    const target = CAUGHT.exec(line)?.[1], announce = target && !told.has(target);
+    const target = CAUGHT.exec(line)?.[1];
+    if (target && !told.has(target)) {
+      const user = line.split('|')[2], since = out.findLastIndex(line => NEXT_ACTION.test(line)) + 1;
+      const evolved = out.findIndex((line, i) => i >= since && EVOLVED.test(line) && line.split('|')[2] === user);
+      out.splice(evolved < 0 ? out.length : evolved, 0, `|-activate|${target}|move: Pursuit`);
+    }
     const pokemon = target || /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(line)?.[1];
     if (pokemon) told.add(pokemon);
-    return announce ? [`|-activate|${target}|move: Pursuit`, line] : [line];
-  });
+    out.push(line);
+  }
+  return out;
 }
 
 // The end of a turn used to be printed after the win that ended it as well.
@@ -242,6 +249,12 @@ function gen3(lines) {
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
     const moved = new Set(entered.flatMap(([, own]) => own)), rest = out.slice(last, end).filter(line => !moved.has(line));
+    // One in love with whoever left gets over it once the one that enters is done.
+    const over = rest.findIndex(line => /^\|-end\|[^|]*\|Attract\|\[silent\]$/.test(line));
+    if (over >= 0) {
+      const done = from(rest, over + 1, line => entered.some(([way]) => line.startsWith(`|-ability|${way.split('|')[2]}|`)) || /^\|-(?:unboost|fail)\|/.test(line));
+      rest.splice(over, done - over, ...rest.slice(over + 1, done), rest[over]);
+    }
     const block = turn ? entered.flat(2) : [...entered.map(([line]) => line), ...entered.flatMap(([, own]) => own)];
     out.splice(i, end - i, ...block, ...rest);
     i = end - 1;
@@ -390,7 +403,7 @@ function hosted(lines) {
   const out = lines.slice();
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
-    const entered = new Set(), end = from(out, at, line => line.startsWith('|-'));
+    const entered = new Set(), end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line));
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
     const ranks = [[], [], [], []];
     // What an effect of the field set off came right after it, as it does today.

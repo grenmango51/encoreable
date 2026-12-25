@@ -198,9 +198,10 @@ export function curedInOrder(names, lines, side) {
  */
 export function beatUpOff(names, strengths, lines, side) {
   const strong = new Map(names.map((name, i) => [name, strengths[i]])), party = names.slice(), unfit = new Set(), left = new Map();
+  const critical = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)) < 6 ? 2 : 1.5;
   let use = null, off = 0;
   const weigh = () => {
-    const hits = use?.hits.map((hit, i) => ({ ...hit, by: strong.get(use.able[i]) })).filter(hit => hit.by) || [];
+    const hits = use?.hits.map((hit, i) => ({ ...hit, by: hit.times * strong.get(use.able[i]) })).filter(hit => hit.by) || [];
     use = null;
     const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
     if (hits.length > 1) off += sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2));
@@ -212,13 +213,15 @@ export function beatUpOff(names, strengths, lines, side) {
     if (!of) continue;
     const enters = kind === 'switch' || kind === 'drag', now = of === side && slot ? 'abcd'.indexOf(slot) : -1;
     if (kind === 'move' && of === side && what === 'Beat Up') {
-      use = { target: hp, hits: [], able: party.filter(one => one === name || !unfit.has(one)) };
-    } else if (enters || kind === '-damage' || kind === '-heal') {
+      use = { target: hp, hits: [], times: 1, able: party.filter(one => one === name || !unfit.has(one)) };
+    } else if (use && kind === '-crit' && who === use.target) use.times = critical;
+    else if (enters || kind === '-damage' || kind === '-heal') {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
       // A knockout only shows the least the hit did.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
-        if (has) use.hits.push({ lost: left.get(who) - share, exact: max === 100 ? 0.4 : 40 / max });
+        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max });
         else use.able.length = 0;
+        use.times = 1;
       }
       left.set(who, share);
       if (of === side) unfit[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](name);

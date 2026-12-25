@@ -1322,7 +1322,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const mons = [];
   const member = details => ({
     ...parseDetails(details), name: null, moves: [], assumedMoves: [], refusedBy: [],
-    item: null, assumedItems: new Set(), ability: null,
+    item: null, assumedItems: new Set(), barredItems: new Set(), ability: null,
   });
   let teamSize;
   for (const line of lines) {
@@ -1400,6 +1400,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const lost = new Map();
   const changeHolding = (key, token) => {
     held.set(key, token);
+    unhurt.delete(key);
     const other = ambiguousStay.get(key);
     if (!other) {
       settledHeld.set(key, token);
@@ -1435,10 +1436,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (mon && mon.item === null) mon.item = resolved;
   };
   // Whom each Pokemon has touched since it was left with nothing: a Sticky Barb went over
-  // to it then without a line.
-  const touched = new Map();
+  // to it then without a line. One that ended a turn unhurt by any did not hold one then, so
+  // the one that hurts it later came to it since, and it had brought nothing.
+  const touched = new Map(), unhurt = new Map();
   const barbedBy = (key) => {
-    const givers = held.get(key) === null ? [...touched.get(key) || []].filter(x => holding(x)) : [];
+    const own = holding(key), since = own && unhurt.get(key);
+    const givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    if (own && givers.length) nameItem(own, '');
     if (givers.length !== 1) {
       for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
       return givers.length > 1;
@@ -1448,6 +1452,25 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     changeHolding(givers[0], null);
     changeHolding(key, barb);
     return true;
+  };
+  // An Assault Vest leaves its holder no status move, and a Choice item only one move for as long
+  // as it stays in. So what a Pokemon chose with the item it brought says which ones that is not.
+  const binding = trackItemOrigins && !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line)) ?
+    dex.items.all().filter(item => item.isChoice || item.onDisableMove) : [];
+  const refuses = (item, move) => {
+    let no = false;
+    item.onDisableMove?.call({ dex }, { moveSlots: [{ id: move.id, move: move.name }], disableMove: () => { no = true; } });
+    return no;
+  };
+  const chosen = new Map();
+  const choseWith = (key, move) => {
+    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
+    if (!mon || mon.item !== null || move.id === 'struggle' || monOf(key) && canHave(monOf(key), 'Klutz')) return;
+    const before = chosen.get(key);
+    for (const item of binding) if (item.isChoice ? before?.held === h && before.id !== move.id : refuses(item, move)) mon.barredItems.add(item.name);
+    // What it learns by a Mimic takes the place of the move that it was tied to.
+    if (['mimic', 'sketch', 'transform'].includes(move.id)) chosen.delete(key);
+    else chosen.set(key, { held: h, id: move.id });
   };
   const loseItem = (key) => {
     const h = holding(key);
@@ -1578,6 +1601,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
+  const standing = new Map(), barbed = new Set();
 
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
@@ -1590,6 +1614,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
       lastMove = null;
+    }
+    if (['switch', 'drag', 'replace'].includes(kind) && sKey) standing.set(p[2].slice(0, 3), sKey);
+    if (['switch', 'drag', 'replace', '-transform'].includes(kind)) chosen.delete(sKey);
+    if (kind === '-damage' && from === 'item: Sticky Barb') barbed.add(sKey);
+    if (kind === 'upkeep') {
+      for (const key of standing.values()) if (!barbed.has(key)) unhurt.set(key, idx);
+      barbed.clear();
     }
 
     // A Pokemon switched in has the ability and moveset it brought, or once it
@@ -1671,6 +1702,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
+        if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
       } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
         // A move called from the user's own slots (as by Sleep Talk).
         addMove(movesetOf(sKey), p[3]);
@@ -1805,8 +1837,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // one holds it - Rocky Helmet, Destiny Knot, a flung Berry - except where
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
     if (kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
-      if (!touched.has(lastMover)) touched.set(lastMover, new Set());
-      touched.get(lastMover).add(sKey);
+      if (!touched.has(lastMover)) touched.set(lastMover, new Map());
+      touched.get(lastMover).set(sKey, idx);
     }
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {
       const item = from.slice(6);
@@ -1912,6 +1944,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
+      ...(mon.item === null && mon.barredItems.size ? { barredItems: [...mon.barredItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standIns.length ? { standIns } : {}),
     });

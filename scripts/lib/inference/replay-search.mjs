@@ -2035,8 +2035,9 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       (!item.megaStone || item.megaStone[species.baseSpecies]) &&
       !current.checkItem({ ...set, item: item.name }, item, {}) &&
       old.checkItem({ ...set, item: item.name }, old.dex.items.get(item.id), {})).map(it => it.name) : [];
+    const barred = set.boxes?.barredItems || [];
     const items = set.boxes?.item === 'assumed'
-      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))] : [];
+      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))].filter(item => !barred.includes(item)) : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
     const guesses = spreads.map(({ evs, nature, ivs }) => ({
       evs: fullEvs(evs), nature: set.nature || nature || 'Serious', ...(ivs && { ivs }),
@@ -2059,7 +2060,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       if (!queries || !items.length) return [];
       const recent = [...queries.values()].reverse().map(events => !like ? events :
         new Set([...events].filter(event => effectMatchesLooked(dex, 'item', like, new Set([event])))));
-      return dex.items.all().filter(item => item.exists && !items.includes(item.name)
+      return dex.items.all().filter(item => item.exists && !items.includes(item.name) && !barred.includes(item.name)
         && (!item.megaStone || item.megaStone[species.baseSpecies])
         && !current.checkItem({ ...set, item: item.name }, item, {}))
         .map(item => ({ item, rank: recent.findIndex(events => effectMatchesLooked(dex, 'item', item.id, events)) }))

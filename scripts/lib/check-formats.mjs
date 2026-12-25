@@ -570,6 +570,16 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   for (const day of ['2024-12-01', '2025-02-01']) assert.deepEqual(inTodaysLines(visit(day, [], ...tea, ...embodied)), day < '2025' ? visit(day, [], ...embodied, ...tea) : visit(day, [], ...tea, ...embodied));
   const apart = visit('2024-12-01', [...tea, '|move|p2a: K|Protect|p2a: K'], ...embodied);
   assert.deepEqual(inTodaysLines(apart), apart);
+  // What another one does before the first move is not theirs.
+  const crystal = visit('2024-12-01', [], ...tea, '|-terastallize|p2a: K|Fire');
+  assert.deepEqual(inTodaysLines(crystal), crystal);
+  // One in love with whoever left gets over it after the entrance of the next one, since Gen 3 was written anew.
+  const [charmed, threat] = ['|-end|p1a: S|Attract|[silent]', ['|-ability|p2a: D|Intimidate|boost', '|-unboost|p1a: S|atk|1']];
+  const dragged = (...lines) => ['|gen|3', '|turn|1', '|move|p1a: S|Roar|p2a: L', '|drag|p2a: D|Salamence, M|63/100', ...lines, '|', '|-heal|p1a: S|73/100|[from] item: Leftovers'];
+  assert.deepEqual([[charmed, ...threat], [...threat, charmed]].map(lines => inTodaysLines(dragged(...lines))), Array(2).fill(dragged(...threat, charmed)));
+  // The Mega Evolution of whoever used Pursuit came with it, after the switch it caught.
+  const [mega, chase] = [['|detailschange|p2a: T|Tyranitar-Mega, M', '|-mega|p2a: T|Tyranitar|Tyranitarite'], '|move|p2a: T|Pursuit|p1a: C|[from] Pursuit'];
+  assert.deepEqual(inTodaysLines(['|turn|2', ...mega, chase]), ['|turn|2', '|-activate|p1a: C|move: Pursuit', ...mega, chase]);
   // So do a Protosynthesis and the seed of a terrain, but not where the weather they came into is what roused them.
   const [bolt, monkey, seeded] = [['|-activate|p1b: S|ability: Protosynthesis', '|-start|p1b: S|protosynthesisspa'], ['|-fieldstart|move: Grassy Terrain|[from] ability: Grassy Surge|[of] p1a: O'],
     ['|-enditem|p1a: O|Grassy Seed', '|-boost|p1a: O|def|1|[from] item: Grassy Seed']];
@@ -4253,6 +4263,10 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       '|move|p1a: Gengar|Explosion|p2a: Suicune', '|faint|p1a: Gengar', '|switch|p1a: Weavile|Weavile|100/100',
       '|move|p1a: Weavile|Beat Up|p2a: Suicune', '|-damage|p2a: Suicune|83/100', '|-damage|p2a: Suicune|77/100', '|-damage|p2a: Suicune|59/100',
       '|-hitcount|p2a: Suicune|3'], 'p1') < 1);
+    // A critical one is as strong as it is for that.
+    const told = ['|gen|9', '|switch|p1a: Weavile|Weavile|100/100', '|switch|p2a: Suicune|Suicune|100/100', '|move|p1a: Weavile|Beat Up|p2a: Suicune',
+      '|-damage|p2a: Suicune|83/100', '|-crit|p2a: Suicune', '|-damage|p2a: Suicune|67/100', '|-damage|p2a: Suicune|49/100'];
+    assert(beatUpOff(['Weavile', 'Gengar', 'Metagross'], [17, 11, 18], told, 'p1') < 1 && beatUpOff(['Weavile', 'Metagross', 'Gengar'], [17, 18, 11], told, 'p1') > 9);
   }
   {
     // After an Agility, Mega Metagross still moves behind a Darkrai: that takes a
@@ -4376,6 +4390,34 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert.deepEqual([uxie.item, uxie.boxes.item, uxie.boxes.assumedItems], ['Sticky Barb', 'assumed', ['Sticky Barb', '']]);
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 260, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // One that ended a turn unhurt had no such Barb, and nothing else either where one came to it later.
+  for (const turns of [2, 1]) {
+    const game = played('gen9ou', [
+      [{ species: 'Vivillon', ability: 'Shield Dust', moves: ['Protect', 'Pounce'] }],
+      [{ species: 'Alomomola', ability: 'Regenerator', item: 'Sticky Barb', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Wish'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 1']].slice(-turns), 0);
+    assert(game.observed.some(line => /^\|-damage\|p1a: Vivillon\|.*\|\[from\] item: Sticky Barb$/.test(line)));
+    const [[vivillon], [alomomola]] = readOff(game);
+    assert.deepEqual([vivillon.item, alomomola.item], turns > 1 ? ['', 'Sticky Barb'] : ['Sticky Barb', '']);
+    if (turns < 2) continue;
+    const { built, work } = await searchReplay({ ...game, sets: [[vivillon], [alomomola]], known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 140, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // What a Pokemon chose with the item it brought says which items that is not: no Assault Vest leaves
+  // it a status move, and no Choice item a second move before it leaves.
+  {
+    const barred = (moves, choices) => readOff(played('gen9ou', [
+      [{ species: 'Hatterene', ability: 'Magic Bounce', item: 'Leftovers', moves }, { species: 'Pawmot', ability: 'Iron Fist', moves: ['Protect'] }],
+      [{ species: 'Clodsire', ability: 'Unaware', item: 'Leftovers', moves: ['Toxic', 'Recover'] }],
+    ], ['team 12', 'team 1'], choices.map(choice => [choice, 'move 2']), 0))[0][0].boxes.barredItems;
+    const choice = ['Choice Band', 'Choice Scarf', 'Choice Specs'];
+    assert.deepEqual(barred(['Psychic', 'Calm Mind'], ['move 1', 'move 1']), undefined);
+    assert.deepEqual(barred(['Psychic', 'Calm Mind'], ['move 2', 'move 2']), ['Assault Vest']);
+    assert.deepEqual(barred(['Psychic', 'Mystical Fire'], ['move 1', 'move 2']).sort(), choice);
+    assert.deepEqual(barred(['Psychic', 'Mystical Fire'], ['move 1', 'switch 2', 'switch 2', 'move 2']), undefined);
+    // What comes back with a Trick is another one's.
+    assert.deepEqual(barred(['Trick', 'Mystical Fire'], ['move 1', 'move 2']), undefined);
   }
   // One that a partial trap holds can only leave with an item for that.
   {
