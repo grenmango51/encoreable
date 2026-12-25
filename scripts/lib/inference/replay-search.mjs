@@ -777,38 +777,39 @@ function shiftedPins(prior, current) {
 }
 
 // Two equally fast Pokemon throw for the order of every sort they meet in, so their
-// dice move in every turn, and in the middle of it. Go by the turn that `current`
-// stops in: hand its dice the faces that `prior` drew for them, one by one, past
-// each die only one of the two has. Every die after them moves as far as the last.
-function followedPins(prior, current) {
+// dice move in every turn, and in the middle of it. In the first turn after `from` that
+// has other dice than before, hand each the face that `prior` drew for it, past the
+// orders only one of the two threw for. Every die after them moves as far as the last.
+function followedPins(prior, current, from) {
   if (!prior.dice?.length || !current.dice?.length || !prior.pins || !current.pins) return null;
-  const stop = current.report.diffs?.[0]?.turn;
-  const old = prior.dice.filter(d => d.mark === stop), now = current.dice.filter(d => d.mark === stop);
-  if (!(stop >= 1) || !old.length || !now.length) return null;
+  const byTurn = ({ dice }) => Map.groupBy(dice, d => d.mark);
+  const before = byTurn(prior), after = byTurn(current), stop = current.report.diffs?.[0]?.turn;
   const alike = (a, b) => a.from === b.from && a.to === b.to && a.chance === b.chance;
   const orders = d => d.from >= 0 && d.to > 0;
-  const turns = {}, subs = {};
-  const pin = (i, mark, value) => { turns[i] = mark; subs[i] = value; };
-  for (const [i, face] of Object.entries(current.pins.subs)) if (Number(i) < now[0].i) pin(i, current.pins.turns[i], face);
-  let k = 0, j = 0, moved = false;
-  while (k < old.length && j < now.length) {
-    const was = old[k], is = now[j];
-    if (!alike(was, is)) {
-      if (orders(is) === orders(was)) break;
-      if (orders(is)) { pin(is.i, stop, is.value); j++; } else k++;
-      continue;
+  for (let turn = Math.max(1, from + 1); turn <= stop; turn++) {
+    const old = before.get(turn), now = after.get(turn);
+    if (!old || !now) continue;
+    const given = [];
+    let k = 0, j = 0, moved = false;
+    while (k < old.length && j < now.length) {
+      if (alike(old[k], now[j])) given.push([now[j++], old[k++].value]);
+      else if (orders(old[k]) === orders(now[j])) break;
+      else {
+        moved = true;
+        if (orders(now[j])) given.push([now[j], now[j++].value]);
+        else k++;
+      }
     }
-    if (was.value !== is.value) moved = true;
-    if (was.from >= 0 && Number.isInteger(was.value)) pin(is.i, stop, was.value);
-    k++;
-    j++;
+    if (!moved) continue;
+    const end = dice => dice.at(-1).i + 1, shift = (now[j]?.i ?? end(now)) - (old[k]?.i ?? end(old));
+    const turns = {}, subs = {};
+    const pin = (i, mark, value) => { if (Number.isInteger(value)) { turns[i] = mark; subs[i] = value; } };
+    for (const [i, face] of Object.entries(current.pins.subs)) if (Number(i) < now[0].i) pin(i, current.pins.turns[i], face);
+    for (const [d, value] of given) if (d.from >= 0) pin(d.i, turn, value);
+    for (const d of prior.dice) if (d.from >= 0 && d.i >= (old[k]?.i ?? end(old))) pin(d.i + shift, d.mark, d.value);
+    return { turn, pins: { ...prior.pins, turns, subs } };
   }
-  const shift = (j < now.length ? now[j].i : now.at(-1).i + 1) - (k < old.length ? old[k].i : old.at(-1).i + 1);
-  if (!moved && !shift) return null;
-  for (const { i, mark, from, value } of prior.dice) {
-    if ((mark > stop || mark === stop && k < old.length && i >= old[k].i) && from >= 0 && Number.isInteger(value)) pin(i + shift, mark, value);
-  }
-  return { ...prior.pins, turns, subs };
+  return null;
 }
 
 // Two actors sometimes take turns in both orders. Try investments for
@@ -2376,7 +2377,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     });
   };
   const unhelped = new Map();
-  const test = async (sets, base, retry) => {
+  const test = async (sets, base, retry, prior = base) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
@@ -2439,11 +2440,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const again = await test(sets, { built: { ...base.built, pins: shifted } }, 'align');
       if (better(again.score, rank)) drawn = again;
     }
-    while ((retry === 'speeds' || drawn !== trial) && base?.score && drawn.score[0] !== null && drawn.score[0] < base.score[0]) {
-      const pins = followedPins(base.built, drawn.built);
-      const again = pins && await test(sets, { built: { ...base.built, pins } }, 'align');
-      if (!again || !better(again.score, drawn.score)) break;
-      drawn = again;
+    let latest = drawn;
+    for (let from = 0, left = 12; left && (retry === 'speeds' || drawn !== trial) && drawn.score[0] !== null && drawn.score[0] < prior?.score?.[0]; left--) {
+      const followed = followedPins(prior.built, latest.built, from);
+      if (!followed) break;
+      from = followed.turn;
+      latest = await test(sets, { built: { ...prior.built, pins: followed.pins } }, 'align');
+      if (better(latest.score, drawn.score)) drawn = latest;
     }
     // It can also put a Pokemon that never showed its choice out of place on a
     // turn the team before it got right: walk the choices of that turn. A spot
@@ -3028,7 +3031,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               natures.map(n => n.name), training, unread(slot, difference(base))) ||
               { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) });
           }
-          const played = changed.length && await test(sets, trial, 'speeds');
+          const played = changed.length && await test(sets, trial, 'speeds', base);
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1 };
         };
         let step = await meet();

@@ -538,6 +538,8 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // A Psychic Noise no longer says that its target was kept from healing before. A Heal Block does.
   const noise = move => [`|move|p2b: Farigiraf|${move}|p1a: Gastrodon`, '|-damage|p1a: Gastrodon|15/100', '|-fail|p1a: Gastrodon|move: Heal Block'];
   assert.deepEqual(['Psychic Noise', 'Heal Block'].map(move => inTodaysLines(noise(move)).length), [2, 3]);
+  const puff = ally => [`|move|p1b: Ribombee|Pollen Puff|${ally}: Chandelure`, `|-immune|${ally}: Chandelure`];
+  assert.deepEqual([inTodaysLines(puff('p1a')), inTodaysLines(puff('p2a'))], [puff('p1a').slice(0, 1), puff('p2a')]);
   const syrup = '|-ability|p2b: Gala|Supersweet Syrup';
   assert.deepEqual([[syrup, `${syrup}|boost`], [`${syrup}|boost`], [syrup]].map(inTodaysLines), [[syrup], [syrup], [syrup]]);
   // Whoever used a Skill Swap started with its new ability first. Today the other one does.
@@ -566,6 +568,9 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
     ['|-enditem|p1a: O|Grassy Seed', '|-boost|p1a: O|def|1|[from] item: Grassy Seed']];
   assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...monkey, ...seeded)), visit('2024-05-22', [], ...monkey, ...seeded, ...bolt));
   assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...seeded, ...embodied)), visit('2024-05-22', [], ...embodied, ...seeded, ...bolt));
+  // The Core of a Minior forms after the other abilities as well.
+  const [core, scares] = [['|-formechange|p1b: S|Minior-Meteor||[from] ability: Shields Down'], ['|-ability|p1a: O|Intimidate|boost', '|-unboost|p2a: K|atk|1']];
+  assert.deepEqual(['2024-05-22', '2025-02-01'].map(day => inTodaysLines(visit(day, [], ...core, ...scares))), [visit('2024-05-22', [], ...scares, ...core), visit('2025-02-01', [], ...core, ...scares)]);
   const sunny = visit('2024-05-22', [], '|-weather|SunnyDay|[from] ability: Drought|[of] p1a: O', ...bolt, ...embodied);
   assert.deepEqual(inTodaysLines(sunny), sunny);
   // A Tera Blast names its type with the move since 18 September 2023, an Ivy Cudgel since 14 November.
@@ -4079,6 +4084,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Torkoal', ability: 'White Smoke', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Iron Defense'] }],
     ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1']], 0),
     [{}, {}], 5],
+    // Two that turn out equally fast in the last turn threw for their order in the first one too, and every die since then moved.
+    [played('gen3ou', [
+      [{ species: 'Flygon', ability: 'Levitate', item: 'Leftovers', evs: { hp: 252, spd: 4 }, moves: ['Earthquake', 'Protect'] }, { species: 'Gengar', ability: 'Levitate', moves: ['Protect'] }],
+      [{ species: 'Celebi', ability: 'Natural Cure', item: 'Leftovers', evs: { hp: 252, spd: 4 }, moves: ['Giga Drain', 'Protect'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['switch 2', 'switch 2'], ['switch 2', 'switch 2'], ['move 2', 'move 2'], ['move 1', 'move 1']], 0, '533,2,3,4'),
+    [{ item: 'Leftovers', nature: 'Serious', evs: { hp: 252, spd: 4, spe: 100 } }, null], 12],
     // A Primarina knocked out before it moved was not held to its Protect by a Choice item.
     [played('gen9ou', [
       [{ species: 'Zapdos', ability: 'Static', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility', 'Thunderbolt'] }],
