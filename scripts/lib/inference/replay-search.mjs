@@ -776,6 +776,41 @@ function shiftedPins(prior, current) {
   return { ...prior.pins, turns, subs };
 }
 
+// Two equally fast Pokemon throw for the order of every sort they meet in, so their
+// dice move in every turn, and in the middle of it. Go by the turn that `current`
+// stops in: hand its dice the faces that `prior` drew for them, one by one, past
+// each die only one of the two has. Every die after them moves as far as the last.
+function followedPins(prior, current) {
+  if (!prior.dice?.length || !current.dice?.length || !prior.pins || !current.pins) return null;
+  const stop = current.report.diffs?.[0]?.turn;
+  const old = prior.dice.filter(d => d.mark === stop), now = current.dice.filter(d => d.mark === stop);
+  if (!(stop >= 1) || !old.length || !now.length) return null;
+  const alike = (a, b) => a.from === b.from && a.to === b.to && a.chance === b.chance;
+  const orders = d => d.from >= 0 && d.to > 0;
+  const turns = {}, subs = {};
+  const pin = (i, mark, value) => { turns[i] = mark; subs[i] = value; };
+  for (const [i, face] of Object.entries(current.pins.subs)) if (Number(i) < now[0].i) pin(i, current.pins.turns[i], face);
+  let k = 0, j = 0, moved = false;
+  while (k < old.length && j < now.length) {
+    const was = old[k], is = now[j];
+    if (!alike(was, is)) {
+      if (orders(is) === orders(was)) break;
+      if (orders(is)) { pin(is.i, stop, is.value); j++; } else k++;
+      continue;
+    }
+    if (was.value !== is.value) moved = true;
+    if (was.from >= 0 && Number.isInteger(was.value)) pin(is.i, stop, was.value);
+    k++;
+    j++;
+  }
+  const shift = (j < now.length ? now[j].i : now.at(-1).i + 1) - (k < old.length ? old[k].i : old.at(-1).i + 1);
+  if (!moved && !shift) return null;
+  for (const { i, mark, from, value } of prior.dice) {
+    if ((mark > stop || mark === stop && k < old.length && i >= old[k].i) && from >= 0 && Number.isInteger(value)) pin(i + shift, mark, value);
+  }
+  return { ...prior.pins, turns, subs };
+}
+
 // Two actors sometimes take turns in both orders. Try investments for
 // which Showdown gives them the same action Speed, keeping their natures.
 // Run this on a disposable replay, never on a battle used for evidence.
@@ -2404,6 +2439,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const again = await test(sets, { built: { ...base.built, pins: shifted } }, 'align');
       if (better(again.score, rank)) drawn = again;
     }
+    while ((retry === 'speeds' || drawn !== trial) && base?.score && drawn.score[0] !== null && drawn.score[0] < base.score[0]) {
+      const pins = followedPins(base.built, drawn.built);
+      const again = pins && await test(sets, { built: { ...base.built, pins } }, 'align');
+      if (!again || !better(again.score, drawn.score)) break;
+      drawn = again;
+    }
     // It can also put a Pokemon that never showed its choice out of place on a
     // turn the team before it got right: walk the choices of that turn. A spot
     // where that did not help four times is left alone.
@@ -3631,15 +3672,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } finally { model.destroy(); }
     };
     // A move can go by what no log shows of its user: the first move it knows
-    // (Conversion), or its happiness, of which the guess is one end.
+    // (Conversion), which was maybe never shown itself, or its happiness, of which
+    // the guess is one end.
     const unseen = (slot) => {
       const line = [...(turns[diff.turn] || []).slice(0, diff.index < 0 ? 0 : diff.index), diff.expected].findLast(l => String(l).startsWith('|move|'));
       if (!line || slot.side !== identSide(line.split('|')[2]) || slot.name !== identName(line.split('|')[2])) return [];
       const move = validator.dex.moves.get(tagsOf(line).anim || line.split('|')[3]);
       const reads = field => Object.values(move).some(fn => typeof fn === 'function' && field.test(String(fn)));
-      const { moves, happiness = 255 } = best.sets[slot.s][slot.i];
-      return reads(/\.moveSlots\[0\]/) ? moves.slice(1).map(first => ({ moves: [first, ...moves.filter(m => m !== first)] })) :
-        reads(/\.happiness\b/) ? [{ happiness: 255 - happiness }] : [];
+      const { species, moves, boxes, happiness = 255 } = best.sets[slot.s][slot.i], { dex } = validator;
+      if (!reads(/\.moveSlots\b/)) return reads(/\.happiness\b/) ? [{ happiness: 255 - happiness }] : [];
+      const guessed = boxes?.standIns || [], own = moves.filter(m => !guessed.includes(m));
+      // Where the guess has none, the move itself fails, a line before that tells its type.
+      const told = turns[diff.turn]?.[diff.index + (diff.expected === line)];
+      const type = told && /^\|-start\|[^|]*\|typechange\|([^|]+)/.exec(told)?.[1];
+      const others = type && own.length < 4 ? [...replayMovePool(dex, formatid, dex.species.get(species).id)].map(id => dex.moves.get(id))
+        .filter(m => m.type === type && !moves.includes(m.name)).slice(0, 3).map(m => ({ moves: [m.name, ...own, ...guessed.filter(g => moves.includes(g)).slice(0, 3 - own.length)] })) : [];
+      return [...(reads(/\.moveSlots\[0\]/) ? moves.slice(1).map(first => ({ moves: [first, ...moves.filter(m => m !== first)] })) : []), ...others];
     };
     // A change that is right for this line can leave the actions here in the wrong
     // order: it gave one another priority, or let the trial get as far as an order

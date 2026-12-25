@@ -3722,6 +3722,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Porygon-Z', ability: 'Adaptability', ...timid, moves: ['Thunderbolt', 'Conversion', 'Tri Attack', 'Recover'] }],
     ], ['team 1', 'team 1'], [['move 2', 'move 2'], ['move 2', 'move 4'], ['move 2', 'move 1']], 0),
     1, 0, { moves: ['Tri Attack', 'Conversion', 'Thunderbolt', 'Recover'] }, '|-start|p2a: Porygon-Z|typechange|Electric', 200],
+    // That move may never have shown itself.
+    [played('gen9nationaldex', [
+      [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Protect', 'Calm Mind'] }],
+      [{ species: 'Porygon-Z', ability: 'Adaptability', ...timid, moves: ['Shadow Ball', 'Conversion', 'Tri Attack', 'Recover'] }],
+    ], ['team 1', 'team 1'], [['move 2', 'move 2'], ['move 2', 'move 4']], 0),
+    1, 0, { moves: ['Conversion', 'Recover'] }, '|-start|p2a: Porygon-Z|typechange|Ghost', 200],
     // A Frustration that was weak after all.
     [played('gen9nationaldex', [
       [{ species: 'Slowbro', ability: 'Oblivious', moves: ['Calm Mind'] }],
