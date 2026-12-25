@@ -1473,6 +1473,12 @@ function atClose(diff, turns) {
   return end >= 0 && !rest.slice(0, end).some(line => opensMoveAct(line) || /^\|(?:switch|drag)\|/.test(line));
 }
 
+// Whose effect a line tells of. What an ability does to another tells of its holder (Frisk).
+function holderOf(line) {
+  const [, kind, it] = line.split('|'), { from, of } = tagsOf(line);
+  return /^p[12][a-d]: /.test(it) && !(of && kind !== '-ability' && /^ability: /.test(from)) ? it : of;
+}
+
 // Whose Speed this Pokemon acts by just before the replay went another way: its
 // own, or that of the one it has copied since it came in.
 function pacedBy(who, diff, turns, slots) {
@@ -3135,12 +3141,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
-        const lines = [d.expected, d.actual].map(String);
-        // What an ability does to another tells of its holder (Frisk).
-        const who = lines.map((line) => {
-          const [, kind, it] = line.split('|'), { from, of } = tagsOf(line);
-          return /^p[12][a-d]: /.test(it) && !(of && kind !== '-ability' && /^ability: /.test(from)) ? it : of;
-        });
+        const lines = [d.expected, d.actual].map(String), who = lines.map(holderOf);
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
@@ -5237,10 +5238,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Two effects of two Pokemon at the end of a turn.
     const closing = d => {
       const [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
-      if (![want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) || want[2] === got[2] || !atClose(d, turns)) return false;
-      // What only the trial has is not in the wrong place.
+      return [want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) && want[2] !== got[2] && atClose(d, turns) && isLater(d);
+    };
+    // What only the trial has is not in the wrong place.
+    const isLater = ({ turn, index, actual }) => {
       const effect = line => [...line.split('|', 3), tagsOf(line).from].join('|');
-      return turns[d.turn].slice(d.index + 1).some(line => effect(line) === effect(d.actual));
+      return turns[turn].slice(index + 1).some(line => effect(line) === effect(actual));
+    };
+    // Two effects of two Pokemon that came in together.
+    const arriving = d => {
+      const lines = [d.expected, d.actual].map(String), [first, second] = lines.map(holderOf), before = turns[d.turn].slice(0, d.index), came = new Set();
+      for (let k = before.findLastIndex(line => /^\|(?:switch|move)\|/.test(line)); before[k]?.startsWith('|switch|'); k--) came.add(before[k].split('|')[2]);
+      return lines.every(line => line.startsWith('|-')) && first !== second && came.has(first) && came.has(second) && isLater(d);
     };
     // Two that switch in, where nothing but the Speeds of those they relieve decides who is first.
     const relieving = d => {
@@ -5314,8 +5323,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         try { if (slot && !slot.pinned) returned.push(...await swaps(model, [slot])); } finally { model.destroy(); }
         if (further()) break experiments;
       }
-      // Two effects at the end of a turn, of two Pokemon: nothing but who was faster.
-      if (closing(diff)) {
+      // Two effects of two Pokemon at the end of a turn or as they come in: nothing but who was faster.
+      if (closing(diff) || arriving(diff)) {
         const model = new Battle({ formatid });
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
