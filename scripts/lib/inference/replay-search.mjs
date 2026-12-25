@@ -1295,6 +1295,9 @@ async function timesOf(trial, asked, turn, wanted) {
   return all;
 }
 
+// An item this format allows on that set and that the moves chosen with it do not rule out.
+const canHold = (validator, set, item) => !set.boxes?.barredItems?.includes(item.name) && !validator.checkItem({ ...set, item: item.name }, item, {});
+
 // The items that would, without a word, have changed what one of these events did to this
 // Pokemon in that turn, and those that would have spared it a part of that: a hit's
 // secondary effect, a status, a stat drop, what a weather takes.
@@ -1302,7 +1305,7 @@ const SPARING = ['ModifySecondaries', 'SetStatus', 'TryAddVolatile', 'TryBoost',
 const sparingItems = (validator, trial, slot, turn) => changingItems(validator, trial, slot, turn, SPARING, (left, held) => left < held);
 async function changingItems(validator, trial, { s, i }, turn, events, wanted) {
   const set = trial.sets[s][i], changing = new Set(), items = validator.dex.items.all().filter(item => item.exists &&
-    events.some(id => item[`on${id}`]) && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
+    events.some(id => item[`on${id}`]) && canHold(validator, set, item)).map(item => item.name);
   const much = x => (typeof x === 'number' ? x : x && typeof x === 'object' ? Object.keys(x).length : Number(Boolean(x)));
   await playedAgain(trial, turn, (b) => {
     const { runEvent } = b;
@@ -2102,9 +2105,8 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       if (!queries || !items.length) return [];
       const recent = [...queries.values()].reverse().map(events => !like ? events :
         new Set([...events].filter(event => effectMatchesLooked(dex, 'item', like, new Set([event])))));
-      return dex.items.all().filter(item => item.exists && !items.includes(item.name) && !barred.includes(item.name)
-        && (!item.megaStone || item.megaStone[species.baseSpecies])
-        && !current.checkItem({ ...set, item: item.name }, item, {}))
+      return dex.items.all().filter(item => item.exists && !items.includes(item.name) && (!item.megaStone || item.megaStone[species.baseSpecies])
+        && canHold(current, set, item))
         .map(item => ({ item, rank: recent.findIndex(events => effectMatchesLooked(dex, 'item', item.id, events)) }))
         .filter(x => x.rank !== -1)
         .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
@@ -3923,7 +3925,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { equipment } = await inspectStats(trial), set = trial.sets[slot.s][slot.i];
       const [, events] = [...equipment.get(`${slot.side}:${slot.i}`) || []].reduce((a, b) => (b[0] > a[0] ? b : a), [-1, []]);
       return [...events].filter(event => /^#item:\w/.test(event)).map(event => validator.dex.items.get(event.slice(6)))
-        .filter(item => item.exists && item.name !== set.item && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
+        .filter(item => item.exists && item.name !== set.item && canHold(validator, set, item)).map(item => item.name);
     };
     // An item one Pokemon needs can bring back what the one it had kept away before: what an
     // item did that another was only guessed to hold (Rocky Helmet). Without that one as well,
@@ -4004,7 +4006,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = best.sets[slot.s][slot.i];
       const causes = effect => Object.values(effect).some(fn => typeof fn === 'function' && /["']flinch["']/.test(String(fn)));
       const patches = [...slot.items.length ? dex.items.all().filter(item => causes(item) && item.name !== set.item &&
-        !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => ({ item: item.name })) : [],
+        canHold(validator, set, item)).map(item => ({ item: item.name })) : [],
       ...slot.abilities.filter(ability => ability !== set.ability && causes(dex.abilities.get(ability))).map(ability => ({ ability }))];
       for (const patch of patches) {
         const trial = !done() && await test(replace(best.sets, slot, patch), best);
@@ -4040,7 +4042,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const item of slot.items.length ? validator.dex.items.all() : []) {
         const handler = String(item.onModifySpe);
         if (item.onModifySpe && item.name !== set.item && !kinds.has(handler) &&
-          !validator.checkItem({ ...set, item: item.name }, item, {})) kinds.set(handler, item.name);
+          canHold(validator, set, item)) kinds.set(handler, item.name);
       }
       return kinds;
     };
@@ -4270,7 +4272,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = best.sets[slot.s][slot.i], held = set.item;
       const items = asked ? slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)) : [];
       const named = [...asked || []].filter(event => event.startsWith('#item:')).map(event => validator.dex.items.get(event.slice(6)))
-        .filter(item => item.exists && !validator.checkItem({ ...set, item: item.name }, item, {})).map(item => item.name);
+        .filter(item => item.exists && canHold(validator, set, item)).map(item => item.name);
       for (const item of new Set([...named, ...items, ...slot.extraItems(asked && new Map([[0, asked]]))].slice(0, 10))) {
         const trial = item !== held && !done() && await test(replace(best.sets, slot, { item }), best);
         if (!trial) continue;
@@ -4460,7 +4462,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // held by an ability only guessed for a foe (Shadow Tag, Arena Trap).
         const { dex } = validator;
         if (turns[diff.turn]?.some(line => line.startsWith(`|switch|${refused.side}`))) {
-          for (const item of refused.items.length ? dex.items.all().filter(item => item.onTrapPokemon && !validator.checkItem({ ...current, item: item.name }, item, {})) : []) {
+          for (const item of refused.items.length ? dex.items.all().filter(item => item.onTrapPokemon && canHold(validator, current, item)) : []) {
             if (await tryChange(refused, { item: item.name })) return true;
           }
           const holds = ability => dex.abilities.get(ability).onFoeTrapPokemon;
@@ -4476,7 +4478,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         })) {
           const held = [];
           for (const item of refused.items.length ? validator.dex.items.all() : []) {
-            if (!item.isChoice || validator.checkItem({ ...current, item: item.name }, item, {})) continue;
+            if (!item.isChoice || !canHold(validator, current, item)) continue;
             const trial = !done() && await test(replace(best.sets, refused, { item: item.name }), best);
             if (!trial) continue;
             if (better(trial.score, next.score)) { next = trial; return true; }
@@ -4499,7 +4501,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const others = refused.items.filter(item => item && item !== current.item && !dex.items.get(item).isChoice);
           // One that does nothing stands for all that were not seen to do anything.
           const idle = dex.items.all().find(item => !item.isChoice && !item.zMove && !item.megaStone && !item.itemUser && !Object.values(item).some(x => typeof x === 'function') &&
-            !validator.checkItem({ ...current, item: item.name }, item, {}));
+            canHold(validator, current, item));
           for (const item of [...others.slice(0, 3), ...idle ? [idle.name] : []]) {
             const worn = !done() && await test(replace(best.sets, refused, { item }), best, 'refusal');
             if (worn && better(worn.score, free.score)) free = worn;

@@ -4569,6 +4569,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         Object.assign(comfey, { nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Draining Kiss', 'Floral Healing', 'Giga Drain', 'Acrobatics'] });
         comfey.boxes.standIns = [...comfey.moves];
       } },
+    // Two moves in one stay: no Choice Scarf put the Hydreigon ahead of the Excadrill, which has no Sand Rush.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 2, move 2']], most: 10,
+      teams: [
+        [{ species: 'Excadrill', ability: 'Sand Force', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Swords Dance'] }, { species: 'Tyranitar', ability: 'Sand Stream', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Dragon Dance'] }],
+        [{ species: 'Greninja', ability: 'Torrent', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Spikes', 'Substitute'] }, { species: 'Hydreigon', ability: 'Levitate', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Nasty Plot', 'Work Up'] }],
+      ],
+      guess: ([[excadrill]]) => { excadrill.ability = 'Sand Rush'; } },
     // The Big Root that explains the first heal takes too much with the Leech Seed: the Venusaur has fewer HP.
     { formatid: 'gen9ou', lead: ['team 1', 'team 12'], choices: [['move 1', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1']], most: 40,
       teams: [
