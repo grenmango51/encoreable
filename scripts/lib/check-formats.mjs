@@ -4978,6 +4978,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         snorlax.moves = ['Shadow Ball', 'Focus Punch'];
         snorlax.boxes.standIns = ['Focus Punch'];
       } },
+    // A Pursuit that paralysis stopped as its target left, where another one than the first behind it came in.
+    { formatid: 'gen9championsnationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'switch 5'], ['move 1', 'move 1']], most: 2, probes: 40, seed: '2,2,3,4',
+      teams: [
+        [{ species: 'Kingambit', ability: 'Defiant', evs: { hp: 32 }, moves: ['Swords Dance', 'Pursuit', 'Sucker Punch', 'Iron Head'] }],
+        [{ species: 'Cresselia', ability: 'Levitate', evs: { hp: 32, def: 32 }, moves: ['Thunder Wave', 'Trick Room', 'Lunar Dance', 'Moonlight'] }, { species: 'Porygon2', ability: 'Trace', evs: { hp: 32 }, moves: ['Recover'] },
+          { species: 'Heatran', ability: 'Flash Fire', evs: { hp: 32 }, moves: ['Protect'] }, { species: 'Solgaleo', ability: 'Full Metal Body', evs: { hp: 32 }, moves: ['Protect'] }, { species: 'Iron Hands', ability: 'Quark Drive', evs: { hp: 32 }, moves: ['Swords Dance'] }],
+      ],
+      guess: () => {} },
     // The same for one that never showed a move at all.
     { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 1', 'switch 2'], ['move 2', 'move 1'], [null, 'switch 2'], ['move 1', 'move 1']], most: 60,
       teams: [

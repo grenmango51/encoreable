@@ -169,7 +169,16 @@ function planSegment(segment, dex, readAnnouncements) {
       if (hint) announced.set(i, hint.id);
     }
   }
-  const firstAction = segment.findIndex((l, i) => !announced.has(i) && /^\|(move|cant)\|/.test(l));
+  // Nor does what stops one that goes after another with Pursuit, as that one leaves.
+  const stopped = new Set();
+  let hunted = null;
+  for (const [i, line] of segment.entries()) {
+    const [, kind, who = '', what] = line.split('|');
+    if (kind === '-activate' && what === 'move: Pursuit') hunted = who.slice(0, 3);
+    else if (/^(?:switch|drag|faint)$/.test(kind) && who.slice(0, 3) === hunted) hunted = null;
+    else if (kind === 'cant' && hunted && who.slice(0, 2) !== hunted.slice(0, 2)) stopped.add(i);
+  }
+  const firstAction = segment.findIndex((l, i) => !announced.has(i) && !stopped.has(i) && /^\|(move|cant)\|/.test(l));
   const cutoff = firstAction < 0 ? segment.length : firstAction;
 
   const plan = {
@@ -285,7 +294,8 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === 'cant') {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
-      if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
+      if (stopped.has(i)) plan.hints[side][orig] = 'pursuit';
+      else if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
         // A refusal can name the move the player tried to use. Treat
         // this only as a hint among choices offered by this request.
         plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
