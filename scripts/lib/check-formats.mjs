@@ -4651,6 +4651,17 @@ for (const [formatid, attacker, defender, choice] of [
   assert(times > 1.4 && was[0].raises.slot === slots[0] && was[0].against.slot === slots[0]);
   assert.deepEqual(was[0].exact.amounts(times), is[0].exact.amounts(1));
 }
+// A Hidden Power keeps its type while the IVs that do not ask for less are the highest, so
+// that every maximum the investment gives can be found.
+{
+  const formatid = 'gen3ou', model = new Battle({ formatid }), validator = TeamValidator.get(formatid), training = { ...trainingFor(formatid), ivsOf: (set, stat) => legalIvs(validator, set, stat, 31) };
+  const set = { species: 'Tyranitar', name: 'Tyranitar', level: 100, ability: 'Sand Stream', item: 'Leftovers', nature: 'Adamant', moves: ['Rock Slide', 'Hidden Power Bug'],
+    evs: { hp: 252, atk: 252, def: 0, spa: 0, spd: 0, spe: 4 }, ivs: { hp: 29, atk: 30, def: 30, spa: 31, spd: 30, spe: 31 } }, slot = { s: 0, i: 0, side: 'p1', name: 'Tyranitar', max: null };
+  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404) });
+  const { evs, ivs } = found[0].patch, type = model.dex.getHiddenPower(ivs).type;
+  model.destroy();
+  assert.deepEqual([found.unfit, evs.hp, ivs.hp, type], [0, 252, 31, 'Bug'], JSON.stringify(found));
+}
 // Where the points a hit needs are in Speed, they can come from there, as far as whoever the
 // log shows to be slower stays slower.
 {

@@ -922,12 +922,18 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // The type of a Hidden Power goes by the IVs, which then stay.
   const under = training.evs ? step * training.ivCap : 0, spent = evs => STAT_IDS.reduce((sum, s) => sum + Math.max(0, evs[s]), -training.budget);
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
+  // Each as high as the type allows, for as many EVs less, leaves the most to invest.
+  const typeOf = ivs => model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs }).type;
+  const raised = set => STAT_IDS.reduce((set, s) => {
+    const iv = set.ivs?.[s] ?? training.ivCap, top = under && training.ivsOf?.(set, s).at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
+    return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
+  }, set);
   const states = new Map(), linked = [];
   const stateOf = slot => {
     if (!slot || slot.pinned) return null;
     if (!states.has(slot)) {
-      const guess = sets[slot.s][slot.i], set = training.settled?.(guess) ?? guess, own = kindOf(set.nature), held = maxima?.has(slot);
-      const least = set.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id)) ? 0 : -under;
+      const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
+      const least = given.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id)) ? 0 : -under, set = least ? given : raised(given);
       const invested = (s, ev) => { const less = least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
       if (held) {
@@ -1474,7 +1480,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))
     .map(({ slot, set, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && { item: gear[worn].item }),
       evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
-      ...(least && { ivs: Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap + Math.min(0, evs[s]) / step])) }) } })),
+      ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap + Math.min(0, evs[s]) / step])) } : set.ivs && { ivs: set.ivs }) } })),
   // The fewest that any seed leaves, and whether this one was done almost as it began.
   { unpaced, unfit, fewest: unfit && steps ? fewest() : 0, still: at < 128 });
 }
