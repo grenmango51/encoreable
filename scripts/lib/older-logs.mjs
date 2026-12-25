@@ -421,8 +421,8 @@ function crowned(lines) {
 
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
-// seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality or
-// a Protosynthesis and what the weather makes of a forme, then a Booster Energy.
+// seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
+// Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy.
 const TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/],
@@ -430,6 +430,7 @@ const HELD_BACK = [
   [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/],
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/],
   [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
+  [2, /^\|-copyboost\|([^|]*)\|.*\|\[from\] ability: Costar$/],
   [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/],
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
 ];
