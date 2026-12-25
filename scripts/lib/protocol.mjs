@@ -34,6 +34,8 @@ const ROOM_ONLY = new Set([
   // `tempnotify` and `tempnotifyoff` are how a Bo3 room asks for the next game -
   // room furniture that arrives after `|win|` and that no simulator emits.
   'request', 'sentchoice', 'cantleave', 'allowleave', 'tempnotify', 'tempnotifyoff',
+  // A moderator hid a player's chat, which can also come after the `|win|`.
+  'hidelines',
 ]);
 
 /**
@@ -49,7 +51,7 @@ const RNG_MESSAGE = /^\|-message\|#rng /;
  * to forfeit` for a forfeit the player did not type. The simulator only sees the
  * `>forcelose` that follows, and prints the `|win|`.
  */
-const FORFEIT_MESSAGE = /^\|-message\|.+ (forfeited|forfeited the series|was made to forfeit|lost due to inactivity|forfeited by changing their name|lost by having an inappropriate name)\.$/;
+const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|forfeited by changing their name|lost by having an inappropriate name))\.$/;
 
 /**
  * Wording that differs between simulator versions for the same event. Upstream
@@ -64,19 +66,25 @@ const STAT_ID = { Attack: 'atk', Defense: 'def' };
 // print: the end of an ability's effect for a Pokemon called back (Slow Start's and
 // Supreme Overlord's until 2026, Flash Fire's in the Champions formats until that
 // winter), and the forme a Pokemon that fainted goes back to (since the summer of 2025).
-// Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off.
-const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|In Gens 3-4, Knock Off only makes /;
+// Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off,
+// and battles of 500 turns had another one about a tie.
+const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|(?:In Gens 3-4, Knock Off only makes|If you want to tie earlier,) /;
 // The same event in the words of 2023 to early 2026, and in today's.
 const OLD_WORDING = [
   [/\|\[from\](?=\w)/, '|[from] '],
   [/^(\|-weather\|)Snow(?=\||$)/, '$1Snowscape'],
+  [/^(\|-activate\|[^|]*\|)(?:move: )?Skill Swap\|([^|]+)\|\[ability\] ([^|]*)\|\[ability2\] ([^|]*)$/, '$1Skill Swap|$3|$4|[of] $2'],
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
   [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],
+  [/^\|-activate\|([^|]*)\|ability: Wandering Spirit\|([^|]*)\|Wandering Spirit\|\[of\] ([^|]*)$/, '|-activate|$3|Skill Swap|Wandering Spirit|$2|[of] $1'],
   [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
   [/^(\|-damage\|.*\|\[from\] Recoil)\|\[of\] [^|]*$/, '$1'],
+  [/^(\|-damage\|[^|]*\|[^|]*\|\[from\] (?:psn|brn|Salt Cure|Spikes|Stealth Rock))\|\[of\] [^|]*$/, '$1'],
+  [/^(\|-start\|[^|]*\|)move: Salt Cure\|\[of\] [^|]*$/, '$1Salt Cure'],
+  [/^(\|-end\|[^|]*\|)move: (?=Disable$)/, '$1'],
   [/^\|-curestatus\|[^|]*\|[^|]*\|\[from\] ability: Natural Cure$/, '$&|[silent]'],
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
   [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
@@ -85,6 +93,19 @@ const OLD_WORDING = [
 // A format's rules and hints, which upstream spelled "Pokémon" until October 2026 and
 // mostly "Pokemon" since: both sides are brought to the plain spelling.
 const RULE_ACCENT = /^\|rule\|/;
+
+/** A line of a battle in the words of today. Rebuilds print the same lines over and over. */
+const said = new Map();
+export function inTodaysWords(line) {
+  let now = said.get(line);
+  if (now !== undefined) return now;
+  now = line;
+  for (const [old, today] of OLD_WORDING) now = now.replace(old, today);
+  now = now.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
+  if (said.size > 2e4) said.clear();
+  said.set(line, now);
+  return now;
+}
 
 /** Mask the simulator's wall-clock ticks when a comparison needs raw log offsets. */
 export function maskTimestamps(lines) {
@@ -106,6 +127,13 @@ function headed(lines) {
   return [...rest, ...sizes, ...lines.slice(start)];
 }
 
+// A dance that Dancer copied for a Pokemon locked into another move fails without a word
+// of where it came from.
+const COPIES = /^\|-activate\|([^|]*)\|ability: Dancer$/;
+export function dancedAlong(line, before) {
+  return line.endsWith('||[still]') && line.startsWith(`|move|${COPIES.exec(before)?.[1]}|`) ? `${line}|[from] ability: Dancer` : line;
+}
+
 /**
  * The battle-mechanics lines of a log. The room also emits player metadata on
  * joins and leaves. Score fingerprints retain those lines for compatibility, and
@@ -118,13 +146,12 @@ export function battleLines(log, { keepPlayerMetadata = false } = {}) {
       !keepPlayerMetadata && UNTOLD.test(line)) return false;
     const kind = line.split('|')[1];
     return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
-  })).map((line) => {
+  })).map((line, i, all) => {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    for (const [old, today] of OLD_WORDING) line = line.replace(old, today);
-    if (!keepPlayerMetadata && line.startsWith('|-hint|')) line = line.replace(/é/g, 'e');
-    return line.replace(UNBOOST_BY_NAME, (all, head, name, tail) => `${head}${STAT_ID[name]}${tail}`);
+    line = inTodaysWords(dancedAlong(line, all[i - 1]));
+    return !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
   });
 }
 
@@ -172,9 +199,10 @@ export function curedInOrder(names, lines, side) {
  */
 export function beatUpOff(names, strengths, lines, side) {
   const strong = new Map(names.map((name, i) => [name, strengths[i]])), party = names.slice(), unfit = new Set(), left = new Map();
+  const critical = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)) < 6 ? 2 : 1.5;
   let use = null, off = 0;
   const weigh = () => {
-    const hits = use?.hits.map((hit, i) => ({ ...hit, by: strong.get(use.able[i]) })).filter(hit => hit.by) || [];
+    const hits = use?.hits.map((hit, i) => ({ ...hit, by: hit.times * strong.get(use.able[i]) })).filter(hit => hit.by) || [];
     use = null;
     const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
     if (hits.length > 1) off += sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2));
@@ -186,17 +214,19 @@ export function beatUpOff(names, strengths, lines, side) {
     if (!of) continue;
     const enters = kind === 'switch' || kind === 'drag', now = of === side && slot ? 'abcd'.indexOf(slot) : -1;
     if (kind === 'move' && of === side && what === 'Beat Up') {
-      use = { target: hp, hits: [], able: party.filter(one => one === name || !unfit.has(one)) };
-    } else if (enters || kind === '-damage' || kind === '-heal') {
+      use = { target: hp, hits: [], times: 1, able: party.filter(one => one === name || !unfit.has(one)) };
+    } else if (use && kind === '-crit' && who === use.target) use.times = critical;
+    else if (enters || kind === '-damage' || kind === '-heal') {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
       // A knockout only shows the least the hit did.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
-        if (has) use.hits.push({ lost: left.get(who) - share, exact: max === 100 ? 0.4 : 40 / max });
+        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max });
         else use.able.length = 0;
+        use.times = 1;
       }
       left.set(who, share);
       if (of === side) unfit[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](name);
-    } else if (of === side && kind === '-status') unfit.add(name);
+    } else if (of === side && (kind === '-status' || kind === 'faint')) unfit.add(name);
     else if (of === side && kind === '-curestatus') unfit.delete(name);
     const from = now < 0 ? -1 : kind === 'swap' ? Number(what) : enters ? party.indexOf(name) : -1;
     if (from >= 0) [party[now], party[from]] = [party[from], party[now]];
@@ -282,6 +312,9 @@ export function illusionStays(lines, sheets) {
   return out;
 }
 
+// What leaves a Pokemon with another ability and says so with `|-activate|`.
+const GIVES_ABILITY = /^(?:(?:move: )?Skill Swap|ability: (?:Mummy|Lingering Aroma|Wandering Spirit))$/;
+
 /**
  * The switch-ins `illusionStays` lists that nothing settles, as
  * `{ at, end, turn, slot, side, name }`. A stay is the Pokemon shown when it
@@ -356,12 +389,10 @@ export function unsettledStays(lines, sheets) {
         const ab = /\[from\] ability: ([^|]+)/.exec(seen[j]);
         if (ab && seen[j].includes(`[of] ${slot}: `) && !zoroark.abilities.has(idOf(ab[1]))) settled = true;
       }
+      if (q[1] === '-activate' && GIVES_ABILITY.test(q[3]) && [`${slot}: `, `[of] ${slot}: `].some(who => q.some((field, i) => i > 1 && field.startsWith(who)))) abilitySpoiled = true;
       if (!String(q[2] || '').startsWith(`${slot}: `)) continue;
       if (['switch', 'drag', 'replace', 'faint'].includes(q[1])) { end = j; break; }
-      if (q[1] === '-activate') {
-        abilitySpoiled = true;
-        if (/^move: (Mimic|Sketch)$/.test(q[3] || '')) moveSpoiled = true;
-      }
+      if (q[1] === '-activate' && /^move: (Mimic|Sketch)$/.test(q[3] || '')) moveSpoiled = true;
       if (['-transform', '-formechange', '-terastallize', '-endability', 'detailschange'].includes(q[1])) {
         if (q[1] === 'detailschange' && zoroark.canMega === false && /-Mega\b/.test(q[3] || '')) settled = true;
         abilitySpoiled = true;

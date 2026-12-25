@@ -24,9 +24,10 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
+import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST } from './rounded-hp.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -120,6 +121,19 @@ function clausesThen(dex, rules, lines) {
     parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
 }
 
+// When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
+const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
+function roundedDown(dex, lines) {
+  const date = Date.parse(battleDateOf(lines));
+  if (!(date >= ROUNDED[0] && date < ROUNDED[2]) || dex.currentMod.startsWith('champions')) return false;
+  const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
+  return said.length ? said.some(Boolean) : date < ROUNDED[1];
+}
+
+// Until 25 June 2025 a few whole percentages were printed as the next one. Only a log with one of those needs to know.
+const SHARED_FIRST = Date.UTC(2025, 5, 26), NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
+const sharedFirst = (dex, lines) => Date.parse(battleDateOf(lines)) < SHARED_FIRST && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
+
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
@@ -132,6 +146,8 @@ export function formatWhenPlayed(formatid, lines) {
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const lifted = [
     ...clausesThen(dex, rules, lines),
+    ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
+    ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;
@@ -333,6 +349,17 @@ export function maxHpFromLog(lines) {
     if (max !== 100) found.set(key, max); // indistinguishable from a percentage
   }
   return found;
+}
+
+/**
+ * The view a replay was saved from. HP is exact for whoever saved it and a percentage
+ * for the other one, so a side whose HP the log states outright is the one that saw it.
+ * One that the server published states neither side's (0), but until November 2023 it
+ * did both (-1).
+ */
+export function channelOf(lines) {
+  const exact = new Set([...maxHpFromLog(lines).keys()].map(key => key.slice(0, 2)));
+  return exact.size === 2 ? -1 : exact.has('p1') ? 1 : exact.has('p2') ? 2 : 0;
 }
 
 /**
@@ -741,6 +768,17 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   }
 }
 
+/**
+ * What an ally can have chosen for `moveName` to wait for it (`|-waiting|`, the
+ * pledges): the moves the simulator's hook looks for, of those the ally can learn.
+ */
+function awaitedMoves(dex, formatid, moveName, species) {
+  const hook = String(dex.moves.get(moveName).onPrepareHit || '');
+  if (!/['"]-waiting['"]/.test(hook)) return [];
+  return [...replayMovePool(dex, formatid, dex.species.get(species).id) || []].map(m => dex.moves.get(m))
+    .filter(move => new RegExp(`['"]${move.id}['"]`).test(hook));
+}
+
 const holderMoveTests = new Map();
 
 /**
@@ -943,10 +981,10 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
 /**
  * Per-side Illusion sheets built from team preview and switch-in lines alone,
  * for replays with no published team sheet: populated on a side whose preview
- * has a single Pokemon capable of `Illusion`, with the
- * simulator's level-matched `[minHp, maxHp]` span for each previewed species.
+ * has a single Pokemon capable of `Illusion`, with (`pools`) every move each can
+ * have and the simulator's level-matched `[minHp, maxHp]` span for each previewed species.
  */
-export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
+export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = Boolean(poolSide)) {
   const dex = Dex.forFormat(formatid);
   const baseOf = s => toID(dex.species.get(s).baseSpecies || s);
   const out = {};
@@ -982,23 +1020,23 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null) {
       return { mon: m, sp, rawName, abilities, illusion: abilities.includes('illusion') };
     });
     if (entries.filter(e => e.illusion).length !== 1) continue;
-    if (poolSide) {
-      // A preview wildcard can hide the Illusion user's forme. Give it
-      // the union of the whole family's move pools, never guessed moves.
-      for (const e of entries) {
-        const base = dex.species.get(e.sp.baseSpecies);
-        const forms = e.illusion ? [base, ...(base.otherFormes || []).map(f => dex.species.get(f))]
-          : formesShownAs(dex, e.sp.name);
-        e.moves = new Set();
-        for (const form of forms) {
-          if (!form.exists) return {};
-          const moves = replayMovePool(dex, formatid, form.id);
-          if (!moves?.size) return {};
-          for (const move of moves) e.moves.add(move);
-        }
-        if (!e.moves.size) return {};
+    // A preview wildcard can hide the Illusion user's forme. Give it
+    // the union of the whole family's move pools, never guessed moves.
+    const poolOf = (e) => {
+      const base = dex.species.get(e.sp.baseSpecies), pool = new Set();
+      const forms = e.illusion ? [base, ...(base.otherFormes || []).map(f => dex.species.get(f))]
+        : formesShownAs(dex, e.sp.name);
+      for (const form of forms) {
+        const moves = form.exists && replayMovePool(dex, formatid, form.id);
+        if (!moves?.size) return null;
+        for (const move of moves) pool.add(move);
       }
-    }
+      return pool.size ? pool : null;
+    };
+    const known = pools ? entries.map(poolOf) : [];
+    if (known.length && known.every(Boolean)) entries.forEach((e, i) => { e.moves = known[i]; });
+    // Without every pool a move says nothing of who used it.
+    else if (poolSide) return {};
     const dummy = Teams.pack([{ name: 'Snorlax', species: 'Snorlax', ability: 'Immunity', moves: ['Splash'], level: 50 }]);
     const { cap, evs, ivCap } = trainingFor(formatid);
     const makeBattle = hpEv => new Battle({
@@ -1085,90 +1123,163 @@ export function settledEntrances(lines, formatid, side, index) {
 }
 
 /**
+ * What an old Beat Up deals to this target by a party member of each base Attack, at every
+ * roll, the maxima the target can have, and how each HP under one shows: all as the
+ * simulator has it.
+ */
+function beatUpRolls(formatid, dex, target, crit, screens) {
+  const blank = species => ({ name: species, species, item: '', ability: 'No Ability', moves: ['beatup'], nature: 'Serious', evs: {}, ivs: {} });
+  const members = dex.species.all().filter(sp => sp.exists && !sp.isNonstandard && !sp.battleOnly);
+  const battle = new Battle({ formatid, p1: { name: 'A', team: [blank(members[0].name)] },
+    p2: { name: 'B', team: [{ ...blank(target.species), level: target.level }] } });
+  try {
+    const [user, aimed] = battle.sides.map(side => side.active[0]), { baseStats } = aimed.baseSpecies;
+    const most = ({ hp, iv }) => battle.spreadModify(baseStats, { level: aimed.level, evs: { hp }, ivs: { hp: iv } }).hp;
+    const from = most({ hp: 0, iv: 0 }), to = most({ hp: 252, iv: 31 });
+    const maxima = Array.from({ length: 24 }, (_, i) => Math.round(from + (to - from) * i / 23));
+    const shows = new Map((target.max ? [target.max] : maxima).map(max => [max, Array.from({ length: max + 1 }, (_, hp) => {
+      if (target.max) return hp;
+      Object.assign(aimed, { hp, maxhp: max });
+      return hp && Number(aimed.getHealth().shared.split('/')[0]);
+    })]));
+    Object.assign(aimed, { hp: to, maxhp: to });
+    for (const screen of screens) aimed.side.addSideCondition(screen, aimed);
+    const move = dex.getActiveMove('beatup'), rolls = new Map(), alike = new Map();
+    battle.singleEvent('ModifyMove', move, null, user, aimed, move, move);
+    move.willCrit = crit;
+    for (const member of members) {
+      const { atk } = member.baseStats;
+      if (rolls.has(atk)) continue;
+      battle.log.length = 0;
+      const each = Array.from({ length: 16 }, (_, roll) => {
+        battle.random = () => roll;
+        move.allies = [{ name: member.name, set: { species: member.name } }];
+        return battle.actions.getDamage(user, aimed, move);
+      });
+      if (!alike.has(each.join())) alike.set(each.join(), each);
+      rolls.set(atk, alike.get(each.join()));
+    }
+    return { rolls, shows };
+  } finally {
+    battle.destroy();
+  }
+}
+
+/**
  * The order a party without a preview started in, by the hits of an old Beat Up: one
  * by each member that has not fainted and has no status, in the order they stand in,
  * and as strong as its base Attack. That orders guesses only. Members never seen
- * come back without a `mon`, with the base Attack their hits ask for, which should
- * be about that of a Pokemon played in the format.
+ * come back without a `mon`, with how well each base Attack explains their hits.
  */
 function beatUpOrder(formatid, dex, mons, size, lines, side) {
-  const steps = [], out = new Set(), left = new Map();
+  const steps = [], out = new Set(), left = new Map(), shown = new Map(), screens = new Set(), rolled = new Map();
   let use = null;
   for (const line of lines) {
     const [, kind, who, what, hp] = line.split('|'), whom = identOf(who || '');
+    if (/^-side(?:start|end)$/.test(kind) && !who.startsWith(side)) screens[kind === '-sidestart' ? 'add' : 'delete'](toID(what.replace(/^move: /, '')));
     if (!whom) continue;
     const own = whom.side === side, token = kind === '-damage' || kind === '-heal' ? what : hp;
     if (kind === 'move') {
       use = own && what === 'Beat Up' ? { hits: [], out: new Set(out) } : null;
       if (use) steps.push({ use });
     } else if (use && kind === '-crit') use.crit = true;
+    // A Substitute takes a hit without showing how strong it was.
+    else if (use && !own && (kind === '-activate' || kind === '-end') && /Substitute$/.test(what)) use.hits.push(null);
     const entry = kind === 'switch' || kind === 'drag';
+    if (entry) shown.set(who, parseDetails(what));
     if (entry || kind === '-damage' || kind === '-heal') {
-      const [now, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * now / max : 0;
-      if (use && kind === '-damage' && !own) {
-        // A knockout only shows the least the hit did.
-        const lost = line.includes('|[from]') ? 0 : left.get(who) - share, by = lost / (use.crit ? dex.gen < 6 ? 2 : 1.5 : 1);
-        // Rolls spread by 5%. Whole percentages leave a small hit much less exact.
-        const spread = max === 100 && lost > 0 ? 0.4 / lost : 0;
-        use.hits.push({ by: now ? by : 0, least: now ? 0 : by, target: whom.name, counts: 0.05 ** 2 / (0.05 ** 2 + spread ** 2) });
+      const [now, max = left.get(who)?.max] = token.split(' ')[0].split('/').map(Number);
+      if (use && kind === '-damage' && !own && !line.includes('|[from]')) {
+        const { species, level } = shown.get(who), kept = [...screens], key = JSON.stringify([species, level, max, !!use.crit, kept]);
+        if (!rolled.has(key)) rolled.set(key, beatUpRolls(formatid, dex, { species, level, max: max === 100 ? 0 : max }, !!use.crit, kept));
+        use.hits.push({ target: who, was: left.get(who).now, now, follows: use.hits.at(-1)?.target === who, ...rolled.get(key) });
         use.crit = false;
       }
-      left.set(who, share);
+      left.set(who, { now, max });
       if (own) out[/ (?!fnt)|^0/.test(token) ? 'add' : 'delete'](whom.name);
       if (own && entry) steps.push({ entry: whom.name });
-    } else if (own && kind === '-status') out.add(whom.name);
+    } else if (own && (kind === '-status' || kind === 'faint')) out.add(whom.name);
     else if (own && kind === '-curestatus') out.delete(whom.name);
-    else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)) out.delete(mon.name);
+    else if (own && kind === '-cureteam') for (const mon of mons) if (left.get(`${side}a: ${mon.name}`)?.now) out.delete(mon.name);
   }
   const attack = mon => dex.species.get(mon.species).baseStats.atk;
-  const played = Object.keys(formatGuesses(formatid, battleDateOf(lines))?.spreads || {}).map(name => dex.species.get(name));
-  const attacks = new Set((played.length ? played : dex.species.all().filter(sp => !sp.isNonstandard)).map(sp => sp.baseStats.atk));
-  const middle = list => list.reduce((sum, { v, counts }) => sum + v * counts, 0) / list.reduce((sum, { counts }) => sum + counts, 0);
-  const apart = (list, mean) => list.reduce((sum, { v, counts }) => sum + counts * (v - mean) ** 2, 0);
-  const unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
+  const played = new Map();
+  for (const [name, rows] of Object.entries(formatGuesses(formatid, battleDateOf(lines))?.spreads || {})) {
+    const { atk } = dex.species.get(name).baseStats;
+    played.set(atk, (played.get(atk) || 0) + rows.reduce((sum, row) => sum + row[2], 0));
+  }
+  const total = [...played.values()].reduce((sum, n) => sum + n, 0) || 1;
+  const usual = new Map([...rolled.values()].flatMap(({ rolls }) => [...rolls.keys()]).map(atk => [atk, (played.get(atk) || 0) / total + 1e-4]));
+  const share = attacks => attacks.reduce((sum, atk) => sum + usual.get(atk), 0);
+  // Follow every whole HP the target can have from hit to hit, for one maximum of it and
+  // one set of base Attacks behind each member never seen.
+  const follow = (hit, { max, at }, atk) => {
+    const shows = hit.shows.get(max), next = new Map();
+    let from = hit.follows && at;
+    if (!from) {
+      const fits = shows.flatMap((as, hp) => as === hit.was ? [hp] : []);
+      from = new Map(fits.map(hp => [hp, 1 / fits.length]));
+    }
+    let sum = 0;
+    for (const [hp, odds] of from) {
+      for (const roll of hit.rolls.get(atk)) {
+        const to = Math.max(0, hp - roll);
+        if (shows[to] !== hit.now) continue;
+        next.set(to, (next.get(to) || 0) + odds / 16);
+        sum += odds / 16;
+      }
+    }
+    for (const [hp, odds] of next) next.set(hp, odds / sum);
+    return { at: next.size ? next : null, fits: Math.log(Math.max(1e-6, sum)) };
+  };
+  const lead = { mon: mons[0] }, unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
+  const hits = steps.flatMap(({ use }) => use?.hits || []), through = new Map();
   let best;
   for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
-    const order = [{ mon: mons[0] }, ...rest], party = order.slice(), byTarget = new Map();
-    let off = 0;
-    for (const { entry, use } of steps) {
-      if (entry) {
-        const at = party.findIndex(x => x.mon?.name === entry);
-        [party[0], party[at]] = [party[at], party[0]];
-        continue;
+    const order = [lead, ...rest], party = order.slice();
+    const calls = steps.flatMap(({ entry, use }) => {
+      if (use) {
+        const able = party.filter(x => !use.out.has(x.mon?.name));
+        return use.hits.map((_, i) => able[i]);
       }
-      const able = party.filter(x => !use.out.has(x.mon?.name));
-      off += Math.max(0, use.hits.length - able.length);
-      for (const [i, { target, ...hit }] of use.hits.entries()) {
-        if ((hit.by > 0 || hit.least > 0) && able[i]) byTarget.set(target, [...byTarget.get(target) || [], { ...hit, x: able[i] }]);
+      const at = party.findIndex(x => x.mon?.name === entry);
+      [party[0], party[at]] = [party[at], party[0]];
+      return [];
+    });
+    // Orders with the same members behind every hit are alike, and so are those never seen.
+    const hidden = [...new Set(calls)].filter(x => x && !x.mon);
+    let ways = [{ fits: 0, targets: new Map(), behind: new Map() }], key = '';
+    for (const [i, hit] of hits.entries()) {
+      const x = calls[i], next = [];
+      if (!hit || !x) continue;
+      key += `|${x.mon ? x.mon.name : hidden.indexOf(x)}`;
+      if (through.has(key)) { ways = through.get(key); continue; }
+      for (const way of ways) {
+        const alike = new Map(), among = x.mon ? [attack(x.mon)] : way.behind.get(hidden.indexOf(x)) || [...usual.keys()];
+        for (const atk of among) {
+          const as = hit.rolls.get(atk);
+          alike.set(as, [...alike.get(as) || [], atk]);
+        }
+        const known = way.targets.get(hit.target);
+        for (const target of known ? [known] : [...hit.shows.keys()].map(max => ({ max }))) {
+          for (const attacks of alike.values()) {
+            const { at, fits } = follow(hit, target, attacks[0]);
+            next.push({ fits: way.fits + fits + (x.mon ? 0 : Math.log(share(attacks) / share(among))),
+              targets: new Map(way.targets).set(hit.target, { max: target.max, at }), behind: x.mon ? way.behind : new Map(way.behind).set(hidden.indexOf(x), attacks) });
+          }
+        }
       }
+      ways = next.sort((a, b) => b.fits - a.fits).slice(0, 48);
+      through.set(key, ways);
     }
-    const asked = new Map(), atLeast = new Map();
-    for (const hits of byTarget.values()) {
-      const known = hits.filter(({ by, x }) => by > 0 && x.mon).map(({ by, x, counts }) => ({ v: Math.log(by / attack(x.mon)), counts }));
-      if (!known.length) continue;
-      const mean = middle(known);
-      off += apart(known, mean);
-      for (const { by, least, counts, x } of hits) {
-        if (least > 0) {
-          const needs = least / Math.exp(mean);
-          if (x.mon) off += Math.max(0, Math.log(needs / attack(x.mon))) ** 2;
-          else atLeast.set(x, Math.max(needs, atLeast.get(x) || 0));
-        } else if (!x.mon) asked.set(x, [...asked.get(x) || [], { v: Math.log(by) - mean, counts }]);
-      }
-    }
-    for (const list of asked.values()) {
-      const mean = middle(list);
-      off += apart(list, mean);
-      const nearest = Math.min(...[...attacks].map(atk => Math.abs(Math.log(atk) - mean)));
-      off += Math.max(0, nearest - 0.12) * Math.min(1, list.reduce((sum, { counts }) => sum + counts, 0));
-    }
-    for (const [x, needs] of atLeast) off += Math.max(0, Math.log(needs / 135));
-    if (best && off >= best.off - 1e-9) continue;
-    const guess = x => asked.has(x) ? Math.exp(middle(asked.get(x))) : null;
-    // Rolls go down to 85%, so a knockout from someone unseen asks for a little more.
-    best = { off, order: order.map(x => x.mon ? x : { atk: atLeast.has(x) ? Math.max(guess(x) || 0, atLeast.get(x) / 0.92) : guess(x) }) };
+    if (!best || ways[0].fits > best.ways[0].fits + 1e-9) best = { ways, order, hidden };
   }
-  return best.order;
+  return best.order.map(x => {
+    if (x.mon) return x;
+    const likely = new Map();
+    for (const { fits, behind } of best.ways) for (const atk of behind.get(best.hidden.indexOf(x)) || []) likely.set(atk, Math.max(fits, likely.get(atk) ?? -Infinity));
+    return { likely: likely.size ? likely : null };
+  });
 }
 
 /**
@@ -1216,7 +1327,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const mons = [];
   const member = details => ({
     ...parseDetails(details), name: null, moves: [], assumedMoves: [], refusedBy: [],
-    item: null, assumedItems: new Set(), ability: null,
+    item: null, assumedItems: new Set(), barredItems: new Set(), ability: null,
   });
   let teamSize;
   for (const line of lines) {
@@ -1261,7 +1372,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
     const order = beatUpOrder(formatid, dex, mons, teamSize, lines, side);
     mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
-    gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, atk: x.atk }]);
+    gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, likely: x.likely }]);
   }
   // A cure of the whole team shows more of the order they started in.
   if (hiddenRoster && mons.length > 2 && lines.some(line => line.startsWith(`|-curestatus|${side}: `))) {
@@ -1276,7 +1387,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
   }
 
-  const previewSheets = illusionSheetsFromLog(lines, formatid);
+  const previewSheets = illusionSheetsFromLog(lines, formatid, null, true);
   const unmasked = unmaskIllusion(lines, previewSheets).lines;
   const unsettledByAt = new Map(unsettledStays(lines, previewSheets).map(u => [u.at, u]));
 
@@ -1294,6 +1405,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const lost = new Map();
   const changeHolding = (key, token) => {
     held.set(key, token);
+    unhurt.delete(key);
     const other = ambiguousStay.get(key);
     if (!other) {
       settledHeld.set(key, token);
@@ -1328,8 +1440,46 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const mon = monOf(h.origin);
     if (mon && mon.item === null) mon.item = resolved;
   };
+  // Whom each Pokemon has touched since it was left with nothing: a Sticky Barb went over
+  // to it then without a line. One that ended a turn unhurt by any did not hold one then, so
+  // the one that hurts it later came to it since, and it had brought nothing.
+  const touched = new Map(), unhurt = new Map();
+  const barbedBy = (key) => {
+    const own = holding(key), since = own && unhurt.get(key);
+    const givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    if (own && givers.length) nameItem(own, '');
+    if (givers.length !== 1) {
+      for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
+      return givers.length > 1;
+    }
+    const barb = holding(givers[0]);
+    nameItem(barb, 'Sticky Barb');
+    changeHolding(givers[0], null);
+    changeHolding(key, barb);
+    return true;
+  };
+  // An Assault Vest leaves its holder no status move, and a Choice item only one move for as long
+  // as it stays in. So what a Pokemon chose with the item it brought says which ones that is not.
+  const binding = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line)) ?
+    dex.items.all().filter(item => item.isChoice || item.onDisableMove) : [];
+  const refuses = (item, move) => {
+    let no = false;
+    item.onDisableMove?.call({ dex }, { moveSlots: [{ id: move.id, move: move.name }], disableMove: () => { no = true; } });
+    return no;
+  };
+  const chosen = new Map();
+  const choseWith = (key, move) => {
+    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
+    if (!mon || mon.item !== null || move.id === 'struggle' || monOf(key) && canHave(monOf(key), 'Klutz')) return;
+    const before = chosen.get(key);
+    for (const item of binding) if (item.isChoice ? before?.held === h && before.id !== move.id : refuses(item, move)) mon.barredItems.add(item.name);
+    // What it learns by a Mimic takes the place of the move that it was tied to.
+    if (['mimic', 'sketch', 'transform'].includes(move.id)) chosen.delete(key);
+    else chosen.set(key, { held: h, id: move.id });
+  };
   const loseItem = (key) => {
     const h = holding(key);
+    touched.delete(key);
     if (trackItemOrigins) changeHolding(key, null);
     if (h) {
       lost.set(key, h);
@@ -1359,6 +1509,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (next?.donor && next.donor === keyOf(identOf(parts[2]))
       && next.cause === tags.from && toID(next.item) === toID(parts[3])) return next;
     return null;
+  };
+  // Whether another Pokemon threw this Berry at the one it works on: the log tells
+  // what it did first, without `[of]`, and then who threw it.
+  const thrownAt = (at, who, item) => {
+    for (const line of unmasked.slice(at + 1)) {
+      const [, kind, holder, name] = line.split('|');
+      if (['move', 'cant', 'switch', 'drag', 'upkeep'].includes(kind)) break;
+      if (kind === '-enditem' && holder !== who && name === item && line.endsWith('|[from] move: Fling')) return true;
+    }
+    return false;
   };
   const gainAfterStart = (at, recipient, item) => {
     const next = unmasked[at + 1] || '';
@@ -1424,11 +1584,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     return !!species && (!!species.isMega || /^Mega/.test(species.forme || ''));
   };
 
-  // Which of two Pokemon a line names has an ability, by the species each is
-  // shown as, in its current forme or its base one.
+  // Which of two Pokemon a line names has an ability, by the species of whoever
+  // brought the one each has now, as it is shown, in its current forme or its base one.
   const shownAs = new Map();
   const couldHave = (key, ability) => {
-    const species = key && dex.species.get(shownAs.get(key) || monOf(key)?.species || '');
+    const holder = abilityOf(key)?.origin ?? key;
+    const species = holder && dex.species.get(shownAs.get(holder) || monOf(holder)?.species || '');
     if (!species?.exists) return false;
     return [species, dex.species.get(species.baseSpecies)]
       .some(sp => shownAbilities(dex, sp.name).some(a => toID(a) === toID(ability)));
@@ -1445,6 +1606,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
+  const standing = new Map(), barbed = new Set();
 
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
@@ -1457,6 +1619,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
       lastMove = null;
+    }
+    if (['switch', 'drag', 'replace'].includes(kind) && sKey) standing.set(p[2].slice(0, 3), sKey);
+    if (['switch', 'drag', 'replace', '-transform'].includes(kind)) chosen.delete(sKey);
+    if (kind === '-damage' && from === 'item: Sticky Barb') barbed.add(sKey);
+    if (kind === 'upkeep') {
+      for (const key of standing.values()) if (!barbed.has(key)) unhurt.set(key, idx);
+      barbed.clear();
     }
 
     // A Pokemon switched in has the ability and moveset it brought, or once it
@@ -1486,9 +1655,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       abilities.set(sKey, switchedIn.get(sKey));
     }
 
-    if (kind === '-terastallize' && !ambiguousStay.has(sKey)) {
-      const mon = monOf(sKey);
-      if (mon) mon.teraType = p[3];
+    if (kind === '-terastallize') {
+      // Of one that can be the Pokemon shown or an Illusion of it, either can have that type.
+      const mon = monOf(sKey), other = ambiguousStay.get(sKey);
+      if (mon && !other) mon.teraType = p[3];
+      else if (other) for (const one of [mon, monOf(other)]) if (one) one.assumedTera ??= p[3];
     }
     if (kind === '-zpower' && sKey) powering.add(sKey);
     if (expandedFormat(formatid) && sKey) {
@@ -1506,19 +1677,29 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         }
       }
     }
+    // `|-waiting|X|Y`: Y had chosen a move that X's joins with, and no line
+    // names it if Y then falls asleep on it or is knocked out.
+    if (kind === '-waiting' && sKey === lastMover && lastMove) {
+      const ms = movesetOf(keyOf(identOf(p[3])));
+      const mon = ms?.origin && monOf(ms.origin);
+      const options = mon ? awaitedMoves(dex, formatid, lastMove, mon.species) : [];
+      for (const move of options) addMove(ms, move.name, options.length > 1);
+    }
     if (kind === 'move') {
       lastMover = sKey;
       lastMove = p[3];
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
-        const mon = ms?.origin && monOf(ms.origin);
-        if (mon && !ms.ambiguous && ms.origin === sKey) {
-          const options = zMoveOptions(formatid, mon.species, p[3]);
+        const mon = ms?.origin === sKey && monOf(sKey);
+        // One that transformed uses the moves of another with its own crystal.
+        const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
+        if (species && !ms.ambiguous) {
+          const options = zMoveOptions(formatid, species, p[3]);
           const items = new Set(options.map(o => o.item));
           const moves = new Set(options.map(o => o.move));
           if (items.size === 1) nameItem(holding(sKey), options[0].item);
           if (moves.size === 1) addMove(ms, options[0].move);
-          if (options.length) mon.zOptions = options;
+          if (options.length && mon) mon.zOptions = options;
         }
         // A status Z-Move also names the underlying move in the log.
         if (tags.anim) addMove(ms, tags.anim);
@@ -1526,6 +1707,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
+        if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
       } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
         // A move called from the user's own slots (as by Sleep Talk).
         addMove(movesetOf(sKey), p[3]);
@@ -1583,11 +1765,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
     if (kind === '-enditem' && sKey) {
       if (/^move: (Trick|Switcheroo)$/.test(from)) {
-        nameItem(holding(trick?.[sKey]), p[3]);
+        const given = holding(trick?.[sKey]);
+        nameItem(given, p[3]);
         // The silent loss says the token received in the swap was empty.
         // Only a token still tracing to a starting slot proves it was empty then.
         if (trackItemOrigins && trick?.[sKey]) {
-          nameItem(holding(sKey), '');
+          const token = holding(sKey);
+          // One that held nothing gave this away: it came to it without a line (a Sticky
+          // Barb, from one that it touched), maybe from the one that has nothing now.
+          if (given) nameItem(token, '');
+          else for (const item of [p[3], '']) monOf(token?.origin)?.assumedItems.add(item);
           changeHolding(sKey, null);
         }
       } else if (!trackItemOrigins && /^move: Thief$|^ability: Pickpocket$/.test(from)) {
@@ -1654,11 +1841,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // An effect credited to an item: with `[of]` naming another Pokemon, that
     // one holds it - Rocky Helmet, Destiny Knot, a flung Berry - except where
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
+    if (kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
+      if (!touched.has(lastMover)) touched.set(lastMover, new Map());
+      touched.get(lastMover).set(sKey, idx);
+    }
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
       if (!tags.of && eating.get(sKey) === toID(item)) eating.delete(sKey);
-      else nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
+      else if (trackItemOrigins && item === 'Sticky Barb' && barbedBy(sKey)) { /* named as its giver's */ }
+      else if (tags.of || !thrownAt(idx, p[2], item)) nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
     }
 
     // Abilities, only ever as the species could have them. A changed ability
@@ -1757,12 +1949,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
+      ...(mon.item === null && mon.barredItems.size ? { barredItems: [...mon.barredItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standIns.length ? { standIns } : {}),
     });
     if (!ability && abilities.length === 1) ability = abilities[0];
     if (!ability) {
-      ability = abilities[0] || '';
+      ability = abilitiesByStatus(formatid, { name, species: species.name, level: mon.level }, abilities, lines, side)[0] || '';
       notes.push(`ability ${ability || 'none'} (one of ${abilities.join(', ')})`);
     }
     if (mon.item === null) notes.push(assumedItem ? `item ${assumedItem} (under a possible Illusion)` : 'no item');
@@ -1782,7 +1975,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       gender: mon.gender,
       shiny: mon.shiny,
       level: mon.level || 50,
-      ...(mon.teraType && { teraType: mon.teraType }),
+      ...((mon.teraType || mon.assumedTera) && { teraType: mon.teraType || mon.assumedTera }),
       evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
       // Champions does not dynamax, and this level is packed with the set.
       // It marks a movepool the log did not fill: an action that never showed
@@ -2059,8 +2252,8 @@ export function parseSource(file, raw) {
 
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
-  const tier = formatFromTier(lines);
-  const formatid = formatWhenPlayed(tier, lines);
+  const tier = formatFromTier(lines), told = inTodaysLines(lines);
+  const formatid = formatWhenPlayed(tier, told);
   const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
   return {
     kind: 'replay',
@@ -2075,7 +2268,7 @@ export function replaySource(link, lines = String(link.log || '').split('\n').ma
     // .json is the replay, a private one's password apart
     replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
       : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-    lines: inTodaysLines(lines),
+    lines: told,
     inputLog: null,
     seed: null,
   };

@@ -10,7 +10,7 @@ import {
 } from '../../scripts/lib/inference/knowledge.mjs';
 import { battleLines } from '../../scripts/lib/protocol.mjs';
 import { usageSpreads } from '../../scripts/lib/mimic.mjs';
-import { loadSource, maxHpFromLog, setsFromLog, setsFromSheet, withLogIdentity } from '../../scripts/lib/replay-source.mjs';
+import { channelOf, loadSource, setsFromLog, setsFromSheet, withLogIdentity } from '../../scripts/lib/replay-source.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Teams, TeamValidator } = require('pokemon-showdown');
@@ -92,14 +92,18 @@ async function checkIllusion() {
     channel: 0, battleDate: '2026-12-07', threads: 1,
   };
   const spectator = await inferSpreads(spectatorOptions);
-  // The result at 229ca81. The duplicate assumption comes from the unsettled Illusion.
+  // The team is searched like any other, so it is a legal one; that it replays
+  // the log proves none of its items, and rules out no spread.
   assert.equal(spectator.complete, true);
   assert.equal(spectator.stop, 'complete');
-  assert.deepEqual(spectator.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
+  for (const team of spectator.sets) {
+    assert(!itemClauseProblems(formatid, team)?.length);
+    assert(team.every(set => set.item && set.boxes.item === 'assumed'));
+  }
   assert.deepEqual(spectator.pokemon.map(p => p.spreads), Array(12).fill(2869926885));
-  assert.equal(spectator.work.events, 10457);
-  await checkLegacyCertification(spectator, spectatorOptions);
-  console.log('  [PASS] a no-sheet spectator replay preserves the base equipment, spread counts, work and certification');
+  const certificate = await certifyRanges(spectator, { ...spectatorOptions, maxProbes: 0 });
+  assert(Object.values(certificate).some(stats => Object.values(stats).some(range => range.min || range.max)));
+  console.log('  [PASS] a no-sheet spectator replay with an Illusion user gets a legal team and keeps every item open and every spread');
 }
 
 async function checkOtherFormat() {
@@ -156,8 +160,7 @@ export async function run({ root, dist, headful, screenshotDir }) {
   const name = fs.readdirSync(dir).find(f => /hoaianhgianlan \(1\)\.html$/.test(f));
   const file = path.join(dir, name);
   const { formatid, players: playerNames, lines: observed, sheets } = loadSource(file);
-  const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
-  const channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
+  const channel = channelOf(observed);
   const supplied = Teams.pack(Teams.import(TEAM_SETS.alt.p1));
   const sets = [Teams.unpack(supplied), withLogIdentity(setsFromSheet(sheets[1]), observed, 'p2', formatid)];
   const real = Teams.import(TEAM_SETS.alt.p2).find(p => p.species.startsWith('Blastoise'));

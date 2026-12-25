@@ -39,6 +39,7 @@ import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, trainingFor } from './replay-teams.mjs';
+import { printHpAsBefore } from './rounded-hp.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -516,24 +517,23 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * Whether `orderNames` (a side's brought Pokemon in team-preview order) produces
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
-function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
+export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
   const users = (sheet?.members || []).filter(m => m.illusion);
   if (users.length !== 1) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
   const zoroarkName = users[0].name;
-  for (const l of unmaskedLines) {
-    if (l.includes('Neutralizing Gas') || l.includes('Revival Blessing')) return true;
-    if (l.startsWith('|-terastallize|') && l.includes(sideId) && l.includes(`: ${zoroarkName}`)) return true;
-  }
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
   let initialEntered = 0;
   for (let i = 0; i < unmaskedLines.length; i++) {
+    // What it is shown as from here on can go by more than the order they stand in.
+    if (/Neutralizing Gas|Revival Blessing/.test(unmaskedLines[i])) return true;
     const uParts = String(unmaskedLines[i]).split('|');
     const kind = uParts[1];
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
+    if (kind === '-terastallize' && m[3] === zoroarkName) return true;
     const pos = 'abcd'.indexOf(m[2]);
     const realName = m[3];
     if (kind === 'faint') {
@@ -1818,8 +1818,35 @@ export function sameButHp(a, b) {
   return x.every((part, i) => (i === at ? status(part) === status(y[i]) : part === y[i]));
 }
 
+// How far apart the HP of two such lines is, as a share of the whole. Also where one is a knockout.
+const hpApart = (a, b) => {
+  const [x, y] = [a, b].map(line => String(line || '').split('|')), at = HP_FIELD[x[1]];
+  if (at === undefined || x.length !== y.length || !x.every((part, i) => i === at || part === y[i])) return 0;
+  const [p, q] = [x[at], y[at]].map(token => token.split(' ')), share = ([hp]) => (hp === '0' ? 0 : hp.split('/')[0] / parseInt(hp.split('/')[1], 10));
+  return p.slice(1).join() === q.slice(1).join() || p[0] === '0' || q[0] === '0' ? Math.abs(share(p) - share(q)) || 0 : 0;
+};
+
+// Whether the hit on that line can go by a point of HP that a percentage hides: a power that reads it
+// (Water Spout, Brine), or an ability that waits for a half or a third of its user's.
+const goesByHp = ({ segments, dex }, t, index) => {
+  const lines = observedTurns.get(segments[t]) || [], at = lines.slice(0, index).findLastIndex(line => line.startsWith('|move|'));
+  const [, , user, move] = (lines[at] || '').split('|');
+  if (!user) return false;
+  const { basePowerCallback, onBasePower } = dex.moves.get(move);
+  if (/\bhp\b/.test(`${basePowerCallback} ${onBasePower}`)) return true;
+  for (let k = t, turn = lines.slice(0, at); k >= 0; turn = segments[--k] || []) {
+    const [, kind, , ...rest] = (turn.findLast(line => HP_FIELD[line.split('|')[1]] && line.split('|')[2]?.slice(4) === user.slice(4) && identSide(line.split('|')[2]) === identSide(user)) || '').split('|');
+    const hp = kind && /^(\d+)\/(\d+)/.exec(rest[HP_FIELD[kind] - 3]);
+    if (hp) return [1 / 3, 1 / 2].some(part => Math.abs(hp[1] / hp[2] - part) < 0.015);
+  }
+  return false;
+};
+
 const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
+
+// The observed turn stays what it is over every rebuild.
+const observedTurns = new WeakMap();
 
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
@@ -1834,7 +1861,9 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     return k === 0 && SOFT_PRETURN.has(kind);
   };
   const hard = lines => battleLines(lines).filter(l => !soft(l));
-  let wantHard = hard(segments[k]);
+  const seen = segments[k] || [];
+  if (!observedTurns.has(seen)) observedTurns.set(seen, hard(seen));
+  let wantHard = observedTurns.get(seen);
   let gotHard = hard(onChannel(slice, channel));
   let exactUpTo = 0;
   let provedUpTo = 0;
@@ -1887,9 +1916,11 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   };
 
   // Any die but the damage roll takes the face the real calculation's die of
-  // the same range took (`thrown`).
-  const dry = (fn, roll, thrown = null) => {
-    const undo = override(battle, 'random', (m, n) => (m === 16 && n === undefined ? roll : (n === undefined ? 0 : m)));
+  // the same range took (`thrown`). A move that draws its damage itself (Psywave)
+  // has that die in place of the roll, from its highest face down.
+  const dry = (fn, roll, thrown = null, own = null) => {
+    const undo = override(battle, 'random', (m, n) => (own && m === own.lo && n === own.hi + 1 ? own.hi - roll :
+      m === 16 && n === undefined ? roll : (n === undefined ? 0 : m)));
     const prevDry = st.dry;
     st.dry = { roll, draws: thrown ? thrown.map(d => ({ ...d, used: false })) : null };
     const saved = {
@@ -1995,7 +2026,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   // Whether a rule such as Sleep Clause refused a status in these lines.
   const refusedBy = lines => lines.some(line => line.startsWith('|-message|'));
 
-  function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null) {
+  function bracket(source, target, move, clone, items, seen, current, real, thrown, selfHit = null, own = null) {
     // No HP line for this target before the next action: the hit landed on
     // nothing the log shows, and its roll has nothing to fix - unless a
     // Substitute took it, whose breaking the roll does decide.
@@ -2026,7 +2057,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
           const copy = cloneMove(clone);
           copy.moveHitData = through;
           return origGetDamage.call(actions, source, target, copy, true);
-        }, r, thrown);
+        }, r, thrown, own);
         dealt.set(r, x);
         if (typeof x === 'number') {
           if (x !== 0) x = Math.max(1, x);
@@ -2068,15 +2099,16 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       // real one took, it deals what the real one dealt.
       printed(current);
       if (dealt.get(current) !== real) return null;
+      const rolls = own ? own.hi - own.lo + 1 : ROLLS;
       let lo = 0;
-      let hi = ROLLS;
+      let hi = rolls;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (rankAt(mid) < wantRank) lo = mid + 1; else hi = mid; }
-      if (lo === ROLLS || rankAt(lo) !== wantRank) return none(true);
+      if (lo === rolls || rankAt(lo) !== wantRank) return none(true);
       const first = lo;
-      hi = ROLLS - 1;
+      hi = rolls - 1;
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (rankAt(mid) > wantRank) hi = mid - 1; else lo = mid; }
-      const fits = [];
-      for (let r = first; r <= lo; r++) if (printed(r) === want) fits.push(r);
+      const fits = [], held = heldHit(wantHard, line - 1);
+      for (let r = first; r <= lo; r++) if (printed(r) === want && (!held || caught.has(r))) fits.push(r);
       // Two rolls that leave the target on the same exact HP, the same way,
       // dealt the same damage, so everything after plays out the same: one of
       // them is probed for all, and none for the one the run already threw.
@@ -2087,7 +2119,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         const rep = [...groups.keys()].find(k => after(k) === after(r));
         if (rep === undefined) groups.set(r, [r]); else groups.get(rep).push(r);
       }
-      return { reps: [...groups.keys()], groups, wrong: !fits.includes(current) };
+      const face = r => (own ? own.hi - r : r);
+      return { reps: [...groups.keys()].map(face), groups: new Map([...groups].map(([r, same]) => [face(r), same.map(face)])), wrong: !fits.includes(current) };
     } catch {
       return null;
     }
@@ -2240,8 +2273,12 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
             for (const roll of rolls) {
               const face = faceOf(roll.i);
               if (face === undefined || !roll.holder || !roll.victim) continue;
-              const hasProc = lines => lines.some(l =>
-                l.split('|')[2] === String(roll.victim) && tagsOf(l).from === `ability: ${roll.eff.name}` && tagsOf(l).of === String(roll.holder));
+              // Through Gen 4 the sleep of an Effect Spore does not say where it comes from.
+              const hasProc = lines => lines.some((l) => {
+                const [, kind, who, status] = l.split('|'), { from, of } = tagsOf(l);
+                return who === String(roll.victim) && (from === `ability: ${roll.eff.name}` ? of === String(roll.holder) :
+                  !from && kind === '-status' && new RegExp(`['"]${status}['"]`).test(String(roll.eff.onDamagingHit)));
+              });
               // Sleep Clause refuses Effect Spore's sleep with a message that
               // names no ability, so this chance may have come up.
               if (!hasProc(slice) && refusedBy(slice) && !refusedBy(emitted)) continue;
@@ -2362,12 +2399,15 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const crit = !!target.getMoveHitData(move).crit;
     const chance = rolled.length === 1 && move.willCrit === undefined ? chanceEntry(rolled[0], seen.crit) : null;
     if (chance) out.set(rolled[0].i, chance);
-    if (got.length !== 1 || crit !== seen.crit) return real;
+    const [die] = !got.length && move.damageCallback && thrown.length === 1 ? drawsOf(thrown, thrown[0].mark) : [];
+    const own = die && !die.chance && die.hi - die.lo >= ROLLS ? die : null;
+    if (got.length !== 1 && !own || crit !== seen.crit) return real;
     clone.willCrit = crit;
-    const current = faceOf(got[0]);
+    const i = own ? own.i : got[0];
+    const current = own ? own.hi - own.value : faceOf(i);
     if (current === undefined) return real;
-    const fits = bracket(source, target, move, clone, items, seen, current, real, thrown);
-    if (fits) out.set(got[0], fits);
+    const fits = bracket(source, target, move, clone, items, seen, current, real, thrown, null, own);
+    if (fits) out.set(i, fits);
     return real;
   };
 
@@ -2844,7 +2884,9 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes,
   let json;
   delete battle.__rng;
   try {
-    json = JSON.stringify(battle.toJSON());
+    const { id, customRules } = battle.format;
+    // Showdown leaves out the rules added to the format by its name.
+    json = JSON.stringify({ ...battle.toJSON(), ...(customRules && { formatid: `${id}@@@${customRules.join()}` }) });
   } catch {
     return null;
   } finally {
@@ -2961,6 +3003,7 @@ function restoreSnapshot(snap, subs) {
       })),
     };
     battle = Battle.fromJSON(state);
+    printHpAsBefore(battle);
   } catch {
     return null;
   }
@@ -3418,7 +3461,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) {
-        if (roster || expandedFormat(battle.format.id) && battle.sides.some(side => side.pokemon.length !== side.team.length)) {
+        if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
         }
         keepSnapshot(snaps, k, snap);
@@ -3988,9 +4031,9 @@ function prober(common, t) {
   };
 }
 
-// A Pokemon that changes forme or is cured as it leaves (Zero to Hero, Natural Cure)
-// says so before the switch that sends another one in.
-const LEAVES = /^\|(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: /;
+// A Pokemon that changes forme, is cured or loses what its ability raised as it leaves
+// (Zero to Hero, Natural Cure, Protosynthesis) says so before the switch that sends another one in.
+const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-end\|p[12][a-d]: .*\|\[silent\]$)/;
 
 /** The switch that the line at this place belongs to, if one leaves with it. */
 export function switchAfter(lines, i) {
@@ -3999,9 +4042,9 @@ export function switchAfter(lines, i) {
 }
 
 // A Pokemon's turn to act opens with its move, with what kept it from moving,
-// with its confusion, or with its waking up or thawing. A Z-Power and a change of
-// forme that names no cause (Stance Change) are printed just before the move.
-const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
+// with its confusion, or with its waking up or thawing. A Z-Power, a change of forme that
+// names no cause (Stance Change) and a Chilly Reception are told of just before the move.
+const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-prepare\|.*\|\[premajor\]$|^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
 
 export function opensMoveAct(text) {
   if (!OPENS_ACT.test(text)) return false;
@@ -4045,6 +4088,8 @@ function scoreOf(run, t) {
   if (opensMoveAct(wantText) && opensMoveAct(gotText) && want[2] !== got[2]) {
     return [diff.index, 1, 1];
   }
+  // A critical hit nobody was told of is the wrong die, however strong the hit had to be.
+  if (got[1] === '-crit' && want[1] !== '-crit') return [diff.index, 0, 0];
   let fields = 0;
   while (fields < want.length && fields < got.length && want[fields] === got[fields]) fields++;
   const crossActorMove = want[1] === 'move' && got[1] === 'move' && want[2] !== got[2];
@@ -4370,6 +4415,15 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   // Wide dice are tried between their ends only when nothing else moves the
   // turn, so a search that never needs it takes the path it always took.
   let wide = false;
+  // Whether no die of this turn is why the HP on that line is another. The roll of a hit is
+  // asked first. Another one before it on that Pokemon can have left it a point more or less
+  // under the same percentage, which is also all that can change what goes by a maximum.
+  const beyondDice = (diff, blamed) => {
+    const { expected, actual } = { ...diff, ...diff.hit }, apart = hpApart(expected, actual), who = expected.split('|')[2];
+    if (!apart || goesByHp(common, t, diff.index)) return false;
+    if (apart > common.directed) return blamed || Boolean(tagsOf(expected).from);
+    return blamed && !tagsOf(expected).from && !(observedTurns.get(common.segments[t]) || []).slice(0, diff.index).some(line => HP_FIELD[line.split('|')[1]] && line.split('|')[2] === who);
+  };
   // The limit that left a candidate untried, if one did.
   let cut = null;
   while (score[0] !== Infinity && score[0] !== -1 && score[1] !== -1) {
@@ -4401,9 +4455,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // picker if the simulator found no matching roll. A different earlier
     // die or choice can still fix this, so signal the cut and let a later
     // search ask that question.
-    const diff = run.diffs[0];
-    if (common.directed && diff && sameButHp(diff.expected, diff.actual) && !rawFixes.length
-      && all.some(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length)) {
+    const diff = run.diffs[0], blamed = all.find(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length);
+    // What a die after that one mends is a line further down (the next target of a spread move).
+    if (diff && (common.directed === true ? !rawFixes.length && blamed && sameButHp(diff.expected, diff.actual) :
+      common.directed && !rawFixes.some(d => !blamed || d.i < blamed.i) && beyondDice(diff, Boolean(blamed)))) {
       count('HP stops handed back after checking the roll');
       cut = 'probes';
       break;
@@ -4413,7 +4468,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       ? rawFixes.filter(d => d.i <= shiftFix.i || (run.steer.get(shiftFix.i).accuracy && run.steer.get(d.i).accuracy))
       : rawFixes;
     let trial = null;
-    if (fixes.length > 1 && probes < budget) {
+    // One alone with a single face to mend its line needs no other to be tried first.
+    const sure = common.directed && common.directed !== true && fixes.length === 1 && run.steer.get(fixes[0].i).reps.length === 1;
+    if ((fixes.length > 1 || sure) && probes < budget) {
       trial = { ...subs };
       for (const d of fixes) {
         const { reps, groups } = run.steer.get(d.i);
@@ -4425,6 +4482,8 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // The probes this scan will ask for, in order, are known before it asks:
     // the workers start on them now.
     let order = [...all.filter(wrong), ...all.filter(d => !wrong(d))];
+    // One that no face mends waits for those that one does.
+    if (common.directed && common.directed !== true) order = [...order.filter(d => rawFixes.includes(d)), ...order.filter(d => !rawFixes.includes(d))];
     if (common.pool) {
       const planned = trial ? [trial] : [];
       for (const draw of order) {
@@ -5011,7 +5070,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
  *
  * `switch` is deliberately not counted. It shows the HP again; it never sets it.
  */
-function blameTurns(segments, t, line) {
+function blameTurns(segments, t, line, none = [t - 1]) {
   const who = identName(String(line || '').split('|')[2]);
   const out = [];
   if (who) {
@@ -5023,7 +5082,7 @@ function blameTurns(segments, t, line) {
       if (moved) out.push(k);
     }
   }
-  return out.length ? out : [t - 1];
+  return out.length ? out : none;
 }
 
 /**
@@ -6068,7 +6127,7 @@ async function reconstructOnce({
               heldSubs = prunedSubs;
               heldSubTurn = prunedSubTurn;
             }
-            if (openSheet && hasHidden && spec && !rHit && spent[t] < maxProbes && score[0] < base.score[0]) {
+            if ((openSheet || guessed) && hasHidden && spec && !rHit && spent[t] < maxProbes && score[0] < base.score[0]) {
               const moves = spec.map(o => o.base).join('|');
               // Restoring an earlier roll can bring the next die back
               // into view. Continue only on a strictly longer prefix.
@@ -6483,7 +6542,9 @@ async function reconstructOnce({
     // showed nothing then. So every earlier turn is tried, latest first, for a
     // die that brings this turn closer, and only such a die is redrawn.
     const attacker = hiddenCulprit(segments[t], run.diffs[0]?.expected, channel);
-    const onAttacker = attacker && backtracks % 2 === 1;
+    // A short trial only goes back to turns that can have moved this HP, and by no more than those can.
+    const brief = stopAtMismatch && directed && directed !== true, hurt = !brief || blameTurns(segments, t, run.diffs[0]?.expected, []).length;
+    const onAttacker = attacker && (backtracks % 2 === 1 || !hurt);
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
     const hpFigure = /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
@@ -6497,6 +6558,11 @@ async function reconstructOnce({
     if (stopAtMismatch && (hpFigure ? backtracks >= maxBacktracks : dieBacktracks >= maxDieBacktracks)) {
       stop = hpFigure ? 'backtracks' : 'dieBacktracks';
       common.limits.add(stop);
+      break;
+    }
+    if (brief && hpFigure && (!blameTurns(segments, t, line, []).length ||
+      hpApart(run.diffs[0].expected, run.diffs[0].actual) > directed && !goesByHp(common, t, run.diffs[0].index))) {
+      stop = 'stuck';
       break;
     }
     let back = t - 1;
@@ -6687,6 +6753,16 @@ export async function reconstructRecorded({ formatid, packedTeams, observed, cha
 }
 
 /**
+ * Showdown keeps the rule table of a format, but works out that of one which takes back a
+ * rule of another (Gen 9 OU) again for every battle. One table serves them all.
+ */
+export function keepRules(formatid) {
+  if (String(formatid).includes('@@@')) return;
+  const format = Dex.formats.get(formatid);
+  format.ruleTable ||= Dex.forFormat(format).formats.getRuleTable(format);
+}
+
+/**
  * Rebuild an input log from an observed protocol log (parameters as above).
  *
  * A side whose sheet has an Illusion user can send it in disguised as any
@@ -6706,6 +6782,7 @@ export async function reconstructRecorded({ formatid, packedTeams, observed, cha
  * is the first reading's, the only one handed the proof.
  */
 export async function reconstruct(options) {
+  keepRules(options.formatid);
   const from = eventsNow();
   try {
     count('rebuilds');

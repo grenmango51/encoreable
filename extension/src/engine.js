@@ -30,7 +30,7 @@ import { baseFormat } from '../../scripts/lib/formats.mjs';
 import { trainingFor } from '../../scripts/lib/replay-teams.mjs';
 import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
 import {
-  alignedTeam, bestOfFromLog, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
+  alignedTeam, bestOfFromLog, channelOf, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, withLogIdentity,
 } from '../../scripts/lib/replay-source.mjs';
 
@@ -437,8 +437,7 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
     const source = loadSource(file);
     const inferred = infer === 'both' ? ['p1', 'p2'] : infer ? [infer] : [];
     const observed = source.lines;
-    const exactSides = new Set([...maxHpFromLog(observed).keys()].map(key => key.slice(0, 2)));
-    const channel = !exactSides.size ? 0 : exactSides.size === 1 && exactSides.has('p2') ? 2 : 1;
+    const channel = channelOf(observed);
 
     const supplied = i => !inferred.includes(`p${i + 1}`);
     const suppliedTeams = teams.map(packTeam);

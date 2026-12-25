@@ -23,15 +23,15 @@ Gen 9 Doubles OU (`gen9doublesou`) and Gen 3 OU (`gen3ou`).
 The additional formats use their standard ladders. A custom rules announcement
 stops the reader before it applies the standard validator. Their bans change, so a
 replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
-preview, a Mega Evolution, a chosen move, an ability or item a line shows (or the only ability a species has) or an
-item that made a weather, terrain or screen last longer, and a clause that prints no line of its own where what a set
-shows breaks it. It follows the clauses the log itself lists, in the format's own name
+preview (or of an entrance, where no preview names it), a Mega Evolution, a chosen move, an ability or item a line
+shows (or the only ability a species has) or an item that made a weather, terrain or screen last longer, and a clause
+that prints no line of its own where what a set shows breaks it. It follows the clauses the log itself lists, in the format's own name
 (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's validator and battles read. Nothing else is lifted.
 `battleLines` brings an older log to today's header order and wording (`OLD_WORDING`), and leaves out
 the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in
 `scripts/lib/older-logs.mjs` does what needs the lines around one: it puts back what an effect announces today, and
 brings what older versions printed at another time (an ability change, a stat item, the cost of Steel Beam, much of Gen 3)
-to the place it has today. A log of today passes through unchanged, and a rule needs a battle of the pinned Showdown as its test. Compare such a name with `baseFormat`. The replay entry
+to the place it has today. A log of today passes through unchanged, and a rule needs a battle of the pinned Showdown as its test. Until November 2023 a published log stated the HP of both sides exactly: `channelOf` reads it as the omniscient view, and the printed maxima hold. From 26 April to 1 May 2026 every format rounded HP down as the Champions formats do, which the format's name then says (`hproundeddownmod`, a rule of ours for how the simulator prints). Gen 3 games from before May 2021 went through the end of a turn effect by effect instead of Pokémon by Pokémon, and Champions games from before 2 December 2026 ran on other numbers: no Showdown we have plays either, so the history leaves them out. Compare such a name with `baseFormat`. The replay entry
 points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
@@ -377,10 +377,10 @@ someone in it (Unburden) goes first, and then either one, or a third that an ear
 change its Speed, with new Speeds for all and the hits before fitted again (`tryPacers`).
 
 A line that is not about HP can still rule a guess out. What an ability tells of the foes' moves names one of them or
-says that none is stronger (`tryForeseen`), a berry that did or did not confuse limits the nature (`tryTaste`), sun or rain that changes a
+says that none is stronger, so a guess it would have told of goes (`tryForeseen`), a berry that did or did not confuse limits the nature (`tryTaste`), sun or rain that changes a
 Hidden Power tells its type, and the places a spread move reached tell who was immune. A switch that Showdown refuses in the
 trial suspects the ability of whoever stands there, and a Pokémon in disguise is known by its own name in the trial's lines
-as well. A forme that changes on the way out belongs to the switch. A move a refusal names (`|cant|`) is the first one tried for
+as well. A forme that changes on the way out, a cure and what an ability raised belong to the switch. A move a refusal names (`|cant|`) is the first one tried for
 that choice.
 
 How far off an amount is counts only against a line with the same cause: what a Rocky
@@ -409,7 +409,7 @@ hit can take what its line shows are found without a trial for each. A hit deals
 a spread counts by how many of them fit, cut to whole numbers the way Showdown cut this one (`amountsOf`). Every HP
 printed between two hits narrows what both took, and a drain or a recoil is the same
 hit shown out of another maximum: only rolls of that hit that print both lines count. Under each maximum only some whole numbers of HP print every line between two hits, so what
-a hit can have taken is worked out again for each maximum a spread gives. The share of a maximum an effect takes is the one
+a hit can have taken is worked out again for each maximum a spread gives. Each hit can fit by itself where no HP goes through all of them, so the solver follows every whole number from hit to hit (`readHits` gives the `chains`) and counts where none gets to the next line. The solver goes straight from one maximum that prints the most lines to another, also for a Pokémon no hit names, and works a maximum out by the forme that has it in battle (`bodyOf`: a Terapagos has more HP as soon as it enters). The share of a maximum an effect takes is the one
 Showdown asked for before it cut it to a whole number, and Toxic takes a sixteenth that is cut first a number of times; what Leech Seed or a Wish gives can be any amount its giver's maxima allow. A hit on itself in confusion goes by
 the Pokémon's own Attack over its own Defense. What share a printed HP stands for is read off the simulator's
 own display (`printedShares`): Champions rounds a percentage down and marks which side of a half or a fifth it is on, other

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { battleLines } from './protocol.mjs';
 import { baseFormat, expandedFormat } from './formats.mjs';
-import { alignedTeam, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
+import { alignedTeam, channelOf, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
 import { hash, readRows, withheldIds } from './replay-corpus.mjs';
 import { verifiedReplay } from './reconstruct.mjs';
 import { mimicRecipe, playMimic, readIntents, usageSpreads } from './mimic.mjs';
@@ -190,7 +190,7 @@ export async function screenGame(game, format, maxTrials) {
     const source = replaySource(game);
     if (baseFormat(source.formatid) !== format.replace(/bo3$/, '')) throw new Error(`unexpected tier ${source.formatid}`);
     phase = 'sets';
-    const inputs = enter(source, null, 0);
+    const inputs = enter(source, null, channelOf(source.lines));
     phase = 'search';
     const trial = await searchReplay({ ...inputs, maxTrials }, null, { priorityPools: !expandedFormat(inputs.formatid) });
     if (!trial) {
@@ -205,7 +205,7 @@ export async function screenGame(game, format, maxTrials) {
         phase = 'replay';
         const fresh = await playInput(built.inputLog);
         const legal = problems(fresh);
-        const check = verifiedReplay(inputs.observed, fresh.channels[0], true);
+        const check = verifiedReplay(inputs.observed, fresh.channels[inputs.channel], true);
         if (legal.length) {
           out.result = 'ILLEGAL';
           out.error = legal.slice(0, 3).join(' ');
@@ -253,7 +253,7 @@ function checkSet({ observed, dex, p, initial, read, real, eq }) {
 function gradeEvidence(inf, inputs, truth, witness) {
   const { formatid, battleDate, usageFormat, observed, channel, known, sets } = inputs;
   const dex = Dex.forFormat(formatid);
-  const snapshot = channel && closedUsageFor(formatid, battleDate, usageFormat);
+  const snapshot = channel > 0 && closedUsageFor(formatid, battleDate, usageFormat);
   const { cap, evs } = trainingFor(formatid);
   const missing = [], removed = [], misread = [], outside = [], invalid = [], pokemon = [];
   const stats = {
@@ -334,7 +334,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
 // with these particular commands says nothing about other choices.
 async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
   const { known, sets, observed, channel, formatid, battleDate, usageFormat } = inputs;
-  const snapshot = channel && closedUsageFor(formatid, battleDate, usageFormat);
+  const snapshot = channel > 0 && closedUsageFor(formatid, battleDate, usageFormat);
   const validator = TeamValidator.get(formatid);
   const { dex } = validator, training = trainingFor(formatid);
   const trials = new Map(), bad = [];
@@ -442,7 +442,8 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     const { source, played, inputLog, ended, cap, battle, followed, slots, recording } = await fixture(spec);
     if (recording) row.recording = recording;
     const incompatible = recording && (!recording.asSaved || recording.problems.length > 0);
-    const inputs = enter(source, played, spec.channel);
+    // A replay itself tells which view it was saved from.
+    const inputs = enter(source, played, played ? spec.channel : channelOf(source.lines));
     const { observed } = inputs;
     row.turns = Number(observed.findLast(l => l.startsWith('|turn|'))?.slice(6) || 0);
     row.battle = battle || fingerprint(observed);
@@ -468,7 +469,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     let fresh = inf.built?.inputLog?.length ? await playInput(inf.built.inputLog, control) : null;
     let legal = fresh ? problems(fresh) : ['no input log'];
     if (control && fresh && inf.complete && legal.length) {
-      row.rawMatch = verifiedReplay(observed, fresh.channels[spec.channel]).match;
+      row.rawMatch = verifiedReplay(observed, fresh.channels[inputs.channel]).match;
       row.rawProblems = legal.slice(0, 3);
       const reduced = await reduceControl(inputs, fresh, inf.built.inputLog);
       if (reduced) {
@@ -477,7 +478,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
         legal = [];
       }
     }
-    const check = fresh ? verifiedReplay(observed, fresh.channels[spec.channel], true) : { match: false, opening: 0 };
+    const check = fresh ? verifiedReplay(observed, fresh.channels[inputs.channel], true) : { match: false, opening: 0 };
     row.legal = !legal.length;
     if (!row.legal) row.problems = legal.slice(0, 4);
     row.opening = check.opening;

@@ -31,7 +31,7 @@ import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../p
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
-  identName, identSide, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
+  identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { illusionSheetsFromLog, previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
@@ -369,7 +369,9 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
       const p = l.split('|');
       return p[1] === 'poke' && p[2] === side && baseOf(p[3].split(',')[0]) === baseOf(disguiser.species);
     });
-    const details = pokeLine ? pokeLine.split('|')[3] : `${disguiser.species}, L${disguiser.level || 50}${disguiser.gender ? `, ${disguiser.gender}` : ''}`;
+    const listed = pokeLine ? pokeLine.split('|')[3] : `${disguiser.species}, L${disguiser.level || 50}${disguiser.gender ? `, ${disguiser.gender}` : ''}`;
+    // A preview does not say who is shiny. Where its disguise broke later, the log does.
+    const details = disguiser.shiny && !listed.includes(', shiny') ? `${listed}, shiny` : listed;
     for (const at of forcedAts) {
       const p = String(patched[at] || '').split('|');
       if ((p[1] === 'switch' || p[1] === 'drag') && String(p[2] || '').startsWith(side) && identName(p[2]) === (disguiser.name || disguiser.species)) {
@@ -471,12 +473,13 @@ function steadyReading(open, unmaskedFor) {
  * with that switch-in read as the Illusion user, and go on from the reading that
  * gets furthest. Start from the reading the HP shown asks for. Reproducing the log proves no reading: the sets keep the plain
  * one's record of what was read, and every spread stays possible.
+ * `priorityPools` is `searchReplay`'s; none where no reading has a legal team.
  */
-export async function searchReadings(options, propose = null) {
+export async function searchReadings(options, propose = null, { priorityPools = false } = {}) {
   const { formatid, sets, known, channel, pin, onProgress = () => {}, deadline = Infinity } = options;
   const lines = options.observed.filter(l => typeof l === 'string');
   const open = disguisedStays(options, lines);
-  if (!open.length) return searchReplay(options, propose);
+  if (!open.length) return searchReplay(options, propose, { priorityPools });
   const readings = [];
   const tried = new Set();
   const read = async (forced) => {
@@ -491,8 +494,9 @@ export async function searchReadings(options, propose = null) {
       if (!forced.length || !(e.noStart || e.conflict)) throw e;
       return;
     }
-    readings.push({ forced, trial: await searchReplay({ ...options, forced, unmasked, sets: teams },
-      propose && (trial => propose(trial, forced)), { pause: true }) });
+    const trial = await searchReplay({ ...options, forced, unmasked, sets: teams },
+      propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
+    if (trial) readings.push({ forced, trial });
   };
   const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
   const further = (a, b) => {
@@ -513,6 +517,7 @@ export async function searchReadings(options, propose = null) {
   };
   await read(steadyReading(open, forced => linesForForced(sets, known, lines, formatid, forced)));
   if (!readings.length) await read([]);
+  if (!readings.length) return null;
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
     const waiting = readings.filter(r => !r.spent), room = readings.length < MOST_READINGS;
     if (!waiting.length) {
@@ -2697,11 +2702,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
   // The spectator has neither team to anchor an equipment search. Try
-  // one legal completion of each priority pool first. Keep the original
-  // pools intact for unsettled disguises and when the trial falls short.
+  // one legal completion of each priority pool first, under each reading of who
+  // came in where a Pokemon could have been the Illusion user. Keep the original
+  // pools intact for when the trial falls short.
   const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) && channel === 0 &&
     !known.some(Boolean) && !options.pin && !options.forced?.length &&
-    options.sets.every(team => team.every(set => set.boxes && !couldDisguise(dex, set)));
+    options.sets.every(team => team.every(set => set.boxes));
   // With one side known, open with a few of the same trials, then the likeliest
   // equipment, and hand what neither rebuilds to the rest of that search.
   const oneSided = player && !expandedFormat(formatid) && known.some(Boolean) && !options.pin &&
@@ -2716,7 +2722,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }) : null;
   let playback = expandedFormat(formatid) ? await searchReadings(options, propose) : null;
   if (spectator) {
-    const trial = await searchReplay(options, propose, { priorityPools: true });
+    const trial = await searchReadings(options, propose, { priorityPools: true });
     if (trial?.built.report.complete) {
       count('closed legal spectator starts rebuilt');
       playback = trial;
@@ -8135,6 +8141,7 @@ export function combineGames(game, others) {
  */
 let inferring = 0;
 export async function inferSpreads(options) {
+  keepRules(options.formatid);
   if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
     options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
   }
