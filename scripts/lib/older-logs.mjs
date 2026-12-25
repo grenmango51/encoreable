@@ -591,7 +591,19 @@ function trimmed(lines) {
 
 const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
+// Another server showed a move only after the type that Protean gave its user for it.
+const TYPED = /^\|-start\|([^|]*)\|typechange\|[^|]*\|\[from\] ability: (?:Protean|Libero)$/;
+function heldStill(lines) {
+  const shown = new Set(), aimed = lines.map((line, i) => {
+    const [, kind, who, move, target] = lines[i + 2]?.split('|') || [];
+    if (line !== `|move|${who}|${move}||[still]` || kind !== '-anim' || TYPED.exec(lines[i + 1])?.[1] !== who) return line;
+    shown.add(i + 2);
+    return `|move|${who}|${move}|${target}`;
+  });
+  return aimed.filter((line, i) => !shown.has(i));
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

@@ -580,6 +580,12 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const [mine, theirs] = [['p1b: Wyrdeer', 'p2b: Landorus'], ['p2b: Landorus', 'p1b: Wyrdeer']].map(([who, foe]) => [`|-ability|${who}|Intimidate|boost`, `|-unboost|${foe}|atk|1`]);
   const swapped = [...swap('Skill Swap'), ...theirs, ...mine, '|move|p2b: Landorus|Rock Slide|p1b: Wyrdeer'];
   assert.deepEqual([[...swap('move: Skill Swap'), ...mine, ...theirs, swapped.at(-1)], swapped].map(inTodaysLines), [swapped, swapped]);
+  // Another server showed a move only after its user had taken its type.
+  const bugged = ['|-start|p1a: M|typechange|Bug|[from] ability: Protean', '|-damage|p2a: S|40/100'];
+  assert.deepEqual(inTodaysLines(['|move|p1a: M|U-turn||[still]', bugged[0], '|-anim|p1a: M|U-turn|p2a: S', bugged[1]]), ['|move|p1a: M|U-turn|p2a: S', ...bugged]);
+  // One that charges in the sun is shown that way today.
+  const charged = ['|move|p1a: M|Solar Beam||[still]', '|-prepare|p1a: M|Solar Beam', '|-anim|p1a: M|Solar Beam|p2a: S', bugged[1]];
+  assert.deepEqual(inTodaysLines(charged), charged);
   // A Jaw Lock held its user alone beside a Ghost.
   const bite = (day, ...held) => ['|gen|9', `|t:|${Date.UTC(2026, 10, day) / 1000}`, '|move|p2b: Moon|Jaw Lock|p1b: Dusclops', '|-damage|p1b: Dusclops|76/100', ...held.map(who => `|-activate|${who}|trapped`), '|upkeep'];
   assert.deepEqual([bite(20, 'p2b: Moon'), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')].map(inTodaysLines), [bite(20), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')]);
