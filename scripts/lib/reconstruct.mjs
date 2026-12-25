@@ -4118,6 +4118,16 @@ export function opensMoveAct(text) {
 /** Whether a line says what an item or an ability did. */
 const announces = text => /^\|-(?:item|enditem|ability)\|/.test(text) || /^(?:item|ability): /.test(tagsOf(text).from);
 
+/** Keep the line of another play of turn `t` that names who acted first there, or what one of them holds: no roll changes that. */
+function nameBehind(common, t, probe) {
+  const [d] = probe.badTurn === t ? probe.diffs : [];
+  const expected = d?.expected || '', actual = d?.actual || '', { behind } = common;
+  if (d && !(behind?.turn === t && behind.index > d.index) && (announces(actual) ? !announces(expected) :
+    opensMoveAct(expected) && opensMoveAct(actual) && expected.split('|')[2] !== actual.split('|')[2])) {
+    common.behind = { turn: t, index: d.index, actual };
+  }
+}
+
 /**
  * How well a run agreed with turn `t`, as `[lines, fields, shared]`.
  *
@@ -4345,14 +4355,8 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   const remember = (probe) => {
     const start = probe.starts?.[t] ?? 0;
     // With an unwanted secondary rolled away, an action by another Pokemon can
-    // still be there, or what an item or ability of the trial's does. Name it:
-    // no roll changes which of them acts first, or what they hold.
-    const [d] = probe.badTurn === t ? probe.diffs : [];
-    const expected = d?.expected || '', actual = d?.actual || '', { behind } = common;
-    if (d && !(behind?.turn === t && behind.index > d.index) && (announces(actual) ? !announces(expected) :
-      opensMoveAct(expected) && opensMoveAct(actual) && expected.split('|')[2] !== actual.split('|')[2])) {
-      common.behind = { turn: t, index: d.index, actual };
-    }
+    // still be there, or what an item or ability of the trial's does.
+    nameBehind(common, t, probe);
     return {
       score: scoreOf(probe, t),
       diffs: probe.diffs,
@@ -5852,6 +5856,7 @@ async function reconstructOnce({
     // searched again after a carried choice moved keeps the one it held.
     const entering = variants[t] || 0;
     const walked = [{ variant: entering, choices: choicesOn(run, t), score: scoreOf(run, t), searched: null }];
+    const told = /^\|-singleturn\|/.test(run.diffs[0]?.actual);
     variantsAt.set(t, walked);
 
     // A turn that cannot be finished is still worth what it got through, and
@@ -6042,6 +6047,8 @@ async function reconstructOnce({
       }
       walked.push({ variant: v, choices: choicesOn(probe, t), score, searched: null });
       if (probe.badTurn === null || probe.badTurn > t) { solved = true; break; }
+      // A move that is told of before anybody acts (Focus Punch) hides who would have been first with another one.
+      if (told) nameBehind(common, t, probe);
       const item = {
         v,
         score,

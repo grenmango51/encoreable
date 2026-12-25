@@ -4411,6 +4411,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Blastoise', ability: 'Torrent', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, spa: 252 }, moves: ['Substitute', 'Protect', 'Rain Dance'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 3'], ['move 2', 'move 1']], 0),
     [null, { ability: 'Rain Dish', nature: 'Timid', evs: { spa: 252, spe: 252 } }], 12],
+    // With a Choice Band the Tyranitar would have told of its Focus Punch again. Without one it was trained for more Attack, and slower.
+    [played('gen3ou', [
+      [{ species: 'Swampert', ability: 'Torrent', item: 'Leftovers', nature: 'Modest', evs: { spa: 252, spe: 252 }, moves: ['Toxic', 'Hydro Pump'] }],
+      [{ species: 'Tyranitar', ability: 'Sand Stream', item: 'Leftovers', nature: 'Adamant', evs: { atk: 252 }, moves: ['Focus Punch', 'Rock Slide'] },
+        { species: 'Skarmory', ability: 'Keen Eye', item: 'Leftovers', evs: { hp: 252 }, moves: ['Spikes'] }],
+    ], ['move 1', 'move 1'], [['move 2', 'move 2'], ['', 'switch 2'], ['move 1', 'move 1']], 0),
+    [null, { item: 'Choice Band', nature: 'Jolly', evs: { spe: 252 } }], 80],
     // An Iron Thorns whose best stat is its Speed was bred with low Attack and Defense.
     [played('gen9ou', [
       [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
