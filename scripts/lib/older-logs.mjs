@@ -226,9 +226,9 @@ function balloonFirst(lines) {
 
 // Upstream wrote Gen 3 anew in October 2026. Whoever enters now meets the Spikes and
 // starts its weather before the next one enters, and at the start of a battle the
-// weather comes ahead of an Intimidate. A Destiny Bond is told before its user faints,
-// and what Pursuit does to a switch after. One asleep or frozen no longer catches a
-// Pokemon that leaves, so it is told that it cannot move once the switch is done.
+// weather comes ahead of an Intimidate. Destiny Bond and Grudge are told before their
+// user faints, and what Pursuit does to a switch after. One asleep or frozen no longer
+// catches a Pokemon that leaves, so it is told that it cannot move once the switch is done.
 const WEATHER = /^\|-weather\|[^|]*\|\[from\] ability: [^|]*\|\[of\] (.*)$/;
 const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.';
 // Since 18 October 2026 a Pokemon that a future move knocks out faints once the turn has
@@ -256,7 +256,7 @@ function gen3(lines) {
     const next = /^\|faint\|(.*)$/.exec(out[i + 1])?.[1];
     if (next && (out[i] === LATE_SWITCH)) out.splice(i, 2, out[i + 1], out[i]);
     const fell = /^\|faint\|(.*)$/.exec(out[i])?.[1];
-    if (fell && out[i + 1] === `|-activate|${fell}|move: Destiny Bond`) out.splice(i, 2, out[i + 1], out[i]);
+    if (fell && (out[i + 1] === `|-activate|${fell}|move: Destiny Bond` || /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[i + 1]))) out.splice(i, 2, out[i + 1], out[i]);
     if (!/^\|(?:switch|drag)\|/.test(out[i])) continue;
     const last = from(out, i, line => /^\|(?:switch|drag)\|/.test(line)), end = from(out, last, line => !NEXT_ACTION.test(line));
     const entered = [];

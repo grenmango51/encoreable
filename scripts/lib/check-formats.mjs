@@ -879,6 +879,9 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
     [[`|faint|${gengar}`, `|-activate|${gengar}|move: Destiny Bond`, `|faint|${tyranitar}`],
       [`|-activate|${gengar}|move: Destiny Bond`, `|faint|${gengar}`, `|faint|${tyranitar}`]],
   ]);
+  const grudge = '|-activate|p2a: Suicune|move: Grudge|Surf', burnt = '|faint|p1a: Ninetales';
+  check(play('gen3customgame', [team(['Ninetales', 'Flash Fire', ['Grudge'], '', 60]), team(['Suicune', 'Pressure', ['Surf'], 'Mystic Water', 67])], ['move 1', 'move 1']),
+    [[[burnt, grudge], [grudge, burnt]]]);
   // Whoever the Spikes knock out faints before the next one enters, which is too late for that where it was the last one.
   const [ghost, bird] = [['|switch|p2a: Shedinja|Shedinja, M|1/1', '|-damage|p2a: Shedinja|0 fnt|[from] Spikes'], '|switch|p1a: Aerodactyl|Aerodactyl, M|301/301'];
   const spiked = (...third) => play('gen3customgame', [team(['Forretress', 'Sturdy', ['Spikes', 'Explosion']], ['Aerodactyl', 'Rock Head', ['Splash']]),
@@ -4626,6 +4629,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Pelipper', ability: 'Keen Eye', item: 'Focus Sash', moves: ['Roost'] }, { species: 'Florges', ability: 'Flower Veil', item: 'Sitrus Berry', moves: ['Calm Mind'] }],
       ],
       guess: ([, [, florges]]) => Object.assign(florges, { ability: 'Symbiosis' }) },
+    // An Inner Focus would have stopped the Intimidate, and without it the Oranguru that a Fake Out did not make flinch holds a Covert Cloak.
+    { formatid: 'gen9ou', lead: ['team 12', 'team 12'], choices: [['switch 2', 'switch 2'], ['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 2']], most: 60,
+      teams: [
+        [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Oranguru', ability: 'Telepathy', item: 'Covert Cloak', evs: { hp: 252 }, moves: ['Calm Mind'] }],
+        [{ species: 'Dragapult', ability: 'Clear Body', evs: { spe: 252 }, moves: ['Dragon Dance'] }, { species: 'Incineroar', ability: 'Intimidate', evs: { hp: 252 }, moves: ['Fake Out', 'Bulk Up'] }],
+      ],
+      guess: ([[, oranguru]]) => Object.assign(oranguru, { ability: 'Inner Focus', item: '' }) },
     // Only the size of the hit tells that the Maushold beside the Slowbro shielded it.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 123'], choices: ['move 1', 'switch 3', 'move 1', 'switch 3', 'move 1'].map(beside => ['move 1 2, move 1', `${beside}, move 1`]), most: 4,
       teams: [
