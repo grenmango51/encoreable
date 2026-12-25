@@ -4122,6 +4122,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return further();
     };
+    // What a Leech Seed gives goes by the maximum of the one it is taken from, whoever gets it. Where
+    // that is too much for one of them, another can have got more than its share (Big Root).
+    const tryShared = async () => {
+      const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
+      if (!giver || !(parseInt(got[3]) > parseInt(want[3]))) return false;
+      const others = new Map(), same = (one, other) => identSide(one) === identSide(other) && identName(one) === identName(other);
+      for (const [turn, before] of [...turns.slice(0, diff.turn), lines.slice(0, diff.index)].entries()) for (const [k, line] of before.entries()) {
+        const who = k && line.startsWith('|-heal|') && drained(before[k - 1], line), [,, gets] = line.split('|');
+        if (who && same(who, giver) && !same(gets, want[2])) others.set(slots.find(x => x.side === identSide(gets) && x.name === identName(gets)), turn);
+      }
+      for (const [slot, turn] of others) {
+        if (!slot || slot.pinned || !slot.items.length || done()) continue;
+        for (const item of await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
+          const trial = !done() && await test(replace(best.sets, slot, { item }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return true;
+        }
+      }
+      return false;
+    };
     // One that flinched only in the log can have been hit by a move that needs an item
     // or an ability for that (King's Rock, Stench). The hits it was given another one
     // for can then need other stats.
@@ -5282,7 +5304,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
-      if (await trySparing() || await tryUnspared() || await tryHealers()) break experiments;
+      if (await trySparing() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);

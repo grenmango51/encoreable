@@ -4979,6 +4979,18 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false], budgetScale: 0.026 });
     assert(built.report.complete && work.probes <= 250, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   }
+  // What a Leech Seed took from the Corviknight gave the Forretress less than the Electrode, which had a Big Root.
+  {
+    const game = played('gen9ou', [
+      [{ species: 'Corviknight', ability: 'Unnerve', nature: 'Impish', evs: { def: 252, spd: 252 }, moves: ['Iron Defense', 'Body Press'] }],
+      [{ species: 'Electrode-Hisui', ability: 'Soundproof', item: 'Big Root', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Substitute', 'Leech Seed'] },
+        { species: 'Forretress', ability: 'Sturdy', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Spikes'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 2', 'switch 2']], 0);
+    const sets = readOff(game);
+    for (const set of sets.flat()) set.item = '';
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false], budgetScale: 0.02 });
+    assert(built.report.complete && work.rebuilds <= 25, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // One that may hold a Quick Claw can have gone first at any Speed.
   for (const [formatid, any] of [['gen3ou@@@+item:quickclaw', true], ['gen3ou', false]]) {
     const game = played(formatid, [
