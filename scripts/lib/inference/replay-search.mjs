@@ -4046,6 +4046,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // What a move did to one only in the replay is what the item spares it that it was given for
+    // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
+    const tryUnspared = async () => {
+      const slot = (want[1] === 'cant' ? want[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(want[1])) && !tagsOf(String(diff.expected)).from &&
+        slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = item => SPARING.some(event => item[`on${event}`]);
+      if (!slot || slot.pinned || !slot.items.length || !spares(dex.items.get(set.item)) || got[1] === want[1] && got[2] === want[2]) return false;
+      for (const item of dex.items.all().filter(item => item.name !== set.item && spares(item) && canHold(validator, set, item))) {
+        const trial = !done() && await test(replace(best.sets, slot, { item: item.name }), best);
+        if (!trial || better(best.score, trial.score)) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (!further() && readable(trial)) await solveHits(trial);
+        if (further()) return true;
+      }
+      return false;
+    };
     // Of a heal that gave another amount: the item that makes it so (Big Root), and with it
     // the stats that every line before needs.
     const tryHealers = async () => {
@@ -5200,7 +5216,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
-      if (await trySparing() || await tryHealers()) break experiments;
+      if (await trySparing() || await tryUnspared() || await tryHealers()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);
