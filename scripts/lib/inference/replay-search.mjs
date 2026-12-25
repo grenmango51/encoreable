@@ -1563,7 +1563,7 @@ function gainOff(diff, turns) {
 // other. How many times larger each has to be if the other stays, by name, and
 // how far off the two lines are together.
 export function splitOff(trial, diff, turns, channel) {
-  const lines = extractChannelMessages((trial.built.rawLog || []).join('\n'), [channel])[channel];
+  const { [channel]: lines, [-1]: exact } = extractChannelMessages((trial.built.rawLog || []).join('\n'), [channel, -1]);
   const at = lines.indexOf(diff.actual, lines.lastIndexOf(`|turn|${diff.turn}`));
   const shares = [];
   let off = 0;
@@ -1572,9 +1572,25 @@ export function splitOff(trial, diff, turns, channel) {
     if (want[1] !== '-sethp' || got[1] !== '-sethp' || want[2] !== got[2]) continue;
     const [shown, played] = [want, got].map(p => parseFloat(hpToken(p)));
     off += Math.abs(shown - played);
-    if (shown && played) shares.push({ name: want[2], by: played / shown, hidden: /\/100(?!\d)/.test(hpToken(want)) ? 1 / shown : 0 });
+    if (shown && played) {
+      shares.push({ name: want[2], by: played / shown, hidden: /\/100(?!\d)/.test(hpToken(want)) ? 1 / shown : 0, shown: hpToken(want),
+        full: [want, got].every(p => (([hp, max]) => hp === max)(hpToken(p).split('/'))) });
+    }
   }
   if (shares.length !== 2) return null;
+  // One that ends up at full HP does not show how much there was for it. The other one
+  // does, by what each of them had before: that of the full one is a share of its maximum.
+  const full = shares.findIndex(share => share.full), rest = shares[1 - full];
+  if (full >= 0 && rest && !rest.full) {
+    const split = line => line.startsWith(`|-sethp|${rest.name}|`);
+    let left = lines.slice(0, at + 2).filter(split).length;
+    const end = exact.findIndex(line => split(line) && !--left);
+    const before = exact.slice(0, exact[end - 1]?.startsWith('|-sethp|') ? end - 1 : end).map(line => line.split('|'));
+    const had = parseFloat(hpToken(before.findLast(p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(shares[full].name) && identName(p[2]) === identName(shares[full].name))));
+    const [now, max] = hpToken(exact[end].split('|')).split('/').map(Number), [shown, of] = rest.shown.split('/').map(Number);
+    const times = [0, 0.5, 0.99].map(under => 1 + 2 * ((shown - (rest.hidden && under)) / of * max - now) / had).filter(x => x > 0);
+    if (had && times.length) return { times: new Map([[shares[full].name, times], [rest.name, times.map(x => 1 / x)]]), off };
+  }
   const hidden = shares[0].hidden + shares[1].hidden;
   return { times: new Map(shares.map(({ name, by }, i) => [name, widened(by / shares[1 - i].by, 1, hidden)])), off };
 }
@@ -2971,6 +2987,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // give all of them Speeds that fit every pair met so far. Where none do, whoever was
     // met may need an item for it.
     const crossed = new Set();
+    // One that was shown to have its Speed for its best stat (Quark Drive) keeps the others below it.
+    const swiftest = new Set(turns.flat().map(line => /^\|-start\|(p[12])[a-d]: ([^|]*)\|(?:protosynthesis|quarkdrive)spe/.exec(line)?.slice(1).join(': ')));
+    const belowSpeed = (model, slot, set, patch) => {
+      if (!swiftest.has(`${slot.side}: ${slot.name}`)) return patch;
+      const next = { ...set, ...patch, evs: { ...set.evs, ...patch.evs }, ivs: { ...set.ivs, ...patch.ivs } }, { baseStats } = model.dex.species.get(set.species);
+      const value = s => model.statModify(baseStats, { ...next, ivs: { [s]: next.ivs[s] ?? training.ivCap } }, s);
+      for (const s of ['atk', 'def', 'spa', 'spd']) {
+        while (value(s) >= value('spe') && next.evs[s] > 0) next.evs[s] = Math.max(0, next.evs[s] - (training.evs ? 4 : 1));
+        if (value(s) >= value('spe') && training.evs) next.ivs[s] = training.ivsOf(set, s)[0];
+      }
+      return { ...patch, evs: next.evs, ...(training.evs && { ivs: next.ivs }) };
+    };
     const fitOrder = async (model, { trial: base, moved }) => {
       const known = new Map(), pairs = [], formes = new Set();
       let trial = base;
@@ -3031,9 +3059,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // Two natures that give one Speed give another forme two.
             const natures = model.dex.natures.all().filter(n => !formes.has(slot) ||
               ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
-            sets = replace(sets, slot, heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
+            sets = replace(sets, slot, belowSpeed(model, slot, set, heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
               natures.map(n => n.name), training, unread(slot, difference(base))) ||
-              { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) });
+              { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1 };

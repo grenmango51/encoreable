@@ -3599,6 +3599,29 @@ console.log('PASS: the hit after a shared HP change guides a fresh trial.');
   assert.deepEqual([...times.keys()].sort(), ['p1a: Muk', 'p2a: Corviknight']);
   assert(off > 0 && Math.abs(times.get('p1a: Muk')[0] - real.max / trial.max) < 0.03, JSON.stringify([...times]));
   assert(Math.abs(times.get('p2a: Corviknight')[0] - trial.max / real.max) < 0.03, JSON.stringify([...times]));
+  // One it fills up shows nothing of how much there was. The other one tells its maximum all the same.
+  const filled = (evs) => {
+    const teams = [
+      [{ species: 'Dusclops', ability: 'Pressure', item: 'Eviolite', nature: 'Bold', evs: { def: 252, ...evs }, moves: ['Pain Split'] }],
+      [{ species: 'Cetitan', ability: 'Thick Fat', item: 'Leftovers', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Curse'] }],
+    ].map((team, i) => Teams.pack(checkedTeam(formatid, team, sides[i])));
+    const game = new Battle({ formatid, seed: '1,2,3,1', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
+    const [dusclops] = game.p1.pokemon;
+    dusclops.sethp(Math.floor(dusclops.maxhp * 0.44));
+    game.add('-sethp', dusclops, dusclops.getHealth);
+    game.makeChoices('move 1', 'move 1');
+    const rawLog = game.log.slice(), max = dusclops.maxhp;
+    game.destroy();
+    const shown = extractChannelMessages(rawLog.join('\n'), [0])[0];
+    return { rawLog, max, shown, turn: shown.slice(shown.indexOf('|turn|1')) };
+  };
+  const [small, large] = [filled({}), filled({ hp: 252 })];
+  const line = small.turn.findIndex((l, i) => i && l.startsWith('|-sethp|p2a') && l !== large.turn[i]);
+  assert(line > 0 && small.turn.some(l => l.startsWith('|-sethp|p1a: Dusclops|100/100')) && large.turn.some(l => l.startsWith('|-sethp|p1a: Dusclops|100/100')));
+  const by = splitOff({ built: large }, { turn: 1, index: line, expected: small.turn[line], actual: large.turn[line] }, [[], small.turn], 0).times;
+  const far = by.get('p1a: Dusclops').map(times => Math.abs(times * large.max - small.max));
+  assert(Math.min(...far) < 6 && Math.max(...by.get('p2a: Cetitan')) > 1, JSON.stringify([...by]));
 }
 console.log('PASS: both lines of a shared HP change say how far off one maximum is against the other.');
 
@@ -4096,6 +4119,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Landorus-Therian', ability: 'Intimidate', item: 'Leftovers', evs: { hp: 252, def: 252 }, moves: ['Protect'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0),
     [{ nature: 'Serious', evs: { hp: 252, atk: 252 } }, { nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 } }], 60],
+    // The Iron Crown was ahead of a Quark Drive that raised the Speed of the Iron Treads, whose Attack a hit had shown before.
+    // Slow enough for that, its Speed is still its best stat.
+    [played('gen9ou', [
+      [{ species: 'Iron Crown', ability: 'Quark Drive', item: 'Choice Scarf', nature: 'Timid', evs: { spa: 252, spd: 4, spe: 252 }, moves: ['Calm Mind'] }],
+      [{ species: 'Iron Treads', ability: 'Quark Drive', item: 'Air Balloon', nature: 'Jolly', evs: { hp: 100, atk: 220, spe: 160 }, moves: ['Megahorn', 'Stealth Rock'] },
+        { species: 'Pincurchin', ability: 'Electric Surge', moves: ['Spikes'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 2']], 0, '2,2,3,4'),
+    [null, { nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 } }], 12],
     // Two that turn out equally fast in the last turn threw for their order in the first one too, and every die since then moved.
     [played('gen3ou', [
       [{ species: 'Flygon', ability: 'Levitate', item: 'Leftovers', evs: { hp: 252, spd: 4 }, moves: ['Earthquake', 'Protect'] }, { species: 'Gengar', ability: 'Levitate', moves: ['Protect'] }],
