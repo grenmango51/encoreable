@@ -538,6 +538,12 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // A Psychic Noise no longer says that its target was kept from healing before. A Heal Block does.
   const noise = move => [`|move|p2b: Farigiraf|${move}|p1a: Gastrodon`, '|-damage|p1a: Gastrodon|15/100', '|-fail|p1a: Gastrodon|move: Heal Block'];
   assert.deepEqual(['Psychic Noise', 'Heal Block'].map(move => inTodaysLines(noise(move)).length), [2, 3]);
+  // Salt Cure once named its user, and another server names whoever poisoned a Pokemon or laid the Spikes.
+  assert.deepEqual(['|-start|p2a: T|move: Salt Cure|[of] p1a: G', '|-damage|p1a: T|16/100|[from] Salt Cure|[of] p2: G', '|-damage|p1a: T|52/100 tox|[from] psn|[of] p2: G', '|-damage|p1a: T|52/100|[from] item: Rocky Helmet|[of] p2a: G'].map(line => inTodaysLines([line])[0]),
+    ['|-start|p2a: T|Salt Cure', '|-damage|p1a: T|16/100|[from] Salt Cure', '|-damage|p1a: T|52/100 tox|[from] psn', '|-damage|p1a: T|52/100|[from] item: Rocky Helmet|[of] p2a: G']);
+  // An old White Herb is used once the move is over, which through Gen 4 is before its target faints.
+  const herb = gen => [`|gen|${gen}`, '|t:|1700000000', '|move|p2a: Z|Overheat|p1a: J', '|-damage|p1a: J|0 fnt', '|-unboost|p2a: Z|spa|2', '|-enditem|p2a: Z|White Herb', '|-clearnegativeboost|p2a: Z|[silent]', '|faint|p1a: J', '|switch|p1a: N|Ninjask, F|72/100'];
+  assert.deepEqual([inTodaysLines(herb(3)), inTodaysLines(herb(9))], [herb(3), herb(9).with(5, '|faint|p1a: J').with(6, '|-enditem|p2a: Z|White Herb').with(7, '|-clearnegativeboost|p2a: Z|[silent]')]);
   const puff = ally => [`|move|p1b: Ribombee|Pollen Puff|${ally}: Chandelure`, `|-immune|${ally}: Chandelure`];
   assert.deepEqual([inTodaysLines(puff('p1a')), inTodaysLines(puff('p2a'))], [puff('p1a').slice(0, 1), puff('p2a')]);
   const syrup = '|-ability|p2b: Gala|Supersweet Syrup';
@@ -4102,6 +4108,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
     const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
     assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  {
+    // The sleep of a Gen 3 Effect Spore does not name it: its chance and the status after it are thrown for all the same.
+    const game = played('gen3ou', [[{ species: 'Gengar', ability: 'Levitate', nature: 'Modest', evs: { spa: 252 }, moves: ['Ice Punch'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
+      [{ species: 'Breloom', ability: 'Effect Spore', evs: { hp: 4 }, moves: ['Protect', 'Growth'] }, { species: 'Magneton', ability: 'Sturdy', moves: ['Protect'] }]], ['move 1', 'move 2'], [], 0, '52,2,3,4');
+    assert(game.observed.includes('|-status|p1a: Gengar|slp'));
+    const { report } = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: game.sets.map(team => Teams.pack(team)), sampleSeed: 1, threads: 1, maxProbes: 48 });
+    assert(report.complete, JSON.stringify(report.diffs[0]));
   }
   {
     // A hit that a Focus Sash had to hold off was that strong by itself. The dice of this

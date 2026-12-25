@@ -2273,8 +2273,12 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
             for (const roll of rolls) {
               const face = faceOf(roll.i);
               if (face === undefined || !roll.holder || !roll.victim) continue;
-              const hasProc = lines => lines.some(l =>
-                l.split('|')[2] === String(roll.victim) && tagsOf(l).from === `ability: ${roll.eff.name}` && tagsOf(l).of === String(roll.holder));
+              // Through Gen 4 the sleep of an Effect Spore does not say where it comes from.
+              const hasProc = lines => lines.some((l) => {
+                const [, kind, who, status] = l.split('|'), { from, of } = tagsOf(l);
+                return who === String(roll.victim) && (from === `ability: ${roll.eff.name}` ? of === String(roll.holder) :
+                  !from && kind === '-status' && new RegExp(`['"]${status}['"]`).test(String(roll.eff.onDamagingHit)));
+              });
               // Sleep Clause refuses Effect Spore's sleep with a message that
               // names no ability, so this chance may have come up.
               if (!hasProc(slice) && refusedBy(slice) && !refusedBy(emitted)) continue;

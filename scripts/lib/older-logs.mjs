@@ -158,6 +158,8 @@ function waited(lines) {
   const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
   if (!waiting.length) return lines;
   const out = [], held = [];
+  // Through Gen 4 a move is over before those it knocked out faint.
+  const over = lines.some(line => /^\|gen\|[1-4]$/.test(line)) ? line => OVER.test(line) || line.startsWith('|faint|') : line => OVER.test(line);
   let entered = false;
   const used = () => {
     if (entered) held.sort((a, b) => a.after - b.after);
@@ -171,7 +173,7 @@ function waited(lines) {
       i = end - 1;
       continue;
     }
-    if (held.length && OVER.test(lines[i])) {
+    if (held.length && over(lines[i])) {
       const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1], left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(lines[i])?.[1];
       let at = mover ? beforeMoving(out, out.length, mover) : out.length;
       // What ends as one leaves comes with whoever takes its place.
