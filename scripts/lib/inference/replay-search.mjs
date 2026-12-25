@@ -4454,7 +4454,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
-      const lowest = Math.min(...set.moves.map(m => place(dex.moves.get(m))));
+      // Its last move can be one that nobody uses twice in a row (Gigaton Hammer).
+      const before = [...turns.slice(0, d.turn).flat(), ...turns[d.turn].slice(0, d.index)].findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2])?.split('|') || [];
+      const spent = move => move.flags.cantusetwice && before[1] === 'move' && move.name === before[3];
+      const lowest = Math.min(...set.moves.map(m => dex.moves.get(m)).filter(move => !spent(move)).map(move => place(move)));
       const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;

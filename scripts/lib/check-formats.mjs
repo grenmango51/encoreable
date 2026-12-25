@@ -4975,6 +4975,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         for (const set of team) Object.assign(set, { nature: '', evs: {} });
         Object.assign(ursaluna.boxes, { standIns: ['Earth Power'] });
       } },
+    // Nobody can use a Gigaton Hammer twice in a row: the Tinkaton knows another move that comes no sooner than the Overheat.
+    { formatid: 'gen9ou', lead: ['team 12', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2'], ['switch 2', ''], ['move 1', 'move 1']], most: 12,
+      teams: [
+        [{ species: 'Tinkaton', ability: 'Mold Breaker', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Gigaton Hammer', 'Ice Hammer'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Soft-Boiled'] }],
+        [{ species: 'Charizard', ability: 'Blaze', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Protect', 'Overheat'] }],
+      ],
+      guess: ([[tinkaton]]) => {
+        tinkaton.moves = ['Gigaton Hammer', 'Fake Out', 'Feint', 'Protect'];
+        tinkaton.boxes.standIns = ['Fake Out', 'Feint', 'Protect'];
+      } },
     // The Attack of the Raging Bolt was no less than its Special Attack, bred as low as its event allows, and of two equal stats the first is raised.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 12,
       teams: [
