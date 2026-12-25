@@ -1925,6 +1925,10 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     return origRandomizer.call(this, base);
   };
 
+  // Everyone a dry run of a hit can take an item from: a Focus Sash that goes
+  // makes an ally's Symbiosis hand over its own.
+  const involved = (...list) => snapItems([...new Set([...list, ...battle.getAllActive()])]);
+
   // Any die but the damage roll takes the face the real calculation's die of
   // the same range took (`thrown`). A move that draws its damage itself (Psywave)
   // has that die in place of the roll, from its highest face down.
@@ -2054,11 +2058,11 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const through = bypassProtect ? { [target.getSlot()]: { crit: false, typeMod: 0, bypassProtect } } : undefined;
     const shown = new Map();
     const dealt = new Map();
+    const post = involved(source, target);
     const printed = (r) => {
       if (shown.has(r)) return shown.get(r);
       let token = null;
       let left = null;
-      const post = snapItems([source, target]);
       try {
         // A fresh copy each time, so no dry run sees another's changes.
         let x = dry(() => {
@@ -2348,7 +2352,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (at.k !== turn || st.dry || draws) return self.call(this, pokemon, power);
     const seen = expect(pokemon, battle.effect?.id);
     if (!seen || seen.line < 0) return self.call(this, pokemon, power);
-    const items = snapItems([pokemon]);
+    const items = involved(pokemon);
     const calc = () => self.call(this, pokemon, power);
     const got = [];
     draws = got;
@@ -2385,7 +2389,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const seen = expect(target);
     const line = announced && !seen && battle.lastMoveLine >= at.logAt ? battle.log[battle.lastMoveLine] : null;
     const clone = cloneMove(move);
-    const items = snapItems([source, target]);
+    const items = involved(source, target);
     const got = [];
     const rolled = [];
     draws = got;
@@ -2697,7 +2701,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   // so its accuracy and damage dice are read on the same pass too.
   const sameList = (a, b) => a.length === b.length && a.every((x, idx) => x === b[idx]);
   const modifiedMove = (pokemon, item) => dry(() => {
-    const snap = snapItems([pokemon, item]);
+    const snap = involved(pokemon, item);
     try {
       const copy = cloneMove(frame.preMove);
       battle.singleEvent('ModifyType', copy, null, pokemon, item, copy, copy);
@@ -5768,6 +5772,7 @@ async function reconstructOnce({
     }
     return false;
   };
+  let solvedAs = null;
   while (run.badTurn !== null) {
     if (Date.now() >= deadline) { stop = 'deadline'; common.limits.add('deadline'); break; }
     const t = run.badTurn;
@@ -6515,6 +6520,11 @@ async function reconstructOnce({
     if (solved) {
       run = await playTrial('after a turn was solved');
       remember();
+      // The search of the turn plays it as the whole game does. Where the game
+      // still fails on it with the same choices and dice, it would again.
+      const same = run.badTurn === t ? JSON.stringify([t, variants, subs]) : null;
+      if (same && same === solvedAs) { stop = 'stuck'; break; }
+      solvedAs = same;
       continue;
     }
 

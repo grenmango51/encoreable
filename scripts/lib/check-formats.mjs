@@ -4598,6 +4598,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
       ],
       guess: sets => { for (const set of sets.flat()) set.item = ''; } },
+    // A Florges with Symbiosis would have handed the Pelipper its Sitrus Berry once the Focus Sash had gone.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1, move 1']], most: 10,
+      teams: [
+        [{ species: 'Zapdos', ability: 'Pressure', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Thunderbolt'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Pelipper', ability: 'Keen Eye', item: 'Focus Sash', moves: ['Roost'] }, { species: 'Florges', ability: 'Flower Veil', item: 'Sitrus Berry', moves: ['Calm Mind'] }],
+      ],
+      guess: ([, [, florges]]) => Object.assign(florges, { ability: 'Symbiosis' }) },
     // Only the size of the hit tells that the Maushold beside the Slowbro shielded it.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 123'], choices: ['move 1', 'switch 3', 'move 1', 'switch 3', 'move 1'].map(beside => ['move 1 2, move 1', `${beside}, move 1`]), most: 4,
       teams: [
