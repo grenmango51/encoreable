@@ -4680,6 +4680,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Milotic', ability: 'Marvel Scale', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Muddy Water'] }, { species: 'Zapdos', ability: 'Static', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Discharge'] }],
       ],
       guess: ([[garchomp]]) => Object.assign(garchomp, { evs: { ...garchomp.evs, atk: 0, hp: 252 } }) },
+    // Both faint, and the last one of the faster side falls to the Spikes before the other replacement, which no line shows, enters.
+    { formatid: 'gen3ou', lead: ['switch 2', 'move 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 1'], ['switch 2', 'switch 2']], most: 4,
+      teams: [
+        [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 4, def: 252 }, moves: ['Soft-Boiled'] }, { species: 'Forretress', ability: 'Sturdy', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Spikes', 'Explosion'] }],
+        [{ species: 'Alakazam', ability: 'Synchronize', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Calm Mind'] }, { species: 'Shedinja', ability: 'Wonder Guard', evs: { atk: 252 }, moves: ['Shadow Ball'] }],
+      ],
+      guess: () => {} },
     // Toxic takes a share more every turn, which with that of a Substitute leaves one maximum in many.
     { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ['move 1', 'move 2'], ['move 1', 'move 2']], most: 4, seed: '8,2,3,4',
       teams: [
