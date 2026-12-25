@@ -574,6 +574,10 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
     ['|-enditem|p1a: O|Grassy Seed', '|-boost|p1a: O|def|1|[from] item: Grassy Seed']];
   assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...monkey, ...seeded)), visit('2024-05-22', [], ...monkey, ...seeded, ...bolt));
   assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...seeded, ...embodied)), visit('2024-05-22', [], ...embodied, ...seeded, ...bolt));
+  // Roused by a sun that the next one's rain put out at once, it is not roused at all today, but for a Booster Energy.
+  const [rain, dimmed] = [['|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O', '|-end|p2b: W|Protosynthesis'], '|-end|p1b: S|Protosynthesis'];
+  const boosted = ['|-enditem|p1b: S|Booster Energy', '|-activate|p1b: S|ability: Protosynthesis|[fromitem]', bolt[1]];
+  assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...rain, dimmed, ...boosted)), visit('2024-05-22', [], ...rain, ...boosted));
   // The Core of a Minior forms after the other abilities as well.
   const [core, scares] = [['|-formechange|p1b: S|Minior-Meteor||[from] ability: Shields Down'], ['|-ability|p1a: O|Intimidate|boost', '|-unboost|p2a: K|atk|1']];
   assert.deepEqual(['2024-05-22', '2025-02-01'].map(day => inTodaysLines(visit(day, [], ...core, ...scares))), [visit('2024-05-22', [], ...scares, ...core), visit('2025-02-01', [], ...core, ...scares)]);
@@ -603,6 +607,12 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // One server prints a knock-out as 0 HP and no more.
   assert.deepEqual(inTodaysLines(['|-damage|p2a: C|0', '|-damage|p1a: A|0|[from] item: Life Orb', '|-damage|p1a: A|0 fnt', '|-damage|p1a: A|0.4/100']),
     ['|-damage|p2a: C|0 fnt', '|-damage|p1a: A|0 fnt|[from] item: Life Orb', '|-damage|p1a: A|0 fnt', '|-damage|p1a: A|0.4/100']);
+  assert.deepEqual(inTodaysLines(['|-damage|p2a: C|0 tox', '|-damage|p1a: A|10/100 tox']), ['|-damage|p2a: C|0 fnt', '|-damage|p1a: A|10/100 tox']);
+  // What a Glaive Rush leaves its user open to is told since 30 December 2022.
+  const rush = (day, told, hit = '|-damage|p2a: T|96/303') => [`|t:|${Date.parse(day) / 1000}`, '|move|p1a: B|Glaive Rush|p2a: T', hit, ...told, '|-damage|p1a: B|120/371|[from] item: Rocky Helmet|[of] p2a: T', '|move|p2a: T|Recover|p2a: T'];
+  const open = ['|-singlemove|p1a: B|Glaive Rush|[silent]'];
+  assert.deepEqual(['2022-12-21', '2023-01-21'].map(day => inTodaysLines(rush(day, []))), [rush('2022-12-21', open), rush('2023-01-21', [])]);
+  assert.deepEqual(inTodaysLines(rush('2022-12-21', [], '|-immune|p2a: T')), rush('2022-12-21', [], '|-immune|p2a: T'));
   // The substitute of a Shed Tail has said so since 27 December 2022.
   const tail = ['|move|p2a: C|Shed Tail|p2a: C', '|-start|p2a: C|Substitute|[from] move: Shed Tail', '|-damage|p2a: C|140/281', '|-start|p2a: C|Substitute'];
   assert.deepEqual([tail.map(line => line.replace('|[from] move: Shed Tail', '')), tail].map(inTodaysLines), [tail, tail]);

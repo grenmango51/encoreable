@@ -404,8 +404,16 @@ function hosted(lines) {
       while (rest && i + 1 < end && rest.exec(out[i + 1])?.[1] === who) into.push(out[++i]);
       roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
     }
-    out.splice(at, end - at, ...ranks.flat());
-    at = end;
+    // What the weather or terrain of one roused in another before a third one's took its place is never roused today.
+    for (const { groups: { who, ability } } of ranks[0].map(line => /^\|-end\|(?<who>[^|]*)\|(?<ability>Protosynthesis|Quark Drive)$/.exec(line)).filter(Boolean)) {
+      const begun = ranks[2].findIndex(line => line === `|-activate|${who}|ability: ${ability}`);
+      if (begun < 0) continue;
+      ranks[2].splice(begun, 2);
+      ranks[0].splice(ranks[0].indexOf(`|-end|${who}|${ability}`), 1);
+    }
+    const now = ranks.flat();
+    out.splice(at, end - at, ...now);
+    at += now.length;
   }
   return out;
 }
@@ -455,12 +463,30 @@ function freed(lines) {
   return out;
 }
 
-// Another server leaves out what a Pokemon without HP is.
-const fallen = lines => lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?=\||$)/, '$1 fnt'));
+// Another server leaves out what a Pokemon without HP is, or tells its status instead.
+const fallen = lines => lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
+
+// Until 30 December 2022 nothing told of what a Glaive Rush leaves its user open to: it
+// follows what the move did to its target.
+const RUSHED = Date.UTC(2022, 11, 31);
+function rushed(lines) {
+  if (!playedBefore(lines, RUSHED) || lines.some(line => line.startsWith('|-singlemove|') && line.includes('|Glaive Rush|'))) return lines;
+  let user = null, target = null;
+  return lines.flatMap((line) => {
+    const [, kind, who, what, on] = line.split('|');
+    if (!line.startsWith('|-')) [user, target] = kind === 'move' && what === 'Glaive Rush' ? [who, on] : [];
+    const hit = user && who === target && (kind === '-damage' && !line.includes('|[from] ') ||
+      (kind === '-end' && what === 'Substitute' || kind === '-activate' && /\|Substitute\|.*\[damage\]/.test(line)));
+    if (!hit) return [line];
+    const told = `|-singlemove|${user}|Glaive Rush|[silent]`;
+    user = null;
+    return [line, told];
+  });
+}
 
 const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, givenFirst, shone, shed, danced, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
