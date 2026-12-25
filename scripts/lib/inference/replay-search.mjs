@@ -4721,22 +4721,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!readable(start) || !slots.some(slot => slot.variants.length)) return;
       const { dex } = validator, { hits } = await readHits(start, slots, turns, channel, difference(start), halves);
       const moveOf = hit => toID(turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3]);
-      for (const slot of slots) {
-        const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species), held = slot.variants.find(({ j, name }) => name === set.moves[j]);
-        if (!held || !hits.some(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id)) continue;
-        const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set([goesBy(dex.moves.get(held.name))]);
-        for (const patch of typed(slot, start)) {
-          const by = goesBy(dex.moves.get(patch.moves[held.j]));
-          if (tested.has(by)) continue;
-          if (done()) return;
-          tested.add(by);
-          const trial = await test(replace(start.sets, slot, patch), start, 'redraw');
-          if (!trial) continue;
-          if (better(trial.score, next.score)) next = trial;
-          if (!further() && readable(trial)) await solveHits(trial);
-          if (further()) return;
+      const model = new Battle({ formatid }), unshown = unshownIn();
+      // How many of its hits no spreads fit. That costs far less than to play the answers.
+      const amiss = async (trial) => {
+        const read = await readHits(trial, slots, turns, channel, difference(trial), halves);
+        return fitHits(model, read.hits, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health: true, unshown,
+          paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits }).unfit;
+      };
+      let most;
+      try {
+        for (const slot of slots) {
+          const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species), held = slot.variants.find(({ j, name }) => name === set.moves[j]);
+          if (!held || !hits.some(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id)) continue;
+          // Where some spreads fit them all, the type is not what is wrong.
+          if (!(most ??= await amiss(start))) return;
+          const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set([goesBy(dex.moves.get(held.name))]);
+          for (const patch of typed(slot, start)) {
+            const by = goesBy(dex.moves.get(patch.moves[held.j]));
+            if (tested.has(by)) continue;
+            if (done()) return;
+            tested.add(by);
+            const trial = await test(replace(start.sets, slot, patch), start, 'redraw');
+            if (!trial) continue;
+            if (better(trial.score, next.score)) next = trial;
+            if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial);
+            if (further()) return;
+          }
         }
-      }
+      } finally { model.destroy(); }
     };
     const solve = async () => {
       if (solved.has(position)) return;

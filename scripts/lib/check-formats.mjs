@@ -3971,6 +3971,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Victini', ability: 'Victory Star', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Celebrate'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1 zmove', 'move 1']], 0),
     [{}, null], 6],
+    // No spread of a Magneton makes a Hidden Power that goes by its Attack hit a Slaking as hard, but another type does.
+    [played('gen3ou', [
+      [{ species: 'Magneton', ability: 'Magnet Pull', item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Grass', 'Metal Sound'] }],
+      [{ species: 'Slaking', ability: 'Truant', item: 'Leftovers', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Bulk Up', 'Slack Off'] }],
+    ], ['move 2', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 2']], 0, '1,2,3,7'),
+    [{ nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Rock', 'Metal Sound'] }, { nature: 'Adamant', evs: { hp: 252, atk: 252 } }], 100],
     // A Hidden Power of a type needs IVs of its own, which the guess leaves to Showdown and another Speed keeps.
     [played('gen3ou', [
       [{ species: 'Suicune', ability: 'Pressure', item: 'Leftovers', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Ice Beam', 'Calm Mind'] }],
