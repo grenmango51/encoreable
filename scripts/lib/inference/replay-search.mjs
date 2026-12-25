@@ -4117,12 +4117,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return made;
     };
-    // One item for each way of changing the Speed of its holder.
+    // One item for each way of changing the Speed of its holder, and one that has it go behind
+    // everyone of its priority whatever their Speeds (Lagging Tail). None of them prints a line.
     const pacingItems = (slot, set) => {
       const kinds = new Map();
       for (const item of slot.items.length ? validator.dex.items.all() : []) {
-        const handler = String(item.onModifySpe);
-        if (item.onModifySpe && item.name !== set.item && !kinds.has(handler) &&
+        const place = typeof item.onFractionalPriority === 'number' ? item.onFractionalPriority : undefined, handler = String(item.onModifySpe ?? place);
+        if ((item.onModifySpe || place) && item.name !== set.item && !kinds.has(handler) &&
           canHold(validator, set, item)) kinds.set(handler, item.name);
       }
       // Gens 2 and 3 ask for theirs by its name where they take the Speed of an action.
@@ -4180,6 +4181,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:item`];
           if (!further()) await inPlace(model, { trial, moved });
+          // Where it went ahead before this, that was then by an ability of its own (Prankster).
+          for (const ability of further() || actorsOf(difference(trial))[0] !== slot ? [] : slot.abilities.filter(x => x !== set.ability && dex.abilities.get(x).onModifyPriority)) {
+            const both = !done() && await test(replace(best.sets, slot, { item, ability }), best);
+            if (both && better(both.score, next.score)) next = both;
+            if (both && !further()) await inPlace(model, { trial: both, moved: [...moved, `${slot.side}:${slot.i}:ability`] });
+          }
           // An earlier hit can have been fitted with the item this one takes the place of.
           const fitted = !further() && readable(trial) && await solveHits(trial);
           if (fitted && !further()) await inPlace(model, { trial: fitted, moved });

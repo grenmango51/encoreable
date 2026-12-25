@@ -34,6 +34,13 @@ function otherFormeMoves(dex, formatid, speciesid) {
 export function replayMovePool(dex, formatid, speciesid) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
+  // Of what a regional evolution learned before it evolved, this leaves out all but the egg
+  // moves. National Dex lets it have the rest as well: ask the validator.
+  const line = rules.has('natdexmod') ? dex.species.getFullLearnset(speciesid) : [];
+  if (line.some(({ species }) => species.evoRegion)) {
+    const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid), learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
+    for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+  }
   const other = otherFormeMoves(dex, formatid, speciesid);
   return other.length ? new Set([...pool].filter(move => !other.includes(move))) : pool;
 }
