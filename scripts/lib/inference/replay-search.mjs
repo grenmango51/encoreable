@@ -4045,7 +4045,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!set || slot.pinned || ![ability, ability.condition || {}].flatMap(Object.values)
         .some(fn => typeof fn === 'function' && String(fn).includes('.getBestStat('))) {
         // What another ability compared (Download) are the stats of the one it faces.
-        if (sameButStat(diff)) await solveHits();
+        const fitted = sameButStat(diff) && await solveHits();
+        if (fitted && !further()) await solveSwapped(fitted);
         return [];
       }
       const { baseStats } = dex.species.get(set.species), others = STAT_IDS.filter(s => s !== 'hp' && s !== stat);
@@ -4714,7 +4715,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // says how many times larger each of its hits gets, so that only an item that lets them
     // fit costs a trial.
     const solveSwapped = async (start) => {
-      if (!readable(start)) return;
+      if (!readable(start) && (start.built.report.complete || !sameButStat(difference(start)))) return;
       const missed = difference(start), read = await readHits(start, slots, turns, channel, missed, halves), model = new Battle({ formatid }), unshown = unshownIn();
       // What an effect compared the other way there is asked for as well.
       const ranks = [...read.ranks, ...sameButStat(missed) && read.turned ? [read.turned] : []];

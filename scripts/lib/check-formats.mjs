@@ -541,6 +541,7 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // Salt Cure once named its user, and another server names whoever poisoned a Pokemon or laid the Spikes.
   assert.deepEqual(['|-start|p2a: T|move: Salt Cure|[of] p1a: G', '|-damage|p1a: T|16/100|[from] Salt Cure|[of] p2: G', '|-damage|p1a: T|52/100 tox|[from] psn|[of] p2: G', '|-damage|p1a: T|52/100|[from] item: Rocky Helmet|[of] p2a: G'].map(line => inTodaysLines([line])[0]),
     ['|-start|p2a: T|Salt Cure', '|-damage|p1a: T|16/100|[from] Salt Cure', '|-damage|p1a: T|52/100 tox|[from] psn', '|-damage|p1a: T|52/100|[from] item: Rocky Helmet|[of] p2a: G']);
+  assert.deepEqual(inTodaysLines(['|-end|p2a: G|move: Disable', '|-end|p2a: G|move: Bide']), ['|-end|p2a: G|Disable', '|-end|p2a: G|move: Bide']);
   // An old White Herb is used once the move is over, which through Gen 4 is before its target faints.
   const herb = gen => [`|gen|${gen}`, '|t:|1700000000', '|move|p2a: Z|Overheat|p1a: J', '|-damage|p1a: J|0 fnt', '|-unboost|p2a: Z|spa|2', '|-enditem|p2a: Z|White Herb', '|-clearnegativeboost|p2a: Z|[silent]', '|faint|p1a: J', '|switch|p1a: N|Ninjask, F|72/100'];
   assert.deepEqual([inTodaysLines(herb(3)), inTodaysLines(herb(9))], [herb(3), herb(9).with(5, '|faint|p1a: J').with(6, '|-enditem|p2a: Z|White Herb').with(7, '|-clearnegativeboost|p2a: Z|[silent]')]);
@@ -4137,6 +4138,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Pincurchin', ability: 'Electric Surge', moves: ['Spikes'] }],
     ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 2']], 0, '2,2,3,4'),
     [null, { nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 } }], 12],
+    // Two hits of the Rillaboom come from a Choice Band, once a Download has shown that the Volcarona it hit is as bulky.
+    [played('gen9championsou', [
+      [{ species: 'Rillaboom', ability: 'Overgrow', item: 'Choice Band', nature: 'Jolly', evs: { hp: 2, atk: 32, spe: 32 }, moves: ['High Horsepower', 'U-turn'] },
+        { species: 'Porygon-Z', ability: 'Download', evs: { hp: 32 }, moves: ['Recover'] }, ...others.slice(0, 4)],
+      [{ species: 'Volcarona', ability: 'Swarm', item: 'Leftovers', nature: 'Bold', evs: { hp: 2, def: 32, spe: 32 }, moves: ['Sunny Day'] }, ...others],
+    ], ['team 123456', 'team 123456'], [['move 1', 'move 1'], ['switch 3', 'move 1'], ['switch 3', 'move 1'], ['move 2', 'move 1'], ['switch 2', '']], 0), [{}, {}], 200],
     // Two that turn out equally fast in the last turn threw for their order in the first one too, and every die since then moved.
     [played('gen3ou', [
       [{ species: 'Flygon', ability: 'Levitate', item: 'Leftovers', evs: { hp: 252, spd: 4 }, moves: ['Earthquake', 'Protect'] }, { species: 'Gengar', ability: 'Levitate', moves: ['Protect'] }],
