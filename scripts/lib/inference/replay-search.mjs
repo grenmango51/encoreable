@@ -4306,7 +4306,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:item`];
-          if (!further()) await inPlace(model, { trial, moved });
+          const placed = !further() && await inPlace(model, { trial, moved });
+          // A team made for it can have given the one it was placed by before such an item too (Trick Room).
+          const rival = !further() && !placed && actorsOf(difference(trial)).find(x => x && x !== slot);
+          for (const other of rival && !rival.pinned ? pacingItems(rival, trial.sets[rival.s][rival.i]).values() : []) {
+            const both = !done() && await test(replace(trial.sets, rival, { item: other }), trial);
+            if (!both) continue;
+            if (better(both.score, next.score)) next = both;
+            const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:item`] };
+            const paced = further() || readable(both) ? step : await inPlace(model, step);
+            const fitted = !further() && paced && readable(paced.trial) && await solveHits(paced.trial);
+            if (fitted && !further()) await inPlace(model, { trial: fitted, moved: step.moved });
+            if (further()) return true;
+          }
           // Where it went ahead before this, that was then by an ability of its own (Prankster).
           for (const ability of further() || actorsOf(difference(trial))[0] !== slot ? [] : slot.abilities.filter(x => x !== set.ability && dex.abilities.get(x).onModifyPriority)) {
             const both = !done() && await test(replace(best.sets, slot, { item, ability }), best);
@@ -5950,21 +5962,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (await tryAnnouncement(best, new Set(), undone)) break experiments;
       // An item that told of itself (Life Orb) was guessed for the hits before it. Those are
       // solved again without it, and can then ask for another one. The same goes for an
-      // ability (Solar Power), in whose place its holder has another.
-      const teller = chaining && shownBy(got[2]), said = [cause, ['-item', '-enditem'].includes(got[1]) && `item: ${got[3]}`, got[1] === '-ability' && `ability: ${got[3]}`];
-      for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
-        const now = best.sets[teller.s][teller.i][field], others = field === 'ability' ? teller.abilities.filter(other => toID(other) !== toID(now)) : teller.items.length ? [''] : [];
-        if (!now || !others.length || solved.has(`${position}|${now}`) || !said.includes(`${field}: ${now}`)) continue;
-        solved.add(`${position}|${now}`);
-        for (const other of others) {
-          const bare = await test(replace(best.sets, teller, { [field]: other }), best, 'redraw');
-          if (bare && readable(bare)) {
-            const fitted = await solveHits(bare);
-            if (!further()) await solveSwapped(fitted);
+      // ability (Solar Power), in whose place its holder has another. Without the one, the
+      // other can tell of itself there.
+      const bared = async (from, before = '') => {
+        const { actual } = difference(from), told = String(actual).split('|'), teller = shownBy(told[2]);
+        const said = [tagsOf(String(actual)).from, ['-item', '-enditem'].includes(told[1]) && `item: ${told[3]}`, told[1] === '-ability' && `ability: ${told[3]}`];
+        for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
+          const now = from.sets[teller.s][teller.i][field], others = field === 'ability' ? teller.abilities.filter(other => toID(other) !== toID(now)) : teller.items.length ? [''] : [];
+          const key = `${position}|${before}${now}`;
+          if (!now || !others.length || solved.has(key) || !said.includes(`${field}: ${now}`)) continue;
+          solved.add(key);
+          for (const other of others) {
+            const bare = await test(replace(from.sets, teller, { [field]: other }), from, 'redraw');
+            if (bare && readable(bare)) {
+              const fitted = await solveHits(bare);
+              if (!further()) await solveSwapped(fitted);
+            } else if (bare && !before && !better(from.score, bare.score) && !further()) await bared(bare, `${now}|`);
+            if (further()) return true;
           }
-          if (further()) break experiments;
         }
-      }
+        return false;
+      };
+      if (chaining && await bared(best)) break experiments;
       // What was announced may have been guessed for an earlier amount, which
       // then needs other stats.
       if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;

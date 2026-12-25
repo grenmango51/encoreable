@@ -12,13 +12,13 @@ import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
 import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
 
-const OPENS_MOVE = /^\|(move|cant)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
+const OPENS_MOVE = /^\|(move|cant)\||^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: Attract(?:\||$)|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
 
 /**
  * The queued action a replay line shows starting, as `{ kind, ident }`, or
  * null: a move line, what stopped the move, or what only `onBeforeMove` prints
- * first - the confusion check, waking up, thawing out - open that Pokemon's
+ * first - the confusion check or its end, an infatuation, waking up, thawing out - open that Pokemon's
  * move; a forme change the next line names as Mega Evolution opens its Mega
  * Evolution; a forme change the next line names as the same Pokemon's own move
  * - Stance Change's, which `onModifyMove` prints before the move line - opens

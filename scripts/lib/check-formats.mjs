@@ -600,6 +600,10 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   const [mine, theirs] = [['p1b: Wyrdeer', 'p2b: Landorus'], ['p2b: Landorus', 'p1b: Wyrdeer']].map(([who, foe]) => [`|-ability|${who}|Intimidate|boost`, `|-unboost|${foe}|atk|1`]);
   const swapped = [...swap('Skill Swap'), ...theirs, ...mine, '|move|p2b: Landorus|Rock Slide|p1b: Wyrdeer'];
   assert.deepEqual([[...swap('move: Skill Swap'), ...mine, ...theirs, swapped.at(-1)], swapped].map(inTodaysLines), [swapped, swapped]);
+  // So does a Slow Start, behind the end of the one that was given away.
+  const slowly = move => ['|move|p1a: Sableye|Skill Swap|p2a: Landorus', `|-activate|p1a: Sableye|${move}|Intimidate|Slow Start|[of] p2a: Landorus`, '|-end|p1a: Sableye|Slow Start|[silent]'];
+  const [cows, slows] = [['|-ability|p1a: Sableye|Intimidate|boost', '|-unboost|p2a: Landorus|atk|1'], '|-start|p2a: Landorus|ability: Slow Start'];
+  assert.deepEqual([[...slowly('move: Skill Swap'), ...cows, slows], [...slowly('Skill Swap'), slows, ...cows]].map(inTodaysLines), Array(2).fill([...slowly('Skill Swap'), slows, ...cows]));
   // Another server showed a move only after its user had taken its type.
   const bugged = ['|-start|p1a: M|typechange|Bug|[from] ability: Protean', '|-damage|p2a: S|40/100'];
   assert.deepEqual(inTodaysLines(['|move|p1a: M|U-turn||[still]', bugged[0], '|-anim|p1a: M|U-turn|p2a: S', bugged[1]]), ['|move|p1a: M|U-turn|p2a: S', ...bugged]);
@@ -5132,6 +5136,28 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Curse'] }, { species: 'Forretress', ability: 'Sturdy', evs: { hp: 252 }, moves: ['Spikes'] }],
     ], lead: ['move 1', 'move 1'], choices: [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']],
     guess: sets => { Object.assign(sets[0][0], { moves: ['Hidden Power Grass'], ivs: undefined }); sets[1][0].ability = 'Immunity'; }, most: 400 },
+    // Neither the Stamina nor the Life Orb, which would each have been told of, and the hits on two foes then ask for another item.
+    { formatid: 'gen9doublesou', teams: [
+      [{ species: 'Gholdengo', ability: 'Good as Gold', item: 'Choice Specs', nature: 'Modest', evs: { spa: 252, spe: 252 }, moves: ['Dazzling Gleam'] },
+        { species: 'Clefable', ability: 'Unaware', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Follow Me'] }],
+      [{ species: 'Mudsdale', ability: 'Inner Focus', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Iron Defense'] },
+        { species: 'Greninja', ability: 'Protean', item: 'Leftovers', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Rain Dance'] }],
+    ], lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 1, move 1']],
+    guess: sets => { Object.assign(sets[0][0], { item: 'Life Orb', nature: '', evs: {} }); Object.assign(sets[1][0], { ability: 'Stamina', nature: '', evs: {} }); }, most: 400 },
+    // Two of a team made for the Trick Room hold an Iron Ball: with one alone, the order of an earlier action is off.
+    { formatid: 'gen9doublesou', teams: [
+      [{ species: 'Garganacl', ability: 'Purifying Salt', item: 'Leftovers', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Iron Defense', 'Wide Guard'] },
+        { species: 'Clefable', ability: 'Unaware', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Helping Hand'] }],
+      [{ species: 'Falinks', ability: 'Defiant', item: 'Iron Ball', nature: 'Relaxed', evs: { hp: 252, atk: 220, def: 36 }, moves: ['No Retreat', 'Close Combat', 'Protect'] },
+        { species: 'Iron Valiant', ability: 'Quark Drive', item: 'Iron Ball', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Trick Room', 'Calm Mind'] }],
+    ], lead: ['team 12', 'team 12'], choices: [['move 1, move 1 -1', 'move 1, move 1'], ['move 2, move 1 -1', 'move 2 1, move 2'], ['move 1, move 1 -1', 'move 3, move 2']],
+    guess: sets => { Object.assign(sets[1][0], { item: 'Black Belt', evs: { hp: 252, def: 252 } }); sets[1][1].item = 'Black Belt'; }, most: 40 },
+    // Whoever's confusion ends has begun its turn there, ahead of the other one.
+    { formatid: 'gen9nationaldex', teams: [
+      [{ species: 'Dragonite', ability: 'Inner Focus', item: 'Leftovers', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Extreme Speed', 'Dragon Dance'] }],
+      [{ species: 'Chandelure', ability: 'Infiltrator', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Confuse Ray', 'Calm Mind'] }],
+    ], lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 2']],
+    guess: sets => { Object.assign(sets[0][0], { nature: 'Adamant', evs: { hp: 252, atk: 252 } }); Object.assign(sets[1][0], { nature: 'Timid', evs: { spa: 252, spe: 252 } }); }, most: 20 },
     // A Beast Boost that goes to the Speed leaves its holder little Attack, and with that Speed the one that was faster still needs all of its own.
     { formatid: 'gen9nationaldex', teams: [
       [{ species: 'Latios', ability: 'Levitate', item: 'Leftovers', nature: 'Timid', evs: { hp: 4, spe: 252 }, moves: ['Psychic'] }, { species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', moves: ['Protect'] }],
