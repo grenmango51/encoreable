@@ -4827,6 +4827,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) next = trial;
         return further();
       };
+      // What led here can be enough by itself.
+      if (reach(start)) return top;
       try {
         // The least that mends it first, then spreads from anywhere. The Speeds only move
         // where a hit cannot be right with them as they are.
