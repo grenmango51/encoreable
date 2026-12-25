@@ -694,6 +694,18 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   assert.equal(formatWhenPlayed('gen3ou', then(marked, '2026-05-02')), down);
   assert.equal(formatWhenPlayed('gen3ou', then([...views[0], '|-damage|p1a: A|50/100'], '2026-04-28')), 'gen3ou');
   assert.deepEqual([marked.at(-2), marked.at(-1), views[0].at(-2), views[0].at(-1)].map(line => line.split('|')[3]), ['50/100g', '20/100y', '51/100', '21/100']);
+  // Exactly 7% was printed as 8 until 25 June 2025, and a few others like it.
+  const whole = (formatid) => {
+    const battle = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed('Starmie') }, p2: { name: 'B', team: packed('Swampert') } });
+    const { active: [pokemon] } = battle.p1, shown = [];
+    pokemon.maxhp = 300;
+    for (const hp of [21, 22, 84, 87, 165, 168, 300]) { pokemon.hp = hp; shown.push(pokemon.getHealth().shared); }
+    battle.destroy();
+    return shown.map(token => parseInt(token, 10));
+  };
+  const one = '|-damage|p1a: A|8/100|[from] Sandstorm', sooner = formatWhenPlayed('gen3ou', then([...views[0], one], '2025-06-20'));
+  assert.deepEqual([then([...views[0], one], '2025-06-28'), then([...views[0], one.replace('8/', '9/')], '2025-06-20')].map(lines => formatWhenPlayed('gen3ou', lines)), ['gen3ou', 'gen3ou']);
+  assert.deepEqual([whole('gen3ou'), whole(sooner)], [[7, 8, 28, 29, 55, 56, 100], [8, 8, 29, 29, 56, 57, 100]]);
 }
 console.log('PASS: HP is read exactly, rounded up or rounded down, as the log printed it.');
 

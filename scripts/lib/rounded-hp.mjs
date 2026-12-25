@@ -2,6 +2,10 @@
  * For some days in the spring of 2026 Showdown rounded the HP it showed down and marked
  * a half and a fifth, in every format as it does in the Champions ones. A rule of our
  * own lets the Showdown of today print it that way, by its own Champions printing.
+ *
+ * Until 25 June 2025 it took the share of the maximum first and that times a hundred, rounded
+ * up. Of a few whole percentages that made one too many: exactly 7% was printed as 8. Another
+ * rule prints those the way they were.
  */
 import { createRequire } from 'module';
 
@@ -20,6 +24,27 @@ function roundDown(battle) {
   }
 }
 
+export const SHARE_FIRST = 'HP Share First Mod';
+
+/** Percentages that a log from then can print for a whole one below them. */
+export const ONE_MORE = Array.from({ length: 99 }, (_, i) => Math.ceil((i + 1) / 100 * 100)).filter((shown, i) => shown > i + 1);
+
+function shareFirst(battle) {
+  for (const pokemon of battle.getAllPokemon()) {
+    const { getHealth } = pokemon;
+    pokemon.getHealth = () => {
+      const health = getHealth(), { hp, maxhp } = pokemon, now = !battle.reportExactHP && /^(\d+)\/100(?= |$)/.exec(health.shared);
+      const then = Math.ceil(hp / maxhp * 100);
+      return now && Number(now[1]) * maxhp === hp * 100 && then > now[1] ? { ...health, shared: health.shared.replace(now[1], then) } : health;
+    };
+  }
+}
+
+Dex.data.Rulesets[toID(SHARE_FIRST)] = {
+  effectType: 'Rule', name: SHARE_FIRST, desc: 'Shows the HP of Pokemon in percentages, some whole ones as the next',
+  onBegin() { shareFirst(this); },
+};
+
 Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
   effectType: 'Rule', name: ROUNDED_DOWN, desc: 'Shows the HP of Pokemon in percentages, rounded down',
   onBegin() { roundDown(this); },
@@ -28,4 +53,5 @@ Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
 /** A battle restored from its state never begins: give it the rule again. */
 export function printHpAsBefore(battle) {
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
+  if (battle.ruleTable.has(toID(SHARE_FIRST))) shareFirst(battle);
 }
