@@ -1496,6 +1496,27 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const spots = parts.length ? parts : all.map(state => ({ ends: [{ state, stat: 'hp' }] }));
   const geared = parts.filter(part => part.worn?.length);
   const pairs = parts.filter(({ split }) => split?.every(([, state]) => state && !state.held));
+  // Two Pain Splits of one Pokemon tie three maxima, and so on.
+  const bound = new Map();
+  for (const { split } of pairs) for (const [[side, state], [side2, state2]] of [split, split.toReversed()]) {
+    if (!bound.has(state)) bound.set(state, []);
+    bound.get(state).push({ side, other: state2, theirs: side2 });
+  }
+  const drawn = (moved) => {
+    for (const [from] of moved) for (const { other } of bound.get(from)) {
+      if (moved.has(other)) continue;
+      const ties = bound.get(other).filter(tie => moved.has(tie.other));
+      const fit = hp => ties.every(({ side, other: by, theirs }) =>
+        together([[maxOf(other, side, { evs: { ...other.evs, hp }, nature: other.nature }), side], [maxOf(by, theirs, { evs: moved.get(by), nature: by.nature }), theirs]]));
+      if (fit(other.evs.hp)) continue;
+      const fits = [];
+      for (let hp = 0; hp <= cap; hp += step) if (fit(hp)) fits.push(hp);
+      const evs = fits.length && paid(other, 'hp', pick(fits));
+      if (!evs) return;
+      moved.set(other, evs);
+    }
+    return [...moved].map(([state, evs]) => [state, evs, state.nature]);
+  };
   // What one Pokemon gives others is a share of its maximum (Leech Seed, Wish), so theirs go with it.
   const gifts = new Map();
   for (const part of parts) {
@@ -1542,7 +1563,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
         if (together([[max, side], [maxOf(state2, side2, { evs: { ...state2.evs, hp }, nature: state2.nature }), side2]])) fits.push(hp);
       }
       const evs2 = fits.length && paid(state2, 'hp', pick(fits));
-      if (evs2) change([[state, evs, state.nature], [state2, evs2, state2.nature]], heat);
+      const moves = evs2 && drawn(new Map([[state, evs], [state2, evs2]]));
+      if (moves) change(moves, heat);
       continue;
     }
     if (gifts.size && random() < 0.05) {
