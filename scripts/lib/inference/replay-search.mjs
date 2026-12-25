@@ -19,6 +19,7 @@ import {
 import { applyJoints, indexJoints } from './joints.mjs';
 import { evProposals, healthDisplays } from './evs.mjs';
 import { atLine } from '../rng-control.mjs';
+import { printHpAsBefore } from '../rounded-hp.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor, wished } from './hit-fit.mjs';
 
@@ -1655,26 +1656,46 @@ function shareName(line, acted = '') {
   return from && !/^(Recoil|drain)$/.test(from) && `${kind} ${from}`;
 }
 
+// How many times each cause has done that to a Pokemon since it came in or got its status.
+function countCauses() {
+  const counts = new Map();
+  return (p, name) => {
+    const who = `${identSide(p[2])} ${identName(p[2])}`;
+    if (/^(?:switch|drag|-status)$/.test(p[1])) counts.delete(who);
+    if (!name) return 0;
+    if (!counts.has(who)) counts.set(who, new Map());
+    const own = counts.get(who);
+    return own.set(name, (own.get(name) || 0) + 1).get(name);
+  };
+}
+const grown = key => `${key}, more every time`;
+
 // Such an amount is the same share of any maximum, cut to a whole number. Read
 // off a trial's log what each cause's share can be. Every other maximum a trial
 // plays narrows it; one that is no fixed share ends up with none left. It can still
-// be one for each Pokemon: Stealth Rock and Salt Cure go by its type.
+// be one for each Pokemon: Stealth Rock and Salt Cure go by its type. Or it is one that
+// is taken once more every time (Toxic).
 export function learnShares(shares, log) {
-  const before = new Map();
+  const before = new Map(), count = countCauses();
   let acted;
   for (const line of log) {
     const p = line.split('|');
     if (p[1] === 'move') acted = line;
+    if (p[1] === '-status') count(p);
     if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
     const who = `${identSide(p[2])} ${identName(p[2])}`, was = before.get(who);
     const [hp, max] = hpToken(p).split('/').map(Number);
     before.set(who, max ? hp : 0);
-    const name = max && was && hp !== max && shareName(line, acted);
+    const cause = shareName(line, acted), times = count(p, cause), name = max && was && hp !== max && cause;
     if (!name) continue;
     const lost = Math.abs(hp - was);
-    for (const key of [name, `${name} ${who}`]) {
+    const narrow = (key, amount) => {
       const share = shares.get(key) || [0, 1];
-      shares.set(key, [Math.max(share[0], lost / max), Math.min(share[1], (lost + 1) / max)]);
+      shares.set(key, Number.isInteger(amount) ? [Math.max(share[0], amount / max), Math.min(share[1], (amount + 1) / max)] : [1, 0]);
+    };
+    for (const key of [name, `${name} ${who}`]) {
+      narrow(key, lost);
+      narrow(grown(key), lost / times);
     }
   }
 }
@@ -1722,22 +1743,30 @@ function lastOf(token, { amount, max }) {
 // as `given`: the maximum and the share by `drainedBy`.
 export function unshownBy(formatid, set, shares, slot, turns) {
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const shown = [], names = [], gifts = [], tokens = new Map();
+  const shown = [], names = [], times = [], gifts = [], tokens = new Map(), count = countCauses();
   let acted, before;
   for (const line of turns.flat()) {
     const p = line.split('|');
     if (p[1] === 'move') acted = line;
-    if (about(p)) { shown.push(line); names.push(shareName(line, acted)); gifts.push(drainedBy(before, line, tokens)); }
+    if (p[1] === '-status') count(p);
+    if (about(p)) {
+      shown.push(line);
+      names.push(shareName(line, acted));
+      times.push(count(p, names.at(-1)));
+      gifts.push(drainedBy(before, line, tokens));
+    }
     if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
     before = line;
   }
   const battle = new Battle({ formatid });
   battle.reportPercentages = shown.some(line => /\/100/.test(line));
   battle.setPlayer('p1', { name: '', team: [set] });
+  printHpAsBefore(battle);
   const mon = battle.sides[0].pokemon[0];
   const fractions = new Map([...new Set(names)].flatMap(name => {
-    const share = [name, `${name} ${slot.side} ${slot.name}`].map(key => shares.get(key)).find(range => range?.[0] < range?.[1]);
-    return share ? [[name, fractionsIn(share)]] : [];
+    const keys = [name, `${name} ${slot.side} ${slot.name}`], all = [...keys, ...keys.map(grown)];
+    const key = all.find(key => shares.get(key)?.[0] < shares.get(key)?.[1]);
+    return key ? [[name, { parts: fractionsIn(shares.get(key)), grows: !keys.includes(key) }]] : [];
   }));
   return (max, given) => {
     const displays = healthDisplays(mon, false, max);
@@ -1756,7 +1785,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
-        const amounts = gift ? lastOf(gifts[i].last, gift) : simple.map(by => Math.max(1, Math.floor(max * by + 1e-9))), most = Math.max(...amounts);
+        const amounts = gift ? lastOf(gifts[i].last, gift) : simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
           return amounts.includes(moved) || hp === max && moved <= most;
@@ -5703,12 +5732,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;
       // A small residual discrepancy can be the first visible sign
       // that two otherwise indistinguishable HP maxima differ. Nearby
-      // maxima come from the simulator, including at a zero HP spend.
+      // maxima come from the simulator, including at a zero HP spend:
+      // first of all those that print the most of what was shown.
       if ((guided || !usageFirst) && best.score[2] >= -2 && best.score[2] < 0) {
         const [, kind, who] = diff.expected.split('|');
         const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));
         if (HP_FIELD[kind] && slot && !slot.pinned && !slot.max) {
-          for (const patch of nearbyHp(formatid, best.sets[slot.s][slot.i], training)) {
+          const model = new Battle({ formatid }), likely = likelyHp(model, best, slot);
+          model.destroy();
+          for (const patch of [...likely, ...nearbyHp(formatid, best.sets[slot.s][slot.i], training)].slice(0, 16)) {
             if (await tryChange(slot, patch)) {
               if (guided) redirected = true;
               break experiments;
