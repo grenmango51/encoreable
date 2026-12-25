@@ -1835,6 +1835,8 @@ export function unshownBy(formatid, set, shares, slot, turns) {
     const key = all.find(key => shares.get(key)?.[0] < shares.get(key)?.[1]);
     return key ? [[name, { parts: fractionsIn(shares.get(key)), grows: !keys.includes(key) }]] : [];
   }));
+  // What the one that gets it holds can change how much that is (Big Root).
+  const seed = battle.dex.conditions.get('leechseed'), changes = Boolean(mon.getItem().onTryHeal), got = hp => (changes ? battle.runEvent('TryHeal', mon, null, seed, hp) : hp);
   return (max, given) => {
     const displays = healthDisplays(mon, false, max);
     let hidden, token, wrong = 0;
@@ -1852,7 +1854,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
-        const amounts = gift ? lastOf(gifts[i].last, gift) : simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
+        const amounts = gift ? lastOf(gifts[i].last, gift).map(got) : simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
           return amounts.includes(moved) || hp === max && moved <= most;
@@ -5437,44 +5439,57 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
     const solvePaired = async (start) => {
       if (!Number.isFinite(start.score[2])) return;
-      const lines = turns.flat(), pairs = new Map(), model = new Battle({ formatid }), found = [];
+      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [];
       for (const [i, line] of lines.entries()) {
         const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
           slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
-        if (to && by && !to.pinned && !to.max) pairs.set(`${to.side}:${to.i} ${by.side}:${by.i}`, { to, by });
+        if (to && by) givers.set(by, (givers.get(by) ?? new Set()).add(to));
       }
       try {
-        for (const { to, by } of pairs.values()) {
+        // Whoever got some of it has to fit what one maximum gives, each with its own.
+        for (const [by, getters] of givers) {
           const who = [diff.expected.split('|')[2], drained(turns[diff.turn][diff.index - 1], diff.expected)].filter(Boolean);
-          if (![to, by].some(slot => who.some(x => slot.side === identSide(x) && slot.name === identName(x)))) continue;
+          if (![by, ...getters].some(slot => who.some(x => slot.side === identSide(x) && slot.name === identName(x)))) continue;
+          if (![...getters].some(to => !to.pinned && !to.max)) continue;
           const share = [`-damage Leech Seed ${by.side} ${by.name}`, '-damage Leech Seed'].map(key => shares.get(key)).find(range => range?.[0] < range?.[1]);
           if (!share) continue;
           const part = fractionsIn(share)[0];
-          const [mine, theirs] = [to, by].map((slot) => {
-            const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set), wrong = unshownBy(formatid, set, shares, slot, turns);
-            const now = hpAt(model, species, set, set.evs.hp), all = [{ max: now, off: 0 }];
-            if (!slot.pinned && !slot.max) for (const patch of nearbyHp(formatid, set, training, Infinity)) {
-              const next = { ...set, ...patch }, max = hpAt(model, species, next, next.evs.hp);
-              all.push({ max, patch, off: Math.abs(max / now - 1) });
+          const [theirs, ...each] = [by, ...getters].map((slot) => {
+            const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set), all = [];
+            const now = hpAt(model, species, set, set.evs.hp), free = !slot.pinned && !slot.max;
+            // An item guessed for what it got before can be what is too much now.
+            const bare = slot !== by && !slot.pinned && slot.items.length && model.dex.items.get(set.item).onTryHeal ? [{ item: '' }] : [];
+            for (const lost of [{}, ...bare]) {
+              const wrong = unshownBy(formatid, { ...set, ...lost }, shares, slot, turns);
+              for (const patch of [{}, ...free ? nearbyHp(formatid, set, training, Infinity) : []]) {
+                const next = { ...set, ...patch }, max = hpAt(model, species, next, next.evs.hp), changed = { ...patch, ...lost };
+                all.push({ slot, wrong, max, patch: Object.keys(changed).length ? changed : undefined, off: Math.abs(max / now - 1) });
+              }
             }
-            return { all, wrong };
+            return all;
           });
           // Only what it gives counts of the one it is taken from: the nearest maximum with each amount.
           const gifts = new Map(), key = `${by.side} ${by.name}`;
-          for (const one of theirs.all) {
-            one.wrong = theirs.wrong(one.max);
-            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), was = gifts.get(amount);
-            if (!was || one.wrong < was.wrong || one.wrong === was.wrong && one.off < was.off) gifts.set(amount, one);
+          for (const one of theirs) {
+            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), was = gifts.get(amount), wrong = one.wrong(one.max);
+            if (!was || wrong < was.wrong || wrong === was.wrong && one.off < was.off) gifts.set(amount, { ...one, wrong });
           }
-          const all = [...gifts].flatMap(([amount, one]) => mine.all.map(own => ({ own, one, off: own.off + one.off,
-            wrong: one.wrong + mine.wrong(own.max, new Map([[key, { amount, max: one.max }]])) })));
-          const now = all.find(x => !x.own.patch && !x.one.patch) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
+          const all = [...gifts].flatMap(([amount, one]) => {
+            const given = new Map([[key, { amount, max: one.max }]]);
+            return each.reduce((some, own) => {
+              const read = own.map(x => ({ ...x, wrong: x.wrong(x.max, given) })), least = Math.min(...read.map(x => x.wrong));
+              // As they are now, or as near to that as prints the most lines.
+              const kept = [read[0], ...read.filter(x => x.wrong === least && x !== read[0]).sort((a, b) => a.off - b.off).slice(0, each.length > 1 ? 6 : Infinity)];
+              return some.flatMap(x => kept.map(y => ({ parts: [...x.parts, y], off: x.off + y.off, wrong: x.wrong + y.wrong })));
+            }, [{ parts: [one], off: one.off, wrong: one.wrong }]);
+          });
+          const now = all.find(x => x.parts.every(part => !part.patch)) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
           if (least >= now.wrong) continue;
-          for (const { own, one, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: [[to, own.patch], [by, one.patch]].filter(([, patch]) => patch) });
+          for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
         }
         for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
           if (done()) return;
-          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, alone(model, start, slot, patch)), start.sets);
+          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;

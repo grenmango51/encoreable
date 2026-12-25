@@ -1239,6 +1239,9 @@ console.log('PASS: a replay older than a ban is read and rebuilt with only that 
   const paired = unshownBy('gen9ou', set, own, { side: 'p2', name: 'Abomasnow' }, [[`|switch|${snow}|Abomasnow, M|100/100`, ...lines]]);
   assert.deepEqual([[347, 325], [347, 318], [362, 333]].map(([mine, theirs]) => paired(mine, new Map([['p1 Overqwil', { amount: Math.floor(theirs / 8), max: theirs }]])) > 0),
     [true, false, false]);
+  // A Big Root makes 52 of the 40 that a maximum of 320 gives.
+  const rooted = item => unshownBy('gen9ou', { ...set, item }, own, { side: 'p2', name: 'Abomasnow' }, [[`|switch|${snow}|Abomasnow, M|100/100`, `|-damage|${snow}|50/100`, ...leech('88/100', '76/100')]]);
+  assert.deepEqual(['Big Root', ''].map(item => rooted(item)(200, new Map([['p1 Overqwil', { amount: 40, max: 320 }]]))), [0, 1]);
 }
 console.log('PASS: a heal by a share of the maximum tells an odd one from an even one.');
 
@@ -5442,6 +5445,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     ['100/100', 'Nasty Plot', '100/100', '87/100', '100/100', '88/100', 'Protect']);
   const told = await searchReadings({ ...twice, sets: readOff(twice), known: [false, false] });
   assert(told.built.report.complete && told.work.rebuilds <= 50, `${JSON.stringify(told.built.report.diffs[0])} ${told.work.rebuilds}`);
+  // What the Spikes took from one that a Nasty Plot tells to be the Zoroark goes by its own maximum.
+  const spiked = played('gen9ou', [
+    [mon('Corviknight', 'Pressure', ['Protect']), { ...mon('Zoroark-Hisui', 'Illusion', ['Nasty Plot', 'Protect']), evs: { hp: 4, spa: 252 } }, mon('Arbok', 'Intimidate', ['Protect'])],
+    [mon('Garchomp', 'Rough Skin', ['Spikes', 'Swords Dance'])],
+  ], ['team 123', 'team 1'], [...Array(3).fill(['move 1', 'move 1']), ['switch 2', 'move 2'], ['move 1', 'move 2']], 0);
+  assert(spiked.observed.includes('|-damage|p1a: Arbok|75/100|[from] Spikes'));
+  const own = await searchReadings({ ...spiked, sets: [readOff(spiked)[0], spiked.sets[1]], known: [false, true] });
+  assert(own.built.report.complete && own.work.rebuilds <= 20, `${JSON.stringify(own.built.report.diffs[0])} ${own.work.rebuilds}`);
 }
 console.log('PASS: a heal by a stat, two wrong guesses on one holder, a copied ability, two lasting effects, a first move, a happiness, a move brought forward, a move never made, a hit held at 1 HP, an item for the Speed, an attack never made, a move nothing showed, a flinch, Spikes that did nothing, a hit worked out two turns before, a holder its item sent out, a best stat, the order of a party and an HP that jumps on the bench each name what to change.');
 
