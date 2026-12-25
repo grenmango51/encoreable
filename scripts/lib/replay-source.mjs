@@ -1322,7 +1322,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const mons = [];
   const member = details => ({
     ...parseDetails(details), name: null, moves: [], assumedMoves: [], refusedBy: [],
-    item: null, assumedItems: new Set(), ability: null,
+    item: null, assumedItems: new Set(), barredItems: new Set(), ability: null,
   });
   let teamSize;
   for (const line of lines) {
@@ -1400,6 +1400,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const lost = new Map();
   const changeHolding = (key, token) => {
     held.set(key, token);
+    unhurt.delete(key);
     const other = ambiguousStay.get(key);
     if (!other) {
       settledHeld.set(key, token);
@@ -1434,8 +1435,46 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const mon = monOf(h.origin);
     if (mon && mon.item === null) mon.item = resolved;
   };
+  // Whom each Pokemon has touched since it was left with nothing: a Sticky Barb went over
+  // to it then without a line. One that ended a turn unhurt by any did not hold one then, so
+  // the one that hurts it later came to it since, and it had brought nothing.
+  const touched = new Map(), unhurt = new Map();
+  const barbedBy = (key) => {
+    const own = holding(key), since = own && unhurt.get(key);
+    const givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    if (own && givers.length) nameItem(own, '');
+    if (givers.length !== 1) {
+      for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
+      return givers.length > 1;
+    }
+    const barb = holding(givers[0]);
+    nameItem(barb, 'Sticky Barb');
+    changeHolding(givers[0], null);
+    changeHolding(key, barb);
+    return true;
+  };
+  // An Assault Vest leaves its holder no status move, and a Choice item only one move for as long
+  // as it stays in. So what a Pokemon chose with the item it brought says which ones that is not.
+  const binding = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line)) ?
+    dex.items.all().filter(item => item.isChoice || item.onDisableMove) : [];
+  const refuses = (item, move) => {
+    let no = false;
+    item.onDisableMove?.call({ dex }, { moveSlots: [{ id: move.id, move: move.name }], disableMove: () => { no = true; } });
+    return no;
+  };
+  const chosen = new Map();
+  const choseWith = (key, move) => {
+    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
+    if (!mon || mon.item !== null || move.id === 'struggle' || monOf(key) && canHave(monOf(key), 'Klutz')) return;
+    const before = chosen.get(key);
+    for (const item of binding) if (item.isChoice ? before?.held === h && before.id !== move.id : refuses(item, move)) mon.barredItems.add(item.name);
+    // What it learns by a Mimic takes the place of the move that it was tied to.
+    if (['mimic', 'sketch', 'transform'].includes(move.id)) chosen.delete(key);
+    else chosen.set(key, { held: h, id: move.id });
+  };
   const loseItem = (key) => {
     const h = holding(key);
+    touched.delete(key);
     if (trackItemOrigins) changeHolding(key, null);
     if (h) {
       lost.set(key, h);
@@ -1562,6 +1601,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
+  const standing = new Map(), barbed = new Set();
 
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
@@ -1574,6 +1614,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
       lastMove = null;
+    }
+    if (['switch', 'drag', 'replace'].includes(kind) && sKey) standing.set(p[2].slice(0, 3), sKey);
+    if (['switch', 'drag', 'replace', '-transform'].includes(kind)) chosen.delete(sKey);
+    if (kind === '-damage' && from === 'item: Sticky Barb') barbed.add(sKey);
+    if (kind === 'upkeep') {
+      for (const key of standing.values()) if (!barbed.has(key)) unhurt.set(key, idx);
+      barbed.clear();
     }
 
     // A Pokemon switched in has the ability and moveset it brought, or once it
@@ -1603,9 +1650,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       abilities.set(sKey, switchedIn.get(sKey));
     }
 
-    if (kind === '-terastallize' && !ambiguousStay.has(sKey)) {
-      const mon = monOf(sKey);
-      if (mon) mon.teraType = p[3];
+    if (kind === '-terastallize') {
+      // Of one that can be the Pokemon shown or an Illusion of it, either can have that type.
+      const mon = monOf(sKey), other = ambiguousStay.get(sKey);
+      if (mon && !other) mon.teraType = p[3];
+      else if (other) for (const one of [mon, monOf(other)]) if (one) one.assumedTera ??= p[3];
     }
     if (kind === '-zpower' && sKey) powering.add(sKey);
     if (expandedFormat(formatid) && sKey) {
@@ -1636,14 +1685,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       lastMove = p[3];
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
-        const mon = ms?.origin && monOf(ms.origin);
-        if (mon && !ms.ambiguous && ms.origin === sKey) {
-          const options = zMoveOptions(formatid, mon.species, p[3]);
+        const mon = ms?.origin === sKey && monOf(sKey);
+        // One that transformed uses the moves of another with its own crystal.
+        const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
+        if (species && !ms.ambiguous) {
+          const options = zMoveOptions(formatid, species, p[3]);
           const items = new Set(options.map(o => o.item));
           const moves = new Set(options.map(o => o.move));
           if (items.size === 1) nameItem(holding(sKey), options[0].item);
           if (moves.size === 1) addMove(ms, options[0].move);
-          if (options.length) mon.zOptions = options;
+          if (options.length && mon) mon.zOptions = options;
         }
         // A status Z-Move also names the underlying move in the log.
         if (tags.anim) addMove(ms, tags.anim);
@@ -1651,6 +1702,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
+        if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
       } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
         // A move called from the user's own slots (as by Sleep Talk).
         addMove(movesetOf(sKey), p[3]);
@@ -1784,10 +1836,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // An effect credited to an item: with `[of]` naming another Pokemon, that
     // one holds it - Rocky Helmet, Destiny Knot, a flung Berry - except where
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
+    if (kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
+      if (!touched.has(lastMover)) touched.set(lastMover, new Map());
+      touched.get(lastMover).set(sKey, idx);
+    }
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
       if (!tags.of && eating.get(sKey) === toID(item)) eating.delete(sKey);
+      else if (trackItemOrigins && item === 'Sticky Barb' && barbedBy(sKey)) { /* named as its giver's */ }
       else if (tags.of || !thrownAt(idx, p[2], item)) nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
     }
 
@@ -1887,6 +1944,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
+      ...(mon.item === null && mon.barredItems.size ? { barredItems: [...mon.barredItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standIns.length ? { standIns } : {}),
     });
@@ -1912,7 +1970,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       gender: mon.gender,
       shiny: mon.shiny,
       level: mon.level || 50,
-      ...(mon.teraType && { teraType: mon.teraType }),
+      ...((mon.teraType || mon.assumedTera) && { teraType: mon.teraType || mon.assumedTera }),
       evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
       // Champions does not dynamax, and this level is packed with the set.
       // It marks a movepool the log did not fill: an action that never showed
@@ -2189,8 +2247,8 @@ export function parseSource(file, raw) {
 
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
-  const tier = formatFromTier(lines);
-  const formatid = formatWhenPlayed(tier, lines);
+  const tier = formatFromTier(lines), told = inTodaysLines(lines);
+  const formatid = formatWhenPlayed(tier, told);
   const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
   return {
     kind: 'replay',
@@ -2205,7 +2263,7 @@ export function replaySource(link, lines = String(link.log || '').split('\n').ma
     // .json is the replay, a private one's password apart
     replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
       : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-    lines: inTodaysLines(lines),
+    lines: told,
     inputLog: null,
     seed: null,
   };

@@ -4,7 +4,7 @@
  * line says differently. Every rule leaves a log of today as it is, and none adds
  * anything the older log does not tell.
  */
-import { inTodaysWords } from './protocol.mjs';
+import { dancedAlong, inTodaysWords } from './protocol.mjs';
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played.
@@ -28,23 +28,34 @@ const from = (lines, start, test) => {
 
 // Showdown says when Pursuit catches a Pokemon on its way out, but did not around
 // September 2026: there only the move made ahead of its turn tells, and the
-// announcement goes back before it.
+// announcement goes back before it, and before the Mega Evolution that it was told with.
 const CAUGHT = /^\|move\|[^|]*\|Pursuit\|([^|]*)\|\[from\] ?(?:move: )?Pursuit$/;
+const EVOLVED = /^\|(?:detailschange|-mega|-burst|-terastallize)\|/;
 function caught(lines) {
-  const told = new Set();
-  return lines.flatMap((line) => {
+  const told = new Set(), out = [];
+  for (const line of lines) {
     if (/^\|(turn|switch)\|/.test(line)) told.clear();
-    const target = CAUGHT.exec(line)?.[1], announce = target && !told.has(target);
+    const target = CAUGHT.exec(line)?.[1];
+    if (target && !told.has(target)) {
+      const user = line.split('|')[2], since = out.findLastIndex(line => NEXT_ACTION.test(line)) + 1;
+      const evolved = out.findIndex((line, i) => i >= since && EVOLVED.test(line) && line.split('|')[2] === user);
+      out.splice(evolved < 0 ? out.length : evolved, 0, `|-activate|${target}|move: Pursuit`);
+    }
     const pokemon = target || /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(line)?.[1];
     if (pokemon) told.add(pokemon);
-    return announce ? [`|-activate|${target}|move: Pursuit`, line] : [line];
-  });
+    out.push(line);
+  }
+  return out;
 }
 
-// The end of a turn used to be printed after the win that ended it as well.
+// The end of a turn used to be printed after the win that ended it as well. The limit of 1000
+// turns made a battle a tie before the last of them began, and since January 2026 after it: that
+// one is then a turn in which nothing happened.
+const LIMIT = /^\|message\|It is turn 1000\. You have hit the turn limit!$/;
 function ended(lines) {
   const won = lines.findIndex(line => /^\|(win|tie)(\||$)/.test(line));
-  return won < 0 ? lines : lines.filter((line, i) => line !== '|upkeep' || i < won);
+  const over = won >= 0 && !lines.includes('|turn|1000') && lines.some(line => LIMIT.test(line));
+  return won < 0 ? lines : lines.flatMap((line, i) => line === '|upkeep' && i > won ? [] : over && LIMIT.test(line) ? ['|turn|1000', line] : [line]);
 }
 
 // Chilly Reception is announced before anything else can keep its user from moving,
@@ -153,11 +164,26 @@ const WAITING = [
   { item: 'Mirror Herb', since: Date.UTC(2025, 0, 30), then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && line.endsWith('|[from] item: Mirror Herb') },
   { item: 'Eject Pack', since: Date.UTC(2025, 4, 17), then: () => false },
 ];
+// The Berry that one eats once a move is over comes last: for what its own Life Orb cost it, or
+// where its Berserk had to wait for the whole of the move first.
+function beforeEating(lines, at) {
+  const began = lines.slice(0, at).findLastIndex(line => line.startsWith('|move|')), waits = new Set();
+  let first = at;
+  for (let i = began + 1; i < at; i++) {
+    const [, kind, who, what] = lines[i].split('|');
+    if (kind === '-damage' && lines[i].endsWith('|[from] item: Life Orb') || kind === '-ability' && /^(?:Berserk|Anger Shell)$/.test(what)) waits.add(who);
+    if (first === at && kind === '-enditem' && waits.has(who) && lines[i].endsWith('|[eat]')) first = i;
+    else if (first < at && !(waits.has(who) && /^-(?:enditem|heal|boost|curestatus|start)$/.test(kind))) first = at;
+  }
+  return first;
+}
 const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
 function waited(lines) {
   const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
   if (!waiting.length) return lines;
   const out = [], held = [];
+  // Through Gen 4 a move is over before those it knocked out faint.
+  const over = lines.some(line => /^\|gen\|[1-4]$/.test(line)) ? line => OVER.test(line) || line.startsWith('|faint|') : line => OVER.test(line);
   let entered = false;
   const used = () => {
     if (entered) held.sort((a, b) => a.after - b.after);
@@ -171,12 +197,12 @@ function waited(lines) {
       i = end - 1;
       continue;
     }
-    if (held.length && OVER.test(lines[i])) {
+    if (held.length && over(lines[i])) {
       const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1], left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(lines[i])?.[1];
       let at = mover ? beforeMoving(out, out.length, mover) : out.length;
       // What ends as one leaves comes with whoever takes its place.
       while (left && out[at - 1]?.startsWith(`|-end|${left}`) && out[at - 1].endsWith('|[silent]')) at--;
-      out.splice(at, 0, ...used());
+      out.splice(entered ? at : beforeEating(out, at), 0, ...used());
     }
     if (/^\|(?:switch|drag|move)\|/.test(lines[i])) entered = !lines[i].startsWith('|move|');
     out.push(lines[i]);
@@ -240,6 +266,27 @@ function gen3(lines) {
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
     const moved = new Set(entered.flatMap(([, own]) => own)), rest = out.slice(last, end).filter(line => !moved.has(line));
+    // One in love with whoever left gets over it once the one that enters is done.
+    const over = rest.findIndex(line => /^\|-end\|[^|]*\|Attract\|\[silent\]$/.test(line));
+    if (over >= 0) {
+      const done = from(rest, over + 1, line => entered.some(([way]) => line.startsWith(`|-ability|${way.split('|')[2]}|`)) || /^\|-(?:unboost|fail)\|/.test(line));
+      rest.splice(over, done - over, ...rest.slice(over + 1, done), rest[over]);
+    }
+    // One that the Spikes knock out faints before the next one enters, and so does whoever takes its place come in
+    // before that. Where nobody does, the battle is over and the others never entered.
+    const down = turn ? entered.findIndex(([line, own], k) => k < entered.length - 1 && own.includes(`|-damage|${line.split('|')[2]}|0 fnt|[from] Spikes`)) : -1;
+    const loser = down >= 0 && entered[down][0].split('|')[2];
+    if (loser && out[end] === `|faint|${loser}`) {
+      const next = from(out, end + 1, line => !/^\|(?:switch|move|turn|win|tie)\|/.test(line));
+      const relief = out[next]?.startsWith(`|switch|${loser.slice(0, 3)}`) ? from(out, next + 1, line => !NEXT_ACTION.test(line)) : next;
+      const before = entered.slice(0, down + 1).flat(2);
+      if (relief > next || /^\|(?:win|tie)\|/.test(out[next] || '')) {
+        const others = relief > next ? [...entered.slice(down + 1).flat(2), ...rest] : [];
+        out.splice(i, relief - i, ...before, ...out.slice(end, relief), ...others);
+        i = i + before.length + relief - end + others.length - 1;
+        continue;
+      }
+    }
     const block = turn ? entered.flat(2) : [...entered.map(([line]) => line), ...entered.flatMap(([, own]) => own)];
     out.splice(i, end - i, ...block, ...rest);
     i = end - 1;
@@ -307,6 +354,12 @@ function blocked(lines) {
   });
 }
 
+// A Pollen Puff at an ally with all its HP said that it is immune, until 9 March 2025.
+const full = lines => lines.filter((line, i) => {
+  const [, user, ally] = /^\|move\|(p\d)[a-d]: [^|]*\|Pollen Puff\|(p\d[a-d]: [^|]*)/.exec(lines[i - 1]) || [];
+  return !(ally?.startsWith(user) && line === `|-immune|${ally}`);
+});
+
 // Supersweet Syrup was announced twice in a row for a while.
 function syrupOnce(lines) {
   return lines.filter((line, i) => !(/^\|-ability\|[^|]*\|Supersweet Syrup$/.test(line) && lines[i + 1] === `${line}|boost`));
@@ -351,7 +404,10 @@ function masked(lines) {
 
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. Its details did not say so yet.
+// A switch without it is someone else in disguise since then.
+const CROWNED = Date.UTC(2022, 11, 22);
 function crowned(lines) {
+  if (!playedBefore(lines, CROWNED)) return lines;
   const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
   return lines.flatMap((line) => {
     const [, kind, who, what, , silent] = line.split('|');
@@ -364,24 +420,56 @@ function crowned(lines) {
 }
 
 // Of several that came in at once, each had all its effects before the next one until 28
-// January 2025. Today a Hospitality waits for the abilities of the others.
+// January 2025, its ability before its item. Today some wait for those of everyone: the
+// seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality or
+// a Protosynthesis and what the weather makes of a forme, then a Booster Energy.
 const TOGETHER = Date.UTC(2025, 0, 29);
+const HELD_BACK = [
+  [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/],
+  [1, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/],
+  [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/],
+  [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/],
+  [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
+  [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/],
+  [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
+];
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
   const out = lines.slice();
-  for (let i = 0; i < out.length; i++) {
-    const guest = /^\|-heal\|([^|]*)\|.*\|\[from\] ability: Hospitality\|/.exec(out[i])?.[1];
-    if (!guest) continue;
-    let start = i;
-    while (out[start - 1]?.startsWith('|-')) start--;
-    const end = from(out, i + 1, line => line.startsWith('|-'));
-    const entered = [1, 2].every(k => /^\|(?:switch|drag)\|/.test(out[start - k]));
-    if (!entered || out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest)) continue;
-    out.splice(end - 1, 0, ...out.splice(i, 1));
-    i = end - 1;
+  for (let at = 1; at < out.length; at++) {
+    if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
+    const entered = new Set();
+    let end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line));
+    // What ends as one leaves comes with whoever takes its place.
+    const left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(out[end])?.[1];
+    while (left && end > at && out[end - 1].startsWith(`|-end|${left}`) && out[end - 1].endsWith('|[silent]')) end--;
+    for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
+    const ranks = [[], [], [], []];
+    // What an effect of the field set off came right after it, as it does today.
+    let roused = false;
+    for (let i = at; i < end; i++) {
+      const [rank, first, rest] = roused ? [0] : HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])) || [0];
+      const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
+      const hurt = first && HAS_HP.test(out[i]) && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
+      const into = ranks[hurt ? 0 : rank];
+      into.push(out[i]);
+      while (rest && i + 1 < end && rest.exec(out[i + 1])?.[1] === who) into.push(out[++i]);
+      roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
+    }
+    // What the weather or terrain of one roused in another before a third one's took its place is never roused today.
+    for (const { groups: { who, ability } } of ranks[0].map(line => /^\|-end\|(?<who>[^|]*)\|(?<ability>Protosynthesis|Quark Drive)$/.exec(line)).filter(Boolean)) {
+      const begun = ranks[2].findIndex(line => line === `|-activate|${who}|ability: ${ability}`);
+      if (begun < 0) continue;
+      ranks[2].splice(begun, 2);
+      ranks[0].splice(ranks[0].indexOf(`|-end|${who}|${ability}`), 1);
+    }
+    const now = ranks.flat();
+    out.splice(at, end - at, ...now);
+    at += now.length;
   }
   return out;
 }
+const ENTERED = /^\|(?:switch|drag)\|/;
 const HAS_HP = /^\|-(?:damage|heal|sethp)\|/;
 
 // The breeds of a Paldean Tauros went by their types, and the first one by no name of its
@@ -392,7 +480,65 @@ function bred(lines) {
     (all, head, type) => head + BREED[type]));
 }
 
+// The substitute of a Shed Tail says so since late December 2022.
+const shed = lines => lines.map((line, i) =>
+  /^\|-start\|[^|]*\|Substitute$/.test(line) && /^\|move\|[^|]*\|Shed Tail\|/.test(lines[i - 1]) ? `${line}|[from] move: Shed Tail` : line);
+
+// Through Gen 5 nothing was said when a move that traps (Wrap) ended because its user had left,
+// until 17 April 2025: it ends with the turn, after what else that costs or gives the one it held.
+const FREED = Date.UTC(2025, 3, 18), OWN_END = /\|\[from\] (?:item: Leftovers|Leech Seed|brn|psn|tox|Nightmare|Curse)(?:\||$)/;
+function freed(lines) {
+  const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5));
+  if (!(gen <= 5) || !playedBefore(lines, FREED) || !lines.some(line => line.endsWith('|[partiallytrapped]'))) return lines;
+  const held = new Map(), out = [], place = who => String(who).split(':')[0];
+  let acted = 0;
+  for (const [i, line] of lines.entries()) {
+    const [, kind, who, what, of] = line.split('|');
+    if (kind === '-activate' && what?.startsWith('move: ') && of?.startsWith('[of] ') && lines.slice(i, from(lines, i, line => !line.startsWith('|turn|'))).some(line =>
+      line.startsWith(`|-damage|${who}|`) && line.endsWith(`|[from] ${what}|[partiallytrapped]`))) held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
+    if (kind === '-end' && line.includes('|[partiallytrapped]')) held.delete(who);
+    if (['switch', 'drag', 'faint'].includes(kind)) {
+      for (const [one, trap] of held) {
+        if (place(one) === place(who)) held.delete(one);
+        else if (place(trap.by) === place(who)) trap.left = true;
+      }
+    }
+    if (['move', 'switch', 'drag', 'cant', 'faint'].includes(kind)) acted = out.length;
+    if (kind === 'upkeep') for (const [one, { what, left }] of held) {
+      if (!left) continue;
+      const last = out.findLastIndex((line, k) => k > acted && line.split('|')[2] === one && OWN_END.test(line));
+      out.splice(last < 0 ? out.length : last + 1 + /^\|-heal\|.*\|\[silent\]$/.test(out[last + 1] || ''), 0, `|-end|${one}|${what}|[partiallytrapped]|[silent]`);
+      held.delete(one);
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+// Another server leaves out what a Pokemon without HP is, or tells its status instead.
+const fallen = lines => lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
+
+// Until 30 December 2022 nothing told of what a Glaive Rush leaves its user open to: it
+// follows what the move did to its target.
+const RUSHED = Date.UTC(2022, 11, 31);
+function rushed(lines) {
+  if (!playedBefore(lines, RUSHED) || lines.some(line => line.startsWith('|-singlemove|') && line.includes('|Glaive Rush|'))) return lines;
+  let user = null, target = null;
+  return lines.flatMap((line) => {
+    const [, kind, who, what, on] = line.split('|');
+    if (!line.startsWith('|-')) [user, target] = kind === 'move' && what === 'Glaive Rush' ? [who, on] : [];
+    const hit = user && who === target && (kind === '-damage' && !line.includes('|[from] ') ||
+      (kind === '-end' && what === 'Substitute' || kind === '-activate' && /\|Substitute\|.*\[damage\]/.test(line)));
+    if (!hit) return [line];
+    const told = `|-singlemove|${user}|Glaive Rush|[silent]`;
+    user = null;
+    return [line, told];
+  });
+}
+
+const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

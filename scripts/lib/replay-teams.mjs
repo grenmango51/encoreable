@@ -429,7 +429,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     const zOptions = boxes.zOptions || [];
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
-    ]).filter(couldHold);
+    ]).filter(item => couldHold(item) && !boxes.barredItems?.includes(dex.items.get(item).name));
     const otherForme = otherFormeMoves(dex, formatid, species.id);
     const guesses = unique([...possible, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
