@@ -140,7 +140,7 @@ function replaced(lines) {
 
 // What Steel Beam and Mind Blown cost their user comes after the knock-outs they made,
 // and the Berries their targets ate. Until the summer of 2026 it came first, with the
-// user's own knock-out.
+// user's own knock-out or Berry.
 const COST = /^\|-damage\|([^|]*)\|[^|]*\|\[from\] ?(?:steelbeam|mindblown)$/i;
 function paidLast(lines) {
   const out = lines.slice();
@@ -148,7 +148,7 @@ function paidLast(lines) {
     const user = COST.exec(out[i])?.[1];
     if (!user) continue;
     const of = line => line.split('|')[2];
-    const own = from(out, i + 1, line => line === `|faint|${user}` || line.startsWith(`|-end|${user}|`) && line.endsWith('|[silent]'));
+    const own = from(out, i + 1, line => line === `|faint|${user}` || of(line) === user && /^\|-(?:end\|.*\|\[silent\]|enditem\|.*\|\[eat\]|\w+\|.*\|\[from\] item: .*)$/.test(line));
     let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
     const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line));
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
@@ -676,6 +676,13 @@ function hangry(lines) {
   });
 }
 
+// Until 28 January 2025 a Sticky Web still caught one that the rocks or Spikes beside it had
+// just knocked out.
+const uncaught = lines => lines.filter((line, i) => {
+  const [, who] = /^\|-activate\|([^|]*)\|move: Sticky Web$/.exec(line) || [];
+  return !who || !/^\|-damage\|[^|]*\|0 fnt\|\[from\] (?:Stealth Rock|Spikes)$/.test(lines[i - 1]) || lines[i - 1].split('|')[2] !== who;
+});
+
 // A Court Change with nothing to swap used to say that it swapped before it failed.
 const unswapped = lines => lines.filter((line, i) => line !== '|-swapsideconditions' || !lines[i + 1]?.startsWith('|-fail|'));
 
@@ -728,5 +735,5 @@ function tookOver(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
