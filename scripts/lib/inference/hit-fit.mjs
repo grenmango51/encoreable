@@ -144,8 +144,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [move] = rest, { damageCallback } = move || {};
         if (damageCallback) {
           mine.from = { mon: source, hp: source.hp, max: source.maxhp };
-          // Some give back what their user has just taken, however often over (Counter).
-          if (/\.damage\b/.test(String(damageCallback))) mine.returns = hits.findLast(x => x.turn === b.turn && x.target === source && x.source === target);
+          // Some give back what their user has just taken, however often over, also to the one that came in for its attacker (Counter).
+          if (/\.damage\b/.test(String(damageCallback))) mine.returns = hits.findLast(x => x.turn === b.turn && x.target === source && (x.source === target || x.source.side === target?.side && !x.source.isActive));
           move.damageCallback = function (...args) {
             asked = new Set();
             const { random } = b, drawn = [];
