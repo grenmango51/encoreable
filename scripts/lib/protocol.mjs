@@ -207,8 +207,12 @@ export function beatUpOff(names, strengths, lines, side) {
   const weigh = () => {
     const hits = use?.hits.map((hit, i) => ({ ...hit, by: hit.times * strong.get(use.able[i]) })).filter(hit => hit.by) || [];
     use = null;
-    const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
-    if (hits.length > 1) off += sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2));
+    const offOf = hits => {
+      const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
+      return hits.length > 1 ? sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2)) : 0;
+    };
+    // The one that met full HP can have been weakened alone (Multiscale).
+    off += hits[0]?.full ? Math.min(offOf(hits), 4 + offOf(hits.slice(1))) : offOf(hits);
   };
   for (const line of lines) {
     const [, kind, who, what, hp] = line.split('|');
@@ -221,10 +225,9 @@ export function beatUpOff(names, strengths, lines, side) {
     } else if (use && kind === '-crit' && who === use.target) use.times = critical;
     else if (enters || kind === '-damage' || kind === '-heal') {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
-      // A knockout only shows the least the hit did.
+      // A knockout only shows the least the hit did, and says nothing here.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
-        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max });
-        else use.able.length = 0;
+        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
         use.times = 1;
       }
       left.set(who, share);

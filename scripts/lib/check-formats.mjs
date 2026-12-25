@@ -4458,6 +4458,11 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const told = ['|gen|9', '|switch|p1a: Weavile|Weavile|100/100', '|switch|p2a: Suicune|Suicune|100/100', '|move|p1a: Weavile|Beat Up|p2a: Suicune',
       '|-damage|p2a: Suicune|83/100', '|-crit|p2a: Suicune', '|-damage|p2a: Suicune|67/100', '|-damage|p2a: Suicune|49/100'];
     assert(beatUpOff(['Weavile', 'Gengar', 'Metagross'], [17, 11, 18], told, 'p1') < 1 && beatUpOff(['Weavile', 'Metagross', 'Gengar'], [17, 18, 11], told, 'p1') > 9);
+    // A Multiscale halves the first alone, and a knockout takes nothing from the hits before it.
+    for (const [start, ...after] of [['100', '96/100', '90/100', '81/100'], ['30', '21/100', '15/100', '0 fnt']]) {
+      const told = ['|gen|9', '|switch|p1a: Weavile|Weavile|100/100', `|switch|p2a: Dragonite|Dragonite|${start}/100`, '|move|p1a: Weavile|Beat Up|p2a: Dragonite', ...after.map(hp => `|-damage|p2a: Dragonite|${hp}`)];
+      assert(beatUpOff(['Weavile', 'Gengar', 'Metagross'], [17, 11, 18], told, 'p1') < 6 && beatUpOff(['Weavile', 'Metagross', 'Gengar'], [17, 18, 11], told, 'p1') > 15, start);
+    }
   }
   {
     // After an Agility, Mega Metagross still moves behind a Darkrai: that takes a
