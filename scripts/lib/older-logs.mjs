@@ -402,6 +402,21 @@ function givenFirst(lines) {
   return out;
 }
 
+// Until 24 November 2026 a Jaw Lock still held the one of the two that could be, beside a Ghost
+// or one held already. Today it then holds neither.
+const HELD_ALONE = Date.UTC(2026, 10, 25);
+function bitten(lines) {
+  if (!playedBefore(lines, HELD_ALONE)) return lines;
+  let act = 0;
+  const acts = lines.map(line => (/^\|(?:move|switch|cant|upkeep)\|?/.test(line) ? ++act : act)), alone = new Set();
+  for (const [i, line] of lines.entries()) {
+    if (!/^\|move\|[^|]*\|Jaw Lock\|/.test(line)) continue;
+    const held = lines.flatMap((x, k) => (acts[k] === acts[i] && /^\|-activate\|[^|]*\|trapped$/.test(x) ? [k] : []));
+    if (held.length === 1) alone.add(held[0]);
+  }
+  return lines.filter((line, i) => !alone.has(i));
+}
+
 // A room given its tournament's name after the battle began prints it there.
 function named(lines) {
   const start = lines.indexOf('|start');
@@ -578,5 +593,5 @@ const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

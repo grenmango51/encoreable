@@ -575,6 +575,9 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const [mine, theirs] = [['p1b: Wyrdeer', 'p2b: Landorus'], ['p2b: Landorus', 'p1b: Wyrdeer']].map(([who, foe]) => [`|-ability|${who}|Intimidate|boost`, `|-unboost|${foe}|atk|1`]);
   const swapped = [...swap('Skill Swap'), ...theirs, ...mine, '|move|p2b: Landorus|Rock Slide|p1b: Wyrdeer'];
   assert.deepEqual([[...swap('move: Skill Swap'), ...mine, ...theirs, swapped.at(-1)], swapped].map(inTodaysLines), [swapped, swapped]);
+  // A Jaw Lock held its user alone beside a Ghost.
+  const bite = (day, ...held) => ['|gen|9', `|t:|${Date.UTC(2026, 10, day) / 1000}`, '|move|p2b: Moon|Jaw Lock|p1b: Dusclops', '|-damage|p1b: Dusclops|76/100', ...held.map(who => `|-activate|${who}|trapped`), '|upkeep'];
+  assert.deepEqual([bite(20, 'p2b: Moon'), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')].map(inTodaysLines), [bite(20), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')]);
   // Between allies it names neither ability, and says that it does not.
   const among = '|-activate|p1b: Dusclops|Skill Swap|||[of] p1a: Incineroar', hint = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
   const [cowed, frisked] = [['|-ability|p1b: Dusclops|Intimidate|boost', '|-unboost|p2a: Goodra|atk|1'], ['|-item|p2a: Goodra|Leftovers|[from] ability: Frisk|[of] p1a: Incineroar']];
@@ -4867,6 +4870,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Spectrier', ability: 'Grim Neigh', item: 'Bright Powder', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Nasty Plot'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
       ],
       guess: ([, [spectrier]]) => Object.assign(spectrier, { item: 'Life Orb' }) },
+    // Two Speeds put the abilities of two that came in together in their order. An Iron Ball does as well, but has its holder healed by the terrain.
+    { formatid: 'gen9championsvgc2026regmd', lead: ['team 1234', 'team 1234'], choices: [['move 1, move 1', 'move 1 1, move 1 1']], most: 60, seed: '1,2,3,4',
+      teams: [
+        [{ species: 'Pelipper', ability: 'Drizzle', nature: 'Relaxed', evs: { hp: 32, def: 32 }, moves: ['Tailwind'] }, { species: 'Archaludon', ability: 'Stamina', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Protect'] }],
+        [{ species: 'Incineroar', ability: 'Intimidate', nature: 'Careful', evs: { hp: 32, spd: 32 }, moves: ['Fake Out'] }, { species: 'Rillaboom', ability: 'Grassy Surge', nature: 'Adamant', evs: { hp: 32, atk: 32 }, moves: ['Fake Out'] }],
+      ].map(team => [...team, ...bench, { species: 'Garchomp', ability: 'Rough Skin', evs: { hp: 32 }, moves: ['Protect'] }].slice(0, 6)),
+      guess: ([[pelipper], [incineroar]]) => { Object.assign(pelipper, { nature: 'Timid', evs: { hp: 2, spa: 32, spe: 32 }, item: '' }); Object.assign(incineroar, { nature: 'Sassy', evs: { hp: 32, spd: 32 } }); } },
+    // A rain that goes on is a Damp Rock's, and in the place of an Iron Ball it takes two other Speeds.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 2', 'move 2'], ...Array(5).fill(['move 1', 'move 1'])], most: 300, seed: '1,2,3,4',
+      teams: [
+        [{ species: 'Politoed', ability: 'Drizzle', item: 'Damp Rock', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Haze', 'Weather Ball'] }],
+        [{ species: 'Umbreon', ability: 'Synchronize', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Curse', 'Foul Play'] }],
+      ],
+      guess: ([[politoed], [umbreon]]) => { Object.assign(politoed, { nature: 'Timid', evs: { hp: 252, spe: 252 }, item: 'Iron Ball' }); Object.assign(umbreon, { nature: 'Sassy', evs: { hp: 252, spd: 252 } }); } },
     // What a Flare Blitz costs says how much was left of the Klefki it knocked out, which only a Big Root had healed that far.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 2', 'move 1'], ['move 2', 'move 2'], ['move 1', 'move 2']], most: 400, seed: '2,2,3,4',
       teams: [
