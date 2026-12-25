@@ -11,8 +11,8 @@ const TIMESTAMP = 't:';
 
 // A queued move may announce itself before its user ever acts. Other
 // callbacks execute the queued move during a switch, with the move itself
-// as its [from] tag. Use these lines to order guesses, never to prove a
-// move slot. Showdown must still offer the choice and reproduce the log.
+// as its [from] tag. The second kind orders guesses and proves no move slot:
+// Showdown must still offer the choice and reproduce the log.
 export function announcedMove(dex, parts, from) {
   if (parts[1] === '-singleturn' && parts[3]?.startsWith('move: ')) {
     const move = dex.moves.get(parts[3].slice(6));
@@ -73,6 +73,7 @@ const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|
 const OLD_WORDING = [
   [/\|\[from\](?=\w)/, '|[from] '],
   [/^(\|-weather\|)Snow(?=\||$)/, '$1Snowscape'],
+  [/^(\|-weather\|[A-Z][a-z]+) (?=[A-Z][a-z]+(?:\||$))/, '$1'],
   [/^(\|-activate\|[^|]*\|)(?:move: )?Skill Swap\|([^|]+)\|\[ability\] ([^|]*)\|\[ability2\] ([^|]*)$/, '$1Skill Swap|$3|$4|[of] $2'],
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
@@ -85,6 +86,7 @@ const OLD_WORDING = [
   [/^(\|-damage\|[^|]*\|[^|]*\|\[from\] (?:psn|brn|Salt Cure|Spikes|Stealth Rock))\|\[of\] [^|]*$/, '$1'],
   [/^(\|-start\|[^|]*\|)move: Salt Cure\|\[of\] [^|]*$/, '$1Salt Cure'],
   [/^(\|-end\|[^|]*\|)move: (?=Disable$)/, '$1'],
+  [/^(\|-start\|[^|]*\|)move: (?=Mud Sport$)/, '$1'],
   [/^\|-curestatus\|[^|]*\|[^|]*\|\[from\] ability: Natural Cure$/, '$&|[silent]'],
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
   [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
@@ -127,11 +129,12 @@ function headed(lines) {
   return [...rest, ...sizes, ...lines.slice(start)];
 }
 
-// A dance that Dancer copied for a Pokemon locked into another move fails without a word
-// of where it came from.
+// A dance that Dancer copied fails without a word of where it came from for a Pokemon
+// locked into another move, and so does one that something else keeps it from (Taunt).
 const COPIES = /^\|-activate\|([^|]*)\|ability: Dancer$/;
 export function dancedAlong(line, before) {
-  return line.endsWith('||[still]') && line.startsWith(`|move|${COPIES.exec(before)?.[1]}|`) ? `${line}|[from] ability: Dancer` : line;
+  const who = COPIES.exec(before)?.[1];
+  return who && (line.endsWith('||[still]') && line.startsWith(`|move|${who}|`) || line.startsWith(`|cant|${who}|`) && !line.endsWith('|[from] ability: Dancer')) ? `${line}|[from] ability: Dancer` : line;
 }
 
 /**

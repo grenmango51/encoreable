@@ -16,7 +16,7 @@ const playedBefore = (lines, date) => {
 // confusion, wake up, thaw or change its stance before the move is named.
 const beforeMoving = (lines, at, user) => {
   const first = [`|-activate|${user}|confusion`, `|-end|${user}|confusion`, `|-activate|${user}|move: Attract|`,
-    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-formechange|${user}|Aegislash`];
+    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
   while (first.some(start => lines[at - 1]?.startsWith(start))) at--;
   return at;
 };
@@ -127,7 +127,7 @@ function replaced(lines) {
     let first = i;
     for (let k = i - 1; k >= 0 && !NEXT_ACTION.test(out[k]); k--) {
       const at = out[k].split('|')[2] === copier, by = `|[from] ability: ${ability}`;
-      if (at && (out[k] === `|-ability|${copier}|${ability}` || out[k] === `|-ability|${copier}|${ability}|boost` || out[k].endsWith(by)) ||
+      if (at && (out[k] === `|-ability|${copier}|${ability}` || out[k] === `|-ability|${copier}|${ability}|boost` || out[k].endsWith(by) || out[k].split('|')[3] === `ability: ${ability}`) ||
         out[k].includes(`${by}|[of] ${copier}`)) first = k;
     }
     if (first < i) out.splice(first, 0, ...out.splice(i, 1));
@@ -147,7 +147,7 @@ function paidLast(lines) {
     const of = line => line.split('|')[2];
     const own = from(out, i + 1, line => line === `|faint|${user}` || line.startsWith(`|-end|${user}|`) && line.endsWith('|[silent]'));
     let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
-    const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||-end\|.*\|\[silent\])/.test(line));
+    const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line));
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
     if (end > own) out.splice(i, end - i, ...out.slice(own, end), ...out.slice(i, own));
     i = Math.max(i, end - 1);
@@ -192,9 +192,12 @@ function waited(lines) {
   for (let i = 0; i < lines.length; i++) {
     const [, holder, item] = /^\|-enditem\|([^|]*)\|([^|]*)$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
     if (use) {
-      const end = from(lines, i + 1, line => use.then(line, holder));
-      held.push({ after: waiting.indexOf(use), told: lines.slice(i, end) });
+      const end = from(lines, i + 1, line => use.then(line, holder)), told = lines.slice(i, end);
       i = end - 1;
+      // One picked up as the turn ended was used after the last of that, and is now a part of it.
+      const ending = out.lastIndexOf('|upkeep');
+      if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
+      else held.push({ after: waiting.indexOf(use), told });
       continue;
     }
     if (held.length && over(lines[i])) {
@@ -224,11 +227,29 @@ function balloonFirst(lines) {
   return out;
 }
 
+// Through Gen 4 what a move takes with a hit (Thief, Knock Off, Rapid Spin) comes before what
+// an ability does to whoever touched its holder, since 11 April 2026. It came after that before.
+const TAKES_FIRST = Date.UTC(2026, 3, 12), TAKES = /\|\[from\] move: (?:Thief|Covet|Knock Off|Rapid Spin)(?:\||$)/;
+const TOUCHED = /^\|-(?:status|start|damage)\|([^|]*)\|.*\|\[from\] ability: (?:Static|Poison Point|Flame Body|Effect Spore|Cute Charm|Rough Skin)\|\[of\] /;
+function takesFirst(lines) {
+  if (!lines.some(line => /^\|gen\|[1-4]$/.test(line)) || !playedBefore(lines, TAKES_FIRST)) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const user = TOUCHED.exec(out[i])?.[1];
+    if (!user) continue;
+    const at = from(out, i + 1, line => line.startsWith('|-') && !TAKES.test(line)), end = from(out, at, line => TAKES.test(line));
+    if (end === at || !out.slice(at, end).some(line => line.includes(`|[of] ${user}`) || line.split('|')[2] === user)) continue;
+    out.splice(i, end - i, ...out.slice(at, end), ...out.slice(i, at));
+    i = end - 1;
+  }
+  return out;
+}
+
 // Upstream wrote Gen 3 anew in October 2026. Whoever enters now meets the Spikes and
 // starts its weather before the next one enters, and at the start of a battle the
-// weather comes ahead of an Intimidate. A Destiny Bond is told before its user faints,
-// and what Pursuit does to a switch after. One asleep or frozen no longer catches a
-// Pokemon that leaves, so it is told that it cannot move once the switch is done.
+// weather comes ahead of an Intimidate. Destiny Bond and Grudge are told before their
+// user faints, and what Pursuit does to a switch after. One asleep or frozen no longer
+// catches a Pokemon that leaves, so it is told that it cannot move once the switch is done.
 const WEATHER = /^\|-weather\|[^|]*\|\[from\] ability: [^|]*\|\[of\] (.*)$/;
 const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after a Pursuit target faints.';
 // Since 18 October 2026 a Pokemon that a future move knocks out faints once the turn has
@@ -256,7 +277,7 @@ function gen3(lines) {
     const next = /^\|faint\|(.*)$/.exec(out[i + 1])?.[1];
     if (next && (out[i] === LATE_SWITCH)) out.splice(i, 2, out[i + 1], out[i]);
     const fell = /^\|faint\|(.*)$/.exec(out[i])?.[1];
-    if (fell && out[i + 1] === `|-activate|${fell}|move: Destiny Bond`) out.splice(i, 2, out[i + 1], out[i]);
+    if (fell && (out[i + 1] === `|-activate|${fell}|move: Destiny Bond` || /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[i + 1]))) out.splice(i, 2, out[i + 1], out[i]);
     if (!/^\|(?:switch|drag)\|/.test(out[i])) continue;
     const last = from(out, i, line => /^\|(?:switch|drag)\|/.test(line)), end = from(out, last, line => !NEXT_ACTION.test(line));
     const entered = [];
@@ -421,8 +442,9 @@ function crowned(lines) {
 
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
-// seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality or
-// a Protosynthesis and what the weather makes of a forme, then a Booster Energy.
+// seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
+// Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy, and
+// a Berry comes last.
 const TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/],
@@ -430,8 +452,10 @@ const HELD_BACK = [
   [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/],
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/],
   [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
+  [2, /^\|-copyboost\|([^|]*)\|.*\|\[from\] ability: Costar$/],
   [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/],
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
+  [4, /^\|-enditem\|([^|]*)\|[^|]* Berry\|\[eat\]$/, /^\|-(?:heal|boost|curestatus|start)\|([^|]*)\|/],
 ];
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
@@ -439,12 +463,14 @@ function hosted(lines) {
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
     const entered = new Set();
-    let end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line));
+    let end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line) && !OVER.test(line));
+    const mover = /^\|(?:move|cant)\|([^|]*)/.exec(out[end])?.[1];
+    if (mover) end = Math.max(at, beforeMoving(out, end, mover));
     // What ends as one leaves comes with whoever takes its place.
     const left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(out[end])?.[1];
     while (left && end > at && out[end - 1].startsWith(`|-end|${left}`) && out[end - 1].endsWith('|[silent]')) end--;
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
-    const ranks = [[], [], [], []];
+    const ranks = [[], [], [], [], []];
     // What an effect of the field set off came right after it, as it does today.
     let roused = false;
     for (let i = at; i < end; i++) {
@@ -536,9 +562,21 @@ function rushed(lines) {
   });
 }
 
+// Showdown takes some signs out of a name after it has trimmed the name, which can leave blanks around
+// it. No name can be given that way again: such a Pokemon goes by the name without them.
+function trimmed(lines) {
+  const names = new Map();
+  for (const line of lines) {
+    const [, side, name] = /^\|(?:switch|drag|replace)\|(p[1-4])[a-d]: ([^|]*)\|/.exec(line) || [], now = name?.replace(/\s+/g, ' ').trim();
+    if (now && now !== name) names.set(`${side} ${name}`, now);
+  }
+  if (!names.size) return lines;
+  return lines.map(line => line.split('|').map(part => part.replace(/^((?:\[of\] )?(p[1-4])[a-d]?: )(.*)$/, (all, head, side, name) => (names.has(`${side} ${name}`) ? head + names.get(`${side} ${name}`) : all))).join('|'));
+}
+
 const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

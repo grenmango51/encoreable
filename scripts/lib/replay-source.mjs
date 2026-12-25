@@ -28,6 +28,7 @@ import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, replayMov
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST } from './rounded-hp.mjs';
+import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
@@ -123,23 +124,39 @@ function clausesThen(dex, rules, lines) {
 
 // When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
 const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
+// What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth
+// or a sixth: 93%, 87% and 83% are rounded down, 95%, 88% and 84% up, and 94% can be either.
+function roundedFromFull(lines) {
+  const full = new Set();
+  for (const line of lines) {
+    const [, kind, who, what, hp, from] = line.split('|');
+    if (['switch', 'drag'].includes(kind)) { if (hp?.startsWith('100/100')) full.add(who); else full.delete(who); }
+    if (kind !== '-damage') continue;
+    const share = full.delete(who) && /^\[from\] (?:Stealth Rock|Spikes|Sandstorm|brn)$/.test(hp || from || '') && /^(93|95|87|88|83|84)\/100(?![gyr])/.exec(what)?.[1];
+    if (share) return ['93', '87', '83'].includes(share);
+  }
+}
 function roundedDown(dex, lines) {
   const date = Date.parse(battleDateOf(lines));
   if (!(date >= ROUNDED[0] && date < ROUNDED[2]) || dex.currentMod.startsWith('champions')) return false;
   const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
-  return said.length ? said.some(Boolean) : date < ROUNDED[1];
+  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? date < ROUNDED[1];
 }
 
 // Until 25 June 2025 a few whole percentages were printed as the next one. Only a log with one of those needs to know.
 const SHARED_FIRST = Date.UTC(2025, 5, 26), NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
 const sharedFirst = (dex, lines) => Date.parse(battleDateOf(lines)) < SHARED_FIRST && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 
+// Gen 3 OU allowed Quick Claw until 12 June 2026.
+const CLAWS_GONE = Date.UTC(2026, 5, 13);
+const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE && outOfOrder(dex, lines);
+
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
- * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move or an effect
- * that only an item lets last so long. Showdown takes such exceptions in the format's
- * name, so its own validator and battles apply them.
+ * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move, an effect
+ * that only an item lets last so long or an order that no Speeds give. Showdown takes
+ * such exceptions in the format's name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines) {
   if (!expandedFormat(formatid)) return formatid;
@@ -149,6 +166,7 @@ export function formatWhenPlayed(formatid, lines) {
     ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
+    ...(clawed(dex, rules, lines) ? ['+item:quickclaw'] : []),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
@@ -1664,7 +1682,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === '-zpower' && sKey) powering.add(sKey);
     if (expandedFormat(formatid) && sKey) {
       const announced = announcedMove(dex, p, from);
-      if (announced) addMove(movesetOf(sKey), announced.name, true);
+      // One that charges (Focus Punch) says that its user chose it, also where it never comes to use it.
+      if (announced) addMove(movesetOf(sKey), announced.name, kind !== '-singleturn');
       if (sKey === lastMover && p[4] && (kind === '-start' || kind === '-activate')) {
         const acquired = acquiredMove(dex, formatid, lastMove, p);
         if (acquired) {
@@ -1676,6 +1695,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
           if (mon) (mon.acquired ??= new Set()).add(acquired.id);
         }
       }
+    }
+    // `|-activate|X|move: Pursuit`: a foe goes after X as it leaves. What stops that one
+    // (a confusion) comes next, and then no line names its move.
+    if (kind === '-activate' && p[3] === 'move: Pursuit') {
+      const hunter = identOf(unmasked[idx + 1]?.split('|')[2]);
+      if (sKey && hunter && !sKey.startsWith(`${hunter.side} `)) addMove(movesetOf(keyOf(hunter)), 'Pursuit');
     }
     // `|-waiting|X|Y`: Y had chosen a move that X's joins with, and no line
     // names it if Y then falls asleep on it or is knocked out.
@@ -1715,7 +1740,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
     // `|cant|X|ability: A|Move|[of] Y` - Armor Tail, Queenly Majesty, Dazzling,
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
-    if (kind === 'cant' && p[4]) {
+    if (kind === 'cant' && p[4] && !from) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
       else addMove(movesetOf(sKey), p[4]);
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
