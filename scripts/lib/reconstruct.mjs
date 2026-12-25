@@ -4014,9 +4014,9 @@ export function switchAfter(lines, i) {
 }
 
 // A Pokemon's turn to act opens with its move, with what kept it from moving,
-// with its confusion, or with its waking up or thawing. A Z-Power and a change of
-// forme that names no cause (Stance Change) are printed just before the move.
-const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
+// with its confusion, or with its waking up or thawing. A Z-Power, a change of forme that
+// names no cause (Stance Change) and a Chilly Reception are told of just before the move.
+const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-prepare\|.*\|\[premajor\]$|^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
 
 export function opensMoveAct(text) {
   if (!OPENS_ACT.test(text)) return false;
@@ -4060,6 +4060,8 @@ function scoreOf(run, t) {
   if (opensMoveAct(wantText) && opensMoveAct(gotText) && want[2] !== got[2]) {
     return [diff.index, 1, 1];
   }
+  // A critical hit nobody was told of is the wrong die, however strong the hit had to be.
+  if (got[1] === '-crit' && want[1] !== '-crit') return [diff.index, 0, 0];
   let fields = 0;
   while (fields < want.length && fields < got.length && want[fields] === got[fields]) fields++;
   const crossActorMove = want[1] === 'move' && got[1] === 'move' && want[2] !== got[2];

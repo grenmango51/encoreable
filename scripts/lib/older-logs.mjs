@@ -272,6 +272,22 @@ function relieved(lines) {
   return out;
 }
 
+// A Tera Blast of a Terastallized Pokemon says its type with the move since 18 September
+// 2023, and an Ivy Cudgel under a mask since 14 November 2023.
+const COLOURED = [['Tera Blast', Date.UTC(2023, 8, 19)], ['Ivy Cudgel', Date.UTC(2023, 10, 15)]];
+const MASKS = { Hearthflame: 'Fire', Wellspring: 'Water', Cornerstone: 'Rock' };
+function coloured(lines) {
+  if (!COLOURED.some(([, date]) => playedBefore(lines, date))) return lines;
+  const types = new Map(), id = who => who.replace(/^(p[1-4])[a-d]/, '$1');
+  return lines.map((line) => {
+    const [, kind, who, name] = line.split('|');
+    if (kind === '-terastallize') types.set(`${id(who)} Tera Blast`, name);
+    if (['switch', 'drag', 'replace'].includes(kind)) types.set(`${id(who)} Ivy Cudgel`, MASKS[/^Ogerpon-(\w+)/.exec(name)?.[1]]);
+    const type = kind === 'move' && COLOURED.some(([move, date]) => move === name && playedBefore(lines, date)) && types.get(`${id(who)} ${name}`);
+    return type && !/\|\[(?:anim|notarget|still)\]/.test(line) ? line.replace(/(?=\|\[miss\]|$)/, `|[anim] ${name} ${type}`) : line;
+  });
+}
+
 // A Fickle Beam at double power says so with its move as well, since 30 December 2023.
 function allOut(lines) {
   const out = lines.slice();
@@ -334,16 +350,39 @@ function masked(lines) {
 }
 
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
-// came in and at the end of a turn, until 21 December 2022.
+// came in and at the end of a turn, until 21 December 2022. Its details did not say so yet.
 function crowned(lines) {
-  const changed = new Set(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
-  return lines.filter((line) => {
+  const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
+  return lines.flatMap((line) => {
     const [, kind, who, what, , silent] = line.split('|');
-    if (kind === '-terastallize') changed.add(id(who));
+    if (kind === '-terastallize') changed.set(id(who), what);
     if (kind === 'faint') changed.delete(id(who));
-    return !(kind === '-start' && what === 'typechange' && silent === '[silent]' && changed.has(id(who)));
+    const type = changed.get(id(who));
+    if (type && kind === '-start' && what === 'typechange' && silent === '[silent]') return [];
+    return type && ['switch', 'drag'].includes(kind) && !what.includes(', tera:') ? [line.replace(`|${what}|`, `|${what}, tera:${type}|`)] : [line];
   });
 }
+
+// Of several that came in at once, each had all its effects before the next one until 28
+// January 2025. Today a Hospitality waits for the abilities of the others.
+const TOGETHER = Date.UTC(2025, 0, 29);
+function hosted(lines) {
+  if (!playedBefore(lines, TOGETHER)) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const guest = /^\|-heal\|([^|]*)\|.*\|\[from\] ability: Hospitality\|/.exec(out[i])?.[1];
+    if (!guest) continue;
+    let start = i;
+    while (out[start - 1]?.startsWith('|-')) start--;
+    const end = from(out, i + 1, line => line.startsWith('|-'));
+    const entered = [1, 2].every(k => /^\|(?:switch|drag)\|/.test(out[start - k]));
+    if (!entered || out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest)) continue;
+    out.splice(end - 1, 0, ...out.splice(i, 1));
+    i = end - 1;
+  }
+  return out;
+}
+const HAS_HP = /^\|-(?:damage|heal|sethp)\|/;
 
 // The breeds of a Paldean Tauros went by their types, and the first one by no name of its
 // own, until 21 January 2023.
@@ -355,5 +394,5 @@ function bred(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

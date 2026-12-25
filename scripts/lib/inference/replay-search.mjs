@@ -3833,6 +3833,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return made;
     };
+    // One item for each way of changing the Speed of its holder.
+    const pacingItems = (slot, set) => {
+      const kinds = new Map();
+      for (const item of slot.items.length ? validator.dex.items.all() : []) {
+        const handler = String(item.onModifySpe);
+        if (item.onModifySpe && item.name !== set.item && !kinds.has(handler) &&
+          !validator.checkItem({ ...set, item: item.name }, item, {})) kinds.set(handler, item.name);
+      }
+      return kinds;
+    };
     // Where no Speeds put two actions in the order shown, one of the two may hold an
     // item that changes its Speed, or one that an earlier order ties them to. Such an
     // item can still need other Speeds with it.
@@ -3875,11 +3885,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(set.item).onModifySpe) {
           kinds.set('', slot.items.find(item => !validator.dex.items.get(item).onModifySpe) ?? '');
         }
-        for (const item of slot && !slot.pinned && slot.items.length ? validator.dex.items.all() : []) {
-          const handler = String(item.onModifySpe);
-          if (item.onModifySpe && item.name !== set.item && !kinds.has(handler) &&
-            !validator.checkItem({ ...set, item: item.name }, item, {})) kinds.set(handler, item.name);
-        }
+        for (const [handler, item] of slot && !slot.pinned ? pacingItems(slot, set) : []) if (!kinds.has(handler)) kinds.set(handler, item);
         for (const item of kinds.values()) {
           const trial = !done() && await test(replace(best.sets, slot, { item }), best);
           if (!trial) continue;
@@ -3974,12 +3980,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       const made = [];
+      let raced = 0;
       for (const { patch } of [...patches.values()].sort((a, b) => a.cost - b.cost).slice(0, 16)) {
         const trial = !done() && await test(replace(best.sets, slot, patch), best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return [];
-        if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${stat}`] });
+        const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
+        if (readable(trial)) made.push(step);
+        // A Speed that is its best stat can put it ahead of one it moved after, which then
+        // had an item for it (Choice Scarf).
+        const d = difference(trial), rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
+        if (!rival || rival.pinned) continue;
+        raced++;
+        for (const item of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
+          const paced = !done() && await test(replace(trial.sets, rival, { item }), trial);
+          if (!paced) continue;
+          if (better(paced.score, next.score)) next = paced;
+          if (further()) return [];
+          if (readable(paced)) made.push({ trial: paced, moved: [...step.moved, `${rival.side}:${rival.i}:item`] });
+        }
       }
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
     };
@@ -4289,7 +4309,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const trial = toID(ability) !== toID(free.sets[slot.s][slot.i].ability) && !done() && await test(replace(free.sets, slot, { ability }), free);
               if (!trial) continue;
               if (better(trial.score, next.score)) next = trial;
-              const step = !further() && await inPlace(model, { trial, moved: ['item', `${slot.side}:${slot.i}:ability`] });
+              // In order again, a hit since can still have been fitted with the other ability (Hustle).
+              const made = { trial, moved: ['item', `${slot.side}:${slot.i}:ability`] };
+              const step = !further() && (readable(trial) ? made : await inPlace(model, made));
               if (further() || chaining && step && await chase([step])) return true;
             }
           }

@@ -545,10 +545,22 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const later = ['|move|p1a: Jirachi|U-turn|p2a: Gengar', '|-immune|p2a: Gengar', '|switch|p2a: Gengar|Gengar, M|100/100', '|turn|3', '|switch|p1a: Swampert|Swampert, F|100/100'];
   const now = [...passed.slice(0, 3), `${passed[3]}|[from] Baton Pass`, ...later];
   assert.deepEqual([[...passed, ...later], now].map(inTodaysLines), [now, now]);
-  // A Terastallized Pokemon no longer has its type told in a silent line. Others do.
-  const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M, tera:Fairy|100/100'];
+  // A Terastallized Pokemon no longer has its type told in a silent line, but where it comes in.
+  const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M|100/100'];
   assert.deepEqual(inTodaysLines([typed('p2a: K', 'Dark'), grown[0], typed('p2a: K', 'Fairy'), grown[1], typed('p1a: K', 'Water'), grown[2], typed('p2a: K', 'Fairy')]),
-    [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2]]);
+    [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2].replace(', M', ', M, tera:Fairy')]);
+  // Two that come in at once act by the priority of their effects since 28 January 2025.
+  const visit = (day, last, ...effects) => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1b: S|Sinistcha|24/100', ...last, '|switch|p1a: O|Ogerpon-Hearthflame-Tera, F, tera:Fire|36/100', ...effects, '|turn|5'];
+  const [tea, embodied] = [['|-heal|p1a: O|61/100|[from] ability: Hospitality|[of] p1b: S'], ['|-ability|p1a: O|Embody Aspect (Hearthflame)|boost', '|-boost|p1a: O|atk|1']];
+  for (const day of ['2024-12-01', '2025-02-01']) assert.deepEqual(inTodaysLines(visit(day, [], ...tea, ...embodied)), day < '2025' ? visit(day, [], ...embodied, ...tea) : visit(day, [], ...tea, ...embodied));
+  const apart = visit('2024-12-01', [...tea, '|move|p2a: K|Protect|p2a: K'], ...embodied);
+  assert.deepEqual(inTodaysLines(apart), apart);
+  // A Tera Blast names its type with the move since 18 September 2023, an Ivy Cudgel since 14 November.
+  const blasts = (day, blast = '', cudgel = '') => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1a: O|Ogerpon-Wellspring, F|100/100', '|move|p2a: K|Tera Blast|p1a: O', grown[0], `|move|p2a: K|Tera Blast|p1a: O${blast}|[miss]`,
+    '|move|p2a: K|Tera Blast||[still]', `|move|p1a: O|Ivy Cudgel|p2a: K${cudgel}`, '|switch|p1a: O|Ogerpon, F|100/100', '|move|p1a: O|Ivy Cudgel|p2a: K'];
+  const [fairy, water] = ['|[anim] Tera Blast Fairy', '|[anim] Ivy Cudgel Water'];
+  assert.deepEqual(['2023-09-10', '2023-10-10', '2023-12-10'].map(day => inTodaysLines(blasts(day))), [blasts('2023-09-10', fairy, water), blasts('2023-10-10', '', water), blasts('2023-12-10')]);
+  assert.deepEqual(inTodaysLines(blasts('2023-09-10', fairy, water)), blasts('2023-09-10', fairy, water));
   // Until 3 February 2026 a Pursuit on the way out ended an Illusion for all to see.
   const chased = (day, told, name, by = '|[from] Pursuit') => [`|t:|${Date.parse(day) / 1000}`, '|-activate|p2a: Monica|move: Pursuit', `|move|p1a: T|Pursuit|p2a: Monica${by}`,
     '|-damage|p2a: Monica|0 fnt', ...told, `|faint|p2a: ${name}`, '|switch|p2a: Zoroark|Zoroark-Hisui, M|100/100'];
@@ -3967,6 +3979,27 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Kingambit', ability: 'Defiant', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
     ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1 2, move 1'], ['move 1, move 2 1', 'move 2, move 1']], 0),
     [{}, { item: 'Assault Vest', nature: 'Careful' }], 4],
+    // An Iron Valiant whose best stat is its Speed was still slower than a Tyrantrum: with a Choice Scarf.
+    [played('gen9nationaldex', [
+      [{ species: 'Iron Valiant', ability: 'Quark Drive', nature: 'Modest', evs: { hp: 252, spe: 252 }, moves: ['Calm Mind'] },
+        { species: 'Tapu Koko', ability: 'Electric Surge', moves: ['Calm Mind'] }],
+      [{ species: 'Tyrantrum', ability: 'Rock Head', item: 'Choice Scarf', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Stealth Rock'] }],
+    ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1'], ['switch 2', 'move 1']], 0),
+    [{ nature: 'Modest' }, {}], 20],
+    // Without the Choice Scarf that Showdown refuses, a Ninetales is faster than a Lilligant with
+    // Hustle, which then needs less Attack for its hit than one with Chlorophyll.
+    [played('gen9ou', [
+      [{ species: 'Lilligant-Hisui', ability: 'Hustle', nature: 'Brave', evs: { hp: 252, spd: 252 }, moves: ['Axe Kick', 'Synthesis'] }],
+      [{ species: 'Ninetales', ability: 'Drought', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Calm Mind', 'Will-O-Wisp'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 1']], 0, '7,2,3,4'),
+    [{ ability: 'Chlorophyll', nature: 'Brave' }, { item: 'Choice Scarf', nature: 'Timid' }], 200],
+    // A Chilly Reception is told of before it is used, which is when its user's turn to move came.
+    [played('gen9ou', [
+      [{ species: 'Slowking-Galar', ability: 'Regenerator', nature: 'Sassy', evs: { hp: 252, spd: 252 }, ivs: { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 0 }, moves: ['Chilly Reception'] },
+        { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Torkoal', ability: 'White Smoke', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Iron Defense'] }],
+    ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1']], 0),
+    [{}, {}], 5],
     // A Primarina knocked out before it moved was not held to its Protect by a Choice item.
     [played('gen9ou', [
       [{ species: 'Zapdos', ability: 'Static', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Agility', 'Thunderbolt'] }],
@@ -3979,6 +4012,18 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
     const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
     assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  {
+    // A hit that a Focus Sash had to hold off was that strong by itself. The dice of this
+    // seed make a weaker one a critical hit, which nobody was told of.
+    const bird = spa => [{ species: 'Pelipper', ability: 'Drizzle', nature: 'Bold', evs: { hp: 32, spa }, moves: ['Weather Ball', 'Tailwind'] }, ...others];
+    const game = played('gen9championsdoublesou', [bird(32), [{ species: 'Flamigo', ability: 'Scrappy', item: 'Focus Sash', nature: 'Jolly', evs: { atk: 32, spe: 32 }, moves: ['Protect', 'Bulk Up'] }, ...others]],
+      ['team 123456', 'team 123456'], [['move 2, move 1', 'move 1, move 1'], ['move 1 1, move 1', 'move 2, move 1']], 0);
+    const weak = checkedTeam(game.formatid, bird(0).map(set => ({ nature: 'Serious', item: '', ...set })), 'p1');
+    const built = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: [weak, game.sets[1]].map(team => Teams.pack(team)),
+      sampleSeed: 23, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true });
+    const [{ expected, actual }] = built.report.diffs;
+    assert.deepEqual([expected, actual.split('|', 3).join('|')], ['|-enditem|p2a: Flamigo|Focus Sash', '|-damage|p2a: Flamigo']);
   }
   {
     // Who a Zoroark was shown as says who stood last, until it has Terastallized.
