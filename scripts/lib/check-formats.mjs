@@ -5850,6 +5850,26 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     }
     assert(counts[0] * 4 < counts[1], counts.join());
   }
+  // A drain off a knockout goes by all that the other one had left, and that follows from every hit before it.
+  {
+    const counts = [0, 0];
+    for (const [hp, other] of [[100, 60], [4, 140], [180, 252]]) {
+      const real = duel([
+        { species: 'Poliwrath', ability: 'Water Absorb', evs: { hp, atk: 252 }, moves: ['Seismic Toss', 'Drain Punch'] },
+        { species: 'Blissey', ability: 'Natural Cure', evs: { hp: other }, moves: ['Seismic Toss', 'Safeguard'] },
+      ], [[1, 1], [1, 1], [1, 2], [1, 2], [1, 2], [2, 2]].map(both => both.map(n => `move ${n}`)), { formatid: 'gen9nationaldex' });
+      const read = await real.read(), apart = read.chains.map(({ items, ...chain }) => ({ ...chain, items: items.map(({ ofRest, ...item }) => item) }));
+      for (let a = 4; a <= 252; a += 8) for (let b = 4; b <= 252; b += 8) {
+        const sets = real.sets.map((team, s) => team.map(set => ({ ...set, evs: { ...set.evs, hp: s ? b : a } })));
+        const [one, two] = [read.chains, apart].map(chains => !fit({ ...real, sets }, { ...read, chains }, { health: true, steps: 0 }).unfit);
+        assert(two || !one);
+        if (a === hp && b === other) assert(one, `${a} ${b}`);
+        counts[0] += one;
+        counts[1] += two;
+      }
+    }
+    assert(counts[0] < counts[1] * 0.7, counts.join());
+  }
   // Every hit of a war with Double-Edge says something of the HP of both. Together they leave rolls that print it all.
   for (const seed of [2, 4, 6]) {
     const { formatid, observed, turns, slots, sets } = duel([

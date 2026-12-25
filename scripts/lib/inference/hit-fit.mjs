@@ -512,12 +512,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const [from, to] = between(was, is), full = gained && FULL.test(tokenOf(line.line)), { raised } = line.healed || {};
       const [part, of] = partOf(line, left.hit, gained) || [], given = left.hit.max;
       // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
+      const sharesOf = part && (hp => cutsOf(line, gained ? 1 : -1).map((cut) => {
+        const share = Math.max(1, cut((hp - left.now) * part / of));
+        return raised ? raised.apply(share) : share;
+      }));
+      if (part) line.ofRest = { key: `${left.turn}|${left.index}`, who: holders.get(left.who), sharesOf };
       const amounts = times => {
         const [least, most] = wholes(fallen, Math.round(given * times)) || [1, 0], all = new Set();
-        for (let hp = least; hp <= most; hp++) for (const cut of cutsOf(line, gained ? 1 : -1)) {
-          const share = Math.max(1, cut((hp - left.now) * part / of));
-          all.add(raised ? raised.apply(share) : share);
-        }
+        for (let hp = least; hp <= most; hp++) for (const share of sharesOf(hp)) all.add(share);
         return all.size ? [[...all].sort((a, b) => a - b)] : [];
       };
       found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max,
@@ -644,7 +646,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
-    for (const { who, at, turn, index, now, max, last, held, stay, step, shown, portion, meets } of lines) {
+    for (const { who, at, turn, index, now, max, last, held, stay, step, shown, portion, meets, ofRest } of lines) {
       const slot = holders.get(who);
       if (!slot || !max) continue;
       let chain = open.get(who);
@@ -655,7 +657,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (body && hpAt(stream.battle, stream.battle.dex.species.get(body), set, set.evs.hp) === max) chains.push(chain);
       }
       const by = now - (last?.now ?? now), some = Math.abs(by), hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
-      chain.items.push({ at, shown, gain: by > 0, ...(meets && { meets }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
+      chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
     return { hits: found, lines, ranks, turned, paces: [...paces.values()], overtaken: Boolean(overtaken), chains, splits };
@@ -1244,18 +1246,21 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   for (const { slot, max, body, items } of followed) {
     const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
     if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => sources.has(line.key))) continue;
-    const state = !slot.max && states.get(slot) || null, chain = { state, lines, told, wholes: new Map(), split: [],
+    const state = !slot.max && states.get(slot) || null, chain = { slot, state, lines, told, wholes: new Map(), split: [],
       whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
     linked.push(chain);
     chain.ties = [];
     chain.group = { chains: [chain], known: new Map() };
   }
   // Two that a move left with the HP of both go on from what each had: they are followed together.
+  // So are one that was knocked out and one that a share of all it had left went to or was taken from.
   for (const chain of linked) for (const line of chain.lines) {
-    if (!line.meets) continue;
-    const other = linked.find(x => x !== chain && (line.with = x.lines.find(({ meets }) => meets?.key === line.meets.key)));
+    const { meets, ofRest } = line;
+    if (!meets && !(ofRest && line.part)) continue;
+    const other = linked.find(x => x !== chain && (line.with = (meets || x.slot === ofRest.who) && x.lines.find(meets ? x => x.meets?.key === meets.key : ({ place }) => place === ofRest.key)));
     if (!other) continue;
     line.of = other;
+    if (!meets) line.with.spent = true;
     if (other.group === chain.group) continue;
     chain.group.chains.push(...other.group.chains);
     for (const x of other.group.chains) x.group = chain.group;
@@ -1327,10 +1332,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
     // The next line of one, or of both where they share their HP.
     const step = (chain, run) => {
-      const i = run.at++, { part, gain, portion } = chain.lines[i], { hps } = run, { span, by } = run.rows[i];
+      const i = run.at++, { part, gain, portion, spent, ofRest, of } = chain.lines[i], { hps } = run, { span, by } = run.rows[i];
+      if (spent) run.had = hps;
       // Nothing goes on from a line with another reading, or from a knockout.
       if (!span || span[1] < 1) { run.hps = null; return; }
-      const next = run.given || [], amounts = hps && part && !(free && part.ends.some(end => end.stat !== 'hp' || alone && end.state !== chain.state)) && amountsAt(part), tied = hps && (amounts || by && !part);
+      const next = run.given || [], rest = ofRest && of && runs.get(of)?.had;
+      const amounts = hps && part && !(free && part.ends.some(end => end.stat !== 'hp' || alone && end.state !== chain.state)) && (rest ? new Set(rest.flatMap(ofRest.sharesOf)) : amountsAt(part)), tied = hps && (amounts || by && !part);
       const left = hps && portion && new Set(hps.map(was => was + portion(was)));
       if (!run.given) for (let hp = span[0]; hp <= span[1]; hp++) {
         if (left ? left.has(hp) : !tied || hps.some(was => (amounts ? amounts.has(gain ? hp - was : was - hp) : hp - was >= by[0] && hp - was <= by.at(-1)) ||

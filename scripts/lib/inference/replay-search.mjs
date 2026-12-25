@@ -5928,16 +5928,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const undone = [];
       if (await tryAnnouncement(best, new Set(), undone)) break experiments;
       // An item that told of itself (Life Orb) was guessed for the hits before it. Those are
-      // solved again without it, and can then ask for another one.
-      const teller = chaining && shownBy(got[2]), worn = teller && best.sets[teller.s][teller.i].item;
-      if (worn && teller.items.length && !solved.has(`${position}|${worn}`) && [cause, ['-item', '-enditem'].includes(got[1]) && `item: ${got[3]}`].includes(`item: ${worn}`)) {
-        solved.add(`${position}|${worn}`);
-        const bare = await test(replace(best.sets, teller, { item: '' }), best, 'redraw');
-        if (bare && readable(bare)) {
-          const fitted = await solveHits(bare);
-          if (!further()) await solveSwapped(fitted);
+      // solved again without it, and can then ask for another one. The same goes for an
+      // ability (Solar Power), in whose place its holder has another.
+      const teller = chaining && shownBy(got[2]), said = [cause, ['-item', '-enditem'].includes(got[1]) && `item: ${got[3]}`, got[1] === '-ability' && `ability: ${got[3]}`];
+      for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
+        const now = best.sets[teller.s][teller.i][field], others = field === 'ability' ? teller.abilities.filter(other => toID(other) !== toID(now)) : teller.items.length ? [''] : [];
+        if (!now || !others.length || solved.has(`${position}|${now}`) || !said.includes(`${field}: ${now}`)) continue;
+        solved.add(`${position}|${now}`);
+        for (const other of others) {
+          const bare = await test(replace(best.sets, teller, { [field]: other }), best, 'redraw');
+          if (bare && readable(bare)) {
+            const fitted = await solveHits(bare);
+            if (!further()) await solveSwapped(fitted);
+          }
+          if (further()) break experiments;
         }
-        if (further()) break experiments;
       }
       // What was announced may have been guessed for an earlier amount, which
       // then needs other stats.
