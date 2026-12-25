@@ -450,11 +450,26 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const { last, left, turn, index } = line, fallen = left?.last;
       const [was, is, had] = [last, line, fallen].map(x => x && behind(x));
       if (!was || !is || !had || !(left.hit.hp > 0) || !left.hit.max) continue;
-      const gained = line.now > last.now, [from, to] = gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
+      const gained = line.now > last.now, between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
+      const [from, to] = between(was, is), full = gained && /^(\d+)\/\1$/.test(tokenOf(line.line)), { raised } = line.healed || {};
+      const [part, of] = (gained ? left.hit.drain : left.hit.recoil) || [], given = left.hit.max;
+      // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
+      const amounts = times => {
+        const [least, most] = wholes(fallen, Math.round(given * times)) || [1, 0], all = new Set();
+        for (let hp = least; hp <= most; hp++) for (const cut of cutting(gained ? 1 : -1)) {
+          const share = Math.max(1, cut(hp * part / of));
+          all.add(raised ? raised.apply(share) : share);
+        }
+        return all.size ? [[...all].sort((a, b) => a - b)] : [];
+      };
       found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max,
-        given: { slot: holders.get(left.who), value: left.hit.max },
-        top: had[1] * left.hit.max * Math.abs(line.now - last.now) / left.hit.hp, low: had[0] / had[1],
-        takes: [from - 1 / line.max, to + 1 / line.max] });
+        given: { slot: holders.get(left.who), value: given },
+        top: had[1] * given * Math.abs(line.now - last.now) / left.hit.hp, low: had[0] / had[1],
+        takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
+        ...(part && { exact: { amounts, room: whole => {
+          const [before, after] = [wholes(last, whole), wholes(line, whole)], room = before && after && between(before, after);
+          return room && [room[0], full ? whole : room[1]];
+        } } }) });
     }
     for (const entry of lines) {
       const { turn, index, last, own, gift, who, now, max, line, healed, kind } = entry;

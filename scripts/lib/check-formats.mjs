@@ -5022,6 +5022,16 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const drains = (await play(84, 172, 116, 196, 5).read()).hits.filter(hit => hit.exact?.of).map(hit => hit.exact.amounts(1).map(x => new Set([x].flat()).size));
     assert(drains.length > 2 && drains.flat().every(n => n === 1), JSON.stringify(drains));
   }
+  // Off a knockout a drain is a share of the HP that was left. Each maximum of the guess fits its own
+  // lines, but no whole number of HP the Raichu can have had there leads the Venusaur to 81%.
+  {
+    const play = (hp, hp2) => duel([{ species: 'Venusaur', ability: 'Overgrow', item: 'Leftovers', level: 40, evs: { hp, spa: 252 }, moves: ['Giga Drain'] },
+      { species: 'Raichu', ability: 'Lightning Rod', level: 40, evs: { hp: hp2, spa: 252 }, moves: ['Thunderbolt'] }], again(['move 1', 'move 1'], 3), { seed: '1,2,3,1' });
+    const real = play(4, 4), guess = play(24, 48), read = await guess.read(real.turns);
+    assert(real.turns.flat().includes('|-heal|p1a: Venusaur|81/100|[from] drain|[of] p2a: Raichu'));
+    const at = [fit(real, await real.read(), { health: true, steps: 0 }), fit(guess, read, { health: true, steps: 0 }), fit(guess, read, { health: true })].map(x => x.unfit);
+    assert(at[0] === 0 && at[1] > 0 && at[2] === 0, JSON.stringify(at));
+  }
   // What a drain or a recoil takes off a Substitute that breaks is a share of the maximum HP of its
   // user. Those of the guess leave the attacker with some HP that its lines do not show.
   for (const [species, ability, move] of [['Venusaur', 'Overgrow', 'Giga Drain'], ['Talonflame', 'Flame Body', 'Brave Bird']]) {
