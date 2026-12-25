@@ -364,24 +364,40 @@ function crowned(lines) {
 }
 
 // Of several that came in at once, each had all its effects before the next one until 28
-// January 2025. Today a Hospitality waits for the abilities of the others.
+// January 2025, its ability before its item. Today some wait for those of everyone: the
+// seed of a terrain, then a Hospitality or a Protosynthesis, then a Booster Energy.
 const TOGETHER = Date.UTC(2025, 0, 29);
+const HELD_BACK = [
+  [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/],
+  [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
+  [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/],
+  [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
+];
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
   const out = lines.slice();
-  for (let i = 0; i < out.length; i++) {
-    const guest = /^\|-heal\|([^|]*)\|.*\|\[from\] ability: Hospitality\|/.exec(out[i])?.[1];
-    if (!guest) continue;
-    let start = i;
-    while (out[start - 1]?.startsWith('|-')) start--;
-    const end = from(out, i + 1, line => line.startsWith('|-'));
-    const entered = [1, 2].every(k => /^\|(?:switch|drag)\|/.test(out[start - k]));
-    if (!entered || out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest)) continue;
-    out.splice(end - 1, 0, ...out.splice(i, 1));
-    i = end - 1;
+  for (let at = 1; at < out.length; at++) {
+    if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
+    const entered = new Set(), end = from(out, at, line => line.startsWith('|-'));
+    for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
+    const ranks = [[], [], [], []];
+    // What an effect of the field set off came right after it, as it does today.
+    let roused = false;
+    for (let i = at; i < end; i++) {
+      const [rank, first, rest] = roused ? [0] : HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])) || [0];
+      const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
+      const hurt = first && !rest && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
+      const into = ranks[hurt ? 0 : rank];
+      into.push(out[i]);
+      while (rest && i + 1 < end && rest.exec(out[i + 1])?.[1] === who) into.push(out[++i]);
+      roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
+    }
+    out.splice(at, end - at, ...ranks.flat());
+    at = end;
   }
   return out;
 }
+const ENTERED = /^\|(?:switch|drag)\|/;
 const HAS_HP = /^\|-(?:damage|heal|sethp)\|/;
 
 // The breeds of a Paldean Tauros went by their types, and the first one by no name of its

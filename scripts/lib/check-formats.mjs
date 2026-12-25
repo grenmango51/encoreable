@@ -561,6 +561,13 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   for (const day of ['2024-12-01', '2025-02-01']) assert.deepEqual(inTodaysLines(visit(day, [], ...tea, ...embodied)), day < '2025' ? visit(day, [], ...embodied, ...tea) : visit(day, [], ...tea, ...embodied));
   const apart = visit('2024-12-01', [...tea, '|move|p2a: K|Protect|p2a: K'], ...embodied);
   assert.deepEqual(inTodaysLines(apart), apart);
+  // So do a Protosynthesis and the seed of a terrain, but not where the weather they came into is what roused them.
+  const [bolt, monkey, seeded] = [['|-activate|p1b: S|ability: Protosynthesis', '|-start|p1b: S|protosynthesisspa'], ['|-fieldstart|move: Grassy Terrain|[from] ability: Grassy Surge|[of] p1a: O'],
+    ['|-enditem|p1a: O|Grassy Seed', '|-boost|p1a: O|def|1|[from] item: Grassy Seed']];
+  assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...monkey, ...seeded)), visit('2024-05-22', [], ...monkey, ...seeded, ...bolt));
+  assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...seeded, ...embodied)), visit('2024-05-22', [], ...embodied, ...seeded, ...bolt));
+  const sunny = visit('2024-05-22', [], '|-weather|SunnyDay|[from] ability: Drought|[of] p1a: O', ...bolt, ...embodied);
+  assert.deepEqual(inTodaysLines(sunny), sunny);
   // A Tera Blast names its type with the move since 18 September 2023, an Ivy Cudgel since 14 November.
   const blasts = (day, blast = '', cudgel = '') => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1a: O|Ogerpon-Wellspring, F|100/100', '|move|p2a: K|Tera Blast|p1a: O', grown[0], `|move|p2a: K|Tera Blast|p1a: O${blast}|[miss]`,
     '|move|p2a: K|Tera Blast||[still]', `|move|p1a: O|Ivy Cudgel|p2a: K${cudgel}`, '|switch|p1a: O|Ogerpon, F|100/100', '|move|p1a: O|Ivy Cudgel|p2a: K'];
