@@ -1826,17 +1826,18 @@ const hpApart = (a, b) => {
   return p.slice(1).join() === q.slice(1).join() || p[0] === '0' || q[0] === '0' ? Math.abs(share(p) - share(q)) || 0 : 0;
 };
 
-// Whether the hit on that line can go by a point of its user's HP that a percentage hides: a power that
-// reads it (Water Spout), or an ability that waits for a third of it.
+// Whether the hit on that line can go by a point of HP that a percentage hides: a power that reads it
+// (Water Spout, Brine), or an ability that waits for a half or a third of its user's.
 const goesByHp = ({ segments, dex }, t, index) => {
   const lines = observedTurns.get(segments[t]) || [], at = lines.slice(0, index).findLastIndex(line => line.startsWith('|move|'));
   const [, , user, move] = (lines[at] || '').split('|');
   if (!user) return false;
-  if (/\bhp\b/.test(String(dex.moves.get(move).basePowerCallback || ''))) return true;
+  const { basePowerCallback, onBasePower } = dex.moves.get(move);
+  if (/\bhp\b/.test(`${basePowerCallback} ${onBasePower}`)) return true;
   for (let k = t, turn = lines.slice(0, at); k >= 0; turn = segments[--k] || []) {
     const [, kind, , ...rest] = (turn.findLast(line => HP_FIELD[line.split('|')[1]] && line.split('|')[2]?.slice(4) === user.slice(4) && identSide(line.split('|')[2]) === identSide(user)) || '').split('|');
     const hp = kind && /^(\d+)\/(\d+)/.exec(rest[HP_FIELD[kind] - 3]);
-    if (hp) return hp[1] / hp[2] > 0.32 && hp[1] / hp[2] < 0.35;
+    if (hp) return [1 / 3, 1 / 2].some(part => Math.abs(hp[1] / hp[2] - part) < 0.015);
   }
   return false;
 };
@@ -4450,8 +4451,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // picker if the simulator found no matching roll. A different earlier
     // die or choice can still fix this, so signal the cut and let a later
     // search ask that question.
-    const diff = run.diffs[0], blamed = all.some(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length);
-    if (diff && !rawFixes.length && (common.directed === true ? blamed && sameButHp(diff.expected, diff.actual) : common.directed && beyondDice(diff, blamed))) {
+    const diff = run.diffs[0], blamed = all.find(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length);
+    // What a die after that one mends is a line further down (the next target of a spread move).
+    if (diff && (common.directed === true ? !rawFixes.length && blamed && sameButHp(diff.expected, diff.actual) :
+      common.directed && !rawFixes.some(d => !blamed || d.i < blamed.i) && beyondDice(diff, Boolean(blamed)))) {
       count('HP stops handed back after checking the roll');
       cut = 'probes';
       break;
@@ -4461,7 +4464,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       ? rawFixes.filter(d => d.i <= shiftFix.i || (run.steer.get(shiftFix.i).accuracy && run.steer.get(d.i).accuracy))
       : rawFixes;
     let trial = null;
-    if (fixes.length > 1 && probes < budget) {
+    // One alone with a single face to mend its line needs no other to be tried first.
+    const sure = common.directed && common.directed !== true && fixes.length === 1 && run.steer.get(fixes[0].i).reps.length === 1;
+    if ((fixes.length > 1 || sure) && probes < budget) {
       trial = { ...subs };
       for (const d of fixes) {
         const { reps, groups } = run.steer.get(d.i);
@@ -4473,6 +4478,8 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // The probes this scan will ask for, in order, are known before it asks:
     // the workers start on them now.
     let order = [...all.filter(wrong), ...all.filter(d => !wrong(d))];
+    // One that no face mends waits for those that one does.
+    if (common.directed && common.directed !== true) order = [...order.filter(d => rawFixes.includes(d)), ...order.filter(d => !rawFixes.includes(d))];
     if (common.pool) {
       const planned = trial ? [trial] : [];
       for (const draw of order) {

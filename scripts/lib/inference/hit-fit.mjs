@@ -69,8 +69,12 @@ function shareOf(token, printed) {
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex, expected, actual }, halves = {}) {
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [], portions = new Map();
-  // Whoever the log shows to act next, and who did instead.
-  const crossed = [expected, actual].map(line => opensMoveAct(String(line)) && String(line).split('|')[2]), queued = [];
+  // Whoever the log shows to act next, and who did instead. Two that switch go by those whose
+  // places they take.
+  const parted = [expected, actual].map(String), switching = parted.every(line => line.startsWith('|switch|')), queued = [];
+  const crossed = parted.map(line => (switching ? line.split('|')[2].slice(0, 3) : opensMoveAct(line) && line.split('|')[2]));
+  const acts = ({ choice, pokemon: mon }, who) => (switching ? /switch$/.test(choice) && mon?.getSlot() === who :
+    choice === 'move' && mon?.side.id === identSide(who) && mon.name === identName(who));
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   let hooked = false, portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
@@ -186,7 +190,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (found) sorted.push(found);
         }
         if (this.turn !== lastTurn || !crossed.every(Boolean) || crossed[0] === crossed[1]) return;
-        const [should, did] = crossed.map(who => list.findIndex(({ choice, pokemon: mon }) => choice === 'move' && mon?.side.id === identSide(who) && mon.name === identName(who)));
+        const [should, did] = crossed.map(who => list.findIndex(action => acts(action, who)));
         if (did >= 0 && should > did) queued.push(pairOf(list[should], list[did]));
       };
       // What an effect deals or heals, before it is cut to a whole number. Some take a share

@@ -3633,7 +3633,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // order: it gave one another priority, or let the trial get as far as an order
     // that was wrong already. The Speeds then have to fit as well.
     const inPlace = async (model, step) => {
-      if (step.trial.built.report.complete || !actorsOf(difference(step.trial)).length && !closing(difference(step.trial))) return;
+      if (step.trial.built.report.complete || ![actorsOf(difference(step.trial)).length, closing(difference(step.trial)), relieving(difference(step.trial))].some(Boolean)) return;
       const paced = await allInOrder(model, step);
       if (paced && better(paced.trial.score, next.score)) next = paced.trial;
       return paced && readable(paced.trial) ? paced : undefined;
@@ -4776,6 +4776,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const effect = line => [...line.split('|', 3), tagsOf(line).from].join('|');
       return turns[d.turn].slice(d.index + 1).some(line => effect(line) === effect(d.actual));
     };
+    // Two that switch in, where nothing but the Speeds of those they relieve decides who is first.
+    const relieving = d => {
+      const [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
+      return [want, got].every(p => p[1] === 'switch') && want[2] !== got[2];
+    };
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
@@ -4885,11 +4890,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) break experiments;
       }
       // The order of two switches says nothing but who was faster.
-      if ([want, got].every(p => p[1] === 'switch') && want[2] !== got[2]) {
+      if (relieving(diff)) {
         const model = new Battle({ formatid });
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
+          if (!further() && chaining && !solved.has(position)) {
+            solved.add(position);
+            await solveHits(best, [[false, true, true], [true, true, true], [true, false, true]]);
+          }
           if (!further()) await tryPacers(model);
         } finally { model.destroy(); }
         if (further()) break experiments;

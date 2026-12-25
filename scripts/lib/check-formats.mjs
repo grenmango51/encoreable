@@ -4260,7 +4260,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   // else does that is an ability with other Speeds (Slush Rush), or other spreads, and then the
   // guesses beside the moves it showed are in the way as well (Last Resort).
   const spare = { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] };
-  for (const { formatid, teams, lead, choices, guess, most } of [
+  for (const { formatid, teams, lead, choices, guess, most, probes = Infinity } of [
     { formatid: 'gen9championsdoublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 2, move 1'], ['move 1, move 1', 'move 1 1, move 1']], most: 60,
       teams: [
         [{ species: 'Weavile', ability: 'Pressure', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Swords Dance'] }, { species: 'Slowbro', ability: 'Oblivious', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Calm Mind'] }, ...bench],
@@ -4303,6 +4303,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         Object.assign(whimsicott, { nature: 'Brave', evs: { ...whimsicott.evs, atk: 252, spe: 0 }, moves: ['Tailwind', 'Cotton Guard', 'Leech Seed', 'Stun Spore'] });
         whimsicott.boxes.standIns = ['Leech Seed', 'Stun Spore'];
       } },
+    // Of all the dice before a hit that takes far too little, none is why.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 1, move 1']], most: 100, probes: 2000,
+      teams: [
+        [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Adamant', evs: { atk: 252, spd: 252 }, moves: ['Rock Slide'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Milotic', ability: 'Marvel Scale', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Muddy Water'] }, { species: 'Zapdos', ability: 'Static', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Discharge'] }],
+      ],
+      guess: ([[garchomp]]) => Object.assign(garchomp, { evs: { ...garchomp.evs, atk: 0, hp: 252 } }) },
     // Alone against one foe, which only the battle tells that its move was refused.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 4,
       teams: [[{ species: 'Mew', ability: 'Synchronize', nature: 'Timid', evs: { spe: 252 }, moves: ['Imprison'] }], [{ species: 'Glimmora', ability: 'Toxic Debris', moves: ['Stealth Rock'] }]],
@@ -4317,7 +4324,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     }));
     guess(sets);
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
-    assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+    assert(built.report.complete && work.rebuilds <= most && work.probes <= probes, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   }
   // A battle put back to an earlier turn keeps the rules added to its format's name.
   {
@@ -4877,8 +4884,8 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
 {
   const training = trainingFor('gen9ou'), bare = evs => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...evs });
   // Two Pokemon that make these choices, and what readHits makes of them against the lines of another battle.
-  const duel = (pair, choices, { formatid = 'gen9ou', seed = '1,2,3,4' } = {}) => {
-    const teams = pair.map((set, s) => Teams.pack(checkedTeam(formatid, [{ nature: 'Serious', item: '', ...set, evs: bare(set.evs) }], sides[s])));
+  const duel = (pair, choices, { formatid = 'gen9ou', seed = '1,2,3,4', bench = [] } = {}) => {
+    const teams = pair.map((set, s) => Teams.pack(checkedTeam(formatid, [set, ...bench].map(set => ({ nature: 'Serious', item: '', ...set, evs: bare(set.evs) })), sides[s])));
     const game = new Battle({ formatid, seed, p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
     if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
     for (const both of choices) if (!game.ended) game.makeChoices(...both);
@@ -4941,12 +4948,18 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const [bare, worn] = [fit(guess, read), fit(guess, read, { gear })];
     assert(bare.unfit > 0 && worn.unfit === 0 && worn.find(x => x.slot === slot).patch.item === 'Choice Band', JSON.stringify([bare.unfit, worn.unfit, worn]));
   }
-  // Two that acted in the wrong order ask for other Speeds, along with what the hits need.
-  {
-    const play = (atk, spe) => duel([
+  // Two that acted in the wrong order ask for other Speeds, along with what the hits need. So do two
+  // that fainted together, where those that take their places come in the wrong order.
+  for (const play of [
+    (atk, spe) => duel([
       { species: 'Garchomp', ability: 'Rough Skin', evs: { atk, spe, hp: 4 }, moves: ['Breaking Swipe'] },
       { species: 'Zapdos', ability: 'Static', evs: { hp: 252, spe: 112 }, moves: ['Light Screen'] },
-    ], [['move 1', 'move 1'], ['move 1', 'move 1']]);
+    ], [['move 1', 'move 1'], ['move 1', 'move 1']]),
+    (_, spe) => duel([
+      { species: 'Weezing', ability: 'Levitate', evs: { atk: 252, spe, hp: 4 }, moves: ['Explosion'] },
+      { species: 'Gardevoir', ability: 'Synchronize', evs: { spa: 252 }, moves: ['Helping Hand'] },
+    ], [['move 1', 'move 1'], ['switch 2', 'switch 2']], { bench: [{ species: 'Snorlax', ability: 'Thick Fat', evs: { hp: 252 }, moves: ['Protect'] }] }),
+  ]) {
     const real = play(252, 252), guess = play(0, 0), index = real.turns[1].findIndex((line, i) => line !== guess.turns[1][i]), [expected, actual] = [real, guess].map(({ turns }) => turns[1][index]);
     const [slot, other] = guess.slots;
     other.pinned = true;
