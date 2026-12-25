@@ -4927,6 +4927,28 @@ for (const [formatid, marked] of [['gen9championsbssregmd', true], ['gen9ou', fa
     assert(takes[0] <= most && takes[1] >= most * low, `${key} ${takes} ${most}`);
   }
 }
+// Endeavor only reaches a target with more HP than its user's. Whether it did says which
+// of two maxima was the larger, also where the guess has it the other way round.
+for (const real of [[252, 4], [4, 252]]) {
+  const formatid = 'gen9ou', play = hp => {
+    const teams = [{ species: 'Lycanroc-Dusk', ability: 'Tough Claws', moves: ['Endeavor'] }, { species: 'Empoleon', ability: 'Competitive', moves: ['Roost'] }]
+      .map((set, s) => Teams.pack(checkedTeam(formatid, [{ nature: 'Serious', evs: { hp: hp[s] }, item: '', ...set }], sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    game.makeChoices('team 1', 'team 1');
+    game.makeChoices('move 1', 'move 1');
+    const maxima = game.sides.map(side => side.pokemon[0].maxhp), inputLog = game.inputLog.slice();
+    const turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { maxima, inputLog, turns };
+  };
+  const { turns, maxima } = play(real), guess = play([...real].reverse()), index = turns[1].findIndex((line, i) => line !== guess.turns[1][i]);
+  const slots = ['Lycanroc', 'Empoleon'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const { hits } = await readHits({ built: { inputLog: guess.inputLog } }, slots, turns, 0, { turn: 1, index, expected: turns[1][index], actual: guess.turns[1][index] });
+  const [hit] = hits.filter(hit => hit.key === `1|${index}` && hit.weighed === maxima[0] >= maxima[1]);
+  assert(hit, `${turns[1][index]} ${JSON.stringify(hits)}`);
+  const allowed = ([user, target]) => { const most = hit.top * user / hit.given.value / target; return hit.takes[0] <= most && hit.takes[1] >= most * hit.low; };
+  assert.deepEqual([maxima, guess.maxima].map(allowed), [true, false], JSON.stringify([hit, maxima, guess.maxima]));
+}
 // A Wish heals by the maximum of the one that made it, Strength Sap by the target's Attack.
 for (const [from, teams, choices, tag] of [
   ['given', evs => [

@@ -83,7 +83,7 @@ function shareOf(token, printed) {
  * keeps how a drain and a recoil are cut to whole numbers, for the next trial.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex, expected, actual }, halves = {}) {
-  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [], portions = new Map();
+  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [];
   // Whoever the log shows to act next, and who did instead. Two that switch go by those whose
   // places they take.
   const parted = [expected, actual].map(String), switching = parted.every(line => line.startsWith('|switch|')), queued = [];
@@ -170,6 +170,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         } finally {
           current = outer;
           if (damageCallback) move.damageCallback = damageCallback;
+        }
+      };
+      // Whether a move reaches its target at all can go by the HP the two have (Endeavor).
+      const { singleEvent } = b;
+      b.singleEvent = function (event, effect, state, target, source, ...rest) {
+        if (event !== 'TryImmunity' || !target?.maxhp || !source?.maxhp) return singleEvent.call(this, event, effect, state, target, source, ...rest);
+        const outer = asked, at = this.log.length, mine = asked = new Set();
+        try { return singleEvent.call(this, event, effect, state, target, source, ...rest); } finally {
+          asked = outer;
+          if (mine.has(target) && mine.has(source)) weighed.push({ turn: this.turn, at, target, source, hp: target.hp, max: target.maxhp, left: source.hp, of: source.maxhp });
         }
       };
       // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
@@ -530,6 +540,22 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       found.push({ key: `${hit.turn}|${index}`, turn: hit.turn, index, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
         takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] });
+    }
+    // A move that only reaches a target with more HP than its user's (Endeavor) says which of
+    // the two had more, and with it how many times the one maximum is the other.
+    for (const { turn, at, target, source, hp, max, left, of } of weighed) {
+      const index = indexOf(turn, at), line = turns[turn]?.[index] || '', who = `${target.side.id} ${target.name}`;
+      if (turn === lastTurn && index > lastIndex || !starts.has(turn)) continue;
+      const [, kind, whom, rest] = line.split('|'), refused = kind === '-immune' && !rest;
+      if (!refused && !/^-(?:damage|activate|end)$/.test(kind) || `${identSide(whom)} ${identName(whom)}` !== who) continue;
+      const [had, was] = [[source, left / of], [target, hp / max]].map(([mon, share]) => {
+        const last = lines.findLast(x => x.at < at && x.who === `${mon.side.id} ${mon.name}`);
+        return last && behind(last) || [share, share];
+      });
+      // What a hit took says more than that it did.
+      if (!refused && left < hp) continue;
+      found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(target), max, given: { slot: owners.get(source), value: of },
+        top: had[1] * of, low: had[0] / had[1], takes: refused ? [was[0], Infinity] : [0, was[1] - 1 / max], weighed: refused === left >= hp ? null : refused });
     }
     // The forme behind each maximum: another investment gives that one another maximum.
     const bodies = new Map(), sets = new Map([...owners].map(([mon, slot]) => [slot, mon.set]));
