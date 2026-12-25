@@ -660,6 +660,8 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   assert.deepEqual(inTodaysLines(apart), apart);
   const [costar, wet] = ['|-copyboost|p1b: S|p1a: O|[from] ability: Costar', '|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O'];
   assert.deepEqual(inTodaysLines(visit('2024-12-01', [], costar, wet)), visit('2024-12-01', [], wet, costar));
+  // A weather rouses a Protosynthesis at once, but no Hospitality.
+  assert.deepEqual(inTodaysLines(visit('2024-12-01', [], wet, ...tea, ...embodied)), visit('2024-12-01', [], wet, ...embodied, ...tea));
   // A Berry waits for what everyone's entrance does.
   const [bitten, rocks] = [['|-damage|p1b: S|50/100|[from] Stealth Rock', '|-enditem|p1b: S|Sitrus Berry|[eat]', '|-heal|p1b: S|75/100|[from] item: Sitrus Berry'], '|-damage|p1a: O|24/100|[from] Stealth Rock'];
   assert.deepEqual(inTodaysLines(visit('2024-12-01', [], ...bitten, rocks)), visit('2024-12-01', [], bitten[0], rocks, ...bitten.slice(1)));

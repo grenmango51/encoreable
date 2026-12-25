@@ -478,13 +478,13 @@ function crowned(lines) {
 // a Berry comes last.
 const TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
-  [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/],
+  [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
   [1, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/],
-  [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/],
-  [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/],
+  [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/, null, true],
+  [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/, null, true],
   [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
   [2, /^\|-copyboost\|([^|]*)\|.*\|\[from\] ability: Costar$/],
-  [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/],
+  [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/, true],
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
   [4, /^\|-enditem\|([^|]*)\|[^|]* Berry\|\[eat\]$/, /^\|-(?:heal|boost|curestatus|start)\|([^|]*)\|/],
 ];
@@ -504,10 +504,10 @@ function hosted(lines) {
     while (left && end > at && out[end - 1].startsWith(`|-end|${left}`) && out[end - 1].endsWith('|[silent]')) end--;
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
     const ranks = [[], [], [], [], []];
-    // What an effect of the field set off came right after it, as it does today.
+    // What the weather or the terrain itself set off came right after it, as it does today.
     let roused = false;
     for (let i = at; i < end; i++) {
-      const [rank, first, rest] = roused ? [0] : HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])) || [0];
+      const held = HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])), [rank, first, rest] = held && !(roused && held[3]) ? held : [0];
       const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
       const hurt = first && HAS_HP.test(out[i]) && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
       const into = ranks[hurt ? 0 : rank];
