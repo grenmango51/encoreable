@@ -3856,6 +3856,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return moves.length > 0 && !slot.pinned && moves.length < set.moves.length &&
         /\.moveSlots\b/.test(String(validator.dex.moves.get(want[3]).onTry)) && await tryChange(slot, { moves });
     };
+    // Some moves are told of before anybody acts (Focus Punch). Where only the trial tells of
+    // one, for a Pokemon that was stopped or knocked out before it showed its choice, it had
+    // chosen another: one of each priority is enough to find when that would have come.
+    const tryUntold = async () => {
+      const { dex } = validator, early = move => move.priorityChargeCallback || move.beforeTurnCallback;
+      const told = move => Boolean(early(move)) && [early(move), move.condition?.onStart].some(tell => /-singleturn/.test(String(tell)));
+      const slot = got[1] === '-singleturn' && told(dex.moves.get(String(got[3]).replace(/^move: /, ''))) &&
+        slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2]));
+      const set = slot && best.sets[slot.s][slot.i], moves = set && withoutFillers(set);
+      if (!moves || slot.pinned || turns[diff.turn].some(line => line.startsWith(`|move|${got[2]}|`))) return false;
+      const kinds = new Map(moves.map(name => dex.moves.get(name)).filter(move => !told(move)).map(move => [placeOf(move, set), null]));
+      for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
+        const move = dex.moves.get(id), place = placeOf(move, set);
+        if (!told(move) && !kinds.has(place)) kinds.set(place, move);
+      }
+      const others = [...kinds].filter(([, move]) => move).sort(([a], [b]) => Math.abs(a) - Math.abs(b)).map(([, move]) => [...moves, move.name]);
+      for (const chosen of [moves, ...others]) if (await tryChange(slot, { moves: chosen })) return true;
+      return false;
+    };
     // Somebody else who stands there can make a hit larger or smaller by an ability (Friend Guard).
     const tryBystanders = async () => {
       const swings = ability => Object.keys(validator.dex.abilities.get(ability))
@@ -5143,7 +5162,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await tryUntold() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
