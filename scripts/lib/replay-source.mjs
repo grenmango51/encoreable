@@ -796,6 +796,13 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   }
 }
 
+/** A move that this one can learn and use asleep: rather Sleep Talk than Snore. */
+function asleepMove(dex, species, formatid) {
+  const pools = [species.id, toID(species.baseSpecies)].map(id => [...(replayMovePool(dex, formatid, id) || [])]);
+  return (pools.find(pool => pool.length) || []).map(m => dex.moves.get(m)).filter(m => m.sleepUsable)
+    .sort((a, b) => (b.category === 'Status') - (a.category === 'Status'))[0];
+}
+
 /**
  * What an ally can have chosen for `moveName` to wait for it (`|-waiting|`, the
  * pledges): the moves the simulator's hook looks for, of those the ally can learn.
@@ -1791,6 +1798,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       startedAt.get(slotOf(p[2])).set(p[3], sKey);
     }
     if (kind === '-end' && /^move: /.test(p[3] || '')) startedAt.get(slotOf(p[2]))?.delete(p[3]);
+    // Only a move that can be used asleep goes on to what else can stop it.
+    if (kind === 'cant' && p[3] === 'slp' && sKey) {
+      const ms = movesetOf(sKey), next = unmasked[idx + 1]?.split('|') || [];
+      const on = next[2] === p[2] && (next[1] === 'cant' || next[1] === '-activate' && /^(?:confusion|move: Attract)$/.test(next[3]));
+      for (const key of on ? [ms?.origin, ms?.ambiguous].filter(Boolean) : []) if (monOf(key)) monOf(key).wentOn = true;
+    }
     // `|cant|X|move: Throat Chop`, `|cant|X|frz` - a condition refused X's
     // choice without naming it: the choice was one of the moves that
     // condition refuses (a frozen Pokemon's was no move that thaws it).
@@ -1978,6 +1991,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const notes = [];
     let ability = mon.ability;
     const name = mon.name || species.name;
+    const asleep = mon.wentOn && ![...mon.moves, ...mon.assumedMoves].some(m => dex.moves.get(m).sleepUsable) && asleepMove(dex, species, formatid);
+    if (asleep) mon.assumedMoves.push(asleep.name);
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species, formatid) : null;

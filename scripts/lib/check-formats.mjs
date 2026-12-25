@@ -3984,6 +3984,11 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Flygon', ability: 'Levitate', moves: ['Protect', 'Earthquake'] }],
       [{ species: 'Blaziken', ability: 'Blaze', moves: ['Hidden Power Ice', 'Fire Blast'] }],
     ], ['move 2', 'move 1'], [], 0), 1, 0, { moves: ['Hidden Power Grass', 'Fire Blast'], hpType: 'Grass', ivs: undefined }, '|-supereffective|p1a: Flygon', 20],
+    // One that flinched after it was said to be asleep chose a move that can be used asleep.
+    [played('gen3ou', [
+      [{ species: 'Porygon2', ability: 'Trace', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Rest', 'Recover', 'Sleep Talk'] }],
+      [{ species: 'Aerodactyl', ability: 'Pressure', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Rock Slide'] }],
+    ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 3', 'move 1']], 0, '1,2,3,4'), 0, 0, {}, '|cant|p1a: Porygon2|flinch', 250],
     // Last Resort works for one that knows nothing else unused.
     [played('gen9nationaldex', [
       [{ species: 'Slowbro', ability: 'Oblivious', moves: ['Calm Mind'] }],
