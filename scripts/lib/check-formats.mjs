@@ -26,7 +26,7 @@ import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requi
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
-import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor } from './replay-teams.mjs';
+import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
@@ -1205,6 +1205,9 @@ assert(national.ruleTable.has('levelclausemod'));
 assert(national.ruleTable.has('natdexmod'));
 assert(!national.ruleTable.has('itemclause'));
 assert(replayMovePool(national.dex, national.format.id, 'togetic').size);
+// A regional evolution keeps what it learned before it evolved, and that is what its Z-Move is of.
+assert(replayMovePool(TeamValidator.get('gen9nationaldex').dex, 'gen9nationaldex', 'marowakalola').has('counter'), 'An Alolan Marowak lost the moves of a Cubone');
+assert.deepEqual(zMoveOptions('gen9nationaldex', 'Raichu-Alola', 'Z-Celebrate'), [{ item: 'Normalium Z', move: 'Celebrate' }]);
 assert(requiredItems(national, 'Genesect-Chill').has('Chill Drive'));
 const stats = new Battle({ formatid: national.format.id });
 const planted = { species: 'Togetic', nature: 'Calm', level: 100, evs: { hp: 17 } };
@@ -4823,6 +4826,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Starmie', ability: 'Natural Cure', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Recover'] }],
       ],
       guess: ([[torkoal]]) => { torkoal.item = 'Leftovers'; } },
+    // A Volbeat that goes behind a Clodsire under a Tailwind holds a Lagging Tail, and what it did first before that takes Prankster.
+    { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2']], most: 60,
+      teams: [
+        [{ species: 'Volbeat', ability: 'Prankster', item: 'Lagging Tail', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Tailwind', 'Bug Buzz'] }],
+        [{ species: 'Clodsire', ability: 'Unaware', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Stealth Rock', 'Toxic'] }],
+      ],
+      guess: ([[volbeat]]) => Object.assign(volbeat, { ability: 'Illuminate', item: '' }) },
     // Alone against one foe, which only the battle tells that its move was refused.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 4,
       teams: [[{ species: 'Mew', ability: 'Synchronize', nature: 'Timid', evs: { spe: 252 }, moves: ['Imprison'] }], [{ species: 'Glimmora', ability: 'Toxic Debris', moves: ['Stealth Rock'] }]],
