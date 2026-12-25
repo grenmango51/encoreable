@@ -310,10 +310,14 @@ function rejectedChoice(validator, set, lines, side) {
   // of guesses about the species or its moveset. Called moves and
   // choices attributed only provisionally cannot establish this.
   if (!set.boxes.shownMoves?.length) return;
+  // One that transformed into it shows its moves as well.
+  const itself = ident => ident?.startsWith(side) && ident.endsWith(': ' + set.name), copies = new Set();
   for (const line of lines) {
-    if (!line.startsWith(`|move|${side}`) || line.includes('|[from]')) continue;
-    const [, , ident, name] = line.split('|');
-    if (!ident.endsWith(': ' + set.name) || !set.boxes.shownMoves.includes(name)) continue;
+    const [, kind, ident = '', name] = line.split('|');
+    if (['switch', 'drag'].includes(kind)) copies.delete(ident.slice(0, 3));
+    if (kind === '-transform' && itself(name)) copies.add(ident.slice(0, 3));
+    if (kind !== 'move' || line.includes('|[from]')) continue;
+    if (!itself(ident) && !copies.has(ident.slice(0, 3)) || !set.boxes.shownMoves.includes(name)) continue;
     const move = validator.dex.moves.get(name);
     if (!move.exists || !validator.ruleTable.check('move:' + move.id)) continue;
     const reason = validator.checkMove(set, move, {});
@@ -535,9 +539,10 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     // A failed starting guess by itself cannot establish a rules conflict.
     // Ask about the public preview separately, with no guess supplied.
     const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side) ||
-      rejectedShown(validator, set, without => abilities.some(ability => moves.length && !without.validateSet(copySet({
-        ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...moves], nature: 'Serious', evs: { hp: 1 },
-      }), {})?.length));
+      // One that showed no move is asked about with each it could have.
+      rejectedShown(validator, set, without => abilities.some(ability => (moves.length ? [moves] : guesses.map(m => [m.name])).some(shown => !without.validateSet(copySet({
+        ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...shown], nature: 'Serious', evs: { hp: 1 },
+      }), {})?.length)));
     if (conflict) throw refused(validator, conflict);
     throw Object.assign(new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`),
       { noStart: true });

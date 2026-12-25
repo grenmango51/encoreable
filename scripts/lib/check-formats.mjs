@@ -1030,6 +1030,12 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   assert.deepEqual(['M', 'F'].map(turtle), ['gen9ou@@@+pokemon:terapagos', 'gen9ou@@@+pokemon:terapagos,!obtainablemisc']);
   // Nor was a Latias always female.
   assert.deepEqual(['F', 'M'].map(gender => formatWhenPlayed('gen9nationaldex', [`|poke|p1|Latias, ${gender}|`, '|poke|p2|Blissey, F|'])), ['gen9nationaldex', 'gen9nationaldex@@@!obtainablemisc']);
+  // An Iron Boulder could be shiny. It is refused whatever move it is asked about with, so it need not have shown one.
+  const boulder = shiny => formatWhenPlayed('gen9nationaldex', ['|poke|p1|Iron Boulder|', '|poke|p2|Blissey, F|', `|switch|p1a: J|Iron Boulder${shiny}|100/100`]);
+  assert.deepEqual(['', ', shiny'].map(boulder), ['gen9nationaldex', 'gen9nationaldex@@@!obtainablemisc']);
+  // A Ditto that copied one shows its moves as well, a banned one among them.
+  assert.equal(formatWhenPlayed('gen9ou', ['|poke|p1|Blissey, F|', '|poke|p2|Ditto|', '|switch|p1a: J|Blissey, F|100/100', '|switch|p2a: K|Ditto|100/100',
+    '|-transform|p2a: K|p1a: J|[from] ability: Imposter', '|move|p2a: K|Tera Blast|p1a: J']), 'gen9ou@@@+move:terablast');
   const doubles = 'gen9doublesou', team = Teams.pack([{ species: 'Ditto', ability: 'Limber', moves: ['Transform'] }]);
   const rules = new Battle({ formatid: doubles, p1: { name: 'A', team }, p2: { name: 'B', team } }).log.filter(line => line.startsWith('|rule|'));
   assert.equal(formatWhenPlayed(doubles, rules), doubles);
