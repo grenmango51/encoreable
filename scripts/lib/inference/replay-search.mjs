@@ -5032,6 +5032,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trial;
     };
+    // The same spreads with other rolls can be enough. What a roll does is
+    // only worked out until it is played, so an equal trial can teach the next.
+    const otherRolls = async (trial, reach) => {
+      let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
+      const refused = new Set();
+      for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
+        const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
+        let again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
+        for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
+        // A duration drawn in between can come out another length on the way to the next hit.
+        if (!again.built.report.complete && otherLength(difference(again)) && better(again.score, trial.score)) again = await otherDice(again);
+        if (better(trial.score, again.score)) break;
+        if (reach(again)) return { trial: again, reached: true };
+        if (better(again.score, trial.score)) refused.clear();
+        else same++;
+        trial = again;
+        d = difference(trial);
+        read = await readHits(trial, slots, turns, channel, d, halves);
+      }
+      return { trial, d, read };
+    };
     // The others that an order ties to one of these two, with each item that changes their Speeds and by how much.
     const besideOf = ({ fast, slow }, paces, sets) => {
       const beside = new Map(paces.flatMap(pace => (pace.slow.slot === fast.slot ? [[pace.fast.slot, 1]] : pace.fast.slot === slow.slot ? [[pace.slow.slot, -1]] : [])));
@@ -5065,25 +5086,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           let trial = start, furthest = null, worn = false;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
-            let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
-            // The same spreads with other rolls can be enough. What a roll does is
-            // only worked out until it is played, so an equal trial can teach the next.
-            const refused = new Set();
-            for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
-              const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
-              let again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
-              for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
-              // A duration drawn in between can come out another length on the way to the next hit.
-              if (!again.built.report.complete && otherLength(difference(again)) && better(again.score, trial.score)) again = await otherDice(again);
-              if (better(trial.score, again.score)) break;
-              if (reach(again)) return top;
-              if (better(again.score, trial.score)) refused.clear();
-              else same++;
-              trial = again;
-              d = difference(trial);
-              read = await readHits(trial, slots, turns, channel, d, halves);
-            }
-            if (done()) return top;
+            const rolled = await otherRolls(trial, reach), { d, read } = rolled;
+            trial = rolled.trial;
+            if (rolled.reached || done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
             for (const pace of read.paces) {
               const { fast, slow, asked } = pace, was = paces.get(pace.key);
@@ -5271,8 +5276,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // as they are is worth its trial.
         const asIs = fit(read.hits);
         if (!asIs.off) {
-          const first = asIs.sets !== start.sets && await test(asIs.sets, start), played = first && await otherDice(first);
-          if (played && better(played.score, next.score)) next = played;
+          const first = asIs.sets !== start.sets && await test(asIs.sets, start);
+          const reach = trial => { if (better(trial.score, next.score)) next = trial; return further(); };
+          const drawn = first && await otherDice(first), played = drawn && !reach(drawn) && (await otherRolls(drawn, reach)).trial;
           if (played && !further() && better(played.score, start.score) && readable(played)) await solveHits(played);
           return;
         }

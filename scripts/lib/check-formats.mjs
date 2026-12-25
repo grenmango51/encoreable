@@ -447,7 +447,7 @@ assert(!closedUsageFor(ou.format.id, '2026-12-19'));
 assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
 
 // Old CND logs predate two sets of bans. The base form alone does not
-// establish an incompatible Mega, nor does a failed guess about a move.
+// establish an incompatible Mega, nor does a move it cannot have.
 {
   const formatid = 'gen9championsnationaldex';
   const read = lines => setsFromLog(lines, 'p1', formatid, { standIn: true }).sets;
@@ -457,7 +457,8 @@ assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
   assert.throws(() => read([...lead, mega]), e => e.conflict?.line === mega && e.conflict.species === 'Starmie-Mega');
   const preview = '|poke|p1|Pheromosa|';
   assert.throws(() => read([preview]), e => e.conflict?.line === preview && /banned/.test(e.conflict.reason));
-  assert.throws(() => read([...lead, '|move|p1a: J|Behemoth Bash|p2a: T']), e => e.noStart && !e.conflict);
+  // A move it could not have shows only that the moves were not checked, and no ban.
+  assert.throws(() => read([...lead, '|move|p1a: J|Behemoth Bash|p2a: T']), e => e.conflict?.rule === '!obtainablemoves' && !e.conflict.line);
 }
 console.log('PASS: historical bans require a rejected preview or a recorded evolution.');
 
