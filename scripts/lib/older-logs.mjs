@@ -620,6 +620,13 @@ function unheld(lines) {
   return out;
 }
 
+// The Magic Coat of Gen 3 and 4 used to go up without a word.
+const COATS = /^\|move\|([^|]*)\|Magic Coat(?:\||$)/;
+const coated = lines => lines.flatMap((line, i) => {
+  const user = COATS.exec(line)?.[1];
+  return user && !/^\|-(?:singleturn|fail)\|/.test(lines[i + 1] || '') && !line.includes('|[still]') ? [line, `|-singleturn|${user}|move: Magic Coat`] : [line];
+});
+
 // Until 7 November 2024 a Morpeko that Terastallized while it was Hangry was not so any more
 // once it was called back. Today it stays that way.
 const STAYS_HANGRY = Date.UTC(2024, 10, 7);
@@ -650,5 +657,5 @@ function heldStill(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

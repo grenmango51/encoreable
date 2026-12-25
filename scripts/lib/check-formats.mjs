@@ -593,6 +593,9 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
     [20, 'Snorlax, M', [`${tera}Ghost`], immune], [20, 'Aegislash, F', [`${tera}Fire`], failed], [20, 'Snorlax, M, tera:Ghost', [], immune]]) {
     assert.deepEqual(inTodaysLines(blocks(day, foe, ...before, ...failed)), blocks(day, foe, ...before, ...now), `${day} ${foe}`);
   }
+  // A Magic Coat of Gen 3 went up without a word.
+  const coat = '|move|p2a: G|Magic Coat|p2a: G', up = '|-singleturn|p2a: G|move: Magic Coat', toxic = '|move|p1a: S|Toxic|p2a: G';
+  for (const lines of [[coat, toxic], [coat, up, toxic]]) assert.deepEqual(inTodaysLines(['|gen|3', ...lines]), ['|gen|3', coat, up, toxic]);
   // A Morpeko that was Hangry as it Terastallized came back as it had begun.
   const morpeko = (day, back) => ['|gen|9', `|t:|${Date.UTC(2024, 10, day) / 1000}`, '|switch|p2a: M|Morpeko, F|100/100', '|-formechange|p2a: M|Morpeko-Hangry||[from] ability: Hunger Switch',
     '|-terastallize|p2a: M|Ice', '|switch|p2a: G|Garchomp, M|100/100', `|switch|p2a: M|${back}, F, tera:Ice|58/100`];
