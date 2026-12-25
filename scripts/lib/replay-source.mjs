@@ -122,8 +122,8 @@ function clausesThen(dex, rules, lines) {
     parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
 }
 
-// When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
-const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
+// When Showdown rounded down the HP it printed (rounded-hp.mjs): from and until, on its main server and the tournament one. Others never did.
+const ROUNDED = { '': [Date.UTC(2026, 3, 25, 22, 40), Date.UTC(2026, 4, 1, 18, 33)], smogtours: [Date.UTC(2026, 3, 27, 14), Date.UTC(2026, 4, 4, 12)] };
 // What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth
 // or a sixth: 93%, 87% and 83% are rounded down, 95%, 88% and 84% up, and 94% can be either.
 // So does the half that Super Fang takes: 51% is rounded up.
@@ -140,11 +140,11 @@ function roundedFromFull(lines) {
     if (share) return ['93', '87', '83'].includes(share);
   }
 }
-function roundedDown(dex, lines) {
-  const date = Date.parse(battleDateOf(lines));
-  if (!(date >= ROUNDED[0] && date < ROUNDED[2]) || dex.currentMod.startsWith('champions')) return false;
+function roundedDown(dex, lines, server) {
+  const date = Date.parse(battleDateOf(lines)), during = (from, until) => date >= from && date < until;
+  if (!during(ROUNDED[''][0], ROUNDED.smogtours[1]) || dex.currentMod.startsWith('champions')) return false;
   const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
-  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? date < ROUNDED[1];
+  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? during(...ROUNDED[server] || []);
 }
 
 // Until 25 June 2025 a few whole percentages were printed as the next one. Only a log with one of those needs to know.
@@ -162,14 +162,14 @@ const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quic
  * that only an item lets last so long or an order that no usual Speeds give. Showdown takes
  * such exceptions in the format's name, so its own validator and battles apply them.
  */
-export function formatWhenPlayed(formatid, lines) {
+export function formatWhenPlayed(formatid, lines, id = '') {
   if (!expandedFormat(formatid)) return formatid;
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   // A tournament can have a preview where the format has none. It says how many of them can come along.
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
   const lifted = [
     ...clausesThen(dex, rules, lines),
-    ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
+    ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines) ? ['+item:quickclaw'] : []),
@@ -2327,7 +2327,7 @@ export function parseSource(file, raw) {
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
   const tier = formatFromTier(lines), told = inTodaysLines(lines);
-  const formatid = formatWhenPlayed(tier, told);
+  const formatid = formatWhenPlayed(tier, told, link?.id);
   const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
   return {
     kind: 'replay',

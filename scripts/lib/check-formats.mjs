@@ -795,7 +795,10 @@ console.log('PASS: an order that no usual Speeds give tells of a Quick Claw wher
   assert.equal(formatWhenPlayed('gen3ou', then(marked, '2026-05-02')), down);
   assert.equal(formatWhenPlayed('gen3ou', then([...views[0], '|-damage|p1a: A|50/100'], '2026-04-28')), 'gen3ou');
   // Without a mark, what a sixteenth, an eighth or a sixth leaves of full HP shows it.
-  const off = (left, day) => formatWhenPlayed('gen3ou', then(['|switch|p1a: A|Starmie|100/100', `|-damage|p1a: A|${left}/100|[from] Spikes`], day));
+  const off = (left, day, id) => formatWhenPlayed('gen3ou', then(['|switch|p1a: A|Starmie|100/100', `|-damage|p1a: A|${left}/100|[from] Spikes`], day), id);
+  // Where nothing does, it is the minute it was played and the server.
+  assert.deepEqual(['2026-04-25T22:37Z', '2026-04-25T22:41Z', '2026-05-01T18:30Z', '2026-05-01T18:35Z'].map(day => off(94, day, 'gen3ou-1')), ['gen3ou', down, down, 'gen3ou']);
+  assert.deepEqual([off(94, '2026-04-28', 'smogtours-gen3ou-1'), off(94, '2026-05-03', 'smogtours-gen3ou-1'), off(94, '2026-04-26', 'smogtours-gen3ou-1'), off(94, '2026-04-28', 'rom-gen3ou-1')], [down, down, 'gen3ou', 'gen3ou']);
   // So does the half that a move like Super Fang leaves of it.
   const half = (left, move = 'Super Fang') => formatWhenPlayed('gen3ou', then(['|switch|p1a: A|Starmie|100/100', `|move|p2a: B|${move}|p1a: A`, `|-damage|p1a: A|${left}/100`], '2026-04-28')) === down;
   assert.deepEqual([half(51), half(51, 'Surf')], [false, true]);
@@ -4517,6 +4520,22 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 15, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // A line does not say which foe a Thunderclap failed on. The Iron Treads showed an attack, so it was the Gardevoir knocked out before its Trick Room.
+  {
+    const game = played('gen9doublesou', [
+      [{ species: 'Raging Bolt', ability: 'Protosynthesis', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Thunderclap', 'Calm Mind'] },
+        { species: 'Excadrill', ability: 'Mold Breaker', nature: 'Adamant', evs: { atk: 252, spe: 4 }, moves: ['Iron Head'] }],
+      [{ species: 'Iron Treads', ability: 'Quark Drive', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Rapid Spin'] },
+        { species: 'Gardevoir', ability: 'Synchronize', nature: 'Quiet', evs: { spa: 252 }, moves: ['Dazzling Gleam', 'Trick Room'] }],
+    ], ['team 12', 'team 12'], [['move 1 2, move 1 2', 'move 1 1, move 2']], 0);
+    assert(game.observed.includes('|move|p1a: Raging Bolt|Thunderclap||[still]'), game.observed.join('\n'));
+    const sets = readOff(game), [treads, gardevoir] = sets[1], standIns = ['Moonblast', 'Psychic'];
+    for (const set of sets.flat()) set.item = 'Covert Cloak';
+    gardevoir.ability = 'Synchronize';
+    sets[1] = [treads, Object.defineProperty({ ...gardevoir, moves: standIns }, 'boxes', { value: { ...gardevoir.boxes, standIns } })];
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 15, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // An IV that makes the Porygon2 slower does not make its Hidden Power any weaker: nobody gives that away.
   {
     const game = played('gen3ou', [
@@ -5452,6 +5471,21 @@ for (const [formatid, attacker, defender, choice] of [
   assert(held.unfit > 0 && free.unfit === 0, JSON.stringify([held, held.unfit, free, free.unfit]));
   assert(evs.spe < 252 && spe >= own[0].slow.by * own[0].slow.value, JSON.stringify(evs));
 }
+// The order of two equally fast ones is drawn again before the first of them acts. Only the last one shows.
+for (let seed = 1; seed <= 6; seed++) {
+  const formatid = 'gen9ou', slots = ['Zapdos', 'Charizard'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  const [one, other] = [['Zapdos', 'Static'], ['Charizard', 'Blaze']].map(([species, ability], s) => Teams.pack(checkedTeam(formatid, [{ species, ability, nature: 'Serious', item: '', evs: { hp: 4 }, moves: ['Protect', 'Substitute'] }], sides[s])));
+  const game = new Battle({ formatid, seed: `${seed},2,3,4`, p1: { name: 'A', team: one }, p2: { name: 'B', team: other } });
+  for (const choice of ['team 1', 'move 2', 'move 1', 'move 2']) game.makeChoices(choice, choice);
+  const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+  game.destroy();
+  for (const turn of [1, 2, 3]) {
+    const { paces } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn, index: turns[turn].length });
+    const shown = turns.slice(1, turn + 1).map(lines => lines.find(line => line.startsWith('|move|')).split('|')[2].slice(5));
+    assert.deepEqual(new Set(paces.map(({ fast }) => fast.slot.name)), new Set(shown), `${seed} ${turn}`);
+  }
+}
+console.log('PASS: only the last order of two equally fast ones shows.');
 // Leftovers and burns between two hits leave few whole numbers of HP that print every line.
 // Read from a guess with another maximum, they still leave the real ones.
 {

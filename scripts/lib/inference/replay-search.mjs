@@ -2483,17 +2483,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     return valid.get(key);
   };
+  // One that flinched or slept never said what it had chosen.
+  const unsaid = (turn, whom) => !turns[turn].some((line) => {
+    const [, kind, who, , move] = line.split('|');
+    return who === whom && (kind === 'move' || kind === 'cant' && move);
+  });
+  const failedOnlyIn = (got, want) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && got.includes('[still]') && !want.includes('[still]');
   // A move that failed only in the trial can go by what its target had chosen (Sucker
   // Punch), and by the priority of that (Upper Hand). One knocked out before it acted
   // never showed it.
   const missedChoice = ({ turn, expected, actual }) => {
     const [want, got] = [expected, actual].map(line => String(line).split('|'));
-    return want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && got.includes('[still]') && !want.includes('[still]') &&
-      !turns[turn].some((line) => {
-        // One that flinched or slept never said what it had chosen.
-        const [, kind, who, , move] = line.split('|');
-        return who === want[4] && (kind === 'move' || kind === 'cant' && move);
-      });
+    return failedOnlyIn(got, want) && unsaid(turn, want[4]);
   };
   // A Pokemon that could not move, hit itself or fainted first never shows what it
   // chose, and when it would have moved can depend on that: walk every choice of such
@@ -3941,20 +3942,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A target that never showed its choice may have chosen no move the guesses for it hold: a
     // Sucker Punch that hit takes an attack, one that failed a move that it cannot be used on.
     const tryAttacks = async () => {
-      const { dex } = validator, missed = missedChoice(diff), failed = !missed && missedChoice({ ...diff, expected: diff.actual, actual: diff.expected });
-      const [, , , name, whom] = missed ? want : got, used = dex.moves.get(name);
-      const slot = (missed || failed) && slots.find(x => x.side === identSide(whom) && x.name === identName(whom));
-      const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
-      if (!optional.length || slot.pinned) return false;
-      const required = set.moves.filter(m => !optional.includes(m));
-      const refused = move => used.onTry?.call({ dex, queue: { willMove: () => ({ choice: 'move', move }) } }, { volatiles: {} }, { volatiles: {} }) === false;
-      const fitting = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(move => !move.flags.charge &&
-        (missed ? move.category !== 'Status' && move.priority >= 0 : move.priority < used.priority && refused(move)));
-      for (const usual of [true, false]) {
-        const fits = fitting.filter(move => !move.priority === usual);
-        if (fits.some(move => set.moves.includes(move.name))) continue;
-        for (const move of fits.slice(0, 4)) {
-          if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+      const { dex } = validator, missed = missedChoice(diff), used = dex.moves.get(want[3]);
+      // The line of one that failed does not say which foe it was used on.
+      const aimed = missed ? [want[4]] : failedOnlyIn(want, got) ? [...new Set([got[4], ...[...standing(diff, turns, slots)]
+        .filter(([place, x]) => x && x.side !== identSide(want[2])).map(([place, x]) => `${place}: ${x.name}`)])].filter(whom => unsaid(diff.turn, whom)) : [];
+      for (const whom of aimed) {
+        const slot = slots.find(x => x.side === identSide(whom) && x.name === identName(whom));
+        const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
+        if (!optional.length || slot.pinned) continue;
+        const required = set.moves.filter(m => !optional.includes(m));
+        const refused = move => used.onTry?.call({ dex, queue: { willMove: () => ({ choice: 'move', move }) } }, { volatiles: {} }, { volatiles: {} }) === false;
+        const fitting = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(move => !move.flags.charge &&
+          (missed ? move.category !== 'Status' && move.priority >= 0 : move.priority < used.priority && refused(move)));
+        for (const usual of [true, false]) {
+          const fits = fitting.filter(move => !move.priority === usual);
+          if (fits.some(move => set.moves.includes(move.name))) continue;
+          for (const move of fits.slice(0, 4)) {
+            if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+          }
         }
       }
       return false;

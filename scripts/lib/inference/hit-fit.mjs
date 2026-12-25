@@ -196,7 +196,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       b.speedSort = function (list, ...by) {
         speedSort.call(this, list, ...by);
-        const ours = !by.length && (list[0]?.choice || field);
+        // Nothing shows who picked a team first.
+        const ours = !by.length && list[0]?.choice !== 'team' && (list[0]?.choice || field);
         field = false;
         const paceOf = ({ pokemon, effectHolder, speed }) => {
           const mon = pokemon || effectHolder, ask = speeds.get(mon);
@@ -213,9 +214,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return { turn: this.turn, at: this.log.length, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species }) =>
             ({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) };
         };
+        // Two that both have yet to act are put in order again, a tie by another draw: only the last of those shows.
+        if (ours && list[0]?.choice) for (const entry of sorted) if (entry.turn === this.turn && entry.acts.every(action => list.includes(action))) entry.redone = true;
         for (let i = 1; ours && i < list.length; i++) {
           const found = pairOf(list[i - 1], list[i]);
-          if (found) sorted.push(found);
+          if (found) sorted.push(Object.assign(found, { acts: [list[i - 1], list[i]] }));
         }
         if (this.turn !== lastTurn || !crossed.every(Boolean) || crossed[0] === crossed[1]) return;
         const [should, did] = crossed.map(who => list.findIndex(action => acts(action, who)));
@@ -636,7 +639,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const [faster, slower] = overtaken?.pair || [];
     const denied = ({ turn, pair: [fast, slow] }) => overtaken && fast.slot === slower.slot && slow.slot === faster.slot &&
       (turn === lastTurn || fast.by / slow.by <= slower.by / faster.by + 1e-9);
-    for (const entry of sorted) if (!denied(entry)) keep(entry);
+    for (const entry of sorted) if (!entry.redone && !denied(entry)) keep(entry);
     if (overtaken) keep(overtaken);
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
