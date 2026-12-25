@@ -16,7 +16,7 @@ const playedBefore = (lines, date) => {
 // confusion, wake up, thaw or change its stance before the move is named.
 const beforeMoving = (lines, at, user) => {
   const first = [`|-activate|${user}|confusion`, `|-end|${user}|confusion`, `|-activate|${user}|move: Attract|`,
-    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-formechange|${user}|Aegislash`];
+    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
   while (first.some(start => lines[at - 1]?.startsWith(start))) at--;
   return at;
 };
@@ -439,7 +439,9 @@ function hosted(lines) {
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
     const entered = new Set();
-    let end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line));
+    let end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line) && !OVER.test(line));
+    const mover = /^\|(?:move|cant)\|([^|]*)/.exec(out[end])?.[1];
+    if (mover) end = Math.max(at, beforeMoving(out, end, mover));
     // What ends as one leaves comes with whoever takes its place.
     const left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(out[end])?.[1];
     while (left && end > at && out[end - 1].startsWith(`|-end|${left}`) && out[end - 1].endsWith('|[silent]')) end--;
