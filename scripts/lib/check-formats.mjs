@@ -4442,6 +4442,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
     assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // An Instruct uses a move again at the place it was aimed at, whoever drew it to itself then (Rage Powder).
+  {
+    const bulky = { nature: 'Bold', evs: { hp: 252, def: 252 } };
+    const game = played('gen9doublesou', [[{ species: 'Sinistcha', ability: 'Hospitality', ...bulky, moves: ['Rage Powder', 'Calm Mind'] }, { species: 'Blissey', ability: 'Natural Cure', ...bulky, moves: ['Calm Mind'] }],
+      [{ species: 'Kingambit', ability: 'Defiant', moves: ['Iron Head'] }, { species: 'Oranguru', ability: 'Telepathy', moves: ['Instruct', 'Calm Mind'] }]], ['team 12', 'team 12'],
+    [['move 1, move 1', 'move 1 2, move 2'], ['move 2, move 1', 'move 1 1, move 1 -1']], 0);
+    assert.deepEqual(game.observed.filter(line => line.includes('|Iron Head|')).map(line => line.split('|')[4]), ['p1a: Sinistcha', 'p1b: Blissey', 'p1a: Sinistcha']);
+    const { report } = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: game.sets.map(team => Teams.pack(team)), sampleSeed: 1, threads: 1 });
+    assert(report.complete, JSON.stringify(report.diffs[0]));
+  }
   {
     // The sleep of a Gen 3 Effect Spore does not name it: its chance and the status after it are thrown for all the same.
     const game = played('gen3ou', [[{ species: 'Gengar', ability: 'Levitate', nature: 'Modest', evs: { spa: 252 }, moves: ['Ice Punch'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
@@ -5093,6 +5103,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         mew.moves = ['Imprison', 'Stealth Rock'];
         mew.boxes.standIns = ['Stealth Rock'];
       } },
+    // What a Hidden Power did to a Forretress says that it is one of the types that the Snorlax before it only took so little of with a Thick Fat.
+    { formatid: 'gen3ou', teams: [
+      [{ species: 'Electrode', ability: 'Static', nature: 'Modest', evs: { spa: 252, spe: 252 }, moves: ['Hidden Power Ice'] }],
+      [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Curse'] }, { species: 'Forretress', ability: 'Sturdy', evs: { hp: 252 }, moves: ['Spikes'] }],
+    ], lead: ['move 1', 'move 1'], choices: [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']],
+    guess: sets => { Object.assign(sets[0][0], { moves: ['Hidden Power Grass'], ivs: undefined }); sets[1][0].ability = 'Immunity'; }, most: 400 },
   ]) {
     const game = played(formatid, teams, lead, choices, 0, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
       const { ability, nature, evs, moves } = game.sets[s][i];

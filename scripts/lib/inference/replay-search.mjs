@@ -1493,6 +1493,15 @@ function atClose(diff, turns) {
   return end >= 0 && !rest.slice(0, end).some(line => opensMoveAct(line) || /^\|(?:switch|drag)\|/.test(line));
 }
 
+// How much of a hit of this type the ability of whoever it is for lets through (Thick Fat).
+function easedBy(dex, ability, move) {
+  let times = 1;
+  const battle = { debug() {}, chainModify: by => { times *= Array.isArray(by) ? by[0] / by[1] : by; } }, handlers = dex.abilities.get(ability);
+  for (const kind of ['Atk', 'SpA', 'Damage']) try { handlers[`onSourceModify${kind}`]?.call(battle, 1, {}, {}, move); } catch { /* It goes by something else. */ }
+  try { handlers.onSourceBasePower?.call(battle, move.basePower, {}, {}, move); } catch { /* So does this. */ }
+  return times;
+}
+
 // Whose effect a line tells of. What an ability does to another tells of its holder (Frisk).
 function holderOf(line) {
   const [, kind, it] = line.split('|'), { from, of } = tagsOf(line);
@@ -4417,6 +4426,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (readable(paced)) made.push({ trial: paced, moved: [...step.moved, `${rival.side}:${rival.i}:item`] });
         }
       }
+      // The hits and the order it moved in can need others to change along with it.
+      if (!further() && readable(best)) await solveHits();
+      if (further()) return [];
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
     };
     // Another ability, or another variant of a move, can be what this line needs
@@ -5218,12 +5230,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Where some spreads fit them all, the type is not what is wrong.
           if (!(most ??= await amiss(start))) return;
           const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set([goesBy(dex.moves.get(held.name))]);
-          for (const patch of typed(slot, start)) {
-            const by = goesBy(dex.moves.get(patch.moves[held.j]));
+          // Another ability of one it hit can go by the type as well (Thick Fat).
+          const struck = [...new Set(hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id).map(hit => hit.target))].filter(x => x && !x.pinned);
+          const answers = typed(slot, start).flatMap(patch => {
+            const move = dex.moves.get(patch.moves[held.j]), by = goesBy(move), sets = replace(start.sets, slot, patch);
+            return [{ by, sets }, ...struck.flatMap(other => {
+              const worn = easedBy(dex, start.sets[other.s][other.i].ability, move);
+              return other.abilities.filter(ability => easedBy(dex, ability, move) !== worn)
+                .map(ability => ({ by: `${by} ${other.side}:${other.i}:${easedBy(dex, ability, move)}`, sets: replace(sets, other, { ability }) }));
+            })];
+          });
+          for (const { by, sets } of answers) {
             if (tested.has(by)) continue;
             if (done()) return;
             tested.add(by);
-            const trial = await test(replace(start.sets, slot, patch), start, 'redraw');
+            const trial = await test(sets, start, 'redraw');
             if (!trial) continue;
             if (better(trial.score, next.score)) next = trial;
             if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial);

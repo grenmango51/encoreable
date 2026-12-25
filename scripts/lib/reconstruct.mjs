@@ -214,6 +214,7 @@ function planSegment(segment, dex, readAnnouncements) {
   let reviver = null;
   let revived = null;
   let lastMove = null;
+  const instructed = new Set();
 
   for (const [i, line] of segment.entries()) {
     const parts = line.split('|');
@@ -291,6 +292,10 @@ function planSegment(segment, dex, readAnnouncements) {
       continue;
     }
 
+    // An Instruct has its target use its last move again, which that one did not choose here.
+    if (kind === '-singleturn' && parts[3] === 'move: Instruct') instructed.add(parts[2]);
+    else if ((kind === 'cant' || kind === 'move') && instructed.delete(parts[2])) continue;
+
     if (kind === 'cant') {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
@@ -348,6 +353,7 @@ function planSegment(segment, dex, readAnnouncements) {
         plan.order.push(isEncored ? { side, slot, kind: 'cant' } : { side, slot, kind: 'move', moveid });
       }
       plan.actions[side][slot] = {
+        user: parts[2],
         moveid,
         zMove: powering.delete(parts[2]),
         target,
@@ -406,6 +412,30 @@ function recoverChargeTargets(plans) {
             break;
           }
         }
+      }
+    }
+  }
+}
+
+/**
+ * An Instruct repeats a move at the place its user had chosen. Where a foe had drawn
+ * that one to itself (Rage Powder), only the repeated one shows the choice.
+ */
+function recoverRepeatedTargets(plans, segments) {
+  const last = new Map();
+  for (const [t, lines] of segments.entries()) {
+    const instructed = new Set();
+    for (const line of lines) {
+      const [, kind, who, what, target] = line.split('|');
+      if (kind === '-singleturn' && what === 'move: Instruct') instructed.add(who);
+      if (['switch', 'drag', 'cant'].includes(kind)) instructed.delete(who);
+      if (['switch', 'drag'].includes(kind)) last.delete(who);
+      if (kind !== 'move') continue;
+      const action = Object.values(plans[t].actions).flat().find(x => x?.user === who && x.moveid === toID(what) && x.target === target);
+      const before = last.get(who);
+      if (!instructed.delete(who)) last.set(who, action);
+      else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') && target.slice(0, 3) !== before.target?.slice(0, 3)) {
+        Object.assign(before, { aimed: target, landsOn: t });
       }
     }
   }
@@ -1347,7 +1377,7 @@ function choiceFor(side, plan, state, notes) {
     if (moveTarget && CHOOSABLE_TARGETS.has(moveTarget)) {
       // The target shown is where the move landed. Redirection can
       // make the player's choice different, so try that slot first.
-      const loc = action.target ? targetLoc(side, action.target) : null;
+      const loc = action.target ? targetLoc(side, action.aimed || action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
       if (action.redirected && options[0] === ` ${loc > 0 ? '+' : ''}${loc}`) options.push(options.shift());
       // A fainted target can lose the letter of its position but
@@ -5291,6 +5321,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   const unmasked = unmaskWithSheet(lines, sheets, forced);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
   recoverChargeTargets(fullPlans);
+  recoverRepeatedTargets(fullPlans, splitTurns(unmasked.lines));
   const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
   const segments = fullSegments.slice(0, segLimit);
   const plans = fullPlans.slice(0, segLimit);
