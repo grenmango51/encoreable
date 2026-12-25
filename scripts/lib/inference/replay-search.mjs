@@ -1530,6 +1530,11 @@ function drained(before, heal) {
   const [, kind, who] = String(before).split('|');
   if (kind === '-damage' && tagsOf(before).of === heal.split('|')[2]) return who;
 }
+// Whom, and what HP it was shown with before that took the last of it.
+function drainedBy(before, heal, tokens) {
+  const who = drained(before, heal), key = who && `${identSide(who)} ${identName(who)}`;
+  return who && { who: key, last: /\|0 fnt/.test(before) && tokens.get(key) };
+}
 
 const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
 
@@ -1656,17 +1661,30 @@ function usualMaxima(log) {
   return [...counts].map(([who, maxima]) => [who, [...maxima].reduce((a, b) => (b[1] >= a[1] ? b : a))[0]]);
 }
 
+// What a share of this maximum takes, or the HP a display can hide where it takes the last.
+function lastOf(token, { amount, max }) {
+  const [shown, of] = String(token || '').split('/').map(parseFloat);
+  if (!of) return [amount];
+  const step = of === max ? 0 : of === 48 ? 2 : 1, all = [];
+  for (let hp = Math.max(1, Math.ceil((shown - step) / of * max)); hp <= Math.min(amount, (shown + (of === 48 ? 1 : 0)) / of * max + 1e-9); hp++) all.push(hp);
+  return all.length ? all : [amount];
+}
+
 // How many of the percentages shown for this Pokemon each maximum cannot print:
 // step every HP a display can hide from one line to the next by those shares. An
 // unlabelled hit can be of any size. This only says where to look first: a share
-// read wrong costs a few trials.
+// read wrong costs a few trials. What a Leech Seed took from another one can be told
+// as `given`: the maximum and the share by `drainedBy`.
 export function unshownBy(formatid, set, shares, slot, turns) {
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const shown = [], names = [];
-  let acted;
+  const shown = [], names = [], gifts = [], tokens = new Map();
+  let acted, before;
   for (const line of turns.flat()) {
-    if (line.startsWith('|move|')) acted = line;
-    if (about(line.split('|'))) { shown.push(line); names.push(shareName(line, acted)); }
+    const p = line.split('|');
+    if (p[1] === 'move') acted = line;
+    if (about(p)) { shown.push(line); names.push(shareName(line, acted)); gifts.push(drainedBy(before, line, tokens)); }
+    if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
+    before = line;
   }
   const battle = new Battle({ formatid });
   battle.reportPercentages = shown.some(line => /\/100/.test(line));
@@ -1676,7 +1694,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
     const share = [name, `${name} ${slot.side} ${slot.name}`].map(key => shares.get(key)).find(range => range?.[0] < range?.[1]);
     return share ? [[name, fractionsIn(share)]] : [];
   }));
-  return max => {
+  return (max, given) => {
     const displays = healthDisplays(mon, false, max);
     let hidden, token, wrong = 0;
     for (const [i, line] of shown.entries()) {
@@ -1689,10 +1707,11 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (!all.length && parseFloat(token) > 0) wrong++;
       if (!held?.length || !all.length) continue;
       const simple = fractions.get(names[i]), sign = p[1] === '-heal' ? 1 : -1;
-      if (simple) {
+      const gift = gifts[i] && given?.get(gifts[i].who);
+      if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
-        // down or up.
-        const amounts = simple.map(by => Math.max(1, Math.floor(max * by + 1e-9))), most = Math.max(...amounts);
+        // down or up. The last of its HP can be less than a whole share.
+        const amounts = gift ? lastOf(gifts[i].last, gift) : simple.map(by => Math.max(1, Math.floor(max * by + 1e-9))), most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
           return amounts.includes(moved) || hp === max && moved <= most;
@@ -4375,6 +4394,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (done()) return true;
         let free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
+        if (free.built.report.complete) { next = free; return true; }
         // A move that needs its target to hold something (Poltergeist) says that it is another item.
         const [asked, failed] = [difference(free).expected, difference(free).actual].map(line => String(line).split('|'));
         if (asked[1] === 'move' && failed.includes('[still]') && !asked.includes('[still]') && asked.slice(1, 4).join() === failed.slice(1, 4).join() &&
@@ -4849,12 +4869,63 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       } finally { model.destroy(); }
     };
+    // What a Leech Seed gives goes by the maximum of the one it is taken from, so only certain
+    // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
+    const solvePaired = async (start) => {
+      if (!Number.isFinite(start.score[2])) return;
+      const lines = turns.flat(), pairs = new Map(), model = new Battle({ formatid }), found = [];
+      for (const [i, line] of lines.entries()) {
+        const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
+          slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
+        if (to && by && !to.pinned && !to.max) pairs.set(`${to.side}:${to.i} ${by.side}:${by.i}`, { to, by });
+      }
+      try {
+        for (const { to, by } of pairs.values()) {
+          const who = [diff.expected.split('|')[2], drained(turns[diff.turn][diff.index - 1], diff.expected)].filter(Boolean);
+          if (![to, by].some(slot => who.some(x => slot.side === identSide(x) && slot.name === identName(x)))) continue;
+          const share = [`-damage Leech Seed ${by.side} ${by.name}`, '-damage Leech Seed'].map(key => shares.get(key)).find(range => range?.[0] < range?.[1]);
+          if (!share) continue;
+          const part = fractionsIn(share)[0];
+          const [mine, theirs] = [to, by].map((slot) => {
+            const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set), wrong = unshownBy(formatid, set, shares, slot, turns);
+            const now = hpAt(model, species, set, set.evs.hp), all = [{ max: now, off: 0 }];
+            if (!slot.pinned && !slot.max) for (const patch of nearbyHp(formatid, set, training, Infinity)) {
+              const next = { ...set, ...patch }, max = hpAt(model, species, next, next.evs.hp);
+              all.push({ max, patch, off: Math.abs(max / now - 1) });
+            }
+            return { all, wrong };
+          });
+          // Only what it gives counts of the one it is taken from: the nearest maximum with each amount.
+          const gifts = new Map(), key = `${by.side} ${by.name}`;
+          for (const one of theirs.all) {
+            one.wrong = theirs.wrong(one.max);
+            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), was = gifts.get(amount);
+            if (!was || one.wrong < was.wrong || one.wrong === was.wrong && one.off < was.off) gifts.set(amount, one);
+          }
+          const all = [...gifts].flatMap(([amount, one]) => mine.all.map(own => ({ own, one, off: own.off + one.off,
+            wrong: one.wrong + mine.wrong(own.max, new Map([[key, { amount, max: one.max }]])) })));
+          const now = all.find(x => !x.own.patch && !x.one.patch) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
+          if (least >= now.wrong) continue;
+          for (const { own, one, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: [[to, own.patch], [by, one.patch]].filter(([, patch]) => patch) });
+        }
+        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
+          if (done()) return;
+          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, alone(model, start, slot, patch)), start.sets);
+          if (sets.some((team, s) => !pack(team, s))) continue;
+          const paired = await test(sets, start, 'redraw');
+          if (better(paired.score, next.score)) next = paired;
+          if (!further() && readable(paired)) await solveHits(paired, [[false, true], [false, false]]);
+          if (further()) return;
+        }
+      } finally { model.destroy(); }
+    };
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
       if (!further()) await solveSwapped(fitted);
       if (!further()) await solveTyped(fitted);
+      if (!further()) await solvePaired(best);
       // An amount that goes by the maximum alone can be off by a point because only a
       // few maxima print every line. The hits then follow from each of those. That takes
       // many trials, so every order goes first.

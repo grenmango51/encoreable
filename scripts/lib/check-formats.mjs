@@ -931,6 +931,17 @@ console.log('PASS: a replay older than a ban is read and rebuilt with only that 
     '|switch|p2a: Moltres|Moltres|321/321', '|-damage|p2a: Moltres|161/321|[from] Stealth Rock']);
   assert(!(hurt.get('-damage Stealth Rock')[0] < hurt.get('-damage Stealth Rock')[1]));
   assert.deepEqual([320, 321].map(wrong('Moltres', hurt, ['|-damage|p2a: Moltres|50/100|[from] Stealth Rock'])), [0, 1]);
+  // A Leech Seed gives a share of the maximum of the one it drains, or the last of its HP: only certain pairs of maxima print
+  // all of these lines.
+  const own = learnt(team('Weezing', ['Poison Gas'], { evs: { spe: 252 } }), team('Abomasnow', ['Substitute'], { item: 'Leftovers', level: 80 }));
+  const [snow, puff] = ['p2a: Abomasnow', 'p1a: Overqwil'], leech = (left, to) => [`|-damage|${puff}|${left}|[from] Leech Seed|[of] ${snow}`, `|-heal|${snow}|${to}|[silent]`];
+  const fed = to => `|-heal|${snow}|${to}/100|[from] item: Leftovers`, sub = to => [`|move|${snow}|Substitute|${snow}`, `|-damage|${snow}|${to}/100`], sick = to => `|-damage|${snow}|${to}/100 psn|[from] psn`;
+  const lines = [`|-damage|${snow}|52/100`, ...sub(27), fed(33), ...leech('76/100', '44/100'), fed(50), ...leech('64/100', '62/100'), `|move|${puff}|Barb Barrage|${snow}`, `|-damage|${snow}|39/100`, ...sub(15), fed(21), ...leech('51/100', '32/100'), sick(20),
+    `|-damage|${puff}|2/100`, fed(26), ...leech('0 fnt', '27/100'), sick(14)];
+  const set = { species: 'Abomasnow', ability: 'Soundproof', moves: ['Leech Seed'], evs: {} };
+  const paired = unshownBy('gen9ou', set, own, { side: 'p2', name: 'Abomasnow' }, [[`|switch|${snow}|Abomasnow, M|100/100`, ...lines]]);
+  assert.deepEqual([[347, 325], [347, 318], [362, 333]].map(([mine, theirs]) => paired(mine, new Map([['p1 Overqwil', { amount: Math.floor(theirs / 8), max: theirs }]])) > 0),
+    [true, false, false]);
 }
 console.log('PASS: a heal by a share of the maximum tells an odd one from an even one.');
 
