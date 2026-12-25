@@ -517,6 +517,8 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
     '|-end|p1a: A|ability: Flash Fire|[silent]', '|-end|p1a: R|Slow Start|[silent]', '|-ability|p2a: Z|Pressure|[silent]', '|detailschange|p2: Gengar|Gengar, M|[silent]', ...back.slice(1)]), back);
   for (const [old, now] of [
     ['|-weather|Snow|[from] ability: Snow Warning|[of] p1a: N', '|-weather|Snowscape|[from] ability: Snow Warning|[of] p1a: N'],
+    ['|-weather|Rain Dance|[upkeep]', '|-weather|RainDance|[upkeep]'],
+    ['|-weather|Sunny Day', '|-weather|SunnyDay'],
     ['|-activate|p1b: M|move: Skill Swap|||[of] p1a: U', '|-activate|p1b: M|Skill Swap|||[of] p1a: U'],
     ['|-ability|p2a: G|Unaware|[from] ability: Trace|[of] p1a: S', '|-ability|p2a: G|Unaware|Trace|[from] ability: Trace|[of] p1a: S'],
     ['|-ability|p1a: D|Supersweet Syrup|boost', '|-ability|p1a: D|Supersweet Syrup'],
@@ -647,6 +649,12 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const dance = ['|-activate|p2a: O|ability: Dancer', '|move|p2a: O|Fiery Dance||[still]', '|-fail|p2a: O', '|move|p2a: O|Taunt||[still]'];
   const copied = dance.with(1, `${dance[1]}|[from] ability: Dancer`);
   assert.deepEqual([dance, copied].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [copied, copied, copied, copied]);
+  // Nor is one that a Taunt kept it from.
+  const refused = [dance[0], '|cant|p2a: O|move: Taunt|Dragon Dance', '|move|p2a: O|Air Cutter|p1a: T'], kept = refused.with(1, `${refused[1]}|[from] ability: Dancer`);
+  assert.deepEqual([refused, kept].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [kept, kept, kept, kept]);
+  // What a copied ability did was told before the ability itself until August 2025.
+  const copy = ['|switch|p2a: G|Gardevoir, M|100/100', '|-activate|p2a: G|ability: Supreme Overlord', '|-start|p2a: G|fallen2|[silent]', '|-ability|p2a: G|Supreme Overlord|Trace|[from] ability: Trace|[of] p1a: K'];
+  assert.deepEqual(inTodaysLines(copy), [copy[0], copy[3], copy[1], copy[2]]);
   // As a fifth move it would hide which Pokemon was banned since.
   const danced = ['|gen|9', '|tier|[Gen 9] Doubles OU', '|poke|p2|Oricorio-Pom-Pom, M|', '|poke|p2|Espathra, M|', '|switch|p2a: O|Oricorio-Pom-Pom, M|100/100',
     ...['Taunt', 'Tailwind', 'Protect', 'Icy Wind'].map(move => `|move|p2a: O|${move}|p1a: T`), ...dance];
@@ -4120,6 +4128,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Corviknight', ability: 'Pressure', moves: ['Iron Defense'] }],
     ], ['team 12', 'team 12'], [['move 1, move 1', 'move 2, move 1'], ['move 1, move 1', 'move 2, move 1']], 0),
     [{ nature: 'Modest', evs: { hp: 252, spa: 252 } }, { item: 'Choice Scarf', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Tailwind'] }], 4],
+    // Nor is one that a Taunt kept it from, which it could never learn itself.
+    [played('gen9doublesou', [
+      [{ species: 'Whimsicott', ability: 'Prankster', nature: 'Timid', evs: { spe: 252 }, moves: ['Taunt', 'Protect'] },
+        { species: 'Salamence', ability: 'Intimidate', nature: 'Jolly', evs: { spe: 252 }, moves: ['Dragon Dance'] }],
+      [{ species: 'Oricorio-Pom-Pom', ability: 'Dancer', nature: 'Modest', evs: { spa: 252 }, moves: ['Air Cutter'] },
+        { species: 'Corviknight', ability: 'Pressure', moves: ['Iron Defense'] }],
+    ], ['team 12', 'team 12'], [['move 1 1, move 1', 'move 1, move 1'], ['move 2, move 1', 'move 1, move 1']], 0),
+    [{ nature: 'Timid', evs: { spe: 252 } }, { nature: 'Modest', evs: { spa: 252 } }], 120],
     // The Z-Move of a Mew that transformed is one of the other's moves, but its own crystal.
     [played('gen9nationaldex', [
       [{ species: 'Mew', ability: 'Synchronize', item: 'Normalium Z', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Transform'] }],

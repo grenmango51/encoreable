@@ -73,6 +73,7 @@ const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|
 const OLD_WORDING = [
   [/\|\[from\](?=\w)/, '|[from] '],
   [/^(\|-weather\|)Snow(?=\||$)/, '$1Snowscape'],
+  [/^(\|-weather\|[A-Z][a-z]+) (?=[A-Z][a-z]+(?:\||$))/, '$1'],
   [/^(\|-activate\|[^|]*\|)(?:move: )?Skill Swap\|([^|]+)\|\[ability\] ([^|]*)\|\[ability2\] ([^|]*)$/, '$1Skill Swap|$3|$4|[of] $2'],
   [/^(\|-activate\|[^|]*\|)move: (?=Skill Swap\|)/, '$1'],
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
@@ -127,11 +128,12 @@ function headed(lines) {
   return [...rest, ...sizes, ...lines.slice(start)];
 }
 
-// A dance that Dancer copied for a Pokemon locked into another move fails without a word
-// of where it came from.
+// A dance that Dancer copied fails without a word of where it came from for a Pokemon
+// locked into another move, and so does one that something else keeps it from (Taunt).
 const COPIES = /^\|-activate\|([^|]*)\|ability: Dancer$/;
 export function dancedAlong(line, before) {
-  return line.endsWith('||[still]') && line.startsWith(`|move|${COPIES.exec(before)?.[1]}|`) ? `${line}|[from] ability: Dancer` : line;
+  const who = COPIES.exec(before)?.[1];
+  return who && (line.endsWith('||[still]') && line.startsWith(`|move|${who}|`) || line.startsWith(`|cant|${who}|`) && !line.endsWith('|[from] ability: Dancer')) ? `${line}|[from] ability: Dancer` : line;
 }
 
 /**

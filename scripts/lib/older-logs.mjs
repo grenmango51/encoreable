@@ -127,7 +127,7 @@ function replaced(lines) {
     let first = i;
     for (let k = i - 1; k >= 0 && !NEXT_ACTION.test(out[k]); k--) {
       const at = out[k].split('|')[2] === copier, by = `|[from] ability: ${ability}`;
-      if (at && (out[k] === `|-ability|${copier}|${ability}` || out[k] === `|-ability|${copier}|${ability}|boost` || out[k].endsWith(by)) ||
+      if (at && (out[k] === `|-ability|${copier}|${ability}` || out[k] === `|-ability|${copier}|${ability}|boost` || out[k].endsWith(by) || out[k].split('|')[3] === `ability: ${ability}`) ||
         out[k].includes(`${by}|[of] ${copier}`)) first = k;
     }
     if (first < i) out.splice(first, 0, ...out.splice(i, 1));
