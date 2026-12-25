@@ -3931,6 +3931,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Weezing-Galar', ability: 'Levitate', moves: ['Protect'] }],
     ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 3', 'move 1']], 0),
     [null, { nature: 'Timid', evs: { spa: 252, spe: 252 }, ivs: { spe: 31 } }], 12],
+    // The Maushold beside it did not shield the Slowbro: the hits that it took later are no larger.
+    [played('gen9doublesou', [
+      [{ species: 'Glimmora', ability: 'Corrosion', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 }, moves: ['Power Gem'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+      [{ species: 'Maushold', ability: 'Technician', moves: ['Protect'] }, { species: 'Slowbro', ability: 'Oblivious', nature: 'Calm', evs: { hp: 252, spd: 252, def: 4 }, moves: ['Slack Off'] },
+        { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
+    ], ['team 12', 'team 123'], ['move 1', 'move 1', 'move 1', 'move 1', 'switch 3', 'move 1', 'move 1', 'move 1'].map(beside => ['move 1 2, move 1', `${beside}, move 1`]), 0),
+    [{ ability: 'Corrosion', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 } }, { ability: 'Friend Guard' }], 300],
     // A spread move tells only by their places whom it reached.
     [played('gen9doublesou', [
       [{ species: 'Primarina', ability: 'Torrent', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 }, moves: ['Hyper Voice'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],

@@ -957,7 +957,7 @@ function dice(seed) {
  * right. `unshown` counts the lines a slot's maximum cannot print, and `ranks` holds
  * the stats that have to stay the largest. With `paces` the Speeds are free as far as
  * those stay in order. `maxima` holds the HP investment of some slots at another value.
- * `gear` holds other items for a slot, each with the times it would have made each hit of.
+ * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
 export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
@@ -1061,6 +1061,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const followed = chains.filter(({ items }) => items.some(item => item.portion || item.meets) || items.filter(item => item.key).length > 1);
   // Nor does it take a hit to see that a maximum never prints a line (1 HP left by Sturdy).
   if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
+  // An ability can change the hits of others alone (Friend Guard).
+  for (const slot of gear?.keys() || []) stateOf(slot);
   if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0, fewest: 0, still: true });
   // What another item would have made of a hit. A drain or a recoil goes by the hit before it.
   for (const part of parts) {
@@ -1574,7 +1576,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     unprinted().length + all.filter(state => torn(state)).length;
   const unpaced = parts.filter(part => part.wrong && part.pace).length;
   return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))
-    .map(({ slot, set, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && { item: gear[worn].item }),
+    .map(({ slot, set, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
       evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
       ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap + Math.min(0, evs[s]) / step])) } : set.ivs && { ivs: set.ivs }) } })),
   // The fewest that any seed leaves, and whether this one was done almost as it began.

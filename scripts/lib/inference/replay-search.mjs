@@ -1243,19 +1243,19 @@ async function playedAgain(trial, turn, hook) {
   } finally { stream.destroy(); await drain; }
 }
 
-// What `ask` answers with each of these items in this Pokemon's hands. Nothing it does
-// stays, and it moves no dice.
-function withEach(b, mon, items, ask) {
-  const { item, itemState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length;
+// What `ask` answers with each of these items in this Pokemon's hands, or with each of these
+// abilities. Nothing it does stays, and it moves no dice.
+function withEach(b, mon, names, ask, field = 'item') {
+  const { item, itemState, ability, abilityState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length, state = `${field}State`;
   const still = { random: () => 0, randomChance: () => false, sample: list => list[0] };
   const own = Object.keys(still).filter(k => Object.hasOwn(b, k)).map(k => [k, b[k]]);
   Object.assign(b, still);
   try {
-    return items.map((name) => {
+    return names.map((name) => {
       const id = toID(name);
-      Object.assign(mon, { item: id, itemState: { ...itemState, id } });
+      Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
       try { return ask(); } finally {
-        Object.assign(mon, { item, itemState, lastItem, usedItemThisTurn, ateBerry });
+        Object.assign(mon, { item, itemState, ability, abilityState, lastItem, usedItemThisTurn, ateBerry });
         b.log.length = lines;
       }
     });
@@ -1266,21 +1266,28 @@ function withEach(b, mon, items, ask) {
 }
 
 // The same for each of its hits, up to a turn or in that one alone.
-export async function itemTimes(trial, { s, i }, items, turn, wanted) {
-  const all = [], names = [...items];
+export async function itemTimes(trial, slot, items, turn, wanted) {
+  return (await timesOf(trial, [{ slot, field: 'item', names: [...items] }], turn, wanted))[0];
+}
+
+// For each of these slots, how many times larger the hits get with each of these items or
+// abilities: its own hits, and with an ability all those dealt while it was there.
+async function timesOf(trial, asked, turn, wanted) {
+  const all = asked.map(() => []);
   let setOf;
   await playedAgain(trial, turn, (b) => {
     setOf = new Map(b.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`])));
     const { getDamage } = b.actions;
     b.actions.getDamage = function (source, target, move, ...rest) {
-      const mon = [source, target].find(x => x?.set === b.sides[s].team[i]);
-      if (mon && (!wanted || b.turn === turn && wanted(b.log.length))) {
+      for (const [k, { slot: { s, i }, field, names }] of !wanted || b.turn === turn && wanted(b.log.length) ? asked.entries() : []) {
+        const mon = (field === 'item' ? [source, target] : b.getAllActive()).find(x => x?.set === b.sides[s].team[i]);
+        if (!mon) continue;
         // A move can use up a list of its own when it is asked (Beat Up's allies).
         const fresh = () => typeof move !== 'object' ? move :
           Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
-        const [held, ...others] = withEach(b, mon, [mon.item, ...names], () => Number(getDamage.call(this, source, target, fresh(), true)));
+        const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, fresh(), true)), field);
         const weights = names.map((name, k) => [name, others[k] / held]).filter(([, times]) => times >= 0 && times !== 1);
-        if (held > 0) all.push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), weights: new Map(weights) });
+        if (held > 0) all[k].push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), weights: new Map(weights) });
       }
       return getDamage.call(this, source, target, move, ...rest);
     };
@@ -4840,6 +4847,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // What each other item would have made of the hits. Those that do the same to every
         // one are one question.
         const gear = new Map();
+        // `by` says how many times larger each hit gets with each of them.
+        const offer = (slot, field, names, own, times) => {
+          const alike = new Map();
+          for (const name of names) {
+            // One whose set is known has no slot here.
+            const on = target => id => (target ? id === `${target.s}:${target.i}` : !slots.some(x => id === `${x.s}:${x.i}`));
+            const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(name) ?? 1);
+            const key = by.map(x => x.toFixed(3)).join();
+            if (alike.has(key)) alike.get(key).names.push(name);
+            else if (by.some(x => x !== 1) && by.every(x => x > 0)) {
+              alike.set(key, { names: [name], get patch() { return { [field]: this.names[0] }; }, own, by: new Map(own.map(({ key }, i) => [key, by[i]])) });
+            }
+          }
+          if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
+        };
         for (const slot of found.length ? [] : slots) {
           const own = slot.pinned || !slot.items.length ? [] : partOf(slot);
           if (!own.length) continue;
@@ -4848,56 +4870,61 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const asked = new Set([...equipment.get(`${slot.side}:${slot.i}`)?.values() || []].flatMap(looked => [...looked]));
           // One that does nothing can be what a hit asks for as well.
           const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
-          const times = await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))), alike = new Map();
-          for (const item of items) {
-            // One whose set is known has no slot here.
-            const on = target => id => (target ? id === `${target.s}:${target.i}` : !slots.some(x => id === `${x.s}:${x.i}`));
-            const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(item) ?? 1);
-            const key = by.map(x => x.toFixed(3)).join();
-            if (alike.has(key)) alike.get(key).items.push(item);
-            else if (by.some(x => x !== 1) && by.every(x => x > 0)) alike.set(key, { items: [item], get item() { return this.items[0]; }, own, by: new Map(own.map(({ key }, i) => [key, by[i]])) });
-          }
-          if (alike.size) gear.set(slot, [...alike.values()]);
+          offer(slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
         }
         // An item can print a line of its own that the replay does not have (Life Orb), get
         // a choice refused (Choice Band) or force one (Choice Specs). The next one that does as much takes its place then,
         // or the hits ask for another.
         const showsItself = ({ sets, ...trial }) => {
           if (!trial.built.report.diffs.length) return false;
-          const { actual, refused = [] } = difference(trial);
+          const { actual, refused = [] } = difference(trial), says = String(actual);
           return [...gear].some(([slot, worn]) => {
-            const { item } = sets[slot.s][slot.i], by = item && item !== start.sets[slot.s][slot.i].item &&
-              (String(actual).includes(item) || refused.includes(`${slot.side}:${slot.i}`) || validator.dex.items.get(item).isChoice &&
-                new RegExp(`^\\|move\\|${slot.side}[a-d]: `).test(actual) && identName(String(actual).split('|')[2]) === slot.name) && worn.find(x => x.item === item);
+            const set = sets[slot.s][slot.i], field = ['item', 'ability'].find(field => set[field] !== start.sets[slot.s][slot.i][field]), name = set[field];
+            const by = name && (says.includes(name) || refused.includes(`${slot.side}:${slot.i}`) || field === 'item' && validator.dex.items.get(name).isChoice &&
+              new RegExp(`^\\|move\\|${slot.side}[a-d]: `).test(says) && identName(says.split('|')[2]) === slot.name) && worn.find(x => x.patch[field] === name);
             if (!by) return false;
-            by.items.shift();
-            const left = worn.filter(x => x.items.length);
+            by.names.shift();
+            const left = worn.filter(x => x.names.length);
             return left.length ? gear.set(slot, left) : gear.delete(slot);
           });
         };
-        for (let again = true, n = 0; again && n < 8; n++) {
-          again = false;
-          // All of them at once, then one at a time.
-          for (let seed = 1; gear.size && !found.length && seed < 4; seed++) {
-            const { sets, off } = fit(read.hits, undefined, maxima, gear, seed);
-            if (!off) found.push(sets);
+        const alone = new Set();
+        const swapEach = async () => {
+          for (let again = true, n = 0; again && n < 8; n++) {
+            again = false;
+            // All of them at once, then one at a time.
+            for (let seed = 1; gear.size && !found.length && seed < 4; seed++) {
+              const { sets, off } = fit(read.hits, undefined, maxima, gear, seed);
+              if (!off) found.push(sets);
+            }
+            for (const [slot, worn] of found.length ? [] : gear) for (const { patch, own, by } of worn) {
+              if (alone.has(by)) continue;
+              const heavier = new Map(own.map(hit => [hit, { ...hit, top: hit.top * by.get(hit.key),
+                ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
+              const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
+              if (off) alone.add(by);
+              else found.push(replace(sets, slot, patch));
+            }
+            for (const sets of found.splice(0).slice(0, 6)) {
+              if (done()) return true;
+              const first = await test(sets, start), shown = first && showsItself(first), played = first && !shown && await otherDice(first);
+              again ||= shown;
+              if (!played) continue;
+              if (better(played.score, next.score)) next = played;
+              if (!further() && readable(played)) await solveHits(played);
+              if (further()) return true;
+            }
           }
-          for (const [slot, worn] of found.length ? [] : gear) for (const { item, own, by } of worn) {
-            const heavier = new Map(own.map(hit => [hit, { ...hit, top: hit.top * by.get(hit.key),
-              ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
-            const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
-            if (!off) found.push(replace(sets, slot, { item }));
-          }
-          for (const sets of found.splice(0).slice(0, 6)) {
-            if (done()) return;
-            const first = await test(sets, start), shown = first && showsItself(first), played = first && !shown && await otherDice(first);
-            again ||= shown;
-            if (!played) continue;
-            if (better(played.score, next.score)) next = played;
-            if (!further() && readable(played)) await solveHits(played);
-            if (further()) return;
-          }
-        }
+          return done();
+        };
+        if (await swapEach()) return;
+        // Nor does it take an item: an ability changes hits as well, those of others too (Friend Guard).
+        const asked = slots.filter(slot => !slot.pinned).map(slot => ({ slot, field: 'ability',
+          names: slot.abilities.filter(ability => toID(ability) !== toID(start.sets[slot.s][slot.i].ability)) })).filter(({ names }) => names.length);
+        const dealt = read.hits.filter(hit => hit.at !== undefined), before = [...gear.values()].flat().length;
+        const times = dealt.length && asked.length ? await timesOf(start, asked, Math.max(...dealt.map(hit => hit.turn))) : [];
+        times.forEach((times, k) => offer(asked[k].slot, 'ability', asked[k].names, dealt, times));
+        if ([...gear.values()].flat().length > before) await swapEach();
       } finally { model.destroy(); }
     };
     // Or for another type of a move no log shows the type of (Hidden Power). In Gen 3 that
