@@ -5021,6 +5021,36 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const model = new Battle({ formatid });
     try { return fitHits(model, hits, sets, { training, fixed: () => true, ranks, paces, chains, splits, ...options }); } finally { model.destroy(); }
   };
+  // A Pain Split leaves both with half of what they had together. What each shows after it says more
+  // of the rolls before it, and of the two maxima, than either says alone.
+  {
+    const play = (seed) => duel([
+      { species: 'Weezing', ability: 'Levitate', evs: { hp: 4, def: 252 }, moves: ['Pain Split', 'Will-O-Wisp', 'Smokescreen'] },
+      { species: 'Snorlax', ability: 'Thick Fat', evs: { hp: 100, atk: 4 }, moves: ['Body Slam'] },
+    ], [2, 3, 1, 3, 1, 3, 3].map(n => [`move ${n}`, 'move 1']), { seed: `1,2,3,${seed}`, formatid: 'gen9nationaldex' });
+    // The second line of one, its first one, and the burn after it are the first that the first rolls miss.
+    for (const seed of [1, 14, 15]) {
+      const { formatid, observed, turns, slots, sets } = play(seed);
+      const rebuild = pins => reconstruct({ formatid, observed, channel: 0, packedTeams: sets.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
+        sampleSeed: 1, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true, pins });
+      const built = await rebuild(), [diff] = built.report.diffs, { pins } = built;
+      const rolls = diff && fittingRolls((await readHits({ built }, slots, turns, 0, diff)).lines, built.dice);
+      assert(rolls, `${seed} ${JSON.stringify(diff)}`);
+      const other = await rebuild({ ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } });
+      assert(other.report.complete, `${seed} ${JSON.stringify(other.report.diffs)}`);
+    }
+    const real = play(4), read = await real.read(), counts = [0, 0];
+    const apart = read.chains.map(({ items, ...chain }) => ({ ...chain, items: items.map(({ meets, ...item }) => item) }));
+    for (let a = 4; a <= 252; a += 16) for (let b = 4; b <= 252; b += 16) {
+      const sets = real.sets.map((team, s) => team.map(set => ({ ...set, evs: { ...set.evs, hp: s ? b : a } })));
+      const [one, other] = [read.chains, apart].map(chains => !fit({ ...real, sets }, { ...read, chains }, { health: true, steps: 0 }).unfit);
+      assert(other || !one);
+      if (a === 4 && b === 100) assert(one);
+      counts[0] += one;
+      counts[1] += other;
+    }
+    assert(counts[0] * 4 < counts[1], counts.join());
+  }
   // An item for the one that hit is found along with the spreads, past one that does nothing.
   {
     const play = (item, def) => duel([
