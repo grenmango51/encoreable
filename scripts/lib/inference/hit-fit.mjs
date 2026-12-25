@@ -616,19 +616,29 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const slot = holders.get(line.who);
       Object.assign(line, { room: behind(line), slot, body: bodyAt(slot, line.max) });
     }
-    // Over several Pokemon an effect adds them up, which says nothing of one alone.
+    // Over several Pokemon an effect adds them up (Download), which says nothing of one alone.
     const alone = [...compared.values()].filter(({ read }) => read[0].slot && read.every(x => x.slot === read[0].slot));
+    const added = [...compared.values()].filter(({ read }) => read.some(x => x.slot !== read[0].slot)).flatMap(({ read, ...entry }) => {
+      const sums = [...Map.groupBy(read, x => x.stat).values()];
+      return sums.length === 2 && sums[0].length === sums[1].length && sums[0].every((x, i) => x.slot === sums[1][i].slot) ? [{ ...entry, sums }] : [];
+    });
+    const sumOf = ({ sums }, other = false) => {
+      const [one, two] = sums.map(sum => sum.reduce((all, x) => all + x.value, 0)), first = one >= two !== other ? 0 : 1;
+      return { sums: [sums[first], sums[1 - first]], before: first > 0 };
+    };
     const rankOf = ({ read }, took) => {
       const stats = [...new Map([...read].reverse().map(x => [x.stat, x])).values()].reverse();
       const best = Math.max(...stats.map(x => x.value)), top = stats.findIndex(x => x.value === best), first = took ? took(stats, top) : top;
       // The first of two equal ones is taken.
       return stats[first] && { slot: read[0].slot, first: stats[first], others: stats.filter((_, i) => i !== first).map(x => ({ ...x, before: stats.indexOf(x) < first })) };
     };
-    const ranks = alone.filter(({ turn }) => turn < lastTurn).map(entry => rankOf(entry)).filter(rank => rank.others.length);
+    const ranks = [...alone.filter(({ turn }) => turn < lastTurn).map(entry => rankOf(entry)).filter(rank => rank.others.length),
+      ...added.filter(({ turn }) => turn < lastTurn).map(entry => sumOf(entry))];
     // The line names the stat itself, or one of the two ways that a choice between two went.
     const named = /(atk|def|spa|spd|spe)(?=\||$)/, line = turns[lastTurn]?.[lastIndex] || '', stat = named.exec(line)?.[1];
-    const choice = stat && alone.findLast(({ turn, at }) => turn === lastTurn && lastIndex - indexOf(turn, at) >= 0 && lastIndex - indexOf(turn, at) <= 1);
-    const turned = choice && rankOf(choice, (stats, top) => (stats.some(x => x.stat === stat) ? stats.findIndex(x => x.stat === stat) : stats.length === 2 ? 1 - top : -1));
+    const chosen = ({ turn, at }) => turn === lastTurn && lastIndex - indexOf(turn, at) >= 0 && lastIndex - indexOf(turn, at) <= 1;
+    const choice = stat && alone.findLast(chosen), summed = stat && !choice && added.findLast(chosen);
+    const turned = summed ? sumOf(summed, true) : choice && rankOf(choice, (stats, top) => (stats.some(x => x.stat === stat) ? stats.findIndex(x => x.stat === stat) : stats.length === 2 ? 1 - top : -1));
     // The one time that asks the most of each two.
     const paces = new Map(), overtaken = queued.findLast(entry => !entry || indexOf(entry.turn, entry.at) <= lastIndex);
     const keep = ({ turn, at, pair: [fast, slow] }) => {
@@ -1147,6 +1157,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
   // An ability can change the hits of others alone (Friend Guard).
   for (const slot of gear?.keys() || []) stateOf(slot);
+  const totals = ranks.filter(rank => rank.sums);
+  for (const { slot } of totals.flatMap(({ sums }) => sums.flat())) stateOf(slot);
   if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0, fewest: 0, still: true });
   // What another item would have made of a hit. A drain or a recoil goes by the hit before it.
   for (const part of parts) {
@@ -1164,8 +1176,18 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (part.ends.length) parts.push(part);
     for (const { state } of part.ends) state.hits.push(part);
   }
+  // Nor do the stats of several that an effect added up, of which the one sum has to stay the larger.
+  for (const { sums, before } of totals) {
+    const part = { wrong: 0, before, sums: sums.map(sum => sum.map(({ slot, by, value, stat, species }) => {
+      const state = states.get(slot);
+      return state ? { state, stat, by, table: tableOf(state, stat, species) } : { value };
+    })) };
+    part.ends = part.sums.flat().filter(end => end.state);
+    if (part.ends.length) parts.push(part);
+    for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
+  }
   // An effect can have compared stats that no hit used.
-  const told = ranks.flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
+  const told = ranks.filter(rank => !rank.sums).flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
   const all = [...states.values()];
   for (const state of all) {
     const missed = health && unshown?.(state.slot), counts = new Map(), body = hits.findLast(hit => hit.target === state.slot)?.body;
@@ -1445,6 +1467,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (part.pace) {
       const [fast, slow] = part.pace.map(({ state, table, by, speed }) => speed ?? by * Math.round(Math.exp(table(state.evs, state.nature))));
       part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : 0;
+      return part.wrong && part.wrong + 0.03;
+    }
+    if (part.sums) {
+      const [first, other] = part.sums.map(sum => sum.reduce((all, { state, table, by, value }) => all + (value ?? by * Math.round(Math.exp(table(state.evs, state.nature)))), 0));
+      part.wrong = other > first || part.before && other === first ? Math.max(Math.log(other / first), 1e-3) : 0;
       return part.wrong && part.wrong + 0.03;
     }
     if (part.split) {

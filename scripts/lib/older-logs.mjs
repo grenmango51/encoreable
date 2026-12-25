@@ -304,6 +304,12 @@ function gen3(lines) {
         Object.values(Dex.forGen(3).species.get(line.split('|')[3].split(',')[0]).abilities).every(name => name === ability));
       if (first) first[1].push(own.splice(at, 1)[0].replace(/\|\[of\] .*$/, `|[of] ${first[0].split('|')[2]}`));
     }
+    // Until then a White Herb undid what a Baton Pass brought before the ability of the one that got it.
+    const herb = sooner ? rest.findIndex((line, k) => /^\|-enditem\|[^|]*\|White Herb$/.test(line) && rest[k + 1]?.startsWith('|-clearnegativeboost|') && entered.some(([way]) => way.split('|')[2] === line.split('|')[2])) : -1;
+    if (herb >= 0) {
+      const done = from(rest, herb + 2, line => line.startsWith(`|-ability|${rest[herb].split('|')[2]}|`) || /^\|-(?:unboost|fail)\|/.test(line));
+      rest.splice(herb, done - herb, ...rest.slice(herb + 2, done), rest[herb], rest[herb + 1]);
+    }
     // One in love with whoever left gets over it once the one that enters is done.
     const over = rest.findIndex(line => /^\|-end\|[^|]*\|Attract\|\[silent\]$/.test(line));
     if (over >= 0) {
@@ -707,7 +713,20 @@ function stirred(lines) {
   });
 }
 
+// Someone else can take over for a player, or a player go by another name, and the lines
+// after it name that one. The side stays under its first name here.
+function tookOver(lines) {
+  const first = new Map(), now = new Map();
+  return lines.map((line) => {
+    const [, kind, side, name] = line.split('|');
+    if (kind === 'player' && name) { if (!first.has(side)) first.set(side, name); now.set(side, name); }
+    if (kind === 'win') return `|win|${first.get([...now].find(([, called]) => called === side)?.[0]) ?? side}`;
+    const of = /^\|-side(?:start|end)\|(p[1-4]): ([^|]*)/.exec(line);
+    return of && of[2] === now.get(of[1]) ? line.replace(`${of[1]}: ${of[2]}`, `${of[1]}: ${first.get(of[1])}`) : line;
+  });
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

@@ -763,6 +763,10 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // What a copied ability did was told before the ability itself until August 2025.
   const copy = ['|switch|p2a: G|Gardevoir, M|100/100', '|-activate|p2a: G|ability: Supreme Overlord', '|-start|p2a: G|fallen2|[silent]', '|-ability|p2a: G|Supreme Overlord|Trace|[from] ability: Trace|[of] p1a: K'];
   assert.deepEqual(inTodaysLines(copy), [copy[0], copy[3], copy[1], copy[2]]);
+  // Whoever took over for a player wins under a name that the side did not start with.
+  const took = ['|player|p1|Ann|1|', '|player|p2|Ben|2|', '|player|p1|', '|player|p1|Cat|3|', '|-sidestart|p1: Cat|Spikes', '|win|Cat'];
+  assert.deepEqual(inTodaysLines(took), [...took.slice(0, 4), '|-sidestart|p1: Ann|Spikes', '|win|Ann']);
+  assert.deepEqual(inTodaysLines(took.with(5, '|win|Ben')).at(-1), '|win|Ben');
   // As a fifth move it would hide which Pokemon was banned since.
   const danced = ['|gen|9', '|tier|[Gen 9] Doubles OU', '|poke|p2|Oricorio-Pom-Pom, M|', '|poke|p2|Espathra, M|', '|switch|p2a: O|Oricorio-Pom-Pom, M|100/100',
     ...['Taunt', 'Tailwind', 'Protect', 'Icy Wind'].map(move => `|move|p2a: O|${move}|p1a: T`), ...dance];
@@ -1021,6 +1025,10 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
   // The Intimidate of whoever takes its place waits for the other one to come in as well.
   const [dragon, feared] = ['|switch|p2a: Salamence|Salamence, M|331/331', scares('p2a: Salamence', ['p1a: Aerodactyl'])];
   check(spiked(['Salamence', 'Intimidate', ['Splash']]), [[[ghost[0], bird, ghost[1], '|faint|p2a: Shedinja', '|', stamp, dragon, ...feared], [...ghost, '|faint|p2a: Shedinja', '|', stamp, dragon, bird, ...feared]]]);
+  // A White Herb undid what a Baton Pass brought before the ability of the one that got it.
+  const passed = '|switch|p1a: Salamence|Salamence, M|331/331|[from] Baton Pass', undid = ['|-enditem|p1a: Salamence|White Herb', '|-clearnegativeboost|p1a: Salamence|[silent]'], scared = scares('p1a: Salamence', ['p2a: Aerodactyl']);
+  check(play('gen3customgame', [team(['Umbreon', 'Synchronize', ['Baton Pass']], ['Salamence', 'Intimidate', ['Splash'], 'White Herb']), team(['Aerodactyl', 'Rock Head', ['Tail Whip']])],
+    ['move 1', 'move 1'], ['switch 2', '']), [[[passed, ...undid, ...scared], [passed, ...scared, ...undid]]]);
   const [gone, slept] = [[`|switch|${gengar}|Gengar, L70, M|185/185`], [`|cant|${tyranitar}|slp`]];
   check(play('gen3customgame', [team(['Vileplume', 'Chlorophyll', ['Spore']], ['Gengar', 'Levitate', ['Splash'], '', 70]), team(['Tyranitar', 'Sand Stream', ['Pursuit']])],
     ['move 1', 'move 1'], ['switch 2', 'move 1']), [[['|-activate|p1a: Vileplume|move: Pursuit', ...slept, ...gone], [...gone, ...slept]]]);
@@ -5152,6 +5160,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Iron Valiant', ability: 'Quark Drive', item: 'Iron Ball', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Trick Room', 'Calm Mind'] }],
     ], lead: ['team 12', 'team 12'], choices: [['move 1, move 1 -1', 'move 1, move 1'], ['move 2, move 1 -1', 'move 2 1, move 2'], ['move 1, move 1 -1', 'move 3, move 2']],
     guess: sets => { Object.assign(sets[1][0], { item: 'Black Belt', evs: { hp: 252, def: 252 } }); sets[1][1].item = 'Black Belt'; }, most: 40 },
+    // A Download adds up what both foes have, so one of them can take all of the change or both a part of it.
+    { formatid: 'gen9doublesou', teams: [
+      [{ species: 'Cresselia', ability: 'Levitate', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] },
+        { species: 'Amoonguss', ability: 'Regenerator', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Protect'] }],
+      [{ species: 'Porygon2', ability: 'Download', item: 'Eviolite', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Ice Beam'] },
+        { species: 'Clefable', ability: 'Unaware', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Follow Me'] }],
+    ], lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 1, move 1']],
+    guess: sets => { for (const set of sets[0]) Object.assign(set, { nature: '', evs: {} }); }, most: 20 },
     // The Sableye goes ahead by its Prankster, which puts it before the Grafaiai unless that has it too, and that then needs the Whimsicott to have it.
     { formatid: 'gen9doublesou', teams: [
       [{ species: 'Grafaiai', ability: 'Prankster', item: 'Leftovers', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Toxic', 'Protect', 'Knock Off'] },
