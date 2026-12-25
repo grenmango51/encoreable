@@ -161,7 +161,8 @@ const sharedFirst = (dex, lines) => Date.parse(battleDateOf(lines)) < SHARED_FIR
 
 // Gen 3 OU allowed Quick Claw until 12 June 2026.
 const CLAWS_GONE = Date.UTC(2026, 5, 13);
-const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE && outOfOrder(dex, lines);
+const clawed = (dex, rules, lines, formatid) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE &&
+  outOfOrder(dex, lines, species => Math.min(...Array.from(replayMovePool(dex, formatid, species.id) || [''], id => (id ? dex.moves.get(id).priority : -Infinity))));
 
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
@@ -182,7 +183,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
-    ...(clawed(dex, rules, lines) ? ['+item:quickclaw'] : []),
+    ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
     ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
     ...(levels.size === 1 && level < rules.maxLevel && !rules.adjustLevel && !rules.adjustLevelDown ? [`adjustlevel=${level}`] : []),
@@ -972,7 +973,8 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
     }
   };
   const opens = (move, priority) => reach(move, priority).filter(w => !covered.get(priority)?.has(w)).length;
-  for (const move of shownMoves) cover(move);
+  // One that cannot be chosen twice in a row (Gigaton Hammer) leaves its own bracket open for the turn after it.
+  for (const move of shownMoves) if (!move.flags.cantusetwice) cover(move);
   const out = [];
   const picked = new Set();
   const add = (name) => {

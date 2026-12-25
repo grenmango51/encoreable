@@ -526,6 +526,10 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
         if (candidate) return candidate;
       }
     }
+    // Showdown did not always correct a gender that its species cannot have (a male Latias).
+    if (!trial && !retry && keepGender && dex.gen > 5 && species.gender && species.gender !== set.gender && ruleTable.has('obtainablemisc')) {
+      throw refused(validator, { rule: '!obtainablemisc', reason: `${set.name || species.name} shows a gender that ${species.name} never has.` });
+    }
     if (!retry && keepGender) return guess(set, false, false);
     if (retry || trial) return null;
     // A failed starting guess by itself cannot establish a rules conflict.

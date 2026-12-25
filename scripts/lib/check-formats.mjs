@@ -608,6 +608,14 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // A Court Change with nothing on either side said both that it swapped and that it failed.
   const court = '|move|p1a: C|Court Change||[still]', crossed = '|-swapsideconditions', nothing = '|-fail|p1a: C';
   assert.deepEqual([[court, crossed, nothing], [court, nothing], [court, crossed, '|-activate|p1a: C|move: Court Change']].map(lines => inTodaysLines(lines).length), [2, 2, 3]);
+  // Opportunist copied a boost in the middle of the move that gave it, as a Mirror Herb did.
+  const swagger = ['|move|p1a: V|Swagger|p2b: D', '|-boost|p2b: D|atk|2'], dazed = '|-start|p2b: D|confusion', next = ['|-activate|p2b: D|confusion', '|move|p2b: D|Knock Off|p1a: V'];
+  const copies = ['|-enditem|p1b: E|Mirror Herb', '|-boost|p1b: E|atk|2|[from] item: Mirror Herb', '|-ability|p1b: E|Opportunist|boost', '|-boost|p1b: E|atk|2'];
+  const spring = (month, ...rest) => [`|t:|${Date.UTC(2025, month, 2) / 1000}`, ...swagger, ...rest, ...next];
+  assert.deepEqual([0, 1].map(month => inTodaysLines(spring(month, ...copies, dazed))), [spring(0, dazed, ...copies), spring(1, ...copies, dazed)]);
+  // Another server told of Battle Bond before the stats it raises.
+  const raised = ['atk', 'spa', 'spe'].map(stat => `|-boost|p1a: N|${stat}|1`), bond = '|-activate|p1a: N|ability: Battle Bond', twice = ['|-ability|p1a: N|Battle Bond|boost', ...raised, bond, '|upkeep'];
+  assert.deepEqual([[bond, ...raised, '|upkeep'], twice].map(inTodaysLines), [twice, twice]);
   // A Magic Coat of Gen 3 went up without a word.
   const coat = '|move|p2a: G|Magic Coat|p2a: G', up = '|-singleturn|p2a: G|move: Magic Coat', toxic = '|move|p1a: S|Toxic|p2a: G';
   for (const lines of [[coat, toxic], [coat, up, toxic]]) assert.deepEqual(inTodaysLines(['|gen|3', ...lines]), ['|gen|3', coat, up, toxic]);
@@ -774,7 +782,9 @@ console.log('PASS: an older log is read as Showdown prints it today.');
     allowed(met(['Torkoal', 'Starmie'], ['|faint|p1a: A', '|faint|p2a: B', '|switch|p1a: C|Zapdos|100/100', '|switch|p2a: D|Zapdos|100/100'])),
     // Without its IV in Speed the slowest Tyranitar would come after the fastest Trapinch, but nobody lowers that.
     allowed(met(['Trapinch', 'Tyranitar'], acts([first], [second]))), allowed(met(['Trapinch', 'Snorlax'], acts([first], [second]))),
-  ], [false, false, false, false, false, false, true, false, false, false, true, true, false]);
+    // Whatever a Ninjask had chosen before the Encore would have come first. A Gengar can have chosen a Focus Punch.
+    ...['Ninjask', 'Gengar'].map(other => allowed(met(['Torkoal', other], acts([first, 'Encore'], [second, 'Protect']).toSpliced(1, 0, '|-start|p2a: B|Encore')))),
+  ], [false, false, false, false, false, false, true, false, false, false, true, true, false, true, false]);
 }
 console.log('PASS: an order that no usual Speeds give tells of a Quick Claw where one was allowed.');
 
@@ -1018,6 +1028,8 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   // An event gives a male Terapagos. In its first days it could be female.
   const turtle = gender => formatWhenPlayed('gen9ou', [`|poke|p1|Terapagos, ${gender}|`, `|switch|p1a: J|Terapagos, ${gender}|100/100`, '|move|p1a: J|Rapid Spin|p2a: K']);
   assert.deepEqual(['M', 'F'].map(turtle), ['gen9ou@@@+pokemon:terapagos', 'gen9ou@@@+pokemon:terapagos,!obtainablemisc']);
+  // Nor was a Latias always female.
+  assert.deepEqual(['F', 'M'].map(gender => formatWhenPlayed('gen9nationaldex', [`|poke|p1|Latias, ${gender}|`, '|poke|p2|Blissey, F|'])), ['gen9nationaldex', 'gen9nationaldex@@@!obtainablemisc']);
   const doubles = 'gen9doublesou', team = Teams.pack([{ species: 'Ditto', ability: 'Limber', moves: ['Transform'] }]);
   const rules = new Battle({ formatid: doubles, p1: { name: 'A', team }, p2: { name: 'B', team } }).log.filter(line => line.startsWith('|rule|'));
   assert.equal(formatWhenPlayed(doubles, rules), doubles);

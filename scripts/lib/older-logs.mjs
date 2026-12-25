@@ -158,13 +158,14 @@ function paidLast(lines) {
   return out;
 }
 
-// Items a change of stats sets off are used once the move, entrance or turn end that
-// caused it is over: a Mirror Herb since 29 January 2025, the two others since 16 May
+// What a change of stats sets off comes once the move, entrance or turn end that
+// caused it is over: a Mirror Herb and Opportunist since 29 January 2025, the two others since 16 May
 // 2025. Before that they were used at once, in the middle of it. After an entrance they
 // go in this order.
 const WAITING = [
   { item: 'White Herb', since: Date.UTC(2025, 4, 17), then: (line, holder) => line === `|-clearnegativeboost|${holder}|[silent]` },
   { item: 'Mirror Herb', since: Date.UTC(2025, 0, 30), then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && line.endsWith('|[from] item: Mirror Herb') },
+  { item: 'Opportunist', since: Date.UTC(2025, 0, 30), then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && !line.includes('|[from]') },
   { item: 'Eject Pack', since: Date.UTC(2025, 4, 17), then: () => false },
 ];
 // The Berry that one eats once a move is over comes last: for what its own Life Orb cost it, or
@@ -193,7 +194,7 @@ function waited(lines) {
     return held.splice(0).flatMap(({ told }) => told);
   };
   for (let i = 0; i < lines.length; i++) {
-    const [, holder, item] = /^\|-enditem\|([^|]*)\|([^|]*)$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
+    const [, holder, item] = /^\|-(?:enditem|ability(?=\|[^|]*\|Opportunist\|boost$))\|([^|]*)\|([^|]*)(?:\|boost)?$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
     if (use) {
       const end = from(lines, i + 1, line => use.then(line, holder)), told = lines.slice(i, end);
       i = end - 1;
@@ -658,7 +659,17 @@ function heldStill(lines) {
   return aimed.filter((line, i) => !shown.has(i));
 }
 
+// Another server told of Battle Bond before what it raises, without the line that says an ability did it.
+function bonded(lines) {
+  return lines.flatMap((line, i) => {
+    const [, who] = /^\|-activate\|([^|]*)\|ability: Battle Bond$/.exec(line) || [], boost = at => who && lines[at]?.startsWith(`|-boost|${who}|`);
+    if (boost(i + 1)) return [`|-ability|${who}|Battle Bond|boost`];
+    const first = /^\|-boost\|/.test(line) && lines.findLastIndex((x, k) => k < i && !x.startsWith('|-boost|')), told = first >= 0 && /^\|-activate\|([^|]*)\|ability: Battle Bond$/.exec(lines[first]);
+    return told && line.startsWith(`|-boost|${told[1]}|`) && !lines[i + 1]?.startsWith(`|-boost|${told[1]}|`) ? [line, lines[first]] : [line];
+  });
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

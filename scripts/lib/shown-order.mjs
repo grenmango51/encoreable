@@ -14,9 +14,10 @@ const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3,
  * True where no such Speeds allow the orders in `lines`, a singles battle of a generation
  * that settles the order of a turn before it begins. An order counts when it goes by
  * Speed alone: two moves of one priority, two replacements, and two lines that one
- * weather or effects of one place at the end of a turn wrote.
+ * weather or effects of one place at the end of a turn wrote. `slowest` is the least
+ * priority a species can choose: one that an Encore made use another move had not chosen it.
  */
-export function outOfOrder(dex, lines) {
+export function outOfOrder(dex, lines, slowest = () => -Infinity) {
   const mons = new Map(), active = {}, rules = [], turn = { acts: [], before: null, off: false };
   let weather = '', ended = false, last = null, fallen = {};
   const statOf = (species, level, [iv, ev, nature]) => Math.floor(Math.floor((2 * species.baseStats.spe + iv + ev) * level / 100 + 5) * nature);
@@ -42,7 +43,7 @@ export function outOfOrder(dex, lines) {
     const one = active[side];
     if (kind === 'turn') {
       if (ended) weather = '';
-      Object.assign(turn, { acts: [], before: paces(), off: false });
+      Object.assign(turn, { acts: [], before: paces(), off: false, encored: null });
       fallen = {}; last = null;
     } else if (kind === 'switch' || kind === 'drag') {
       // Of two replacements the one for the faster of the two that fainted comes first.
@@ -63,6 +64,7 @@ export function outOfOrder(dex, lines) {
       if (move.id === 'pursuit') turn.off = true;
       turn.acts.push({ side, priority: move.exists ? move.priority : null });
       const [a, b] = turn.acts;
+      if (b && turn.encored === b.side && a.priority !== null) b.priority = one && slowest(one.mon.species) >= a.priority ? a.priority : null;
       if (b && !turn.off && turn.acts.length === 2 && a.side !== b.side && a.priority !== null && a.priority === b.priority) before(turn.before?.[a.side], turn.before?.[b.side]);
     } else if (kind === 'cant') {
       turn.off = true;
@@ -78,6 +80,8 @@ export function outOfOrder(dex, lines) {
       for (const x of Object.values(active)) x.stage = 0;
     } else if (/^-(?:copyboost|swapboost|clearboost|clearnegativeboost|clearpositiveboost|invertboost|transform)$/.test(kind)) {
       if (one) one.changed = true;
+    } else if (kind === '-start') {
+      if (what === 'Encore') turn.encored = side;
     } else if (kind === '-status') {
       if (one) one.mon.status = what;
     } else if (kind === '-curestatus') {
