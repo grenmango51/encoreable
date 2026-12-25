@@ -3950,6 +3950,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const chosen of [...moves.length ? [moves] : [], ...others]) if (await tryChange(slot, { moves: chosen })) return true;
       return false;
     };
+    // The choice of one that could not move can still use something up (Charge). Its item can
+    // leave the guess no choice that does what the log shows, so it takes an attack that does.
+    const tryIdle = async () => {
+      const { dex } = validator, [, stopped, idle] = String(turns[diff.turn]?.[diff.index - 1]).split('|');
+      const ended = stopped === 'cant' && [want, got].find(p => p[1] === '-end' && p[2] === idle);
+      const aborted = ended && dex.conditions.get(String(ended[3]).replace(/^move: /, '')).onMoveAborted;
+      const slot = aborted && slots.find(x => x.side === identSide(idle) && x.name === identName(idle));
+      const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
+      if (!guessed.length || slot.pinned) return false;
+      const ends = (move) => {
+        let gone = false;
+        aborted.call({ dex }, { removeVolatile: () => { gone = true; } }, null, move);
+        return gone;
+      };
+      const own = set.moves.filter(m => !guessed.includes(m)), attack = move => move.category !== 'Status' && !move.flags.charge;
+      const others = set.moves.filter(m => guessed.includes(m)).sort((a, b) => attack(dex.moves.get(b)) - attack(dex.moves.get(a))).slice(0, 3 - own.length);
+      const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
+        .filter(move => attack(move) && ends(move) === (ended === want) && !set.moves.includes(move.name));
+      for (const move of fits.slice(0, 4)) if (await tryChange(slot, { moves: [...own, ...others, move.name] })) return true;
+      return false;
+    };
     // Somebody else who stands there can make a hit larger or smaller by an ability (Friend Guard).
     const tryBystanders = async () => {
       const swings = ability => Object.keys(validator.dex.abilities.get(ability))
@@ -5424,7 +5445,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryUntold() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await tryUntold() || await tryIdle() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));

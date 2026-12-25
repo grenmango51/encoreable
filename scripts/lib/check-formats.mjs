@@ -4904,6 +4904,18 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
       ],
       guess: sets => { for (const set of sets.flat()) set.item = ''; } },
+    // Under an Assault Vest the guess left the Bellibolt that flinched nothing but the Electric move, which would have used up the Charge.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 1, move 1']], most: 8,
+      teams: [
+        [{ species: 'Bellibolt', ability: 'Electromorphosis', item: 'Assault Vest', evs: { hp: 252, spa: 252 }, moves: ['Muddy Water'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
+      ],
+      guess: (sets) => {
+        const [[bellibolt]] = sets;
+        for (const set of sets.flat()) set.item = '';
+        Object.assign(bellibolt, { item: 'Assault Vest', moves: ['Slack Off', 'Thunderbolt', 'Soak'] });
+        Object.assign(bellibolt.boxes, { item: 'read', standIns: [...bellibolt.moves] });
+      } },
     // A Florges with Symbiosis would have handed the Pelipper its Sitrus Berry once the Focus Sash had gone.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1, move 1']], most: 10,
       teams: [
