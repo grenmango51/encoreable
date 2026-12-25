@@ -4,7 +4,7 @@
  * line says differently. Every rule leaves a log of today as it is, and none adds
  * anything the older log does not tell.
  */
-import { inTodaysWords } from './protocol.mjs';
+import { dancedAlong, inTodaysWords } from './protocol.mjs';
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played.
@@ -392,7 +392,13 @@ function bred(lines) {
     (all, head, type) => head + BREED[type]));
 }
 
+// The substitute of a Shed Tail says so since late December 2022.
+const shed = lines => lines.map((line, i) =>
+  /^\|-start\|[^|]*\|Substitute$/.test(line) && /^\|move\|[^|]*\|Shed Tail\|/.test(lines[i - 1]) ? `${line}|[from] move: Shed Tail` : line);
+
+const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone, shed, danced].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

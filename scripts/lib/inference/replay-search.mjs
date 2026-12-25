@@ -2290,6 +2290,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     return valid.get(key);
   };
+  // A move that failed only in the trial can go by what its target had chosen (Sucker
+  // Punch), and by the priority of that (Upper Hand). One knocked out before it acted
+  // never showed it.
+  const missedChoice = ({ turn, expected, actual }) => {
+    const [want, got] = [expected, actual].map(line => String(line).split('|'));
+    return want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && got.includes('[still]') && !want.includes('[still]') &&
+      !turns[turn].some((line) => {
+        // One that flinched or slept never said what it had chosen.
+        const [, kind, who, , move] = line.split('|');
+        return who === want[4] && (kind === 'move' || kind === 'cant' && move);
+      });
+  };
   // A Pokemon that could not move, hit itself or fainted first never shows what it
   // chose, and when it would have moved can depend on that: walk every choice of such
   // a turn where its place in the order is wrong, or was right only under
@@ -2303,7 +2315,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const ordered = lines.every(opensMoveAct);
     const [want, got] = lines.map(l => l.split('|'));
     const silent = ordered && !turns[d.turn].some(l => opensMoveAct(l) && l.split('|')[2] === got[2]);
-    if (want[1] === 'move' && !want[4] && [1, 2, 3].every(i => want[i] === got[i])) return true;
+    if (want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && (!want[4] || missedChoice(d))) return true;
     if (!still.length && !silent) return false;
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
@@ -3649,20 +3661,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return moves.length > 0 && !slot.pinned && moves.length < set.moves.length &&
         /\.moveSlots\b/.test(String(validator.dex.moves.get(want[3]).onTry)) && await tryChange(slot, { moves });
     };
-    // A move that failed only in the trial can go by what its target had chosen
-    // (Sucker Punch), and by the priority of that (Upper Hand). One knocked out before
-    // it acted never showed it, and the guesses for it may hold no such move.
+    // A target that never showed its choice may have chosen no move the guesses for it hold.
     const tryAttacks = async () => {
-      const failed = want[1] === 'move' && got[1] === 'move' && want[2] === got[2] && want[3] === got[3] &&
-        String(diff.actual).includes('|[still]') && !String(diff.expected).includes('|[still]');
-      const slot = failed && slots.find(x => x.side === identSide(want[4]) && x.name === identName(want[4])), { dex } = validator;
+      const slot = missedChoice(diff) && slots.find(x => x.side === identSide(want[4]) && x.name === identName(want[4])), { dex } = validator;
       const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
-      if (!optional.length || slot.pinned ||
-        turns[diff.turn].some(line => {
-          // One that flinched or slept never said what it had chosen.
-          const [, kind, who, , move] = line.split('|');
-          return who === want[4] && (kind === 'move' || kind === 'cant' && move);
-        })) return false;
+      if (!optional.length || slot.pinned) return false;
       const required = set.moves.filter(m => !optional.includes(m));
       const attacks = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
         .filter(move => move.category !== 'Status' && move.priority >= 0 && !move.flags.charge);
@@ -3907,22 +3910,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // One that went ahead only in the trial, and never acted this turn, was dragged
     // out or knocked out first, or flinched. It had chosen something that comes later than every
     // move it is known by, and than the action shown here.
-    const tryLater = async (model) => {
+    const tryLater = async (model, base = best) => {
+      const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|')), actors = actorsOf(d);
       const slot = actors[1], { dex } = validator, last = want[1] === 'move' && dex.moves.get(want[3]);
-      const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
+      const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       if (!last?.exists || got[1] !== 'move' || !optional.length || slot.pinned ||
-        turns[diff.turn].slice(diff.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
+        turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
       const lowest = Math.min(...set.moves.map(m => place(dex.moves.get(m))));
-      const latest = Math.max(last.priority, actors[0] ? place(last, best.sets[actors[0].s][actors[0].i]) : 0);
+      const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
         if (place(move) < lowest && place(move) <= latest && !kinds.has(key)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];
-        const trial = !done() && await test(replace(best.sets, slot, { moves }), best);
+        const trial = !done() && await test(replace(base.sets, slot, { moves }), base);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further()) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
@@ -4164,9 +4168,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             choices = [...new Set([...(await itemsFor(trial, slot, hit, (hit.diff || other).turn, read.at, items)).slice(0, 8), ...choices])];
           }
         }
+        // It can also speak of a move only guessed for a foe (Anticipation).
+        if (ability && identName(String(other.actual).split('|')[2] || '') === slot.name && await tryForeseen(trial)) return true;
         if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
         if (base === best) noteTurned(slot, trial, { [field]: value });
         if (await tryAnnouncement(trial, new Set([...changed, `${slot.side}:${slot.i}:${field}`]), undone)) return true;
+        // Or a move that nothing showed, which now comes too soon.
+        if (base === best && actorsOf(other).length) {
+          const model = new Battle({ formatid });
+          try { if (await tryLater(model, trial)) return true; } finally { model.destroy(); }
+        }
         // The announced item can prevent a different effect from asking
         // about equipment. Consult the questions from the empty slot too.
         if (!ability && !value) {
@@ -4520,9 +4531,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // Working one out again from other numbers costs far less than a trial.
             let patches = answer(round + 1);
             const amiss = ({ unfit, unpaced }) => unfit + (crossed ? unpaced : 0);
-            for (let again = 1; amiss(patches) && again < 4; again++) {
+            // No other seed fits what cannot fit, and where two found nothing better than they began
+            // with, neither does a third.
+            for (let again = 1, still = patches.still; amiss(patches) > patches.fewest && again < 4; again++) {
               const other = answer(round + 1 + 97 * again);
               if (amiss(other) < amiss(patches)) patches = other;
+              else if (still && other.still) break;
+              still = other.still;
             }
             ({ unfit } = patches);
             if (!patches.length) break;
@@ -4789,6 +4804,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
+      // The same for what an ability did there: few have more than two others.
+      if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
       if (await trySparing() || await tryHealers()) break experiments;
       const stopped = await flinches();
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;

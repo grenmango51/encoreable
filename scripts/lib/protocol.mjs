@@ -123,6 +123,13 @@ function headed(lines) {
   return [...rest, ...sizes, ...lines.slice(start)];
 }
 
+// A dance that Dancer copied for a Pokemon locked into another move fails without a word
+// of where it came from.
+const COPIES = /^\|-activate\|([^|]*)\|ability: Dancer$/;
+export function dancedAlong(line, before) {
+  return line.endsWith('||[still]') && line.startsWith(`|move|${COPIES.exec(before)?.[1]}|`) ? `${line}|[from] ability: Dancer` : line;
+}
+
 /**
  * The battle-mechanics lines of a log. The room also emits player metadata on
  * joins and leaves. Score fingerprints retain those lines for compatibility, and
@@ -135,11 +142,11 @@ export function battleLines(log, { keepPlayerMetadata = false } = {}) {
       !keepPlayerMetadata && UNTOLD.test(line)) return false;
     const kind = line.split('|')[1];
     return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
-  })).map((line) => {
+  })).map((line, i, all) => {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    line = inTodaysWords(line);
+    line = inTodaysWords(dancedAlong(line, all[i - 1]));
     return !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
   });
 }

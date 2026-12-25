@@ -571,6 +571,13 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const herd = names => ['|poke|p1|Tauros, M|', ...names.flatMap(name => [`|poke|p1|Tauros-Paldea${name}, M|`, `|switch|p2a: T|Tauros-Paldea${name}, M, shiny|100/100`])];
   const breeds = herd(['-Combat', '-Blaze', '-Aqua']);
   assert.deepEqual([herd(['', '-Fire', '-Water']), breeds].map(inTodaysLines), [breeds, breeds]);
+  // The substitute of a Shed Tail has said so since 27 December 2022.
+  const tail = ['|move|p2a: C|Shed Tail|p2a: C', '|-start|p2a: C|Substitute|[from] move: Shed Tail', '|-damage|p2a: C|140/281', '|-start|p2a: C|Substitute'];
+  assert.deepEqual([tail.map(line => line.replace('|[from] move: Shed Tail', '')), tail].map(inTodaysLines), [tail, tail]);
+  // A dance copied by a Pokemon locked into another move is no move of its own.
+  const dance = ['|-activate|p2a: O|ability: Dancer', '|move|p2a: O|Fiery Dance||[still]', '|-fail|p2a: O', '|move|p2a: O|Taunt||[still]'];
+  const copied = dance.with(1, `${dance[1]}|[from] ability: Dancer`);
+  assert.deepEqual([dance, copied].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [copied, copied, copied, copied]);
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
 
@@ -3644,7 +3651,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const battle = new Battle({ formatid, seed, p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
     battle.makeChoices(...lead);
     for (const both of choices) battle.makeChoices(...both);
-    const observed = extractChannelMessages(battle.log.join('\n'), [channel])[channel];
+    const observed = inTodaysLines(extractChannelMessages(battle.log.join('\n'), [channel])[channel]);
     battle.destroy();
     return { formatid, observed, channel, sets: packed.map(team => Teams.unpack(team)), playerNames: ['A', 'B'],
       sampleSeed: 1, threads: 1, battleDate: null };
@@ -3933,6 +3940,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Electrode', ability: 'Static', item: 'Air Balloon', nature: 'Quiet', evs: { hp: 252 }, ivs: { spe: 0 }, moves: ['Light Screen'] }],
     ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']], 0),
     [{ nature: 'Modest', evs: { spa: 252, spe: 252 } }, { item: 'Leftovers', nature: 'Jolly', evs: { atk: 252, spe: 252 } }], 60],
+    // A dance that Dancer copied is not a move of the Oricorio, nor is it when its Choice Scarf stops it.
+    [played('gen9doublesou', [
+      [{ species: 'Volcarona', ability: 'Flame Body', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Quiver Dance'] },
+        { species: 'Mudsdale', ability: 'Stamina', moves: ['Iron Defense'] }],
+      [{ species: 'Oricorio-Pom-Pom', ability: 'Dancer', item: 'Choice Scarf', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Taunt', 'Tailwind', 'Protect', 'Icy Wind'] },
+        { species: 'Corviknight', ability: 'Pressure', moves: ['Iron Defense'] }],
+    ], ['team 12', 'team 12'], [['move 1, move 1', 'move 2, move 1'], ['move 1, move 1', 'move 2, move 1']], 0),
+    [{ nature: 'Modest', evs: { hp: 252, spa: 252 } }, { item: 'Choice Scarf', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Tailwind'] }], 4],
     // A Hidden Power of a type needs IVs of its own, which the guess leaves to Showdown and another Speed keeps.
     [played('gen3ou', [
       [{ species: 'Suicune', ability: 'Pressure', item: 'Leftovers', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Ice Beam', 'Calm Mind'] }],
@@ -4124,6 +4139,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Crobat', ability: 'Inner Focus', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Confuse Ray', 'Nasty Plot'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 1', 'move 2']], 0, '4,2,3,4'),
     0, ['Calm Mind'], ['Psychic', 'Ice Beam', 'Surf'], '|-damage|p1a: Slowbro|96/100|[from] confusion', 80],
+    // In doubles, the first choice guessed for one knocked out before it acted is one of many.
+    [played('gen9doublesou', [
+      [{ species: 'Flamigo', ability: 'Costar', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Upper Hand', 'Protect'] },
+        { species: 'Garchomp', ability: 'Rough Skin', moves: ['Swords Dance'] }],
+      [{ species: 'Weavile', ability: 'Pressure', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Protect', 'Ice Shard'] },
+        { species: 'Corviknight', ability: 'Pressure', moves: ['Iron Defense'] }],
+    ], ['team 12', 'team 12'], [['move 2, move 1', 'move 1, move 1'], ['move 1 1, move 1', 'move 2 1, move 1']], 0), 1, ['Protect'], ['Swords Dance', 'Knock Off', 'Ice Shard'], '|-damage|p2a: Weavile|0 fnt', 8],
     // What an ability tells of its foes' moves as it comes in, or does not.
     ...[[['Light Screen', 'Hex'], ['Thunder Wave', 'Dragon Dance', 'Will-O-Wisp'], '|-ability|p1a: Hatterene|Anticipation'],
       [['Light Screen', 'Thunder'], ['Thunder Wave', 'Hex', 'Shadow Ball'], '|turn|1']].map(([moves, standIns, shown]) => [played('gen9ou', [
@@ -4143,7 +4165,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Ice Punch'], ['Fire Punch', 'Low Kick', 'Stone Edge'], '|-damage|p1a: Ferrothorn', 80, { ability: 'Iron Barbs' }],
   ]) {
     assert(game.observed.some(line => line.startsWith(shown)), game.observed.join('\n'));
-    const [guess] = readOff(game)[s], team = [Object.defineProperty({ ...guess, moves: [...seen, ...standIns] }, 'boxes', { value: { ...guess.boxes, standIns } })];
+    const [guess, ...rest] = readOff(game)[s], team = [Object.defineProperty({ ...guess, moves: [...seen, ...standIns] }, 'boxes', { value: { ...guess.boxes, standIns } }), ...rest];
     const sets = game.sets.with(s, team);
     if (other) sets[1 - s] = [Object.assign(readOff(game)[1 - s][0], other)];
     const { built, work } = await searchReplay({ ...game, sets, known: [s !== 0 && !other, s !== 1 && !other] });
@@ -4302,6 +4324,18 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       guess: ([[whimsicott]]) => {
         Object.assign(whimsicott, { nature: 'Brave', evs: { ...whimsicott.evs, atk: 252, spe: 0 }, moves: ['Tailwind', 'Cotton Guard', 'Leech Seed', 'Stun Spore'] });
         whimsicott.boxes.standIns = ['Leech Seed', 'Stun Spore'];
+      } },
+    // Knocked out with a choice it never showed. That only comes to light where the terrain that the
+    // Indeedee was guessed to set is gone.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 123'], choices: [['move 1 2, move 1', 'switch 3, move 1 1'], ['', 'pass, switch 3'], ['move 2, move 1', 'move 1, move 1']], most: 20,
+      teams: [
+        [{ species: 'Tinkaton', ability: 'Pickpocket', nature: 'Adamant', evs: { atk: 252, spe: 252 }, moves: ['Gigaton Hammer', 'Swords Dance'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Clefable', ability: 'Unaware', moves: ['Calm Mind'] }, { species: 'Grimmsnarl', ability: 'Prankster', moves: ['Spirit Break'] }, { species: 'Indeedee-F', ability: 'Own Tempo', moves: ['Calm Mind'] }],
+      ],
+      guess: ([, [, grimmsnarl, indeedee]]) => {
+        grimmsnarl.moves = ['Fake Out'];
+        grimmsnarl.boxes.standIns = ['Fake Out'];
+        indeedee.ability = 'Psychic Surge';
       } },
     // Of all the dice before a hit that takes far too little, none is why.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 1, move 1']], most: 100, probes: 2000,
