@@ -594,6 +594,9 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // A Sticky Web no longer catches one that the rocks beside it have knocked out.
   const web = left => ['|switch|p2a: Z|Volcarona, F|50/100', `|-damage|p2a: Z|${left}|[from] Stealth Rock`, '|-activate|p2a: Z|move: Sticky Web'];
   assert.deepEqual(['0 fnt', '1/100'].map(left => inTodaysLines(web(left))), [web('0 fnt').slice(0, 2), web('1/100')]);
+  // An Air Balloon shows itself after how many of its holder's side have fallen.
+  const fell = ['|switch|p2a: Z|Kingambit, M|100/100', '|-activate|p2a: Z|ability: Supreme Overlord', '|-start|p2a: Z|fallen5|[silent]', '|-item|p2a: Z|Air Balloon', '|turn|13'];
+  assert.deepEqual([[0, 3, 1, 2, 4].map(i => fell[i]), fell].map(inTodaysLines), [fell, fell]);
   // The Berry that its user eats for that follows it there.
   const ate = ['|-enditem|p2a: Z|Sitrus Berry|[eat]', '|-heal|p2a: Z|75/100|[from] item: Sitrus Berry'];
   assert.deepEqual(inTodaysLines(blown.toSpliced(5, 0, ...ate)), [...blown.slice(0, 4), ...blown.slice(5, 9), blown[4], ...ate, '|turn|6']);

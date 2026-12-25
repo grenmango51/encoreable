@@ -733,7 +733,17 @@ function tookOver(lines) {
   });
 }
 
+// Some other servers show an Air Balloon before how many of its holder's side have fallen.
+function fallenFirst(lines) {
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const holder = /^\|-item\|([^|]*)\|Air Balloon$/.exec(out[i])?.[1];
+    if (holder && out[i + 1] === `|-activate|${holder}|ability: Supreme Overlord` && out[i + 2]?.startsWith(`|-start|${holder}|fallen`)) out.splice(i, 0, ...out.splice(i + 1, 2));
+  }
+  return out;
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, fallenFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
