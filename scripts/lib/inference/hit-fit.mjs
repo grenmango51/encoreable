@@ -830,10 +830,14 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   }
   // The fewest changes to the rolls behind the HP of one Pokemon, or of those tied to it, with
   // some of them given. Undefined where no rolls do it.
-  const follow = (all, given) => {
-    // Each HP they can have after a line, with the fewest changes that lead there.
+  const known = new Map(), changeAt = line => { if (!known.has(line)) known.set(line, changeOf(line)); return known.get(line); };
+  const follow = (all, given, most = Infinity) => {
+    // Each HP they can have after a line, with the fewest changes that lead there, and what the
+    // rolls came to that another of them still has to go by (a recoil).
     let states = null;
-    for (const line of lines) {
+    const until = new Map();
+    if (all.length > 1) lines.forEach((line, n) => { if (all.includes(line.who) && line.last && !line.held) { const die = changeAt(line)?.[0]; if (die) until.set(die, n); } });
+    for (const [n, line] of lines.entries()) {
       const k = all.indexOf(line.who);
       if (k < 0) continue;
       const { last, now, meets } = line, next = new Map(), maxOf = line => (under ? under.max(line) : line.max), roomOf = line => (under ? line.shown : line.room), max = maxOf(line), room = roomOf(line);
@@ -843,20 +847,24 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         const hps = from ? from.hps.slice() : all.map(() => null);
         hps[k] = hp;
         for (const [i, hp] of others || []) hps[i] = hp;
-        const key = hps.length > 1 ? hps.join() : hp;
-        if (!(next.get(key)?.changes <= changes)) next.set(key, { hps, changes, from, die, face });
+        const open = all.length > 1 ? [...from?.open || [], ...(die ? [[die, face]] : [])].filter(([die], i, all) => until.get(die) > n && all.findIndex(x => x[0] === die) === i) : null;
+        const key = hps.length > 1 ? `${hps} ${open.map(([die, face]) => `${die.i}:${face}`)}` : hp;
+        if (!(next.get(key)?.changes <= changes)) next.set(key, { hps, changes, from, die, face, open });
       };
+      // Whether a state leaves a roll free to be that one, and what it adds to the changes.
+      const free = (state, die, face) => { const set = state.open?.find(x => x[0] === die); return set ? set[1] === face : !(given.has(die) && given.get(die) !== face || refused.has(`${die.i} ${face}`)); };
+      const more = (state, die, face) => Number(face !== die.value && !state.open?.some(x => x[0] === die));
       // The fewest for all that the others can have, where it goes on from any HP.
       const any = () => {
         if (!states || all.length < 2) return [states ? fewest(states) : undefined];
         const best = new Map();
-        for (const state of states.values()) { const key = state.hps.toSpliced(k, 1).join(); if (!(best.get(key)?.changes <= state.changes)) best.set(key, state); }
+        for (const state of states.values()) { const key = `${state.hps.toSpliced(k, 1)} ${state.open.map(([die, face]) => `${die.i}:${face}`)}`; if (!(best.get(key)?.changes <= state.changes)) best.set(key, state); }
         return best.values();
       };
       const other = meets ? all.indexOf(meets.other.who) : -1;
       // Its line came with that of the other one.
       if (other >= 0 && !meets.first && states?.met === meets.key) { states.met = null; continue; }
-      const change = last && (under || now && now !== max) && !line.held && changeOf(line);
+      const change = last && (under || now && now !== max) && !line.held && changeAt(line);
       if (other >= 0 && meets.first && states && [...states.values()].every(({ hps }) => hps[k] && hps[other])) {
         for (const state of states.values()) {
           const [one, two] = meets.both(state.hps[k], state.hps[other]) || [], left = Math.min(two, maxOf(meets.other));
@@ -875,8 +883,8 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           const hp = state.hps[k];
           if (hp === null) continue;
           for (let face = 0; face < (change[0] ? ROLLS : 1); face++) {
-            if (change[0] && (given.has(change[0]) && given.get(change[0]) !== face || refused.has(`${change[0].i} ${face}`))) continue;
-            const changes = state.changes + (change[0] ? Number(face !== change[0].value) : 0), [least, most] = [change[1](face, hp)].flat().sort((a, b) => a - b).reduce(([low], x) => [low ?? x, x], []);
+            if (change[0] && !free(state, change[0], face)) continue;
+            const changes = state.changes + (change[0] ? more(state, change[0], face) : 0), [least, most] = [change[1](face, hp)].flat().sort((a, b) => a - b).reduce(([low], x) => [low ?? x, x], []);
             if (!now && hp + least <= 0) add(0, changes, state, change[0], face);
             for (let by = least; by <= most; by++) {
               if (now && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, change[0], face);
@@ -902,14 +910,14 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         const hp = state.hps[k];
         if (!change) add(line.held ? now : hp + now - last.now, state.changes, state);
         else for (let face = 0; face < ROLLS; face++) {
-          if (given.has(change[0]) && given.get(change[0]) !== face) continue;
-          if (refused.has(`${change[0].i} ${face}`)) continue;
+          if (!free(state, change[0], face)) continue;
           for (const by of change[1](face)) {
-            if (hp + by > 0) add(hp + by, state.changes + (face !== change[0].value), state, change[0], face);
+            if (hp + by > 0) add(hp + by, state.changes + more(state, change[0], face), state, change[0], face);
           }
         }
       }
       if (!next.size) return;
+      if (next.size > most) return null;
       states = next;
     }
     const rolls = new Map();
@@ -930,11 +938,24 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   }));
   // A drain, a recoil or a Counter ties the roll of one Pokemon to the HP of another, so that
   // roll has to suit both.
-  const tied = new Map();
+  const tied = new Map(), both = new Map();
   for (const { hit, back, shared: share, who } of lines) {
-    const shared = back || !hit && share, die = shared?.hit?.die, struck = die && lines.find(x => x.hit === shared.hit)?.who, all = struck && struck !== who && [struck, who].map(x => groups.get(x));
-    if (all && all.every(x => alone.has(x))) tied.set(die, all);
+    const shared = back || !hit && share, die = shared?.hit?.die, struck = die && lines.find(x => x.hit === shared.hit)?.who;
+    if (struck && struck !== who && [struck, who].every(x => alone.has(groups.get(x)))) tied.set(die, [struck, who]);
   }
+  // Those with the most of them are followed together, as long as few enough HP go together.
+  for (const pair of tied.values()) { const key = pair.toSorted().join('|'); both.set(key, { pair, times: (both.get(key)?.times || 0) + 1 }); }
+  for (const { pair } of [...both.values()].sort((a, b) => b.times - a.times)) {
+    const apart = pair.map(who => groups.get(who)), all = apart.flat();
+    if (apart[0] === apart[1]) continue;
+    const rolls = follow(all, none, 3000);
+    if (rolls === undefined) return null;
+    if (!rolls) continue;
+    for (const own of apart) alone.delete(own);
+    for (const who of all) groups.set(who, all);
+    alone.set(all, rolls);
+  }
+  for (const [die, pair] of tied) { const all = pair.map(who => groups.get(who)); if (all[0] === all[1]) tied.delete(die); else tied.set(die, all); }
   let left = 600;
   const settle = (dice, given, found) => {
     if (!dice.length) return found;

@@ -480,6 +480,9 @@ console.log('PASS: historical bans require a rejected preview or a recorded evol
   // A preview says how many of a team could come along where that was a rule of its own.
   assert.deepEqual([3, 4, 6].map(n => formatWhenPlayed('gen9ou', [`|teampreview|${n}`])), ['gen9ou@@@pickedteamsize=3', 'gen9ou@@@pickedteamsize=4', 'gen9ou@@@pickedteamsize=6']);
   assert.equal(formatWhenPlayed('gen9ou', ['|teampreview']), 'gen9ou');
+  // So can one with everyone at one level, where Showdown lets no Zapdos be that low otherwise.
+  const low = (...levels) => formatWhenPlayed('gen9ou', levels.map((level, i) => `|poke|p${i % 2 + 1}|${['Zapdos', 'Blissey', 'Toxapex'][i]}${level}|`));
+  assert.deepEqual([low(', L5', ', L5, F', ', L5, M'), low(', L5', ', F', ', L5, M'), low('', ', F', ', M')], ['gen9ou@@@adjustlevel=5', 'gen9ou', 'gen9ou']);
 }
 console.log('PASS: an unseen wildcard keeps its uncertainty when the validator accepts a different forme.');
 {
@@ -5833,6 +5836,22 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
       counts[1] += other;
     }
     assert(counts[0] * 4 < counts[1], counts.join());
+  }
+  // Every hit of a war with Double-Edge says something of the HP of both. Together they leave rolls that print it all.
+  for (const seed of [2, 4, 6]) {
+    const { formatid, observed, turns, slots, sets } = duel([
+      { species: 'Skarmory', ability: 'Sturdy', item: 'Leftovers', evs: { hp: 252, def: 252 }, moves: ['Double-Edge'] },
+      { species: 'Steelix', ability: 'Sturdy', item: 'Leftovers', evs: { hp: 252, def: 100 }, moves: ['Double-Edge'] },
+    ], again(['move 1', 'move 1'], 24), { seed: `1,2,3,${seed}`, formatid: 'gen3ou' });
+    const rebuild = pins => reconstruct({ formatid, observed, channel: 0, packedTeams: sets.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
+      sampleSeed: 1, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true, pins });
+    let built = await rebuild();
+    for (let left = 8; !built.report.complete && left; left--) {
+      const { pins } = built, rolls = fittingRolls((await readHits({ built }, slots, turns, 0, built.report.diffs[0])).lines, built.dice);
+      assert(rolls, `${seed} ${JSON.stringify(built.report.diffs[0])}`);
+      built = await rebuild({ ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } });
+    }
+    assert(built.report.complete, `${seed} ${JSON.stringify(built.report.diffs[0])}`);
   }
   // Two Pain Splits of one Pokemon tie three maxima. They move together, so that a few steps nearly always reach them.
   {
