@@ -1472,6 +1472,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const barbedBy = (key) => {
     const own = holding(key), since = own && unhurt.get(key);
     const givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    // It holds one from here on, until it ends another turn unhurt.
+    unhurt.delete(key);
     if (own && givers.length) nameItem(own, '');
     if (givers.length !== 1) {
       for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
@@ -1492,10 +1494,31 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     item.onDisableMove?.call({ dex }, { moveSlots: [{ id: move.id, move: move.name }], disableMove: () => { no = true; } });
     return no;
   };
+  // Whose item it is that this one still holds and nobody has read, where an item works on it at all.
+  const unread = (key) => {
+    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
+    return mon && mon.item === null && !(monOf(key) && canHave(monOf(key), 'Klutz')) ? mon : null;
+  };
+  // One that a sandstorm or what lies on its side hurt holds no item that spares it of that.
+  const hurtsWith = (condition, item) => {
+    let hurt = false;
+    const pokemon = { hasItem: id => !!item && [id].flat().includes(item.id), isGrounded: () => true, runEffectiveness: () => 0, maxhp: 24, hp: 24 };
+    condition.onSwitchIn.call({ dex, effectState: { layers: 1 }, clampIntRange: () => 0, damage: () => { hurt = true; } }, pokemon);
+    return hurt;
+  };
+  const sparing = new Map();
+  const sparedBy = (from) => {
+    if (!sparing.has(from)) {
+      const condition = dex.conditions.get(from), falls = condition.effectType === 'Weather', items = dex.items.all();
+      sparing.set(from, !binding.length ? [] : falls ? items.filter(item => item.onImmunity?.call({ dex }, condition.id, {}) === false)
+        : condition.onSwitchIn && hurtsWith(condition) ? items.filter(item => !hurtsWith(condition, item)) : []);
+    }
+    return sparing.get(from);
+  };
   const chosen = new Map();
   const choseWith = (key, move) => {
-    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
-    if (!mon || mon.item !== null || move.id === 'struggle' || monOf(key) && canHave(monOf(key), 'Klutz')) return;
+    const h = holding(key), mon = unread(key);
+    if (!mon || move.id === 'struggle') return;
     const before = chosen.get(key);
     for (const item of binding) if (item.isChoice ? before?.held === h && before.id !== move.id : refuses(item, move)) mon.barredItems.add(item.name);
     // What it learns by a Mimic takes the place of the move that it was tied to.
@@ -1877,6 +1900,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       if (!touched.has(lastMover)) touched.set(lastMover, new Map());
       touched.get(lastMover).set(sKey, idx);
     }
+    if (kind === '-damage' && /^[A-Z]/.test(from) && unread(sKey)) for (const item of sparedBy(from)) unread(sKey).barredItems.add(item.name);
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));

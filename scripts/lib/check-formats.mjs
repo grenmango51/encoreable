@@ -4593,6 +4593,17 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets: [[vivillon], [alomomola]], known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 140, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // And one that went back and came again is still the first one's when it touches another later.
+  {
+    const bulky = { nature: 'Relaxed', evs: { hp: 252, def: 252 } };
+    const game = played('gen9ou', [
+      [{ species: 'Vivillon', ability: 'Shield Dust', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Tailwind', 'Pounce'] }],
+      [{ species: 'Clefable', ability: 'Magic Guard', item: 'Sticky Barb', ...bulky, moves: ['Wish', 'Knock Off'] }, { species: 'Vaporeon', ability: 'Water Absorb', ...bulky, moves: ['Wish'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 1'], ['move 2', 'switch 2']], 0);
+    assert.equal(game.observed.filter(line => line.endsWith('|[from] item: Sticky Barb')).length, 3);
+    const [[vivillon], theirs] = readOff(game), item = species => theirs.find(set => set.species === species);
+    assert.deepEqual([vivillon.item, item('Clefable').item, item('Clefable').boxes.item, item('Vaporeon').boxes.item], ['', 'Sticky Barb', 'read', 'assumed']);
+  }
   // What a Pokemon chose with the item it brought says which items that is not: no Assault Vest leaves
   // it a status move, and no Choice item a second move before it leaves.
   {
@@ -4607,6 +4618,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert.deepEqual(barred(['Psychic', 'Mystical Fire'], ['move 1', 'switch 2', 'switch 2', 'move 2']), undefined);
     // What comes back with a Trick is another one's.
     assert.deepEqual(barred(['Trick', 'Mystical Fire'], ['move 1', 'move 2']), undefined);
+    // Neither is it one that would have spared it what a sandstorm or the rocks on its side did to it.
+    const hurt = (theirs, choices, item = 'Expert Belt') => readOff(played('gen9ou', [
+      [{ species: 'Hatterene', ability: 'Anticipation', item, moves: ['Psychic'] }, { species: 'Pawmot', ability: 'Iron Fist', item: 'Expert Belt', moves: ['Protect'] }],
+      [{ species: 'Garganacl', ability: 'Purifying Salt', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: theirs }],
+    ], ['team 12', 'team 1'], choices.map(choice => [choice, 'move 1']), 0))[0].map(set => set.boxes.barredItems);
+    assert.deepEqual(hurt(['Sandstorm'], ['move 1']), [['Safety Goggles'], undefined]);
+    assert.deepEqual(hurt(['Stealth Rock'], ['move 1', 'switch 2', 'switch 2']), [['Heavy-Duty Boots'], ['Heavy-Duty Boots']]);
+    assert.deepEqual(hurt(['Stealth Rock'], ['move 1', 'switch 2', 'switch 2'], 'Heavy-Duty Boots'), [undefined, ['Heavy-Duty Boots']]);
     // The same in a format whose own team list a spectator can't see.
     const game = played('gen9championsvgc2026regmd', [
       [{ species: 'Gengar', ability: 'Cursed Body', item: 'Leftovers', moves: ['Shadow Ball', 'Sludge Bomb'] }, ...bench],
