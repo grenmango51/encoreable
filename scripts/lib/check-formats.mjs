@@ -4959,6 +4959,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         snorlax.moves = ['Shadow Ball', 'Focus Punch'];
         snorlax.boxes.standIns = ['Focus Punch'];
       } },
+    // The same for one that never showed a move at all.
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 1', 'switch 2'], ['move 2', 'move 1'], [null, 'switch 2'], ['move 1', 'move 1']], most: 60,
+      teams: [
+        [{ species: 'Tyranitar', ability: 'Sand Stream', nature: 'Adamant', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Dragon Dance', 'Rock Slide'] }],
+        [{ species: 'Skarmory', ability: 'Keen Eye', evs: { hp: 252 }, moves: ['Protect'] }, { species: 'Charizard', ability: 'Blaze', evs: { hp: 4 }, moves: ['Flamethrower'] }],
+      ],
+      guess: ([, [, charizard]]) => {
+        charizard.moves = ['Focus Punch'];
+        charizard.boxes.standIns = ['Focus Punch'];
+      } },
     // Gen 3 prints nothing of the Quick Claw that let the slower one go first.
     { formatid: 'gen3ou@@@+item:quickclaw', lead: ['move 1', 'move 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 2', 'move 1']], most: 60, seed: '14,2,3,4',
       teams: [

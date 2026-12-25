@@ -3915,15 +3915,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const told = move => Boolean(early(move)) && [early(move), move.condition?.onStart].some(tell => /-singleturn/.test(String(tell)));
       const slot = got[1] === '-singleturn' && told(dex.moves.get(String(got[3]).replace(/^move: /, ''))) &&
         slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2]));
-      const set = slot && best.sets[slot.s][slot.i], moves = set && withoutFillers(set);
-      if (!moves || slot.pinned || turns[diff.turn].some(line => line.startsWith(`|move|${got[2]}|`))) return false;
+      const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
+      if (!guessed.length || slot.pinned || turns[diff.turn].some(line => line.startsWith(`|move|${got[2]}|`))) return false;
+      // Of one that never showed a move every one is a guess.
+      const moves = set.moves.filter(name => !guessed.includes(name));
+      if (moves.length === set.moves.length) return false;
       const kinds = new Map(moves.map(name => dex.moves.get(name)).filter(move => !told(move)).map(move => [placeOf(move, set), null]));
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), place = placeOf(move, set);
         if (!told(move) && !kinds.has(place)) kinds.set(place, move);
       }
       const others = [...kinds].filter(([, move]) => move).sort(([a], [b]) => Math.abs(a) - Math.abs(b)).map(([, move]) => [...moves, move.name]);
-      for (const chosen of [moves, ...others]) if (await tryChange(slot, { moves: chosen })) return true;
+      for (const chosen of [...moves.length ? [moves] : [], ...others]) if (await tryChange(slot, { moves: chosen })) return true;
       return false;
     };
     // Somebody else who stands there can make a hit larger or smaller by an ability (Friend Guard).
