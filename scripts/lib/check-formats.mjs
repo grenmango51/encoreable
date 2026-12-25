@@ -642,6 +642,11 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
     '|turn|2', '|faint|p2a: C', '|switch|p2a: D|Dugtrio, M|100/100', '|-heal|p1a: A|52/100|[from] item: Leftovers', '|-heal|p2a: D|100/100|[from] item: Leftovers', '|upkeep'];
   const over = wrapped(16).toSpliced(-2, 0, '|-end|p1a: A|Wrap|[partiallytrapped]|[silent]');
   assert.deepEqual([wrapped(16), over, wrapped(19), wrapped(16, 9)].map(inTodaysLines), [over, over, wrapped(19), wrapped(16, 9)]);
+  // What a Thief takes came after what touching its target did until 11 April 2026, through Gen 4.
+  const thief = (day, gen, ...after) => ['|gen|' + gen, `|t:|${Date.parse(day) / 1000}`, '|move|p1a: B|Thief|p2a: N', '|-damage|p2a: N|7/100', ...after.flat(), '|move|p2a: N|Sludge Bomb|p1a: B'];
+  const [poisoned, stolen] = ['|-status|p1a: B|psn|[from] ability: Poison Point|[of] p2a: N', ['|-enditem|p2a: N|Leftovers|[silent]|[from] move: Thief|[of] p1a: B', '|-item|p1a: B|Leftovers|[from] move: Thief|[of] p2a: N']];
+  assert.deepEqual(inTodaysLines(thief('2024-10-09', 3, poisoned, stolen)), thief('2024-10-09', 3, stolen, poisoned));
+  for (const as of [thief('2026-05-01', 3, poisoned, stolen), thief('2024-10-09', 9, poisoned, stolen), thief('2024-10-09', 3, poisoned)]) assert.deepEqual(inTodaysLines(as), as);
   // One server prints a knock-out as 0 HP and no more.
   assert.deepEqual(inTodaysLines(['|-damage|p2a: C|0', '|-damage|p1a: A|0|[from] item: Life Orb', '|-damage|p1a: A|0 fnt', '|-damage|p1a: A|0.4/100']),
     ['|-damage|p2a: C|0 fnt', '|-damage|p1a: A|0 fnt|[from] item: Life Orb', '|-damage|p1a: A|0 fnt', '|-damage|p1a: A|0.4/100']);

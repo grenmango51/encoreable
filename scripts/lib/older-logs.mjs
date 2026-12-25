@@ -224,6 +224,24 @@ function balloonFirst(lines) {
   return out;
 }
 
+// Through Gen 4 what a move takes with a hit (Thief, Knock Off, Rapid Spin) comes before what
+// an ability does to whoever touched its holder, since 11 April 2026. It came after that before.
+const TAKES_FIRST = Date.UTC(2026, 3, 12), TAKES = /\|\[from\] move: (?:Thief|Covet|Knock Off|Rapid Spin)(?:\||$)/;
+const TOUCHED = /^\|-(?:status|start|damage)\|([^|]*)\|.*\|\[from\] ability: (?:Static|Poison Point|Flame Body|Effect Spore|Cute Charm|Rough Skin)\|\[of\] /;
+function takesFirst(lines) {
+  if (!lines.some(line => /^\|gen\|[1-4]$/.test(line)) || !playedBefore(lines, TAKES_FIRST)) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const user = TOUCHED.exec(out[i])?.[1];
+    if (!user) continue;
+    const at = from(out, i + 1, line => line.startsWith('|-') && !TAKES.test(line)), end = from(out, at, line => TAKES.test(line));
+    if (end === at || !out.slice(at, end).some(line => line.includes(`|[of] ${user}`) || line.split('|')[2] === user)) continue;
+    out.splice(i, end - i, ...out.slice(at, end), ...out.slice(i, at));
+    i = end - 1;
+  }
+  return out;
+}
+
 // Upstream wrote Gen 3 anew in October 2026. Whoever enters now meets the Spikes and
 // starts its weather before the next one enters, and at the start of a battle the
 // weather comes ahead of an Intimidate. Destiny Bond and Grudge are told before their
@@ -543,5 +561,5 @@ const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
