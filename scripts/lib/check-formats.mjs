@@ -5152,6 +5152,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Iron Valiant', ability: 'Quark Drive', item: 'Iron Ball', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Trick Room', 'Calm Mind'] }],
     ], lead: ['team 12', 'team 12'], choices: [['move 1, move 1 -1', 'move 1, move 1'], ['move 2, move 1 -1', 'move 2 1, move 2'], ['move 1, move 1 -1', 'move 3, move 2']],
     guess: sets => { Object.assign(sets[1][0], { item: 'Black Belt', evs: { hp: 252, def: 252 } }); sets[1][1].item = 'Black Belt'; }, most: 40 },
+    // A Reuniclus that gave its Regenerator away comes back with no more than it left with, so its partner had none to give.
+    { formatid: 'gen9doublesou', teams: [
+      [{ species: 'Reuniclus', ability: 'Regenerator', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Skill Swap'] },
+        { species: 'Toxapex', ability: 'Merciless', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Iron Defense'] },
+        { species: 'Incineroar', ability: 'Blaze', item: 'Leftovers', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Parting Shot'] },
+        { species: 'Dondozo', ability: 'Unaware', item: 'Leftovers', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Curse'] }],
+      [{ species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, spe: 252 }, moves: ['Shadow Ball', 'Nasty Plot'] },
+        { species: 'Clefable', ability: 'Unaware', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+    ], lead: ['team 1234', 'team 12'], choices: [['move 1 -2, move 1', 'move 1 1, move 1'], ['switch 3, switch 4', 'move 2, move 1'], ['move 1 2, move 1', 'move 2, move 1'], ['switch 3, pass', '']],
+    guess: sets => { sets[0][1].ability = 'Regenerator'; }, most: 7 },
     // Whoever's confusion ends has begun its turn there, ahead of the other one.
     { formatid: 'gen9nationaldex', teams: [
       [{ species: 'Dragonite', ability: 'Inner Focus', item: 'Leftovers', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Extreme Speed', 'Dragon Dance'] }],

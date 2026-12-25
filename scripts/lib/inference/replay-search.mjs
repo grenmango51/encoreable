@@ -124,6 +124,17 @@ function copiedFrom(log = [], diff, name) {
   return of(name);
 }
 
+// Whose ability the one that comes back in at the difference had as it left (Skill Swap).
+function leftWith(log = [], diff) {
+  const line = log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)), [, , place, name] = /^\|(switch|drag)\|(p[12][a-d]): ([^|]+)\|/.exec(diff.actual || '') || [];
+  if (line < 0 || !name) return;
+  // The line before it can say the same for its own side alone.
+  const at = log[line - 2]?.startsWith('|split|') ? line - 2 : line;
+  const isIn = line => /^\|(?:switch|drag|replace)\|/.test(line), came = log.slice(0, at).findLastIndex(line => isIn(line) && identSide(line.split('|')[2]) === place.slice(0, 2) && identName(line.split('|')[2]) === name);
+  const who = log[came]?.split('|')[2], out = came < 0 ? -1 : log.findIndex((line, i) => i > came && i < at && isIn(line) && line.split('|')[2].startsWith(who.slice(0, 3)));
+  return out < 0 ? undefined : copiedFrom(log.slice(0, out), null, who);
+}
+
 // Try the subjects of the differing lines, then the participants of the
 // preceding action. A mismatch orders experiments, it never blames a set.
 function focus(diff, turns, slots, log = []) {
@@ -153,6 +164,7 @@ function focus(diff, turns, slots, log = []) {
   }
   read(diff.expected);
   read(diff.actual);
+  read(leftWith(log, diff));
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
     // slot might be responsible, including the first to move in doubles.
