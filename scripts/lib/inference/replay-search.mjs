@@ -3971,6 +3971,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const move of fits.slice(0, 4)) if (await tryChange(slot, { moves: [...own, ...others, move.name] })) return true;
       return false;
     };
+    // What stops one kind of move can say so without the move it stopped (Throat Chop): its own
+    // handler says which of those that its victim can know it was.
+    const tryBlocked = async () => {
+      const { dex } = validator, [, cause] = want[1] === 'cant' && !want[4] && /^move: (.*)/.exec(want[3]) || [], by = cause && dex.moves.get(cause).condition?.onBeforeMove;
+      const slot = by && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
+      if (!guessed.length || slot.pinned) return false;
+      const stops = name => {
+        const move = dex.moves.get(name);
+        try { return by.call({ dex, add() {} }, { volatiles: {} }, null, { ...move, flags: { ...move.flags } }) === false; } catch { return false; }
+      };
+      if (set.moves.some(stops)) return false;
+      const own = set.moves.filter(m => !guessed.includes(m)), others = set.moves.filter(m => guessed.includes(m)).slice(0, 3 - own.length);
+      const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id).name).filter(stops);
+      for (const move of fits.slice(0, 4)) if (await tryChange(slot, { moves: [...own, ...others, move] })) return true;
+      return false;
+    };
     // A move can fail unless a foe knows one of its user's moves (Imprison, through Gen 4). Where it
     // failed only in the trial, one of the two shares a move that the other has, or both have one more.
     const trySame = async () => {
@@ -5502,7 +5519,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryUntold() || await tryIdle() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));

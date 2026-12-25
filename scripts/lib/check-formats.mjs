@@ -4948,6 +4948,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Adamant', evs: { atk: 252 }, moves: ['Rest', 'Sleep Talk', 'Self-Destruct'] }],
       ],
       guess: ([[suicune]]) => { suicune.moves = ['Surf', 'Calm Mind']; Object.assign(suicune.boxes, { standIns: ['Calm Mind'] }); } },
+    // What a Throat Chop stopped without a name was a move that sounds.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1, move 1']], most: 300,
+      teams: [
+        [{ species: 'Incineroar', ability: 'Blaze', nature: 'Jolly', evs: { spe: 252 }, moves: ['Throat Chop'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Farigiraf', ability: 'Sap Sipper', evs: { hp: 252, def: 252 }, moves: ['Hyper Voice'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
+      ],
+      guess: ([, [farigiraf]]) => {
+        farigiraf.moves = ['Psychic', 'Trick Room', 'Calm Mind', 'Protect'];
+        Object.assign(farigiraf.boxes, { standIns: [...farigiraf.moves] });
+      } },
     // The Croagunk is only slower than the Slowking beside it: what its Anticipation saw stays among the foes' moves.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1']], most: 12,
       teams: [
