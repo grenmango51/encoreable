@@ -2364,6 +2364,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         maxProbes: Math.min(retry === 'speeds' ? 384 : wide && retry !== 'walk' ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
         maxVariants: retry === 'walk' ? 96 : wide ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
       }),
+      // Where no roll of a hit comes near, no die before it is why.
+      ...(retry !== 'full' && { directed: 0.03 }),
       pins: base?.built.pins,
       // An unseen choice keeps its number only under the layout it was found in.
       layouts: base?.built.pins?.layouts ?? base?.built.layouts,
@@ -3895,6 +3897,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // An earlier hit can have been fitted with the item this one takes the place of.
           const fitted = !further() && readable(trial) && await solveHits(trial);
           if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
+          // Or with the ability that went with that item.
+          if (fitted && !further()) await solveHolding(fitted, undefined, moved);
           if (further()) return true;
         }
       }

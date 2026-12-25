@@ -1818,6 +1818,29 @@ export function sameButHp(a, b) {
   return x.every((part, i) => (i === at ? status(part) === status(y[i]) : part === y[i]));
 }
 
+// How far apart the HP of two such lines is, as a share of the whole. Also where one is a knockout.
+const hpApart = (a, b) => {
+  const [x, y] = [a, b].map(line => String(line || '').split('|')), at = HP_FIELD[x[1]];
+  if (at === undefined || x.length !== y.length || !x.every((part, i) => i === at || part === y[i])) return 0;
+  const [p, q] = [x[at], y[at]].map(token => token.split(' ')), share = ([hp]) => (hp === '0' ? 0 : hp.split('/')[0] / parseInt(hp.split('/')[1], 10));
+  return p.slice(1).join() === q.slice(1).join() || p[0] === '0' || q[0] === '0' ? Math.abs(share(p) - share(q)) || 0 : 0;
+};
+
+// Whether the hit on that line can go by a point of its user's HP that a percentage hides: a power that
+// reads it (Water Spout), or an ability that waits for a third of it.
+const goesByHp = ({ segments, dex }, t, index) => {
+  const lines = observedTurns.get(segments[t]) || [], at = lines.slice(0, index).findLastIndex(line => line.startsWith('|move|'));
+  const [, , user, move] = (lines[at] || '').split('|');
+  if (!user) return false;
+  if (/\bhp\b/.test(String(dex.moves.get(move).basePowerCallback || ''))) return true;
+  for (let k = t, turn = lines.slice(0, at); k >= 0; turn = segments[--k] || []) {
+    const [, kind, , ...rest] = (turn.findLast(line => HP_FIELD[line.split('|')[1]] && line.split('|')[2]?.slice(4) === user.slice(4) && identSide(line.split('|')[2]) === identSide(user)) || '').split('|');
+    const hp = kind && /^(\d+)\/(\d+)/.exec(rest[HP_FIELD[kind] - 3]);
+    if (hp) return hp[1] / hp[2] > 0.32 && hp[1] / hp[2] < 0.35;
+  }
+  return false;
+};
+
 const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
 
@@ -2083,8 +2106,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       const first = lo;
       hi = rolls - 1;
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (rankAt(mid) > wantRank) hi = mid - 1; else lo = mid; }
-      const fits = [];
-      for (let r = first; r <= lo; r++) if (printed(r) === want) fits.push(r);
+      const fits = [], held = heldHit(wantHard, line - 1);
+      for (let r = first; r <= lo; r++) if (printed(r) === want && (!held || caught.has(r))) fits.push(r);
       // Two rolls that leave the target on the same exact HP, the same way,
       // dealt the same damage, so everything after plays out the same: one of
       // them is probed for all, and none for the one the run already threw.
@@ -4387,6 +4410,15 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   // Wide dice are tried between their ends only when nothing else moves the
   // turn, so a search that never needs it takes the path it always took.
   let wide = false;
+  // Whether no die of this turn is why the HP on that line is another. The roll of a hit is
+  // asked first. Another one before it on that Pokemon can have left it a point more or less
+  // under the same percentage, which is also all that can change what goes by a maximum.
+  const beyondDice = (diff, blamed) => {
+    const { expected, actual } = { ...diff, ...diff.hit }, apart = hpApart(expected, actual), who = expected.split('|')[2];
+    if (!apart || goesByHp(common, t, diff.index)) return false;
+    if (apart > common.directed) return blamed || Boolean(tagsOf(expected).from);
+    return blamed && !tagsOf(expected).from && !(observedTurns.get(common.segments[t]) || []).slice(0, diff.index).some(line => HP_FIELD[line.split('|')[1]] && line.split('|')[2] === who);
+  };
   // The limit that left a candidate untried, if one did.
   let cut = null;
   while (score[0] !== Infinity && score[0] !== -1 && score[1] !== -1) {
@@ -4418,9 +4450,8 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     // picker if the simulator found no matching roll. A different earlier
     // die or choice can still fix this, so signal the cut and let a later
     // search ask that question.
-    const diff = run.diffs[0];
-    if (common.directed && diff && sameButHp(diff.expected, diff.actual) && !rawFixes.length
-      && all.some(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length)) {
+    const diff = run.diffs[0], blamed = all.some(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length);
+    if (diff && !rawFixes.length && (common.directed === true ? blamed && sameButHp(diff.expected, diff.actual) : common.directed && beyondDice(diff, blamed))) {
       count('HP stops handed back after checking the roll');
       cut = 'probes';
       break;
@@ -5028,7 +5059,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
  *
  * `switch` is deliberately not counted. It shows the HP again; it never sets it.
  */
-function blameTurns(segments, t, line) {
+function blameTurns(segments, t, line, none = [t - 1]) {
   const who = identName(String(line || '').split('|')[2]);
   const out = [];
   if (who) {
@@ -5040,7 +5071,7 @@ function blameTurns(segments, t, line) {
       if (moved) out.push(k);
     }
   }
-  return out.length ? out : [t - 1];
+  return out.length ? out : none;
 }
 
 /**
@@ -6500,7 +6531,9 @@ async function reconstructOnce({
     // showed nothing then. So every earlier turn is tried, latest first, for a
     // die that brings this turn closer, and only such a die is redrawn.
     const attacker = hiddenCulprit(segments[t], run.diffs[0]?.expected, channel);
-    const onAttacker = attacker && backtracks % 2 === 1;
+    // A short trial only goes back to turns that can have moved this HP, and by no more than those can.
+    const brief = stopAtMismatch && directed && directed !== true, hurt = !brief || blameTurns(segments, t, run.diffs[0]?.expected, []).length;
+    const onAttacker = attacker && (backtracks % 2 === 1 || !hurt);
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
     const hpFigure = /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
@@ -6514,6 +6547,11 @@ async function reconstructOnce({
     if (stopAtMismatch && (hpFigure ? backtracks >= maxBacktracks : dieBacktracks >= maxDieBacktracks)) {
       stop = hpFigure ? 'backtracks' : 'dieBacktracks';
       common.limits.add(stop);
+      break;
+    }
+    if (brief && hpFigure && (!blameTurns(segments, t, line, []).length ||
+      hpApart(run.diffs[0].expected, run.diffs[0].actual) > directed && !goesByHp(common, t, run.diffs[0].index))) {
+      stop = 'stuck';
       break;
     }
     let back = t - 1;
