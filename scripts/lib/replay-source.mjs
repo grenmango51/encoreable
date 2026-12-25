@@ -165,7 +165,7 @@ const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quic
 export function formatWhenPlayed(formatid, lines) {
   if (!expandedFormat(formatid)) return formatid;
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
-  // The preview says how many of them can come along.
+  // A tournament can have a preview where the format has none. It says how many of them can come along.
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
   const lifted = [
     ...clausesThen(dex, rules, lines),
@@ -173,6 +173,7 @@ export function formatWhenPlayed(formatid, lines) {
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines) ? ['+item:quickclaw'] : []),
+    ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
     ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;

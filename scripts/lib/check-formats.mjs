@@ -1021,6 +1021,9 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   assert.equal(shows('gen3ou', 'Electrode', '|move|p1a: J|Thunderbolt|p2a: K'), 'gen3ou');
   assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Sand Attack|p2a: K'), 'gen3ou@@@!accuracytrapclause');
   assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Earthquake|p2a: K'), 'gen3ou');
+  // a preview where the format has none
+  assert.equal(formatWhenPlayed('gen3ou', ['|clearpoke', '|poke|p1|Bayleef, M|item', '|teampreview']), 'gen3ou@@@teampreview');
+  assert.equal(formatWhenPlayed('gen9ou', ['|clearpoke', '|poke|p1|Blissey, F|', '|teampreview']), 'gen9ou');
   // a banned move of one that may be a disguised Zoroark, whichever of the two it was
   assert.equal(formatWhenPlayed('gen9ou', ['|poke|p1|Glimmora, F|', '|poke|p1|Zoroark-Hisui, F|', '|poke|p2|Blissey, F|',
     '|switch|p1a: Glimmora|Glimmora, F|100/100', '|move|p1a: Glimmora|Tera Blast|p2a: K']), 'gen9ou@@@+move:terablast');
