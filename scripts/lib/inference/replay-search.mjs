@@ -4071,6 +4071,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // Where no spreads fit a hit, one it met can have got more from every drain before that than it
+    // would by itself (Big Root). Showdown says for whom such an item would have changed one.
+    const solveHealed = async () => {
+      const before = [...turns.slice(0, diff.turn).map((lines, turn) => [turn, lines]), [diff.turn, turns[diff.turn].slice(0, diff.index)]];
+      for (const slot of readable(best) ? relevant.filter(x => !x.pinned && x.items.length) : []) {
+        const [turn] = before.findLast(([, lines]) => lines.some(line => line.startsWith('|-heal|') && !/\|\[from\] (?:item|ability): /.test(line) &&
+          identSide(line.split('|')[2]) === slot.side && identName(line.split('|')[2]) === slot.name)) || [];
+        for (const item of turn === undefined || done() ? [] : await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
+          const trial = !done() && await test(replace(best.sets, slot, { item }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return;
+        }
+      }
+    };
     // Of a heal that gave another amount: the item that makes it so (Big Root), and with it
     // the stats that every line before needs.
     const tryHealers = async () => {
@@ -5175,6 +5191,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
+      if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
       if (!further()) await solveTyped(fitted);
       if (!further()) await solvePaired(best);

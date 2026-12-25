@@ -4863,6 +4863,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Spectrier', ability: 'Grim Neigh', item: 'Bright Powder', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Nasty Plot'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
       ],
       guess: ([, [spectrier]]) => Object.assign(spectrier, { item: 'Life Orb' }) },
+    // What a Flare Blitz costs says how much was left of the Klefki it knocked out, which only a Big Root had healed that far.
+    { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 2', 'move 1'], ['move 2', 'move 2'], ['move 1', 'move 2']], most: 400, seed: '2,2,3,4',
+      teams: [
+        [{ species: 'Arcanine', ability: 'Flash Fire', nature: 'Adamant', evs: { atk: 252, spe: 252 }, moves: ['Flare Blitz', 'Extreme Speed'] }],
+        [{ species: 'Klefki', ability: 'Prankster', item: 'Big Root', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Calm Mind', 'Draining Kiss'] }],
+      ],
+      guess: ([, [klefki]]) => Object.assign(klefki, { item: '' }) },
     // A Volbeat that goes behind a Clodsire under a Tailwind holds a Lagging Tail, and what it did first before that takes Prankster.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2']], most: 60,
       teams: [
