@@ -270,6 +270,7 @@ function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
   const out = lines.slice(), sooner = playedBefore(lines, FAINT_FIRST);
   let turn = 0, began = 0;
+  const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
     if (out[i].startsWith('|turn|')) { turn++; began = i; }
     if (sooner && /^\|-end\|[^|]*\|move: (?:Doom Desire|Future Sight)$/.test(out[i])) {
@@ -292,7 +293,7 @@ function gen3(lines) {
     const entered = [];
     for (let k = i; k < last; k++) {
       const pokemon = out[k].split('|')[2];
-      const own = out.slice(last, end).filter(line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes'));
+      const own = out.slice(last, end).filter(ownOf(pokemon));
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
     const moved = new Set(entered.flatMap(([, own]) => own)), rest = out.slice(last, end).filter(line => !moved.has(line));
@@ -319,7 +320,9 @@ function gen3(lines) {
       const before = entered.slice(0, down + 1).flat(2);
       if (relief > next || /^\|(?:win|tie)\|/.test(out[next] || '')) {
         const others = relief > next ? [...entered.slice(down + 1).flat(2), ...rest] : [];
-        out.splice(i, relief - i, ...before, ...out.slice(end, relief), ...others);
+        // What the abilities of all of them do comes once they are in.
+        const arrived = out[next]?.split('|')[2], late = out.slice(next + 1, relief).filter(line => !ownOf(arrived)(line));
+        out.splice(i, relief - i, ...before, ...out.slice(end, relief).filter(line => !late.includes(line)), ...others, ...late);
         i = i + before.length + relief - end + others.length - 1;
         continue;
       }

@@ -1014,6 +1014,9 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
   check(spiked(), [[[ghost[0], bird, ghost[1]], ghost]]);
   const heir = ['|switch|p2a: Chansey|Chansey, M|641/641', '|-damage|p2a: Chansey|561/641|[from] Spikes'], stamp = `|t:|${Date.parse('2025-01-01') / 1000}`;
   check(spiked(['Chansey', 'Natural Cure', ['Splash']]), [[[ghost[0], bird, ghost[1], '|faint|p2a: Shedinja', '|', stamp, ...heir], [...ghost, '|faint|p2a: Shedinja', '|', stamp, ...heir, bird]]]);
+  // The Intimidate of whoever takes its place waits for the other one to come in as well.
+  const [dragon, feared] = ['|switch|p2a: Salamence|Salamence, M|331/331', scares('p2a: Salamence', ['p1a: Aerodactyl'])];
+  check(spiked(['Salamence', 'Intimidate', ['Splash']]), [[[ghost[0], bird, ghost[1], '|faint|p2a: Shedinja', '|', stamp, dragon, ...feared], [...ghost, '|faint|p2a: Shedinja', '|', stamp, dragon, bird, ...feared]]]);
   const [gone, slept] = [[`|switch|${gengar}|Gengar, L70, M|185/185`], [`|cant|${tyranitar}|slp`]];
   check(play('gen3customgame', [team(['Vileplume', 'Chlorophyll', ['Spore']], ['Gengar', 'Levitate', ['Splash'], '', 70]), team(['Tyranitar', 'Sand Stream', ['Pursuit']])],
     ['move 1', 'move 1'], ['switch 2', 'move 1']), [[['|-activate|p1a: Vileplume|move: Pursuit', ...slept, ...gone], [...gone, ...slept]]]);
