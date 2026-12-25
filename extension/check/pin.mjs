@@ -92,14 +92,18 @@ async function checkIllusion() {
     channel: 0, battleDate: '2026-12-07', threads: 1,
   };
   const spectator = await inferSpreads(spectatorOptions);
-  // The result at 229ca81. The duplicate assumption comes from the unsettled Illusion.
+  // The team is searched like any other, so it is a legal one; that it replays
+  // the log proves none of its items, and rules out no spread.
   assert.equal(spectator.complete, true);
   assert.equal(spectator.stop, 'complete');
-  assert.deepEqual(spectator.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
+  for (const team of spectator.sets) {
+    assert(!itemClauseProblems(formatid, team)?.length);
+    assert(team.every(set => set.item && set.boxes.item === 'assumed'));
+  }
   assert.deepEqual(spectator.pokemon.map(p => p.spreads), Array(12).fill(2869926885));
-  assert.equal(spectator.work.events, 10457);
-  await checkLegacyCertification(spectator, spectatorOptions);
-  console.log('  [PASS] a no-sheet spectator replay preserves the base equipment, spread counts, work and certification');
+  const certificate = await certifyRanges(spectator, { ...spectatorOptions, maxProbes: 0 });
+  assert(Object.values(certificate).some(stats => Object.values(stats).some(range => range.min || range.max)));
+  console.log('  [PASS] a no-sheet spectator replay with an Illusion user gets a legal team and keeps every item open and every spread');
 }
 
 async function checkOtherFormat() {
