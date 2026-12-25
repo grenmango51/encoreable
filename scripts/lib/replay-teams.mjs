@@ -416,19 +416,25 @@ export function abilitiesByStatus(formatid, set, abilities, lines, side) {
  * allows by how well they did. None where no hit tells. What it hit can have been something else than it
  * showed, so this only says what to try first. */
 export function variantsByHits(dex, lines, side, name, move) {
-  const species = new Map(), hits = [];
+  const species = new Map(), turned = new Map(), hits = [];
   let target;
   for (const line of lines) {
     const [, kind, who, what, at] = line.split('|');
     if (!kind?.startsWith('-') && kind !== 'debug') target = null;
+    // One that terastallized has that type alone, also when it comes back. A Stellar one keeps its own.
+    if (['switch', 'drag', 'replace', '-terastallize'].includes(kind)) {
+      const type = dex.types.get((kind === '-terastallize' ? what : /, tera:(\w+)/.exec(what)?.[1]) || '');
+      if (type.exists && type.name !== 'Stellar') turned.set(who, [type.name]);
+      else turned.delete(who);
+    }
     if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) species.set(who, dex.species.get(what.split(',')[0]).types);
     else if (kind === '-transform' && species.has(what)) species.set(who, species.get(what));
-    else if (kind === '-terastallize' || kind === '-transform' || kind === '-start' && what === 'typechange') species.delete(who);
-    else if (kind === 'move' && who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === name && what === move.name && species.has(at)) {
+    else if (kind === '-transform' || kind === '-start' && what === 'typechange') species.delete(who);
+    else if (kind === 'move' && who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === name && what === move.name && (turned.has(at) || species.has(at))) {
       target = at;
     } else if (target && who === target) {
       const effect = { '-supereffective': 1, '-resisted': -1, '-immune': null, '-damage': 0 }[kind];
-      if (effect !== undefined && !line.includes('|[from]')) hits.push({ types: species.get(target), effect });
+      if (effect !== undefined && !line.includes('|[from]')) hits.push({ types: turned.get(target) || species.get(target), effect });
       if (effect !== undefined) target = null;
     }
   }

@@ -515,6 +515,10 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const dex = Dex.forFormat('gen9nationaldex'), types = lines => variantsByHits(dex, lines, 'p2', 'S', dex.moves.get('hiddenpower')).filter(x => x.fits === x.all).map(x => x.type).sort();
   assert.deepEqual(types(lines), ['Bug', 'Fire', 'Flying', 'Ice', 'Poison']);
   assert.deepEqual(types(lines.toSpliced(2, 1)), ['Fighting']);
+  // A foe that terastallized has that type alone, also once it is back. A Stellar one keeps its own.
+  const turned = (type, ...rest) => types([lines[0].replaceAll('Ditto', 'Goodra-Hisui'), lines[1], `|-terastallize|p1a: Goodra-Hisui|${type}`, ...rest, ...lines.slice(3).map(line => line.replace('Ditto', 'Goodra-Hisui'))]);
+  const back = '|switch|p1a: Goodra-Hisui|Goodra-Hisui, M, tera:Flying|61/100';
+  assert.deepEqual([turned('Flying'), turned('Flying', back), turned('Stellar')], [['Electric', 'Ice', 'Rock'], ['Electric', 'Ice', 'Rock'], ['Fighting', 'Ground']]);
 }
 console.log('PASS: the types of a Hidden Power that its hits allow.');
 
