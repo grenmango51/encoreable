@@ -4427,7 +4427,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // The hits and the order it moved in can need others to change along with it.
-      if (!further() && readable(best)) await solveHits();
+      if (!further()) await solveHits();
       if (further()) return [];
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
     };

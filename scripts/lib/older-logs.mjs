@@ -191,6 +191,11 @@ function waited(lines) {
   let entered = false;
   const used = () => {
     if (entered) held.sort((a, b) => a.after - b.after);
+    // Of one and the same holder, the ability comes before the item.
+    for (const [k, use] of held.entries()) {
+      const item = use.item === 'Opportunist' ? held.slice(0, k).findIndex(other => other.holder === use.holder) : -1;
+      if (item >= 0) held.splice(item, 0, ...held.splice(k, 1));
+    }
     return held.splice(0).flatMap(({ told }) => told);
   };
   for (let i = 0; i < lines.length; i++) {
@@ -201,7 +206,7 @@ function waited(lines) {
       // One picked up as the turn ended was used after the last of that, and is now a part of it.
       const ending = out.lastIndexOf('|upkeep');
       if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
-      else held.push({ after: waiting.indexOf(use), told });
+      else held.push({ after: waiting.indexOf(use), item, holder, told });
       continue;
     }
     if (held.length && over(lines[i])) {
@@ -532,6 +537,9 @@ function bred(lines) {
     (all, head, type) => head + BREED[type]));
 }
 
+// The coins that a Pay Day or a Make It Rain scatters are only told of through Gen 4 since 12 December 2022.
+const scattered = lines => (Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)) > 4 ? lines.filter(line => !/^\|-fieldactivate\|move: (?:Pay Day|Make It Rain)$/.test(line)) : lines);
+
 // The substitute of a Shed Tail says so since late December 2022.
 const shed = lines => lines.map((line, i) =>
   /^\|-start\|[^|]*\|Substitute$/.test(line) && /^\|move\|[^|]*\|Shed Tail\|/.test(lines[i - 1]) ? `${line}|[from] move: Shed Tail` : line);
@@ -678,5 +686,5 @@ function bonded(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, scattered, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

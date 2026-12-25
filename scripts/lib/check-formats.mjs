@@ -529,6 +529,10 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   assert.deepEqual(battleLines(today), today);
   assert.deepEqual(battleLines([type, one, two, gen, tier, clear, poke, preview, ...rest]), today);
   assert.deepEqual(battleLines([one, two, type, gen, tier, clear, poke, preview, ...rest]), today);
+  // The coins of a Pay Day or a Make It Rain were once told of in every generation.
+  const coins = '|-fieldactivate|move: Make It Rain', paid = [...today, '|move|p1a: D|Make It Rain|p2a: E', '|-damage|p2a: E|1/100'];
+  assert.deepEqual([[...paid, coins], [...paid, coins.replace('Make It Rain', 'Pay Day')]].map(inTodaysLines), [paid, paid]);
+  assert.deepEqual(inTodaysLines(['|gen|4', coins]), ['|gen|4', coins]);
   // They counted the whole team where only some of it was picked.
   assert.deepEqual(battleLines([one, two, type, gen, tier, clear, poke, '|teampreview|3', ...rest]), [type, gen, tier, clear, poke, '|teampreview|3', '|teamsize|p1|3', '|teamsize|p2|3', ...rest]);
   // Versions differ in the silent lines they print for a Pokemon called back or fainted,
@@ -612,11 +616,11 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // A Court Change with nothing on either side said both that it swapped and that it failed.
   const court = '|move|p1a: C|Court Change||[still]', crossed = '|-swapsideconditions', nothing = '|-fail|p1a: C';
   assert.deepEqual([[court, crossed, nothing], [court, nothing], [court, crossed, '|-activate|p1a: C|move: Court Change']].map(lines => inTodaysLines(lines).length), [2, 2, 3]);
-  // Opportunist copied a boost in the middle of the move that gave it, as a Mirror Herb did.
+  // Opportunist copied a boost in the middle of the move that gave it, as a Mirror Herb did, and after that of its own holder.
   const swagger = ['|move|p1a: V|Swagger|p2b: D', '|-boost|p2b: D|atk|2'], dazed = '|-start|p2b: D|confusion', next = ['|-activate|p2b: D|confusion', '|move|p2b: D|Knock Off|p1a: V'];
   const copies = ['|-enditem|p1b: E|Mirror Herb', '|-boost|p1b: E|atk|2|[from] item: Mirror Herb', '|-ability|p1b: E|Opportunist|boost', '|-boost|p1b: E|atk|2'];
   const spring = (month, ...rest) => [`|t:|${Date.UTC(2025, month, 2) / 1000}`, ...swagger, ...rest, ...next];
-  assert.deepEqual([0, 1].map(month => inTodaysLines(spring(month, ...copies, dazed))), [spring(0, dazed, ...copies), spring(1, ...copies, dazed)]);
+  assert.deepEqual([0, 1].map(month => inTodaysLines(spring(month, ...copies, dazed))), [spring(0, dazed, ...copies.slice(2), ...copies.slice(0, 2)), spring(1, ...copies, dazed)]);
   // Another server told of Battle Bond before the stats it raises.
   const raised = ['atk', 'spa', 'spe'].map(stat => `|-boost|p1a: N|${stat}|1`), bond = '|-activate|p1a: N|ability: Battle Bond', twice = ['|-ability|p1a: N|Battle Bond|boost', ...raised, bond, '|upkeep'];
   assert.deepEqual([[bond, ...raised, '|upkeep'], twice].map(inTodaysLines), [twice, twice]);
@@ -5075,13 +5079,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Incineroar', ability: 'Intimidate', nature: 'Careful', evs: { hp: 32, spd: 32 }, moves: ['Fake Out'] }, { species: 'Rillaboom', ability: 'Grassy Surge', nature: 'Adamant', evs: { hp: 32, atk: 32 }, moves: ['Fake Out'] }],
       ].map(team => [...team, ...bench, { species: 'Garchomp', ability: 'Rough Skin', evs: { hp: 32 }, moves: ['Protect'] }].slice(0, 6)),
       guess: ([[pelipper], [incineroar]]) => { Object.assign(pelipper, { nature: 'Timid', evs: { hp: 2, spa: 32, spe: 32 }, item: '' }); Object.assign(incineroar, { nature: 'Sassy', evs: { hp: 32, spd: 32 } }); } },
-    // A rain that goes on is a Damp Rock's, and in the place of an Iron Ball it takes two other Speeds.
+    // A rain that goes on is a Damp Rock's, also for a search that nobody told so, and in the place of an Iron Ball it takes two other Speeds.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 2', 'move 2'], ...Array(5).fill(['move 1', 'move 1'])], most: 300, seed: '1,2,3,4',
       teams: [
         [{ species: 'Politoed', ability: 'Drizzle', item: 'Damp Rock', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Haze', 'Weather Ball'] }],
         [{ species: 'Umbreon', ability: 'Synchronize', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Curse', 'Foul Play'] }],
       ],
-      guess: ([[politoed], [umbreon]]) => { Object.assign(politoed, { nature: 'Timid', evs: { hp: 252, spe: 252 }, item: 'Iron Ball' }); Object.assign(umbreon, { nature: 'Sassy', evs: { hp: 252, spd: 252 } }); } },
+      guess: ([[politoed], [umbreon]]) => { Object.assign(politoed, { nature: 'Timid', evs: { hp: 252, spe: 252 }, item: 'Iron Ball' }); politoed.boxes.item = 'assumed'; Object.assign(umbreon, { nature: 'Sassy', evs: { hp: 252, spd: 252 } }); } },
     // What a Flare Blitz costs says how much was left of the Klefki it knocked out, which only a Big Root had healed that far.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 2', 'move 1'], ['move 2', 'move 2'], ['move 1', 'move 2']], most: 400, seed: '2,2,3,4',
       teams: [
@@ -5109,6 +5113,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Curse'] }, { species: 'Forretress', ability: 'Sturdy', evs: { hp: 252 }, moves: ['Spikes'] }],
     ], lead: ['move 1', 'move 1'], choices: [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']],
     guess: sets => { Object.assign(sets[0][0], { moves: ['Hidden Power Grass'], ivs: undefined }); sets[1][0].ability = 'Immunity'; }, most: 400 },
+    // A Beast Boost that goes to the Speed leaves its holder little Attack, and with that Speed the one that was faster still needs all of its own.
+    { formatid: 'gen9nationaldex', teams: [
+      [{ species: 'Latios', ability: 'Levitate', item: 'Leftovers', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Psychic'] }, { species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', moves: ['Protect'] }],
+      [{ species: 'Kartana', ability: 'Beast Boost', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Night Slash', 'Protect'] }],
+    ], lead: ['team 12', 'team 1'], choices: [['move 1', 'move 1'], ['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 2']],
+    guess: sets => { Object.assign(sets[0][0], { nature: 'Modest', evs: { hp: 252, spa: 252 } }); Object.assign(sets[1][0], { nature: 'Adamant', evs: { hp: 252, atk: 252 } }); }, most: 400 },
   ]) {
     const game = played(formatid, teams, lead, choices, 0, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
       const { ability, nature, evs, moves } = game.sets[s][i];
