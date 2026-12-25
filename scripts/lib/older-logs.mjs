@@ -147,7 +147,7 @@ function paidLast(lines) {
     const of = line => line.split('|')[2];
     const own = from(out, i + 1, line => line === `|faint|${user}` || line.startsWith(`|-end|${user}|`) && line.endsWith('|[silent]'));
     let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
-    const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||-end\|.*\|\[silent\])/.test(line));
+    const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line));
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
     if (end > own) out.splice(i, end - i, ...out.slice(own, end), ...out.slice(i, own));
     i = Math.max(i, end - 1);
@@ -192,9 +192,12 @@ function waited(lines) {
   for (let i = 0; i < lines.length; i++) {
     const [, holder, item] = /^\|-enditem\|([^|]*)\|([^|]*)$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
     if (use) {
-      const end = from(lines, i + 1, line => use.then(line, holder));
-      held.push({ after: waiting.indexOf(use), told: lines.slice(i, end) });
+      const end = from(lines, i + 1, line => use.then(line, holder)), told = lines.slice(i, end);
       i = end - 1;
+      // One picked up as the turn ended was used after the last of that, and is now a part of it.
+      const ending = out.lastIndexOf('|upkeep');
+      if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
+      else held.push({ after: waiting.indexOf(use), told });
       continue;
     }
     if (held.length && over(lines[i])) {

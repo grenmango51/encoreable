@@ -110,7 +110,7 @@ function searchContext(observed, unmasked) {
 // Whose ability a Pokemon shows at this line: one that transformed has the
 // ability of the Pokemon it copied.
 function copiedFrom(log = [], diff, name) {
-  const lines = log.slice(0, log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)) + 1);
+  const lines = diff ? log.slice(0, log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)) + 1) : log.slice();
   for (let seen = 0; seen < 6; seen++) {
     const line = lines.findLast(line => /^\|(switch|drag|replace|-transform)\|/.test(line) && line.split('|')[2] === name);
     if (!line?.startsWith('|-transform|')) break;
@@ -147,6 +147,11 @@ function focus(diff, turns, slots, log = []) {
   }
   read(diff.expected);
   read(diff.actual);
+  // One that transformed has the ability of the one it copied.
+  for (const line of [diff.expected, diff.actual]) {
+    const who = /^\|[^|]*\|(p[12][a-d]: [^|]+)/.exec(line || '')?.[1], copied = who && copiedFrom([...turns.slice(0, diff.turn).flat(), ...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))], null, who);
+    if (copied && copied !== who) read(copied);
+  }
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
     // slot might be responsible, including the first to move in doubles.
