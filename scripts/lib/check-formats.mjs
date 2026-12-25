@@ -584,6 +584,14 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const herd = names => ['|poke|p1|Tauros, M|', ...names.flatMap(name => [`|poke|p1|Tauros-Paldea${name}, M|`, `|switch|p2a: T|Tauros-Paldea${name}, M, shiny|100/100`])];
   const breeds = herd(['-Combat', '-Blaze', '-Aqua']);
   assert.deepEqual([herd(['', '-Fire', '-Water']), breeds].map(inTodaysLines), [breeds, breeds]);
+  // Through Gen 5 a Wrap whose user had left ended without a word until 17 April 2025.
+  const wrapped = (day, gen = 3) => ['|gen|' + gen, `|t:|${Date.UTC(2025, 3, day) / 1000}`, '|turn|1', '|-activate|p1a: A|move: Wrap|[of] p2a: C', '|-damage|p1a: A|94/100|[from] move: Wrap|[partiallytrapped]', '|upkeep',
+    '|turn|2', '|faint|p2a: C', '|switch|p2a: D|Dugtrio, M|100/100', '|-heal|p1a: A|52/100|[from] item: Leftovers', '|-heal|p2a: D|100/100|[from] item: Leftovers', '|upkeep'];
+  const over = wrapped(16).toSpliced(-2, 0, '|-end|p1a: A|Wrap|[partiallytrapped]|[silent]');
+  assert.deepEqual([wrapped(16), over, wrapped(19), wrapped(16, 9)].map(inTodaysLines), [over, over, wrapped(19), wrapped(16, 9)]);
+  // One server prints a knock-out as 0 HP and no more.
+  assert.deepEqual(inTodaysLines(['|-damage|p2a: C|0', '|-damage|p1a: A|0|[from] item: Life Orb', '|-damage|p1a: A|0 fnt', '|-damage|p1a: A|0.4/100']),
+    ['|-damage|p2a: C|0 fnt', '|-damage|p1a: A|0 fnt|[from] item: Life Orb', '|-damage|p1a: A|0 fnt', '|-damage|p1a: A|0.4/100']);
   // The substitute of a Shed Tail has said so since 27 December 2022.
   const tail = ['|move|p2a: C|Shed Tail|p2a: C', '|-start|p2a: C|Substitute|[from] move: Shed Tail', '|-damage|p2a: C|140/281', '|-start|p2a: C|Substitute'];
   assert.deepEqual([tail.map(line => line.replace('|[from] move: Shed Tail', '')), tail].map(inTodaysLines), [tail, tail]);

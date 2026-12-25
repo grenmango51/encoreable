@@ -412,9 +412,43 @@ function bred(lines) {
 const shed = lines => lines.map((line, i) =>
   /^\|-start\|[^|]*\|Substitute$/.test(line) && /^\|move\|[^|]*\|Shed Tail\|/.test(lines[i - 1]) ? `${line}|[from] move: Shed Tail` : line);
 
+// Through Gen 5 nothing was said when a move that traps (Wrap) ended because its user had left,
+// until 17 April 2025: it ends with the turn, after what else that costs or gives the one it held.
+const FREED = Date.UTC(2025, 3, 18), OWN_END = /\|\[from\] (?:item: Leftovers|Leech Seed|brn|psn|tox|Nightmare|Curse)(?:\||$)/;
+function freed(lines) {
+  const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5));
+  if (!(gen <= 5) || !playedBefore(lines, FREED) || !lines.some(line => line.endsWith('|[partiallytrapped]'))) return lines;
+  const held = new Map(), out = [], place = who => String(who).split(':')[0];
+  let acted = 0;
+  for (const [i, line] of lines.entries()) {
+    const [, kind, who, what, of] = line.split('|');
+    if (kind === '-activate' && what?.startsWith('move: ') && of?.startsWith('[of] ') && lines.slice(i, from(lines, i, line => !line.startsWith('|turn|'))).some(line =>
+      line.startsWith(`|-damage|${who}|`) && line.endsWith(`|[from] ${what}|[partiallytrapped]`))) held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
+    if (kind === '-end' && line.includes('|[partiallytrapped]')) held.delete(who);
+    if (['switch', 'drag', 'faint'].includes(kind)) {
+      for (const [one, trap] of held) {
+        if (place(one) === place(who)) held.delete(one);
+        else if (place(trap.by) === place(who)) trap.left = true;
+      }
+    }
+    if (['move', 'switch', 'drag', 'cant', 'faint'].includes(kind)) acted = out.length;
+    if (kind === 'upkeep') for (const [one, { what, left }] of held) {
+      if (!left) continue;
+      const last = out.findLastIndex((line, k) => k > acted && line.split('|')[2] === one && OWN_END.test(line));
+      out.splice(last < 0 ? out.length : last + 1 + /^\|-heal\|.*\|\[silent\]$/.test(out[last + 1] || ''), 0, `|-end|${one}|${what}|[partiallytrapped]|[silent]`);
+      held.delete(one);
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+// Another server leaves out what a Pokemon without HP is.
+const fallen = lines => lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?=\||$)/, '$1 fnt'));
+
 const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone, shed, danced].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone, shed, danced, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
