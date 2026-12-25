@@ -827,6 +827,13 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
     [[`|faint|${gengar}`, `|-activate|${gengar}|move: Destiny Bond`, `|faint|${tyranitar}`],
       [`|-activate|${gengar}|move: Destiny Bond`, `|faint|${gengar}`, `|faint|${tyranitar}`]],
   ]);
+  // Whoever the Spikes knock out faints before the next one enters, which is too late for that where it was the last one.
+  const [ghost, bird] = [['|switch|p2a: Shedinja|Shedinja, M|1/1', '|-damage|p2a: Shedinja|0 fnt|[from] Spikes'], '|switch|p1a: Aerodactyl|Aerodactyl, M|301/301'];
+  const spiked = (...third) => play('gen3customgame', [team(['Forretress', 'Sturdy', ['Spikes', 'Explosion']], ['Aerodactyl', 'Rock Head', ['Splash']]),
+    team(['Abra', 'Synchronize', ['Splash']], ['Shedinja', 'Wonder Guard', ['Splash']], ...third)], ['move 1', 'move 1'], ['move 2', 'move 1'], ['switch 2', 'switch 2'], ...third.map(() => ['', 'switch 3']));
+  check(spiked(), [[[ghost[0], bird, ghost[1]], ghost]]);
+  const heir = ['|switch|p2a: Chansey|Chansey, M|641/641', '|-damage|p2a: Chansey|561/641|[from] Spikes'], stamp = `|t:|${Date.parse('2025-01-01') / 1000}`;
+  check(spiked(['Chansey', 'Natural Cure', ['Splash']]), [[[ghost[0], bird, ghost[1], '|faint|p2a: Shedinja', '|', stamp, ...heir], [...ghost, '|faint|p2a: Shedinja', '|', stamp, ...heir, bird]]]);
   const [gone, slept] = [[`|switch|${gengar}|Gengar, L70, M|185/185`], [`|cant|${tyranitar}|slp`]];
   check(play('gen3customgame', [team(['Vileplume', 'Chlorophyll', ['Spore']], ['Gengar', 'Levitate', ['Splash'], '', 70]), team(['Tyranitar', 'Sand Stream', ['Pursuit']])],
     ['move 1', 'move 1'], ['switch 2', 'move 1']), [[['|-activate|p1a: Vileplume|move: Pursuit', ...slept, ...gone], [...gone, ...slept]]]);

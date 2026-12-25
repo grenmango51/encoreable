@@ -272,6 +272,21 @@ function gen3(lines) {
       const done = from(rest, over + 1, line => entered.some(([way]) => line.startsWith(`|-ability|${way.split('|')[2]}|`)) || /^\|-(?:unboost|fail)\|/.test(line));
       rest.splice(over, done - over, ...rest.slice(over + 1, done), rest[over]);
     }
+    // One that the Spikes knock out faints before the next one enters, and so does whoever takes its place come in
+    // before that. Where nobody does, the battle is over and the others never entered.
+    const down = turn ? entered.findIndex(([line, own], k) => k < entered.length - 1 && own.includes(`|-damage|${line.split('|')[2]}|0 fnt|[from] Spikes`)) : -1;
+    const loser = down >= 0 && entered[down][0].split('|')[2];
+    if (loser && out[end] === `|faint|${loser}`) {
+      const next = from(out, end + 1, line => !/^\|(?:switch|move|turn|win|tie)\|/.test(line));
+      const relief = out[next]?.startsWith(`|switch|${loser.slice(0, 3)}`) ? from(out, next + 1, line => !NEXT_ACTION.test(line)) : next;
+      const before = entered.slice(0, down + 1).flat(2);
+      if (relief > next || /^\|(?:win|tie)\|/.test(out[next] || '')) {
+        const others = relief > next ? [...entered.slice(down + 1).flat(2), ...rest] : [];
+        out.splice(i, relief - i, ...before, ...out.slice(end, relief), ...others);
+        i = i + before.length + relief - end + others.length - 1;
+        continue;
+      }
+    }
     const block = turn ? entered.flat(2) : [...entered.map(([line]) => line), ...entered.flatMap(([, own]) => own)];
     out.splice(i, end - i, ...block, ...rest);
     i = end - 1;
