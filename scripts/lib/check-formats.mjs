@@ -4559,6 +4559,23 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         for (const [set, evs] of [[glimmora, { hp: 252, spa: 252 }], [slowbro, { hp: 252 }]]) Object.assign(set, { item: '', nature: 'Serious', evs });
         maushold.ability = 'Technician';
       } },
+    // Asleep before it acted, the Comfey had chosen no healing move, which would have come first, and was slower than two others.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 1, move 1']], most: 30,
+      teams: [
+        [{ species: 'Comfey', ability: 'Triage', evs: { hp: 252, spa: 252 }, moves: ['Calm Mind'] }, { species: 'Kommo-o', ability: 'Bulletproof', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Iron Defense'] }],
+        [{ species: 'Breloom', ability: 'Technician', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Spore'] }, { species: 'Pelipper', ability: 'Rain Dish', moves: ['Roost'] }],
+      ],
+      guess: ([[comfey]]) => {
+        Object.assign(comfey, { nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Draining Kiss', 'Floral Healing', 'Giga Drain', 'Acrobatics'] });
+        comfey.boxes.standIns = [...comfey.moves];
+      } },
+    // The Big Root that explains the first heal takes too much with the Leech Seed: the Venusaur has fewer HP.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 12'], choices: [['move 1', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1']], most: 40,
+      teams: [
+        [{ species: 'Venusaur', ability: 'Chlorophyll', nature: 'Calm', evs: { spd: 252 }, moves: ['Giga Drain', 'Leech Seed', 'Protect'] }],
+        [{ species: 'Pawmot', ability: 'Iron Fist', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Super Fang'] }, { species: 'Snorlax', ability: 'Thick Fat', evs: { atk: 252 }, ivs: { hp: 0 }, moves: ['Amnesia'] }],
+      ],
+      guess: (sets) => { for (const set of sets.flat()) set.item = ''; } },
     // With the Compound Eyes that it was given the Sinistcha could not have missed: the Venonat had another ability.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 -2, move 1'], ['move 1, move 1', 'move 2, move 1']], most: 4, seed: '5,2,3,4',
       teams: [

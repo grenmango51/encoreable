@@ -3066,7 +3066,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const fitOrder = async (model, { trial: base, moved }) => {
       const known = new Map(), pairs = [], formes = new Set();
-      let trial = base;
+      let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
         const lines = [d.expected, d.actual].map(String);
@@ -3077,10 +3077,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         });
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
-        if (!who.every(Boolean) || who[0] === who[1]) return;
+        if (!who.every(Boolean) || who[0] === who[1]) return reached;
         const switching = lines.every(line => line.startsWith('|switch|'));
         const evolving = lines.every(evolves);
-        if (!switching && !evolving && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return;
+        if (!switching && !evolving && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return reached;
         const active = switching && standing(d, turns, slots);
         const actors = who.map(name => {
           const slot = switching ? active.get(name.slice(0, 3)) : pacedBy(name, d, turns, slots);
@@ -3094,19 +3094,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return { ...switching ? { side: slot.side, name: slot.name } : { side: identSide(name), name: identName(name) },
             slot, speeds: known.get(slot).speeds };
         });
-        if (!actors.every(Boolean)) return;
+        if (!actors.every(Boolean)) return reached;
         // A replacement goes by the Speed left to the one that fainted.
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : !evolving && lines.every(line => line.startsWith('|-'));
         const closing = !switching && over && atClose(d, turns);
         const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing }, actors);
-        if (!paced) return;
+        if (!paced) return reached;
         const { tables, tied } = paced;
         for (const [k, { slot }] of actors.entries()) if (slot && paced.changed[k]) formes.add(slot);
         // Told the same twice, the Speeds are not what is wrong, but for two equally fast
         // whose effects then come in an order that no dice change (Leftovers after Grassy Terrain).
         const pair = { first: actors[0].slot, second: actors[1].slot, tables, strict: tied };
         const told = pairs.find(x => x.first === pair.first && x.second === pair.second && JSON.stringify(x.tables) === JSON.stringify(tables));
-        if (told && (told.strict || !tied)) return;
+        if (told && (told.strict || !tied)) return reached;
         if (told) told.strict = true;
         else pairs.push(pair);
         // Both meet halfway. Where that undoes an earlier hit, one of them alone
@@ -3132,15 +3132,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1 };
         };
         let step = await meet();
-        if (!step) return;
+        if (!step) return reached;
         for (const held of step.both ? [pair.first, pair.second] : []) {
           if (!held || !better(base.score, step.trial.score) || done()) continue;
           const alone = await meet(held);
           if (alone && better(alone.trial.score, step.trial.score)) step = alone;
         }
         ({ trial } = step);
-        if (better(trial.score, base.score) || Number.isFinite(trial.score[2])) return step;
+        if (Number.isFinite(trial.score[2]) || trial.built.report.complete || better(trial.score, best.score)) return step;
+        // Past the order it started from, another one can still be wrong before the best trial's.
+        if (better(trial.score, (reached?.trial || base).score)) reached = step;
       }
+      return reached;
     };
     // A choice nothing showed may only have moved a wrong order one line on, to
     // where no Speed mends it. The trial before that choice still has the first.

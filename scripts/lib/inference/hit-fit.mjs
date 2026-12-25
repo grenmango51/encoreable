@@ -1059,6 +1059,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // Lines in a row say something of a maximum even where no hit goes by a stat, and so does
   // a single one that takes a share of what is left: half of 273 is never printed as 50%.
   const followed = chains.filter(({ items }) => items.some(item => item.portion || item.meets) || items.filter(item => item.key).length > 1);
+  // With one of them goes whoever took the hit that a drain or a recoil there comes from, as
+  // only one roll does both.
+  const sources = new Set(hits.filter(({ key, exact }) => exact?.of && followed.some(({ items }) => items.some(item => item.key === key))).map(({ exact }) => exact.of));
+  followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ key }) => sources.has(key))));
   // Nor does it take a hit to see that a maximum never prints a line (1 HP left by Sturdy).
   if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
   // An ability can change the hits of others alone (Friend Guard).
@@ -1154,7 +1158,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const known = new Map(parts.filter(part => part.hit?.exact?.amounts).map(part => [part.hit.key, part]));
   for (const { slot, max, body, items } of followed) {
     const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
-    if (told.length < 2 && !lines.some(line => line.portion || line.meets)) continue;
+    if (told.length < 2 && !lines.some(line => line.portion || line.meets || sources.has(line.key))) continue;
     const state = !slot.max && states.get(slot) || null, chain = { state, lines, told, wholes: new Map(), split: [],
       whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
     linked.push(chain);
