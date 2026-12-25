@@ -5356,6 +5356,24 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     }
     assert(counts[0] * 4 < counts[1], counts.join());
   }
+  // Two Pain Splits of one Pokemon tie three maxima. They move together, so that a few steps nearly always reach them.
+  {
+    let found = 0;
+    for (const [seed, a, b, c] of [[1, 252, 0, 252], [5, 60, 180, 180], [6, 0, 0, 0]]) {
+      const real = duel([
+        { species: 'Rotom-Heat', ability: 'Levitate', nature: 'Bold', evs: { hp: a, def: 252, spe: 4 }, moves: ['Pain Split', 'Will-O-Wisp'] },
+        { species: 'Volcarona', ability: 'Flame Body', nature: 'Timid', evs: { hp: b, spa: 100, spe: 156 }, moves: ['Bug Buzz', 'Quiver Dance'] },
+      ], [[2, 'move 1'], [2, 'move 1'], [1, 'move 2'], [2, 'switch 2'], [2, 'move 1'], [1, 'move 3'], [2, 'move 2'], [2, 'move 2']].map(([n, other]) => [`move ${n}`, other]),
+      { seed: `${seed},2,3,4`, formatid: 'gen9nationaldex', bench: [{ species: 'Venusaur', ability: 'Chlorophyll', nature: 'Bold', evs: { hp: c, def: 252, spe: 4 }, moves: ['Sludge Bomb', 'Seed Bomb', 'Growth'] }] });
+      const slots = real.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: sides[s], name, max: null })));
+      const read = await readHits({ built: { inputLog: real.inputLog } }, slots, real.turns, 0, { turn: real.end, index: real.turns.at(-1).length });
+      for (const hp of [0, 100, 252]) {
+        const sets = real.sets.map(team => team.map(set => ({ ...set, evs: { ...set.evs, hp } })));
+        for (let seed = 1; seed <= 6; seed++) found += !fit({ ...real, sets }, read, { health: true, steps: 300, seed }).unfit;
+      }
+    }
+    assert(found >= 50, String(found));
+  }
   // An item for the one that hit is found along with the spreads, past one that does nothing.
   {
     const play = (item, def) => duel([
