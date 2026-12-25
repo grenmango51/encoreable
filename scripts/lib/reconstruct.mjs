@@ -1178,6 +1178,16 @@ function choiceFor(side, plan, state, notes) {
         // survived in reality - in which case the write is rejected and the
         // search hears about it.
         if (!reviving && passesLeft > 0) passesLeft--;
+        // Or the battle was over before it entered: the other side's last one came in first
+        // and the Spikes knocked that out (Gen 3). Any that can enter will do.
+        else if (!reviving && state.closing) {
+          const spare = pokemon.findIndex((p, idx) => !used.has(idx) && !p.active && !p.condition.endsWith(' fnt') && !queue.some(entry => entry.name === identName(p.ident)));
+          if (spare >= 0) {
+            used.add(spare);
+            notes.push(`${sideId} chose a replacement that the battle ended before - assumed ${identName(pokemon[spare].ident)}`);
+            return `switch ${spare + 1}`;
+          }
+        }
         return 'pass';
       }
       const entry = queue[at];
@@ -3556,6 +3566,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       await sendLine(line);
     }
     const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
+    state.closing = !cutEarly && k === segments.length - 1 && /^\|(?:win\||tie)/.test(battleLines(segments[k]).at(-1));
     let guard = 0;
     while (!recorded && !battle.ended) {
       if (k >= 1 && battle.turn > k) break;
