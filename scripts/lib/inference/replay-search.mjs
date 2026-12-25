@@ -5174,8 +5174,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
-      // Two in the wrong order need other Speeds from the first.
-      const fitted = await solveHits(best, readable(best) ? undefined : [[false, true, true], [true, true, true], [true, false, true]]);
+      const fitted = await solveHits();
       if (!further()) await solveSwapped(fitted);
       if (!further()) await solveTyped(fitted);
       if (!further()) await solvePaired(best);
@@ -5311,7 +5310,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (order === 'chain') {
         // Late in a long battle any change to one set moves a hit somewhere before it, so the
         // spreads for all of them together come first.
-        if (options.solveFirst || best.score[0] >= LATE && (readable(best) || actors.length || relieving(diff))) await solve();
+        if (options.solveFirst || best.score[0] >= LATE && readable(best)) await solve();
         if (further() || await chase()) break experiments;
         const model = new Battle({ formatid });
         try { if (await chase([...returned, ...await swaps(model)])) break experiments; } finally { model.destroy(); }

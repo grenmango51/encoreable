@@ -4863,16 +4863,6 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Spectrier', ability: 'Grim Neigh', item: 'Bright Powder', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Nasty Plot'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
       ],
       guess: ([, [spectrier]]) => Object.assign(spectrier, { item: 'Life Orb' }) },
-    // Late in a battle, two that switch in the wrong order need Speeds that every hit before leaves them.
-    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ...Array.from({ length: 16 }, () => ['move 3', 'move 3']), ['switch 2', 'switch 2'], ['move 1', 'move 1']], most: 60,
-      teams: [
-        [{ species: 'Metagross', ability: 'Clear Body', nature: 'Adamant', evs: { hp: 100, atk: 156, spe: 252 }, moves: ['Meteor Mash', 'Earthquake', 'Protect'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Seismic Toss'] }],
-        [{ species: 'Suicune', ability: 'Pressure', nature: 'Bold', evs: { hp: 252, def: 160, spa: 96 }, moves: ['Surf', 'Ice Beam', 'Protect'] }, { species: 'Skarmory', ability: 'Keen Eye', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Drill Peck'] }],
-      ],
-      guess: ([[metagross], [suicune]]) => {
-        Object.assign(metagross, { evs: { ...metagross.evs, hp: 252, atk: 252, spe: 4 } });
-        Object.assign(suicune, { evs: { ...suicune.evs, hp: 252, def: 4, spe: 252 } });
-      } },
     // A Volbeat that goes behind a Clodsire under a Tailwind holds a Lagging Tail, and what it did first before that takes Prankster.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2']], most: 60,
       teams: [
