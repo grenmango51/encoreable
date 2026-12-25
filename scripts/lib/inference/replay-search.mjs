@@ -4308,7 +4308,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return made;
-        if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] });
+        // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
+        const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
+        if (further()) return made;
+        if (step) made.push(step);
       }
       return made;
     };

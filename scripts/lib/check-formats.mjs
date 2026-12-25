@@ -4985,6 +4985,17 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         tinkaton.moves = ['Gigaton Hammer', 'Fake Out', 'Feint', 'Protect'];
         tinkaton.boxes.standIns = ['Fake Out', 'Feint', 'Protect'];
       } },
+    // The King's Rock that made the Primarina flinch shows nothing while a guess has the Armarouge ahead of it.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 2, move 1', 'move 1 2, move 1 2']], most: 40, seed: '13,2,3,4',
+      teams: [
+        [{ species: 'Weavile', ability: 'Pressure', item: "King's Rock", nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Triple Axel'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Armarouge', ability: 'Flash Fire', nature: 'Quiet', evs: { hp: 252, spa: 252 }, moves: ['Psychic'] }, { species: 'Primarina', ability: 'Torrent', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Moonblast'] }],
+      ],
+      guess: ([[weavile], [armarouge, primarina]]) => {
+        weavile.item = '';
+        Object.assign(armarouge, { nature: '', evs: { spa: 252, spe: 252 } });
+        Object.assign(primarina, { nature: '', evs: { hp: 252, spa: 252 } });
+      } },
     // The Attack of the Raging Bolt was no less than its Special Attack, bred as low as its event allows, and of two equal stats the first is raised.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 12,
       teams: [
