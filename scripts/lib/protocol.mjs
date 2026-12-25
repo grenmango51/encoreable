@@ -305,6 +305,9 @@ export function illusionStays(lines, sheets) {
   return out;
 }
 
+// What leaves a Pokemon with another ability and says so with `|-activate|`.
+const GIVES_ABILITY = /^(?:(?:move: )?Skill Swap|ability: (?:Mummy|Lingering Aroma|Wandering Spirit))$/;
+
 /**
  * The switch-ins `illusionStays` lists that nothing settles, as
  * `{ at, end, turn, slot, side, name }`. A stay is the Pokemon shown when it
@@ -379,12 +382,10 @@ export function unsettledStays(lines, sheets) {
         const ab = /\[from\] ability: ([^|]+)/.exec(seen[j]);
         if (ab && seen[j].includes(`[of] ${slot}: `) && !zoroark.abilities.has(idOf(ab[1]))) settled = true;
       }
+      if (q[1] === '-activate' && GIVES_ABILITY.test(q[3]) && [`${slot}: `, `[of] ${slot}: `].some(who => q.some((field, i) => i > 1 && field.startsWith(who)))) abilitySpoiled = true;
       if (!String(q[2] || '').startsWith(`${slot}: `)) continue;
       if (['switch', 'drag', 'replace', 'faint'].includes(q[1])) { end = j; break; }
-      if (q[1] === '-activate') {
-        abilitySpoiled = true;
-        if (/^move: (Mimic|Sketch)$/.test(q[3] || '')) moveSpoiled = true;
-      }
+      if (q[1] === '-activate' && /^move: (Mimic|Sketch)$/.test(q[3] || '')) moveSpoiled = true;
       if (['-transform', '-formechange', '-terastallize', '-endability', 'detailschange'].includes(q[1])) {
         if (q[1] === 'detailschange' && zoroark.canMega === false && /-Mega\b/.test(q[3] || '')) settled = true;
         abilitySpoiled = true;

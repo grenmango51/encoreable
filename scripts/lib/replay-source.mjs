@@ -1636,14 +1636,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       lastMove = p[3];
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
-        const mon = ms?.origin && monOf(ms.origin);
-        if (mon && !ms.ambiguous && ms.origin === sKey) {
-          const options = zMoveOptions(formatid, mon.species, p[3]);
+        const mon = ms?.origin === sKey && monOf(sKey);
+        // One that transformed uses the moves of another with its own crystal.
+        const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
+        if (species && !ms.ambiguous) {
+          const options = zMoveOptions(formatid, species, p[3]);
           const items = new Set(options.map(o => o.item));
           const moves = new Set(options.map(o => o.move));
           if (items.size === 1) nameItem(holding(sKey), options[0].item);
           if (moves.size === 1) addMove(ms, options[0].move);
-          if (options.length) mon.zOptions = options;
+          if (options.length && mon) mon.zOptions = options;
         }
         // A status Z-Move also names the underlying move in the log.
         if (tags.anim) addMove(ms, tags.anim);
@@ -2189,8 +2191,8 @@ export function parseSource(file, raw) {
 
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
-  const tier = formatFromTier(lines);
-  const formatid = formatWhenPlayed(tier, lines);
+  const tier = formatFromTier(lines), told = inTodaysLines(lines);
+  const formatid = formatWhenPlayed(tier, told);
   const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
   return {
     kind: 'replay',
@@ -2205,7 +2207,7 @@ export function replaySource(link, lines = String(link.log || '').split('\n').ma
     // .json is the replay, a private one's password apart
     replayId: link ? (link.password ? `${link.id}-${link.password}pw` : link.id || null)
       : /<input\b[^>]*\bname="replayid"[^>]*\bvalue="([^"]+)"/.exec(raw)?.[1] || null,
-    lines: inTodaysLines(lines),
+    lines: told,
     inputLog: null,
     seed: null,
   };

@@ -494,8 +494,14 @@ console.log('PASS: a public choice can establish a move ban independently of sta
     `|move|p2a: Azumarill|${move}|p1a: T`, '|-damage|p2a: Azumarill|90/100|[from] item: Life Orb', '|turn|2'], 'p2', 'gen9nationaldex', { standIn: true }).sets
     .find(set => set.species === 'Azumarill').boxes;
   assert.deepEqual(['Aqua Jet', 'Knock Off'].map(move => [read(move).item, read(move).shownMoves]), [['read', ['Aqua Jet']], ['assumed', []]]);
+  // So it is once it has shown an ability that one cannot have, unless a Skill Swap gave it that one.
+  const orb = (...lines) => setsFromLog(['|poke|p2|Zoroark-Hisui, M|', '|poke|p2|Espathra, F|', '|switch|p2a: Espathra|Espathra, F|100/100', '|turn|1',
+    '|move|p2a: Espathra|Trick|p1a: T', '|-activate|p2a: Espathra|move: Trick|[of] p1a: T', '|-item|p1a: T|Toxic Orb|[from] move: Trick',
+    '|-item|p2a: Espathra|Smooth Rock|[from] move: Trick', ...lines, '|-ability|p2a: Espathra|Speed Boost|boost', '|turn|2'], 'p2', 'gen9championsnationaldex', { standIn: true })
+    .sets.find(set => set.species === 'Espathra').boxes.item;
+  assert.deepEqual([orb(), orb('|move|p1a: T|Skill Swap|p2a: Espathra', '|-activate|p1a: T|Skill Swap|Pressure|Speed Boost|[of] p2a: Espathra')], ['read', 'assumed']);
 }
-console.log('PASS: a move an Illusion user cannot have settles who was there.');
+console.log('PASS: a move or an ability an Illusion user cannot have settles who was there.');
 
 // Older logs print the team sizes above the generation, or above the preview.
 {
@@ -578,6 +584,10 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const dance = ['|-activate|p2a: O|ability: Dancer', '|move|p2a: O|Fiery Dance||[still]', '|-fail|p2a: O', '|move|p2a: O|Taunt||[still]'];
   const copied = dance.with(1, `${dance[1]}|[from] ability: Dancer`);
   assert.deepEqual([dance, copied].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [copied, copied, copied, copied]);
+  // As a fifth move it would hide which Pokemon was banned since.
+  const danced = ['|gen|9', '|tier|[Gen 9] Doubles OU', '|poke|p2|Oricorio-Pom-Pom, M|', '|poke|p2|Espathra, M|', '|switch|p2a: O|Oricorio-Pom-Pom, M|100/100',
+    ...['Taunt', 'Tailwind', 'Protect', 'Icy Wind'].map(move => `|move|p2a: O|${move}|p1a: T`), ...dance];
+  assert.equal(replaySource({ log: danced.join('\n') }).formatid, 'gen9doublesou@@@+pokemon:espathra');
 }
 console.log('PASS: an older log is read as Showdown prints it today.');
 
@@ -3948,6 +3958,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Corviknight', ability: 'Pressure', moves: ['Iron Defense'] }],
     ], ['team 12', 'team 12'], [['move 1, move 1', 'move 2, move 1'], ['move 1, move 1', 'move 2, move 1']], 0),
     [{ nature: 'Modest', evs: { hp: 252, spa: 252 } }, { item: 'Choice Scarf', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Tailwind'] }], 4],
+    // The Z-Move of a Mew that transformed is one of the other's moves, but its own crystal.
+    [played('gen9nationaldex', [
+      [{ species: 'Mew', ability: 'Synchronize', item: 'Normalium Z', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Transform'] }],
+      [{ species: 'Victini', ability: 'Victory Star', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Celebrate'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1 zmove', 'move 1']], 0),
+    [{}, null], 6],
     // A Hidden Power of a type needs IVs of its own, which the guess leaves to Showdown and another Speed keeps.
     [played('gen3ou', [
       [{ species: 'Suicune', ability: 'Pressure', item: 'Leftovers', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Ice Beam', 'Calm Mind'] }],
