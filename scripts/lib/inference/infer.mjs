@@ -342,7 +342,7 @@ function cloneTeamsWithBoxes(sets, mut = null) {
   return sets.map((team, s) => team.map((set, i) => cloneSetWithBoxes(set, mut?.(s, i, set) || {})));
 }
 
-/** The log with the switch-ins at `forcedAts` named as the Illusion user, and with its details. */
+/** The log with the switch-ins at `forcedAts`, and those that only the Illusion user explains, named as it is, and with its details. */
 function linesForForced(baseSets, known, lines, formatid, forcedAts) {
   const dex = Dex.forFormat(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
@@ -372,9 +372,12 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
     const listed = pokeLine ? pokeLine.split('|')[3] : `${disguiser.species}, L${disguiser.level || 50}${disguiser.gender ? `, ${disguiser.gender}` : ''}`;
     // A preview does not say who is shiny. Where its disguise broke later, the log does.
     const details = disguiser.shiny && !listed.includes(', shiny') ? `${listed}, shiny` : listed;
-    for (const at of forcedAts) {
-      const p = String(patched[at] || '').split('|');
-      if ((p[1] === 'switch' || p[1] === 'drag') && String(p[2] || '').startsWith(side) && identName(p[2]) === (disguiser.name || disguiser.species)) {
+    // The moves it showed can name it at other switch-ins than the forced ones too.
+    for (const [at, line] of patched.entries()) {
+      if (line === lines[at]) continue;
+      const p = String(line).split('|');
+      if ((p[1] === 'switch' || p[1] === 'drag') && String(p[2] || '').startsWith(side) && identName(p[2]) === (disguiser.name || disguiser.species) &&
+          p[3] === String(lines[at]).split('|')[3]) {
         p[3] = details;
         patched[at] = p.join('|');
       }
