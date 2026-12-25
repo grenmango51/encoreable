@@ -4921,6 +4921,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
       ],
       guess: sets => { for (const set of sets.flat()) set.item = ''; } },
+    // Through Gen 4 an Imprison fails where no foe knows a move of its user: the Misdreavus had one of the Jolteon's.
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [], most: 6,
+      teams: [
+        [{ species: 'Jolteon', ability: 'Volt Absorb', evs: { spe: 252 }, moves: ['Rain Dance', 'Agility'] }],
+        [{ species: 'Misdreavus', ability: 'Levitate', evs: { hp: 252 }, moves: ['Imprison', 'Rain Dance'] }],
+      ],
+      guess: ([, [misdreavus]]) => { misdreavus.moves = ['Imprison']; } },
     // Only a physical Tera Blast sets off a Weak Armor: the Typhlosion was trained for Attack, not for Special Attack.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1 terastallize, move 1', 'move 1, move 1']], most: 12,
       teams: [

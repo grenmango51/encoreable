@@ -3971,6 +3971,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const move of fits.slice(0, 4)) if (await tryChange(slot, { moves: [...own, ...others, move.name] })) return true;
       return false;
     };
+    // A move can fail unless a foe knows one of its user's moves (Imprison, through Gen 4). Where it
+    // failed only in the trial, one of the two shares a move that the other has, or both have one more.
+    const trySame = async () => {
+      const { dex } = validator, { onTryHit } = dex.moves.get(want[3]);
+      if (!failedOnlyIn(got, want) || !/\.foes\(\)[^]*\.moves\b/.test(String(onTryHit))) return false;
+      const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      const parts = x => {
+        const { species, moves, boxes } = best.sets[x.s][x.i], guessed = boxes?.standIns || [];
+        const own = moves.filter(m => !guessed.includes(m)), room = !x.pinned && own.length < 4;
+        return { slot: x, own, guessed: moves.filter(m => guessed.includes(m)), pool: room ? [...replayMovePool(dex, formatid, dex.species.get(species).id)].map(id => dex.moves.get(id).name) : [] };
+      };
+      const having = ({ slot, own, guessed }, move) => (own.includes(move) || guessed.includes(move) ? null :
+        { slot, patch: { moves: [...own, move, ...guessed.slice(0, 3 - own.length)] } });
+      for (const foe of slot ? [...standing(diff, turns, slots).values()].filter(x => x && x.side !== slot.side) : []) {
+        const user = parts(slot), other = parts(foe), before = (turns[diff.turn] || []).slice(diff.index);
+        // One that this foe uses from here on was not taken from it.
+        const used = [...before, ...turns.slice(diff.turn + 1, diff.turn + 3).flat()].map(line => line.split('|')).filter(p => p[1] === 'move' && identName(p[2]) === foe.name).map(p => p[3]);
+        const shared = [...other.own, ...other.guessed].filter(m => user.pool.includes(m));
+        const lent = [...user.own, ...user.guessed].filter(m => other.pool.includes(m));
+        const both = user.pool.filter(m => other.pool.includes(m));
+        const free = [...new Set([...shared, ...lent, ...both])].filter(m => !used.includes(m));
+        for (const move of free.slice(0, 6)) {
+          const [edit, second] = [having(user, move), having(other, move)].filter(Boolean);
+          if (edit && await tryChange(edit.slot, edit.patch, best, second)) return true;
+        }
+      }
+      return false;
+    };
     // A move can take the larger of two stats of its user (Tera Blast), and what it sets off tells
     // which one (Weak Armor). Where that went the other way in the trial, the user was trained for it.
     const tryTurned = async () => {
@@ -5470,7 +5498,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryUntold() || await tryIdle() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await tryUntold() || await tryIdle() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
