@@ -389,7 +389,10 @@ function masked(lines) {
 
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. Its details did not say so yet.
+// A switch without it is someone else in disguise since then.
+const CROWNED = Date.UTC(2022, 11, 22);
 function crowned(lines) {
+  if (!playedBefore(lines, CROWNED)) return lines;
   const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
   return lines.flatMap((line) => {
     const [, kind, who, what, , silent] = line.split('|');

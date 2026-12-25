@@ -565,9 +565,12 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const now = [...passed.slice(0, 3), `${passed[3]}|[from] Baton Pass`, ...later];
   assert.deepEqual([[...passed, ...later], now].map(inTodaysLines), [now, now]);
   // A Terastallized Pokemon no longer has its type told in a silent line, but where it comes in.
-  const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M|100/100'];
-  assert.deepEqual(inTodaysLines([typed('p2a: K', 'Dark'), grown[0], typed('p2a: K', 'Fairy'), grown[1], typed('p1a: K', 'Water'), grown[2], typed('p2a: K', 'Fairy')]),
-    [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2].replace(', M', ', M, tera:Fairy')]);
+  const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Iron Head|p1a: T', '|switch|p2a: K|Kingambit, M|100/100'];
+  const stamp = day => `|t:|${Date.parse(day) / 1000}`, posing = [stamp('2024-06-28'), ...grown];
+  assert.deepEqual(inTodaysLines([stamp('2022-12-01'), typed('p2a: K', 'Dark'), grown[0], typed('p2a: K', 'Fairy'), grown[1], typed('p1a: K', 'Water'), grown[2], typed('p2a: K', 'Fairy')]),
+    [stamp('2022-12-01'), typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2].replace(', M', ', M, tera:Fairy')]);
+  // Since then a switch that does not show it is a Zoroark in disguise.
+  assert.deepEqual(inTodaysLines(posing), posing);
   // Two that come in at once act by the priority of their effects since 28 January 2025.
   const visit = (day, last, ...effects) => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1b: S|Sinistcha|24/100', ...last, '|switch|p1a: O|Ogerpon-Hearthflame-Tera, F, tera:Fire|36/100', ...effects, '|turn|5'];
   const [tea, embodied] = [['|-heal|p1a: O|61/100|[from] ability: Hospitality|[of] p1b: S'], ['|-ability|p1a: O|Embody Aspect (Hearthflame)|boost', '|-boost|p1a: O|atk|1']];
