@@ -5811,6 +5811,17 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const [bare, worn] = [fit(guess, read), fit(guess, read, { gear })];
     assert(bare.unfit > 0 && worn.unfit === 0 && worn.find(x => x.slot === slot).patch.item === '', JSON.stringify([bare.unfit, worn.unfit, worn]));
   }
+  // One that only ever lost and got back shares of its own maximum, which few maxima print all of.
+  for (const hp of [52, 116, 188]) {
+    const play = hp => duel([
+      { species: 'Skarmory', ability: 'Sturdy', evs: { hp: 252 }, moves: ['Spikes', 'Iron Defense'] },
+      { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp, atk: 4 }, moves: ['Curse'] },
+    ], [[1, 1], [1, 1], [2, 0], [2, 0], [2, 1], [1, 0], [2, 0], [2, 1]].map(([n, other]) => [`move ${n}`, other ? 'move 1' : 'switch 2']),
+    { bench: [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 4 }, moves: ['Protect'] }] });
+    const shown = ({ observed }) => observed.filter(line => /^\|(?:switch|-damage|-heal)\|p2a: Snorlax/.test(line)), real = play(hp), guess = play(252);
+    const [found] = fit(guess, await guess.read(real.turns), { health: true });
+    assert.deepEqual(shown(play(found?.patch.evs.hp ?? 252)), shown(real), `${hp} ${JSON.stringify(found)}`);
+  }
   // What a Shell Bell gives goes by what the hit before it dealt: at the real spreads every line comes
   // out, however much less the guess dealt. Off a hit that was endured it, or a drain, goes by the HP before it.
   const [ringer, drainer] = [{ species: 'Infernape', ability: 'Blaze', item: 'Shell Bell', moves: ['Mach Punch', 'Close Combat', 'Bulk Up'] },
