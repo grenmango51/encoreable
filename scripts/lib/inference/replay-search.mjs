@@ -4045,13 +4045,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
       if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
         !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
-      const set = base.sets[slot.s][slot.i], spares = ability => SPARING.some(event => validator.dex.abilities.get(ability)[`on${event}`]);
+      const set = base.sets[slot.s][slot.i], spares = ability => [...SPARING, ...hurt ? ['Damage'] : []].some(event => validator.dex.abilities.get(ability)[`on${event}`]);
       const items = slot.items.length ? [...await askedByName(base, slot), ...hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
+      const spared = [];
       for (const patch of [...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability)).map(ability => ({ ability }))]) {
         const trial = !done() && await test(replace(base.sets, slot, patch), base);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
-        const solved = !further() && chaining && readable(trial) ? await solveHits(trial) : trial;
+        // One that leaves every hit before it as it was comes before new stats for another.
+        if (further()) return true;
+        spared.push({ patch, trial });
+      }
+      for (const { patch, trial } of spared) {
+        const solved = chaining && readable(trial) ? await solveHits(trial) : trial;
         if (further() || chaining && !readable(trial) && await solveWithout(trial, slot)) return true;
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(slot, trial, patch);

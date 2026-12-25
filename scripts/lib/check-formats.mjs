@@ -4916,6 +4916,24 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= most && work.probes <= probes, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   }
+  // Safety Goggles spare a Clefairy the sandstorm only with other stats for the hits before it, which the
+  // next hit refutes. Magic Guard does it with the Eviolite and all, so it comes before any new stats.
+  {
+    const teams = [
+      [{ species: 'Clefairy', ability: 'Magic Guard', item: 'Eviolite', nature: 'Calm', evs: { hp: 244, def: 12, spd: 252 }, moves: ['Moonblast', 'Life Dew'] }],
+      [{ species: 'Dondozo', ability: 'Unaware', evs: { hp: 120, atk: 252, spd: 40 }, moves: ['Liquidation'] },
+        { species: 'Tyranitar', ability: 'Sand Stream', nature: 'Adamant', evs: { hp: 100, atk: 148, spd: 100 }, moves: ['Earthquake', 'Flamethrower', 'Iron Defense'] }],
+    ];
+    const game = played('gen9ou', teams, ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 2'], ...Array.from({ length: 15 }, () => ['move 2', 'move 3'])], 0, '5,2,3,4');
+    const sets = readOff(game).map((team, s) => team.map((set, i) => {
+      const { ability, nature, evs, moves } = game.sets[s][i];
+      return Object.assign(set, { ability, nature, evs, moves });
+    }));
+    Object.assign(sets[0][0], { ability: 'Cute Charm', item: 'Eviolite' });
+    // The first order may only try a handful of teams, so that the second one takes over there.
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false], budgetScale: 0.026 });
+    assert(built.report.complete && work.probes <= 250, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
+  }
   // One that may hold a Quick Claw can have gone first at any Speed.
   for (const [formatid, any] of [['gen3ou@@@+item:quickclaw', true], ['gen3ou', false]]) {
     const game = played(formatid, [
