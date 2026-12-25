@@ -443,7 +443,8 @@ function crowned(lines) {
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
 // seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
-// Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy.
+// Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy, and
+// a Berry comes last.
 const TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/],
@@ -454,6 +455,7 @@ const HELD_BACK = [
   [2, /^\|-copyboost\|([^|]*)\|.*\|\[from\] ability: Costar$/],
   [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/],
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
+  [4, /^\|-enditem\|([^|]*)\|[^|]* Berry\|\[eat\]$/, /^\|-(?:heal|boost|curestatus|start)\|([^|]*)\|/],
 ];
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
@@ -468,7 +470,7 @@ function hosted(lines) {
     const left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(out[end])?.[1];
     while (left && end > at && out[end - 1].startsWith(`|-end|${left}`) && out[end - 1].endsWith('|[silent]')) end--;
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
-    const ranks = [[], [], [], []];
+    const ranks = [[], [], [], [], []];
     // What an effect of the field set off came right after it, as it does today.
     let roused = false;
     for (let i = at; i < end; i++) {

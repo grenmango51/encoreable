@@ -107,17 +107,21 @@ function searchContext(observed, unmasked) {
   return { turns, difference };
 }
 
-// Whose ability a Pokemon shows at this line: one that transformed has the
-// ability of the Pokemon it copied.
+// Whose ability a Pokemon has at this line, or at the end of these lines: one that
+// transformed has the ability of the Pokemon it copied, and a Skill Swap trades two.
 function copiedFrom(log = [], diff, name) {
-  const lines = diff ? log.slice(0, log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)) + 1) : log.slice();
-  for (let seen = 0; seen < 6; seen++) {
-    const line = lines.findLast(line => /^\|(switch|drag|replace|-transform)\|/.test(line) && line.split('|')[2] === name);
-    if (!line?.startsWith('|-transform|')) break;
-    lines.length = lines.lastIndexOf(line);
-    name = line.split('|')[3];
+  const lines = diff ? log.slice(0, log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)) + 1) : log;
+  const whose = new Map(), of = who => whose.get(who) ?? who;
+  for (const line of lines) {
+    const [, kind, who, what = ''] = line.split('|');
+    if (['switch', 'drag', 'replace'].includes(kind)) whose.delete(who);
+    else if (kind === '-transform') whose.set(who, of(what));
+    else if (kind === '-activate' && /^(?:move: )?Skill Swap$/.test(what)) {
+      const other = tagsOf(line).of, both = [of(who), of(other)];
+      if (other) whose.set(who, both[1]).set(other, both[0]);
+    }
   }
-  return name;
+  return of(name);
 }
 
 // Try the subjects of the differing lines, then the participants of the
@@ -133,10 +137,12 @@ function focus(diff, turns, slots, log = []) {
     const [want, got] = [diff.expected, diff.actual].map(line => line.split('|[spread] ')[1].split(','));
     for (const [place, slot] of standing(diff, turns, slots)) if (slot && want.includes(place) !== got.includes(place)) found.add(slot);
   }
+  const met = new Set();
   const read = line => {
-    for (const [, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
+    for (const [who, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
       const slot = slots.find(x => x.side === side && x.name === name);
       if (slot) found.add(slot);
+      met.add(who);
     }
   };
   // A move that only failed in the trial is followed by whose ability or item
@@ -147,11 +153,6 @@ function focus(diff, turns, slots, log = []) {
   }
   read(diff.expected);
   read(diff.actual);
-  // One that transformed has the ability of the one it copied.
-  for (const line of [diff.expected, diff.actual]) {
-    const who = /^\|[^|]*\|(p[12][a-d]: [^|]+)/.exec(line || '')?.[1], copied = who && copiedFrom([...turns.slice(0, diff.turn).flat(), ...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))], null, who);
-    if (copied && copied !== who) read(copied);
-  }
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
     // slot might be responsible, including the first to move in doubles.
@@ -186,6 +187,9 @@ function focus(diff, turns, slots, log = []) {
       if (found.size >= 3) break;
     }
   }
+  // Each of them can have the ability of another one.
+  const before = [...turns.slice(0, diff.turn).flat(), ...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))];
+  for (const who of [...met]) if (/^p[12][a-d]/.test(who)) read(copiedFrom(before, null, who));
   return [...found];
 }
 
@@ -4134,6 +4138,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           if (further()) return made;
           if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
+        }
+      }
+      // Or the one it missed has what makes others miss (Bright Powder).
+      const { dex } = validator, at = standing(diff, turns, slots), dodges = effect => effect.onModifyAccuracy;
+      const spread = reached(got).filter(place => place && !reached(want).includes(place)).map(place => at.get(place));
+      for (const slot of new Set(spread.length ? spread : [slots.find(x => x.side === identSide(want[4] || '') && x.name === identName(want[4] || ''))])) {
+        const set = slot && !slot.pinned && best.sets[slot.s][slot.i];
+        if (!set || dodges(dex.items.get(set.item)) || dodges(dex.abilities.get(set.ability))) continue;
+        const item = slot.items.length && dex.items.all().find(item => dodges(item) && canHold(validator, set, item));
+        for (const patch of [...slot.abilities.filter(ability => dodges(dex.abilities.get(ability))).map(ability => ({ ability })), ...item ? [{ item: item.name }] : []]) {
+          const trial = !done() && await test(replace(best.sets, slot, patch), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (further()) return made;
+          if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] });
         }
       }
       return made;
