@@ -4549,6 +4549,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
       ],
       guess: sets => { for (const set of sets.flat()) set.item = ''; } },
+    // Only the size of the hit tells that the Maushold beside the Slowbro shielded it.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 123'], choices: ['move 1', 'switch 3', 'move 1', 'switch 3', 'move 1'].map(beside => ['move 1 2, move 1', `${beside}, move 1`]), most: 4,
+      teams: [
+        [{ species: 'Glimmora', ability: 'Corrosion', evs: { hp: 252, spa: 252 }, moves: ['Power Gem'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }, { species: 'Slowbro', ability: 'Oblivious', moves: ['Slack Off'] }, { species: 'Maushold', ability: 'Friend Guard', moves: ['Protect'] }],
+      ],
+      guess: ([[glimmora], [, slowbro, maushold]]) => {
+        for (const [set, evs] of [[glimmora, { hp: 252, spa: 252 }], [slowbro, { hp: 252 }]]) Object.assign(set, { item: '', nature: 'Serious', evs });
+        maushold.ability = 'Technician';
+      } },
     // With the Compound Eyes that it was given the Sinistcha could not have missed: the Venonat had another ability.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 -2, move 1'], ['move 1, move 1', 'move 2, move 1']], most: 4, seed: '5,2,3,4',
       teams: [

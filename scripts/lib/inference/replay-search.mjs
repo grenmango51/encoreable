@@ -3798,6 +3798,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (paced && better(paced.trial.score, next.score)) next = paced.trial;
       return paced && readable(paced.trial) ? paced : undefined;
     };
+    // Hits solved anew can leave no more than an order wrong. Other Speeds mend it, at times
+    // only without the item that an earlier order gave one of the two (Iron Ball).
+    const reorder = async (trial, moved) => {
+      if (further() || !trial || trial.built.report.complete) return further();
+      const d = difference(trial), { dex } = validator, model = new Battle({ formatid });
+      const two = closing(d) ? [d.expected, d.actual].map(line => pacedBy(line.split('|')[2], d, turns, slots)) : actorsOf(d);
+      try {
+        await inPlace(model, { trial, moved });
+        for (const slot of two) {
+          if (further()) return true;
+          if (!slot || slot.pinned || !slot.items.length || !dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) continue;
+          const item = slot.items.find(item => !dex.items.get(item).onModifySpe) ?? '';
+          const bare = !done() && await test(replace(trial.sets, slot, { item }), trial);
+          if (!bare) continue;
+          if (better(bare.score, next.score)) next = bare;
+          const paced = !further() && await inPlace(model, { trial: bare, moved: [...moved, `${slot.side}:${slot.i}:item`] });
+          if (paced && !further()) await solveHits(paced.trial);
+        }
+      } finally { model.destroy(); }
+      return further();
+    };
     // A move that failed only in the trial can go by every move its user knows (Last
     // Resort): the guesses for the ones not shown are what it failed for.
     const tryFewer = async () => {
@@ -3808,6 +3829,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const moves = set ? set.moves.filter(m => !optional.includes(m)) : [];
       return moves.length > 0 && !slot.pinned && moves.length < set.moves.length &&
         /\.moveSlots\b/.test(String(validator.dex.moves.get(want[3]).onTry)) && await tryChange(slot, { moves });
+    };
+    // Somebody else who stands there can make a hit larger or smaller by an ability (Friend Guard).
+    const tryBystanders = async () => {
+      const swings = ability => Object.keys(validator.dex.abilities.get(ability))
+        .some(key => /^on(?:Ally|Any|Foe)(?:BasePower|Modify(?:Damage|Atk|Def|SpA|SpD))$/.test(key));
+      for (const slot of missedHit(best, diff, turns, slots) ? standing(diff, turns, slots).values() : []) {
+        if (!slot || slot.pinned || relevant.includes(slot)) continue;
+        const now = best.sets[slot.s][slot.i].ability;
+        for (const ability of slot.abilities) {
+          if (toID(ability) !== toID(now) && (swings(ability) || swings(now)) && await tryChange(slot, { ability })) return true;
+        }
+      }
+      return false;
     };
     // A target that never showed its choice may have chosen no move the guesses for it hold.
     const tryAttacks = async () => {
@@ -5074,7 +5108,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await trySealed() || await tryAttacks() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
@@ -5654,7 +5688,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const bare = await test(replace(best.sets, teller, { item: '' }), best, 'redraw');
         if (bare && readable(bare)) {
           const fitted = await solveHits(bare);
-          if (!further()) await solveSwapped(fitted);
+          if (!further() && !await reorder(fitted, [`${teller.side}:${teller.i}:item`])) await solveSwapped(fitted);
         }
         if (further()) break experiments;
       }
