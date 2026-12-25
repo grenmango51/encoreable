@@ -3975,7 +3975,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Two that switch go by those they take the place of.
       const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
-      const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) : actors;
+      const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) :
+        closing(diff) ? [want, got].map(p => pacedBy(p[2], diff, turns, slots)) : actors;
       for (const slot of new Set([...two, ...crossed])) {
         const kinds = new Map(), set = slot && best.sets[slot.s][slot.i];
         // One of its abilities can change its Speed as well (Slush Rush), and says more than an
@@ -5051,6 +5052,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
+          if (!further() && !chaining && order !== 'chain') await tryPacers(model);
         } finally { model.destroy(); }
         if (further()) break experiments;
       }

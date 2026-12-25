@@ -4155,6 +4155,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Porygon-Z', ability: 'Download', evs: { hp: 32 }, moves: ['Recover'] }, ...others.slice(0, 4)],
       [{ species: 'Volcarona', ability: 'Swarm', item: 'Leftovers', nature: 'Bold', evs: { hp: 2, def: 32, spe: 32 }, moves: ['Sunny Day'] }, ...others],
     ], ['team 123456', 'team 123456'], [['move 1', 'move 1'], ['switch 3', 'move 1'], ['switch 3', 'move 1'], ['move 2', 'move 1'], ['switch 2', '']], 0), [{}, {}], 200],
+    // Only a Choice Scarf has the Torkoal heal before the Rillaboom at the end of the turn. Its hit had been fitted with Choice Specs.
+    [played('gen9ou', [
+      [{ species: 'Torkoal', ability: 'White Smoke', item: 'Choice Scarf', nature: 'Timid', evs: { spa: 252, spd: 4, spe: 252 }, moves: ['Clear Smog'] }],
+      [{ species: 'Rillaboom', ability: 'Grassy Surge', item: 'Miracle Seed', nature: 'Adamant', evs: { hp: 252, atk: 4 }, moves: ['Fake Out', 'Grassy Glide'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 2']], 0),
+    [{ item: 'Choice Specs', nature: 'Timid', evs: { hp: 4, spd: 252, spe: 252 } }, null], 40],
     // Two that turn out equally fast in the last turn threw for their order in the first one too, and every die since then moved.
     [played('gen3ou', [
       [{ species: 'Flygon', ability: 'Levitate', item: 'Leftovers', evs: { hp: 252, spd: 4 }, moves: ['Earthquake', 'Protect'] }, { species: 'Gengar', ability: 'Levitate', moves: ['Protect'] }],
