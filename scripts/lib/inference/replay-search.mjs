@@ -264,7 +264,27 @@ function moveVariants(dex, set, prior, lines, side) {
       variants.push({ j, name: other.name, rank: rank < 0 ? Infinity : rank });
     }
   }
+  // Since Gen 5 one that transforms keeps the type of its own IVs for the move it copies.
+  if (dex.gen >= 5) for (const move of copiedMoves(dex, lines, side, set)) {
+    const kinds = dex.moves.all().filter(other => other.id === move.id && toID(other.name) !== move.id);
+    const shown = variantsByHits(dex, lines, side, set.name || set.species, move).filter(x => x.fits === x.all);
+    for (const { name, type } of kinds) if (!shown.length || shown.some(x => x.name === name)) variants.push({ j: -1, name, type, rank: Infinity });
+  }
   return variants.length > 1 || variants.some(v => v.name !== set.moves[v.j]) ? variants.sort((a, b) => a.rank - b.rank) : [];
+}
+
+// The moves of a set's own name that it used only while it was another Pokemon.
+function copiedMoves(dex, lines, side, set) {
+  const name = set.name || set.species, copied = new Set();
+  let other = false;
+  for (const line of lines) {
+    const [, kind, who = '', what] = line.split('|');
+    if (identSide(who) !== side || identName(who) !== name) continue;
+    if (['switch', 'drag', 'replace'].includes(kind)) other = false;
+    else if (kind === '-transform') other = true;
+    else if (other && kind === 'move' && !set.moves.some(m => dex.moves.get(m).id === dex.moves.get(what).id)) copied.add(dex.moves.get(what));
+  }
+  return copied;
 }
 
 /** Move investment into one stat without assuming every point was spent. */
@@ -3834,13 +3854,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the validator noted in it, belong to the one it has now.
     const typed = (slot, { sets } = best) => {
       const set = sets[slot.s][slot.i], packed = pack(sets[slot.s], slot.s);
-      const others = slot.variants.filter(({ j, name }) => name !== set.moves[j]);
+      const others = slot.variants.filter(({ j, name, type }) => (j < 0 ? type !== set.hpType : name !== set.moves[j]));
       if (!others.length) return [];
       // The validator filled in the IVs a set left open.
       const ivs = set.ivs || packed && Teams.unpack(packed)[slot.i]?.ivs;
       const model = new Battle({ formatid });
       try {
-        return others.map(({ j, name }) => ({ moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
+        return others.map(({ j, name, type }) => (j < 0 ? { hpType: type } : { moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
           ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, diff)) }));
       } finally { model.destroy(); }
     };
@@ -5309,7 +5329,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);
       if (mistyped && !mistyped.pinned) {
-        const { dex } = validator, made = [], { moves: held } = best.sets[mistyped.s][mistyped.i];
+        const { dex } = validator, made = [], { moves: held, ivs, hpType: own } = best.sets[mistyped.s][mistyped.i];
         const hit = best.sets[Number(want[2]?.[1]) - 1]?.find(set => (set.name || set.species) === identName(want[2]));
         const { types } = dex.species.get(hit?.species), weather = weatherAt(diff, turns, dex);
         const effect = ({ type }) => dex.getImmunity(type, types) ? Math.sign(dex.getEffectiveness(type, types)) : null;
@@ -5319,8 +5339,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             { effectiveWeather: () => weather.id }, { effectiveWeather: () => weather.id, hasItem: () => false }, { ...move });
           return times;
         };
-        const shown = ({ moves }) => {
-          const j = moves.findIndex(move => !held.includes(move)), [move, before] = [moves[j], held[j]].map(name => dex.moves.get(name));
+        const shown = ({ moves, hpType }) => {
+          const j = moves?.findIndex(move => !held.includes(move)), now = own || dex.getHiddenPower({ hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31, ...ivs }).type;
+          const [move, before] = (moves ? [moves[j], held[j]] : [hpType, now].map(type => `Hidden Power ${type}`)).map(name => dex.moves.get(name));
           if (!hit) return false;
           if (weather) return effect(move) === effect(before) && Math.sign(inWeather(move) - inWeather(before)) === Math.sign(parseFloat(got[3]) - parseFloat(want[3]));
           return effect(move) === (want[1] === '-immune' ? null : { '-supereffective': 1, '-resisted': -1 }[want[1]] ?? 0);

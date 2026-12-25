@@ -383,7 +383,8 @@ export function variantsByHits(dex, lines, side, name, move) {
     const [, kind, who, what, at] = line.split('|');
     if (!kind?.startsWith('-') && kind !== 'debug') target = null;
     if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) species.set(who, dex.species.get(what.split(',')[0]).types);
-    else if (kind === '-terastallize' || kind === '-start' && what === 'typechange') species.delete(who);
+    else if (kind === '-transform' && species.has(what)) species.set(who, species.get(what));
+    else if (kind === '-terastallize' || kind === '-transform' || kind === '-start' && what === 'typechange') species.delete(who);
     else if (kind === 'move' && who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === name && what === move.name && species.has(at)) {
       target = at;
     } else if (target && who === target) {

@@ -26,7 +26,7 @@ import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requi
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
-import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from './replay-teams.mjs';
 import { partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
@@ -505,6 +505,15 @@ console.log('PASS: a public choice can establish a move ban independently of sta
   assert.deepEqual([orb(), orb('|move|p1a: T|Skill Swap|p2a: Espathra', '|-activate|p1a: T|Skill Swap|Pressure|Speed Boost|[of] p2a: Espathra')], ['read', 'assumed']);
 }
 console.log('PASS: a move or an ability an Illusion user cannot have settles who was there.');
+
+// How well a Hidden Power did tells its type, also against a Ditto that has become another Pokemon.
+{
+  const lines = ['|switch|p1a: Ditto|Ditto|100/100', '|switch|p2a: S|Serperior, M|100/100', '|-transform|p1a: Ditto|p2a: S|[from] ability: Imposter', '|move|p2a: S|Hidden Power|p1a: Ditto', '|-supereffective|p1a: Ditto'];
+  const dex = Dex.forFormat('gen9nationaldex'), types = lines => variantsByHits(dex, lines, 'p2', 'S', dex.moves.get('hiddenpower')).filter(x => x.fits === x.all).map(x => x.type).sort();
+  assert.deepEqual(types(lines), ['Bug', 'Fire', 'Flying', 'Ice', 'Poison']);
+  assert.deepEqual(types(lines.toSpliced(2, 1)), ['Fighting']);
+}
+console.log('PASS: the types of a Hidden Power that its hits allow.');
 
 // Older logs print the team sizes above the generation, or above the preview.
 {
@@ -3984,6 +3993,11 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Flygon', ability: 'Levitate', moves: ['Protect', 'Earthquake'] }],
       [{ species: 'Blaziken', ability: 'Blaze', moves: ['Hidden Power Ice', 'Fire Blast'] }],
     ], ['move 2', 'move 1'], [], 0), 1, 0, { moves: ['Hidden Power Grass', 'Fire Blast'], hpType: 'Grass', ivs: undefined }, '|-supereffective|p1a: Flygon', 20],
+    // The type of a Hidden Power that a Ditto copied goes by the IVs of the Ditto.
+    [played('gen9nationaldex', [
+      [{ species: 'Ditto', ability: 'Imposter', hpType: 'Ice', moves: ['Transform'] }],
+      [{ species: 'Serperior', ability: 'Contrary', moves: ['Hidden Power Fire', 'Glare'] }, { species: 'Heatran', ability: 'Flash Fire', moves: ['Protect'] }],
+    ], ['team 1', 'team 12'], [['move 1', 'switch 2']], 0), 0, 0, {}, '|-resisted|p2a: Heatran', 20],
     // One that flinched after it was said to be asleep chose a move that can be used asleep.
     [played('gen3ou', [
       [{ species: 'Porygon2', ability: 'Trace', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Rest', 'Recover', 'Sleep Talk'] }],
