@@ -1122,8 +1122,16 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   const passed = (...moves) => shows('gen3ou', 'Smeargle, M', ...['Baton Pass', ...moves].map(move => `|move|p1a: J|${move}|p2a: K`));
   assert.deepEqual([passed('Spore'), passed('Belly Drum', 'Recycle')], ['gen3ou', 'gen3ou@@@!oneboostpasserclause']);
   assert.equal(formatWhenPlayed(doubles, ['|poke|p1|Urshifu-*, F|', '|poke|p2|Blissey, F|']), doubles + '@@@+pokemon:urshifu,+pokemon:urshifurapidstrike');
-  // no legal set at all is no ban, and VGC keeps its own regulations
-  assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd);
+  // a banned move that only its Z-Move shows
+  assert.equal(shows('gen9nationaldex', 'Drapion, M', '|-zpower|p1a: J', '|move|p1a: J|Z-Acupressure|p1a: J|[anim]Acupressure'), 'gen9nationaldex@@@+move:acupressure');
+  // a move that its species learned then, unless one of two with an Illusion can have been the one that used it
+  assert.equal(shows('gen9nationaldex', 'Meowstic, M', '|move|p1a: J|Extrasensory|p2a: K'), 'gen9nationaldex@@@!obtainablemoves');
+  assert.equal(shows('gen9nationaldex', 'Meowstic, M', '|move|p1a: J|Psychic|p2a: K'), 'gen9nationaldex');
+  const plots = (...hidden) => formatWhenPlayed('gen9nationaldex', ['|poke|p1|Heatran, M|', ...hidden.map(mon => `|poke|p1|${mon}, M|`), '|poke|p2|Blissey, F|',
+    '|switch|p1a: Heatran|Heatran, M|100/100', '|move|p1a: Heatran|Nasty Plot|p1a: Heatran']);
+  assert.deepEqual([plots(), plots('Zoroark'), plots('Zorua', 'Zoroark-Hisui')], ['gen9nationaldex@@@!obtainablemoves', 'gen9nationaldex', 'gen9nationaldex']);
+  assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd + '@@@!obtainablemoves');
+  // VGC keeps its own regulations
   assert.equal(formatWhenPlayed('gen9championsvgc2026regmd', ['|poke|p1|Pheromosa|']), 'gen9championsvgc2026regmd');
   assert(expandedFormat(mega) && replayFormat(mega) && closedPlayerView(mega, 1));
   assert.deepEqual(formatGuesses(mega, '2026-12-19'), formatGuesses(cnd, '2026-12-19'));

@@ -313,7 +313,7 @@ function rejectedChoice(validator, set, lines, side) {
   // One that transformed into it shows its moves as well.
   const itself = ident => ident?.startsWith(side) && ident.endsWith(': ' + set.name), copies = new Set();
   for (const line of lines) {
-    const [, kind, ident = '', name] = line.split('|');
+    const [, kind, ident = '', called = ''] = line.split('|'), name = called.replace(/^Z-/, '');
     if (['switch', 'drag'].includes(kind)) copies.delete(ident.slice(0, 3));
     if (kind === '-transform' && itself(name)) copies.add(ident.slice(0, 3));
     if (kind !== 'move' || line.includes('|[from]')) continue;
@@ -325,9 +325,12 @@ function rejectedChoice(validator, set, lines, side) {
   }
 }
 
+// Of two with an Illusion on one side, either can have come in as another one without a word of it.
+const canHide = (dex, set) => Object.values(dex.species.get(set.species).abilities).some(name => dex.abilities.get(name).id === 'illusion');
+
 // What a set shows can also break a ban on its ability or its item, or a clause that
 // prints no line of its own when a battle begins.
-function rejectedShown(validator, set, legal) {
+function rejectedShown(validator, set, hidden, legal) {
   const { dex, ruleTable, format } = validator, { boxes } = set;
   const banned = kind => id => ruleTable.isBanned(`${kind}:${toID(id)}`);
   const abilities = boxes.ability === 'read' ? [set.ability] : shownAbilities(dex, set.species);
@@ -339,6 +342,10 @@ function rejectedShown(validator, set, legal) {
     if (onBegin || !onValidateSet && id !== 'obtainablemisc') continue;
     const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
     if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
+  }
+  // What a species can learn changes as well.
+  if (ruleTable.has('obtainablemoves') && !hidden && legal(TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), '!obtainablemoves'].join()}`))) {
+    return { rule: '!obtainablemoves', reason: `${set.name} cannot have all the moves it showed.` };
   }
 }
 
@@ -546,7 +553,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     // Ask about the public preview separately, with no guess supplied.
     const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side) ||
       // One that showed no move is asked about with each it could have.
-      rejectedShown(validator, set, without => abilities.some(ability => (moves.length ? [moves] : guesses.map(m => [m.name])).some(shown => !without.validateSet(copySet({
+      rejectedShown(validator, set, sets.filter(x => canHide(dex, x)).length > 1, without => abilities.some(ability => (moves.length ? [moves] : guesses.map(m => [m.name])).some(shown => !without.validateSet(copySet({
         ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...shown], nature: 'Serious', evs: { hp: 1 },
       }), {})?.length)));
     if (conflict) throw refused(validator, conflict);
