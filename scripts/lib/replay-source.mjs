@@ -124,14 +124,15 @@ function clausesThen(dex, rules, lines) {
 
 // When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
 const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
-// What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth or a sixth.
+// What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth
+// or a sixth: 93%, 87% and 83% are rounded down, 95%, 88% and 84% up, and 94% can be either.
 function roundedFromFull(lines) {
   const full = new Set();
   for (const line of lines) {
     const [, kind, who, what, hp, from] = line.split('|');
     if (['switch', 'drag'].includes(kind)) { if (hp?.startsWith('100/100')) full.add(who); else full.delete(who); }
     if (kind !== '-damage') continue;
-    const share = full.delete(who) && /^\[from\] (?:Stealth Rock|Spikes|Sandstorm|brn)$/.test(hp || from || '') && /^(93|94|87|88|83|84)\/100(?![gyr])/.exec(what)?.[1];
+    const share = full.delete(who) && /^\[from\] (?:Stealth Rock|Spikes|Sandstorm|brn)$/.test(hp || from || '') && /^(93|95|87|88|83|84)\/100(?![gyr])/.exec(what)?.[1];
     if (share) return ['93', '87', '83'].includes(share);
   }
 }
