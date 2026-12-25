@@ -48,10 +48,14 @@ function caught(lines) {
   return out;
 }
 
-// The end of a turn used to be printed after the win that ended it as well.
+// The end of a turn used to be printed after the win that ended it as well. The limit of 1000
+// turns made a battle a tie before the last of them began, and since January 2026 after it: that
+// one is then a turn in which nothing happened.
+const LIMIT = /^\|message\|It is turn 1000\. You have hit the turn limit!$/;
 function ended(lines) {
   const won = lines.findIndex(line => /^\|(win|tie)(\||$)/.test(line));
-  return won < 0 ? lines : lines.filter((line, i) => line !== '|upkeep' || i < won);
+  const over = won >= 0 && !lines.includes('|turn|1000') && lines.some(line => LIMIT.test(line));
+  return won < 0 ? lines : lines.flatMap((line, i) => line === '|upkeep' && i > won ? [] : over && LIMIT.test(line) ? ['|turn|1000', line] : [line]);
 }
 
 // Chilly Reception is announced before anything else can keep its user from moving,

@@ -1317,6 +1317,41 @@ async function changingItems(validator, trial, { s, i }, turn, events, wanted) {
   return [...changing];
 }
 
+// Why no die could have made a move miss in that turn: the abilities and items without
+// which Showdown answers with a lower accuracy, and the sets that brought them. One can
+// have come to its holder in battle (Skill Swap).
+async function sureOf(trial, turn, who) {
+  const found = new Map();
+  await playedAgain(trial, turn, (b) => {
+    const { runEvent } = b, sets = b.sides.flatMap(({ team }, s) => team.map((set, i) => ({ set, s, i })));
+    let asking = false;
+    b.runEvent = function (id, target, source, effect, relay, ...rest) {
+      if (!asking && b.turn === turn && ['ModifyAccuracy', 'Accuracy'].includes(id) && source?.side &&
+        source.side.id === identSide(who) && source.name === identName(who) && !source.volatiles.micleberry) {
+        asking = true;
+        const ask = () => {
+          const left = runEvent.call(this, id, target, source, effect, relay, ...rest);
+          return left === true ? Infinity : Number(left);
+        };
+        const now = ask();
+        for (const mon of b.getAllActive()) for (const field of ['ability', 'item']) {
+          const had = mon[field];
+          if (!had) continue;
+          mon[field] = '';
+          const without = ask();
+          mon[field] = had;
+          if (!(without < now)) continue;
+          const own = sets.filter(({ set }) => toID(set[field]) === had), its = own.filter(({ set }) => set === mon.set);
+          for (const { s, i } of its.length ? its : own) found.set(`${s}:${i}:${field}`, { s, i, field });
+        }
+        asking = false;
+      }
+      return runEvent.call(this, id, target, source, effect, relay, ...rest);
+    };
+  });
+  return [...found.values()];
+}
+
 function* neighbours(set, stat, dex, fixedNature, training) {
   const evs = set.evs;
   const { cap, budget } = training;
@@ -3949,6 +3984,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return made;
     };
+    // One that missed only in the log can have been given what makes its moves sure to hit.
+    const missers = async () => {
+      const made = [], reached = line => line.includes('[miss]') ? [] : line.find(tag => tag.startsWith('[spread]'))?.slice(9).split(',').filter(Boolean) || [''];
+      if (want[1] !== 'move' || [2, 3].some(i => want[i] !== got[i]) || got[1] !== 'move' ||
+        reached(want).length >= reached(got).length) return made;
+      for (const { s, i, field } of await sureOf(best, diff.turn, want[2])) {
+        const slot = slots.find(x => x.s === s && x.i === i);
+        if (!slot || slot.pinned) continue;
+        const held = best.sets[s][i][field];
+        for (const value of (field === 'ability' ? slot.abilities : slot.items.length ? ['', ...slot.items].slice(0, 6) : []).filter(x => toID(x) !== toID(held))) {
+          const trial = !done() && await test(replace(best.sets, slot, { [field]: value }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (further()) return made;
+          if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
+        }
+      }
+      return made;
+    };
     // One item for each way of changing the Speed of its holder.
     const pacingItems = (slot, set) => {
       const kinds = new Map();
@@ -5001,7 +5055,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
       if (await trySparing() || await tryHealers()) break experiments;
-      const stopped = await flinches();
+      const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);
       if (mistyped && !mistyped.pinned) {

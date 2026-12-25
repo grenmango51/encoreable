@@ -530,6 +530,10 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
     ['|-curestatus|p2a: B|tox|[from] ability: Natural Cure', '|-curestatus|p2a: B|tox|[from] ability: Natural Cure|[silent]'],
     ['|move|p1a: E|Thunder Wave|p2a: B|[from]ability: Magic Bounce', '|move|p1a: E|Thunder Wave|p2a: B|[from] ability: Magic Bounce'],
   ]) assert.deepEqual([battleLines([old]), battleLines([now])], [[now], [now]]);
+  // Until January 2026 the turn limit was reached before the last turn, not after it.
+  const limit = ['|upkeep', '|message|It is turn 1000. You have hit the turn limit!', '|', '|tie'];
+  assert.deepEqual(inTodaysLines(['|turn|999', ...limit]), ['|turn|999', '|upkeep', '|turn|1000', ...limit.slice(1)]);
+  assert.deepEqual(inTodaysLines(['|turn|1000', ...limit]), ['|turn|1000', ...limit]);
   // What Sleep Talk calls is a move of its user, in the old words as well.
   const told = inTodaysLines(['|switch|p1a: Snorlax|Snorlax, F|100/100', '|move|p1a: Snorlax|Sleep Talk|p1a: Snorlax', '|move|p1a: Snorlax|Curse|p1a: Snorlax|[from]Sleep Talk']);
   assert.deepEqual(setsFromLog(told, 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves, ['Sleep Talk', 'Curse']);
@@ -4409,7 +4413,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 1']].slice(-turns), 0);
     assert(game.observed.some(line => /^\|-damage\|p1a: Vivillon\|.*\|\[from\] item: Sticky Barb$/.test(line)));
     const [[vivillon], [alomomola]] = readOff(game);
-    assert.deepEqual([vivillon.item, alomomola.item], turns > 1 ? ['', 'Sticky Barb'] : ['Sticky Barb', '']);
+    assert.deepEqual([vivillon.item, alomomola.item === 'Sticky Barb', alomomola.boxes.item], turns > 1 ? ['', true, 'read'] : ['Sticky Barb', false, 'assumed']);
     if (turns < 2) continue;
     const { built, work } = await searchReplay({ ...game, sets: [[vivillon], [alomomola]], known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 140, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
@@ -4531,6 +4535,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
       ],
       guess: sets => { for (const set of sets.flat()) set.item = ''; } },
+    // With the Compound Eyes that it was given the Sinistcha could not have missed: the Venonat had another ability.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 -2, move 1'], ['move 1, move 1', 'move 2, move 1']], most: 4, seed: '5,2,3,4',
+      teams: [
+        [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252, spa: 252 }, moves: ['Calm Mind'] }, { species: 'Snorlax', ability: 'Thick Fat', evs: { hp: 252, atk: 252 }, moves: ['Amnesia'] }],
+        [{ species: 'Venonat', ability: 'Tinted Lens', moves: ['Skill Swap', 'Rage Powder'] }, { species: 'Sinistcha', ability: 'Heatproof', evs: { hp: 252, spa: 252 }, moves: ['Matcha Gotcha'] }],
+      ],
+      guess: (sets) => {
+        for (const set of sets.flat()) set.item = '';
+        sets[1][0].ability = 'Compound Eyes';
+      } },
     // Imprison refuses its foes the moves its user knows as well.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1 -1'], ['move 1, move 1', 'move 1, move 1 -1']], most: 4,
       teams: [
