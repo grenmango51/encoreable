@@ -1683,6 +1683,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         }
       }
     }
+    // `|-activate|X|move: Pursuit`: a foe goes after X as it leaves. What stops that one
+    // (a confusion) comes next, and then no line names its move.
+    if (kind === '-activate' && p[3] === 'move: Pursuit') {
+      const hunter = identOf(unmasked[idx + 1]?.split('|')[2]);
+      if (sKey && hunter && !sKey.startsWith(`${hunter.side} `)) addMove(movesetOf(keyOf(hunter)), 'Pursuit');
+    }
     // `|-waiting|X|Y`: Y had chosen a move that X's joins with, and no line
     // names it if Y then falls asleep on it or is knocked out.
     if (kind === '-waiting' && sKey === lastMover && lastMove) {

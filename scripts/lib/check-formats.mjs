@@ -539,6 +539,10 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // What Sleep Talk calls is a move of its user, in the old words as well.
   const told = inTodaysLines(['|switch|p1a: Snorlax|Snorlax, F|100/100', '|move|p1a: Snorlax|Sleep Talk|p1a: Snorlax', '|move|p1a: Snorlax|Curse|p1a: Snorlax|[from]Sleep Talk']);
   assert.deepEqual(setsFromLog(told, 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves, ['Sleep Talk', 'Curse']);
+  // Whoever goes after one that leaves has Pursuit, also where a confusion or paralysis stops it.
+  const hunted = by => setsFromLog(['|switch|p1a: Houndoom|Houndoom, F|100/100', '|switch|p2a: Snorlax|Snorlax, F|100/100', '|turn|1', '|-activate|p2a: Snorlax|move: Pursuit', by,
+    '|switch|p2a: Zapdos|Zapdos|100/100'], 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves;
+  assert.deepEqual(['|move|p1a: Houndoom|Pursuit|p2a: Snorlax|[from] Pursuit', '|-activate|p1a: Houndoom|confusion', '|cant|p1a: Houndoom|par', '|-activate|p2a: Snorlax|confusion'].map(hunted), [['Pursuit'], ['Pursuit'], ['Pursuit'], []]);
   const beam = '|move|p2a: Hydrapple|Fickle Beam|p1a: Snorlax', doubled = [`${beam}|[anim] Fickle Beam All Out`, '|-activate|p2a: Hydrapple|move: Fickle Beam', beam];
   assert.deepEqual([[beam, ...doubled.slice(1)], doubled].map(inTodaysLines), [doubled, doubled]);
   // A Psychic Noise no longer says that its target was kept from healing before. A Heal Block does.
@@ -4388,6 +4392,18 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     sets[1] = [Object.defineProperty({ ...ghost, moves: ['Swords Dance', ...standIns] }, 'boxes', { value: { ...ghost.boxes, standIns } })];
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 12, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  // A Sucker Punch failed, so the Weavile that paralysis then stopped had chosen no attack, and nothing that comes before one.
+  {
+    const game = played('gen9ou', [
+      [{ species: 'Kingambit', ability: 'Defiant', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Swords Dance', 'Sucker Punch'] }, { species: 'Zapdos', ability: 'Static', moves: ['Thunder Wave'] }],
+      [{ species: 'Weavile', ability: 'Pressure', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Fake Out', 'Fling', 'Poison Jab', 'Nasty Plot'] }],
+    ], ['team 21', 'team 1'], [['move 1', 'move 3'], ['switch 2', 'move 3'], ['move 1', 'move 2'], ['move 2', 'move 4']], 0);
+    assert(['|move|p1a: Kingambit|Sucker Punch||[still]', '|cant|p2a: Weavile|par'].every(line => game.observed.includes(line)), game.observed.join('\n'));
+    const sets = readOff(game), [weavile] = sets[1], standIns = ['Helping Hand'];
+    sets[1] = [Object.defineProperty({ ...weavile, moves: [...weavile.moves.slice(0, 3), ...standIns] }, 'boxes', { value: { ...weavile.boxes, standIns } })];
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 15, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // A hit held at 1 HP by the only ability its target can have was too strong, though the
   // replay never shows a Sturdy. Its user is known, so the target is bulkier.
