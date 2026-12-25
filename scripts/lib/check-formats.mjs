@@ -706,6 +706,17 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   const one = '|-damage|p1a: A|8/100|[from] Sandstorm', sooner = formatWhenPlayed('gen3ou', then([...views[0], one], '2025-06-20'));
   assert.deepEqual([then([...views[0], one], '2025-06-28'), then([...views[0], one.replace('8/', '9/')], '2025-06-20')].map(lines => formatWhenPlayed('gen3ou', lines)), ['gen3ou', 'gen3ou']);
   assert.deepEqual([whole('gen3ou'), whole(sooner)], [[7, 8, 28, 29, 55, 56, 100], [8, 8, 29, 29, 56, 57, 100]]);
+  // Which maxima print a log goes by the same rule. Toxic takes a sixteenth more every time: of these maxima
+  // only 300 goes down to 21 HP, shown as 8% then and as 7% now.
+  const learnt = new Map(), poisoned = ['|switch|p1a: A|Aerodactyl, F|100/100', '|-damage|p1a: A|25/100', '|-status|p1a: A|tox', '|-damage|p1a: A|19/100 tox|[from] psn', '|-damage|p1a: A|8/100 tox|[from] psn'];
+  for (const [max, ...left] of [[315, 315, 296, 258], [361, 361, 339, 295], [388, 388, 364, 316]]) {
+    learnShares(learnt, ['|switch|p1a: A|Aerodactyl, F|' + `${max}/${max}`, '|-status|p1a: A|tox', ...left.slice(1).map(hp => `|-damage|p1a: A|${hp}/${max} tox|[from] psn`)]);
+  }
+  const fits = formatid => {
+    const wrong = unshownBy(formatid, { species: 'Aerodactyl', ability: 'Pressure', moves: ['Rest'], evs: {} }, learnt, { side: 'p1', name: 'A' }, [poisoned]);
+    return Array.from({ length: 21 }, (_, i) => 284 + 4 * i).filter(max => !wrong(max));
+  };
+  assert.deepEqual([fits('gen3ou'), fits(sooner)], [[], [300]]);
 }
 console.log('PASS: HP is read exactly, rounded up or rounded down, as the log printed it.');
 
@@ -4669,6 +4680,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Milotic', ability: 'Marvel Scale', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Muddy Water'] }, { species: 'Zapdos', ability: 'Static', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Discharge'] }],
       ],
       guess: ([[garchomp]]) => Object.assign(garchomp, { evs: { ...garchomp.evs, atk: 0, hp: 252 } }) },
+    // Toxic takes a share more every turn, which with that of a Substitute leaves one maximum in many.
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ['move 1', 'move 2'], ['move 1', 'move 2']], most: 4, seed: '8,2,3,4',
+      teams: [
+        [{ species: 'Aerodactyl', ability: 'Pressure', nature: 'Jolly', evs: { hp: 60, atk: 252, spe: 100 }, ivs: { hp: 30 }, moves: ['Agility', 'Substitute'] }],
+        [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 4, def: 252 }, moves: ['Toxic', 'Soft-Boiled'] }],
+      ],
+      guess: (teams) => { for (const [set] of teams) Object.assign(set, { item: '', evs: { hp: 4, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 } }); } },
     // Alone against one foe, which only the battle tells that its move was refused.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 4,
       teams: [[{ species: 'Mew', ability: 'Synchronize', nature: 'Timid', evs: { spe: 252 }, moves: ['Imprison'] }], [{ species: 'Glimmora', ability: 'Toxic Debris', moves: ['Stealth Rock'] }]],

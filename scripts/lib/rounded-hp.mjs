@@ -13,8 +13,11 @@ const { Dex, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 export const ROUNDED_DOWN = 'HP Rounded Down Mod';
 
+// Also in a battle that only one side has joined, to ask how HP prints.
+const everyone = battle => battle.sides.flatMap(side => side?.pokemon || []);
+
 function roundDown(battle) {
-  for (const pokemon of battle.getAllPokemon()) {
+  for (const pokemon of everyone(battle)) {
     const { getHealth } = pokemon;
     pokemon.getHealth = () => {
       const { dex } = battle;
@@ -30,7 +33,7 @@ export const SHARE_FIRST = 'HP Share First Mod';
 export const ONE_MORE = Array.from({ length: 99 }, (_, i) => Math.ceil((i + 1) / 100 * 100)).filter((shown, i) => shown > i + 1);
 
 function shareFirst(battle) {
-  for (const pokemon of battle.getAllPokemon()) {
+  for (const pokemon of everyone(battle)) {
     const { getHealth } = pokemon;
     pokemon.getHealth = () => {
       const health = getHealth(), { hp, maxhp } = pokemon, now = !battle.reportExactHP && /^(\d+)\/100(?= |$)/.exec(health.shared);
@@ -50,7 +53,7 @@ Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
   onBegin() { roundDown(this); },
 };
 
-/** A battle restored from its state never begins: give it the rule again. */
+/** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printHpAsBefore(battle) {
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
   if (battle.ruleTable.has(toID(SHARE_FIRST))) shareFirst(battle);
