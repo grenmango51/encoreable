@@ -4738,6 +4738,15 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   assert.deepEqual(shone.observed.flatMap(line => /^\|(?:switch|replace)\|p1a: [^|]*\|([^|]*)/.exec(line)?.[1] || []).map(x => x.replace(/, [MF]/, '')), ['Corviknight', 'Arbok', 'Corviknight', 'Arbok', 'Corviknight', 'Arbok', 'Zoroark-Hisui, shiny']);
   const seen = await searchReadings({ ...shone, sets: [readOff(shone)[0], shone.sets[1]], known: [false, true] });
   assert(seen.built.report.complete && seen.work.rebuilds <= 400, `${JSON.stringify(seen.built.report.diffs[0])} ${seen.work.rebuilds}`);
+  // A Nasty Plot tells who the first Arbok was, and the HP who the second was. The third is Arbok, which cannot learn it.
+  const twice = played('gen9championsou', [
+    [mon('Corviknight', 'Pressure', ['Protect']), mon('Zoroark-Hisui', 'Illusion', ['Nasty Plot', 'U-turn', 'Protect']), ...bench],
+    [mon('Garchomp', 'Rough Skin', ['Stealth Rock', 'Protect', 'Swords Dance']), mon('Snorlax', 'Thick Fat', ['Curse']), ...bench],
+  ], ['team 123456', 'team 123456'], [['switch 2', 'move 2'], ['move 1', 'move 1'], ['switch 2', 'move 2'], ['switch 2', 'move 3'], ['switch 2', 'move 2'], ['switch 6', 'move 2'], ['move 1', 'move 3']], 0);
+  assert.deepEqual(twice.observed.filter(line => /^\|(switch|-damage|move)\|p1a: Arbok\|/.test(line)).map(line => line.split('|')[line[1] === 's' ? 4 : 3]),
+    ['100/100', 'Nasty Plot', '100/100', '87/100', '100/100', '88/100', 'Protect']);
+  const told = await searchReadings({ ...twice, sets: readOff(twice), known: [false, false] });
+  assert(told.built.report.complete && told.work.rebuilds <= 50, `${JSON.stringify(told.built.report.diffs[0])} ${told.work.rebuilds}`);
 }
 console.log('PASS: a heal by a stat, two wrong guesses on one holder, a copied ability, two lasting effects, a first move, a happiness, a move brought forward, a move never made, a hit held at 1 HP, an item for the Speed, an attack never made, a move nothing showed, a flinch, Spikes that did nothing, a hit worked out two turns before, a holder its item sent out, a best stat, the order of a party and an HP that jumps on the bench each name what to change.');
 
