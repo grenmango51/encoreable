@@ -4413,6 +4413,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 15, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
+  // An IV that makes the Porygon2 slower does not make its Hidden Power any weaker: nobody gives that away.
+  {
+    const game = played('gen3ou', [
+      [{ species: 'Porygon2', ability: 'Trace', nature: 'Quiet', evs: { hp: 252, spa: 252 }, moves: ['Hidden Power Grass', 'Ice Beam'] }],
+      [{ species: 'Swampert', ability: 'Torrent', nature: 'Relaxed', evs: { hp: 252, spd: 252 }, moves: ['Curse'] }],
+    ], ['move 1', 'move 1'], [['move 2', 'move 1'], ['move 1', 'move 1'], ['move 2', 'move 1']], 0);
+    const sets = readOff(game);
+    Object.assign(sets[0][0], { nature: 'Modest', evs: { hp: 252, spa: 252 } });
+    Object.assign(sets[1][0], { nature: 'Relaxed', evs: { hp: 252 } });
+    const { built } = await searchReplay({ ...game, sets, known: [false, false] });
+    const [{ ivs }] = Teams.unpack(JSON.parse(built.inputLog.find(line => line.startsWith('>player p1 ')).slice(11)).team);
+    assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+    assert.deepEqual(Dex.mod('gen3').getHiddenPower(ivs), { type: 'Grass', power: 70 }, JSON.stringify(ivs));
+  }
   // A hit held at 1 HP by the only ability its target can have was too strong, though the
   // replay never shows a Sturdy. Its user is known, so the target is bulkier.
   {

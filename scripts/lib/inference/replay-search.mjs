@@ -2057,7 +2057,12 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   const allowed = new Map();
   const ivsOf = (set, stat) => {
     const key = JSON.stringify([set.species, set.moves, stat, { ...set.ivs, [stat]: undefined }]);
-    if (!allowed.has(key)) allowed.set(key, legalIvs(current, set, stat, training.ivCap));
+    if (!allowed.has(key)) {
+      const legal = legalIvs(current, set, stat, training.ivCap);
+      // Through Gen 5 the second bit of each IV makes the power of a Hidden Power, and nobody gives that away.
+      const strong = dex.gen < 6 && set.moves?.some(move => dex.moves.get(move).id.startsWith('hiddenpower')) ? legal.filter(iv => iv & 2) : [];
+      allowed.set(key, strong.length ? strong : legal);
+    }
     return allowed.get(key);
   };
   const training = { ...trainingFor(formatid), ivsOf };
