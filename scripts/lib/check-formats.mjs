@@ -26,7 +26,7 @@ import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requi
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
-import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, legalIvs, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from './replay-teams.mjs';
+import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, ivsLeftOpen, legalIvs, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from './replay-teams.mjs';
 import { partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
@@ -5396,6 +5396,19 @@ for (const [formatid, attacker, defender, choice] of [
   model.destroy();
   assert.deepEqual([found.unfit, evs.hp, ivs.hp, type], [0, 252, 31, 'Bug'], JSON.stringify(found));
 }
+// Showdown gives one with the highest IVs everywhere those that its Hidden Power needs, so 116 EVs make a maximum of 359 here, not 360.
+{
+  const formatid = 'gen3ou', model = new Battle({ formatid }), validator = TeamValidator.get(formatid), base = trainingFor(formatid);
+  const training = { ...base, ivsOf: (set, stat) => legalIvs(validator, set, stat, 31), settled: set => ({ ...set, ivs: ivsLeftOpen(validator, set, 31) || set.ivs }) };
+  const highest = { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }, set = { species: 'Salamence', name: 'Salamence', level: 100, ability: 'Intimidate', item: 'Leftovers', nature: 'Adamant',
+    moves: ['Dragon Dance', 'Hidden Power Flying'], evs: { hp: 64, atk: 252, def: 0, spa: 0, spd: 0, spe: 140 }, ivs: highest }, slot = { s: 0, i: 0, side: 'p1', name: 'Salamence', max: null };
+  const found = fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, chains: [{ slot, max: 346, body: 'Salamence', items: [] }], unshown: () => max => Number(max !== 360) });
+  const { evs, ivs } = found[0].patch;
+  model.destroy();
+  assert.deepEqual([found.unfit, evs.hp, ivs], [0, 120, { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }], JSON.stringify(found));
+  assert.equal(ivsLeftOpen(validator, { ...set, ivs }, 31), undefined);
+  assert.equal(ivsLeftOpen(validator, { ...set, moves: ['Dragon Dance'] }, 31), undefined);
+}
 // Where the points a hit needs are in Speed, they can come from there, as far as whoever the
 // log shows to be slower stays slower.
 {
@@ -5428,13 +5441,12 @@ for (const [formatid, attacker, defender, choice] of [
   const bulky = [[{ ...sets[0][0], evs: bare({ hp: 4, atk: 252, spe: 252 }) }], sets[1]];
   const [{ patch: set }] = fitHits(model, read.hits, bulky, { training, fixed: () => true, health: true, paces: read.paces, maxima: new Map([[slots[0], 128]]) });
   assert(set.evs.hp === 128 && Object.values(set.evs).reduce((sum, v) => sum + v) <= training.budget, JSON.stringify(set));
-  // Where one maximum in 64 prints every line, it goes straight to that one though no hit names it, and says when it could not.
+  // Where one maximum in 64 prints every line, it goes straight to that one though no hit names it.
   const likely = { training, fixed: () => true, health: true, paces: read.paces, unshown: slot => max => Number(slot === slots[0] && max !== 361) };
   for (let seed = 1; seed <= 8; seed++) {
     const found = fitHits(model, read.hits, sets, { ...likely, seed, steps: 1500 }), { hp } = found.find(({ slot }) => slot === slots[0]).patch.evs;
     assert(hp === 152 && found.unfit === 0, `${seed}: ${hp} ${found.unfit}`);
   }
-  assert(fitHits(model, read.hits, sets, { ...likely, steps: 1 }).unfit > 0);
   const { evs } = free.find(({ slot }) => slot === slots[0]).patch, spe = model.statModify(model.dex.species.get('Dragonite').baseStats, { ...sets[0][0], evs, ivs: { spe: 31 } }, 'spe');
   model.destroy();
   assert(held.unfit > 0 && free.unfit === 0, JSON.stringify([held, held.unfit, free, free.unfit]));

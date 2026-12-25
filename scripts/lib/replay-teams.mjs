@@ -118,6 +118,14 @@ export function ivsGiven(validator, set) {
   return own.ivs;
 }
 
+/** Those of a set that leaves some out, or that says the highest everywhere though its Hidden Power needs others. */
+export function ivsLeftOpen(validator, set, cap) {
+  const { ivs: own } = set, stats = Object.keys(TeamValidator.fillStats(null, cap));
+  if (stats.every(stat => own?.[stat] != null) && stats.some(stat => own[stat] !== cap)) return;
+  const ivs = TeamValidator.fillStats(ivsGiven(validator, set) || null, cap);
+  if (stats.some(stat => ivs[stat] !== cap)) return ivs;
+}
+
 /**
  * The IVs worth asking for in one stat of this set beside its others, lowest
  * first: all of them where the least and the most are legal, or where the set is

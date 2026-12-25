@@ -10,7 +10,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsGiven, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
+import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -2104,12 +2104,9 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   // Edits start from the IVs the set has in battle, also where it leaves them to Showdown.
   const given = new Map();
   training.settled = (set) => {
-    if (!training.evs || STAT_IDS.every(stat => set.ivs?.[stat] != null)) return set;
+    if (!training.evs) return set;
     const key = JSON.stringify([set.species, set.ability, set.moves, set.ivs]);
-    if (!given.has(key)) {
-      const ivs = TeamValidator.fillStats(ivsGiven(current, set) || null, training.ivCap);
-      given.set(key, STAT_IDS.some(stat => ivs[stat] !== training.ivCap) && ivs);
-    }
+    if (!given.has(key)) given.set(key, ivsLeftOpen(current, set, training.ivCap));
     return given.get(key) ? { ...set, ivs: { ...given.get(key) } } : set;
   };
   const old = usage && usage.format !== baseFormat(formatid) ? TeamValidator.get(usage.format) : null;
@@ -3277,7 +3274,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (model) try {
         for (const move of ordinary) {
           const trial = !done() && await test(replace(base.sets, slot, { moves: [...required, move.name] }), base, 'prior');
-          if (trial) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          const paced = trial && await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          // What the others gave up for their Speed can be what an earlier hit went by.
+          if (paced && !further()) await solveHits(paced.trial);
           if (further()) return true;
         }
       } finally { model.destroy(); }
@@ -4888,8 +4887,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const refused = new Set();
             for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
               const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
-              const again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
+              let again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
               for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
+              // A duration drawn in between can come out another length on the way to the next hit.
+              if (!again.built.report.complete && otherLength(difference(again)) && better(again.score, trial.score)) again = await otherDice(again);
               if (better(trial.score, again.score)) break;
               if (reach(again)) return top;
               if (better(again.score, trial.score)) refused.clear();
