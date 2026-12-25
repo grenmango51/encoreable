@@ -41,6 +41,8 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
   for (const line of lines) {
     const [, kind, who = '', what = '', on = ''] = line.split('|'), side = who.slice(0, 2), from = /\|\[from\] ?([^|]*)/.exec(line)?.[1] || '';
     const one = active[side];
+    // What the first of two replacements met as it came in stands before the other one.
+    const met = last?.kind === 'switch' && (from === 'Spikes' || kind === '-weather' && from.startsWith('ability: '));
     if (kind === 'turn') {
       if (ended) weather = '';
       for (const x of Object.values(active)) if (x.later) { x.stage = Math.min(6, x.stage + x.later); x.later = 0; }
@@ -97,7 +99,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
     } else if (kind === '-weather') {
       // One that ends still counts for the rest of the turn: every Speed was read before.
       if (who === 'none') ended = true; else { weather = who; ended = false; }
-      last = null;
+      if (!met) last = null;
     }
     // Two lines in a row at the end of a turn, one for each side, that effects of one place
     // wrote. Among those as fast as one another a second number says which comes first.
@@ -107,7 +109,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       const then = effect.onResidualSubOrder || 0;
       if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
-    } else if (!/^(?:switch|)$/.test(kind) && !line.includes('[silent]')) last = null;
+    } else if (!met && !/^(?:switch|)$/.test(kind) && !line.includes('[silent]')) last = null;
   }
   // Every order bounds the two it names by one another. A changed Speed is cut to a whole
   // number at each step, so it can be up to 2 less than what the multipliers say.

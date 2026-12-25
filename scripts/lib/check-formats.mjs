@@ -805,10 +805,10 @@ console.log('PASS: an older log is read as Showdown prints it today.');
 {
   const then = (lines, day) => ['|tier|[Gen 3] OU', `|t:|${Date.parse(day) / 1000}`, ...lines];
   const met = ([one, other], ...rest) => ['|start', `|switch|p1a: A|${one}|100/100`, `|switch|p2a: B|${other}|100/100`, '|turn|1', ...rest.flat()];
-  const acts = (...order) => [...order.map(([who, move = 'Growl']) => `|move|${who}|${move}|`), '|upkeep', '|turn|2'], [first, second] = ['p1a: A', 'p2a: B'];
+  const acts = (...order) => [...order.map(([who, move = 'Toxic']) => `|move|${who}|${move}|`), '|upkeep', '|turn|2'], [first, second] = ['p1a: A', 'p2a: B'];
   const poisoned = ['|-damage|p1a: A|50/100 psn|[from] psn', '|-heal|p2a: B|50/100|[from] item: Leftovers', '|upkeep', '|turn|2'];
   const sung = (...order) => [...order.map(who => `|-start|${who}|perish3|[silent]`), ...order.map(who => `|-start|${who}|perish3`), '|upkeep', '|turn|2'], sped = ['|-ability|p1a: A|Speed Boost|boost', '|-boost|p1a: A|spe|1'];
-  const slow = met(['Torkoal', 'Gengar'], acts([first], [second])), allowed = (lines, day = '2026-06-01') => formatWhenPlayed('gen3ou', then(lines, day)) !== 'gen3ou';
+  const slow = met(['Torkoal', 'Gengar'], acts([first], [second])), allowed = (lines, day = '2026-06-01') => formatWhenPlayed('gen3ou', then(lines, day)).includes('+item:quickclaw');
   assert.equal(formatWhenPlayed('gen3ou', then(slow, '2026-06-01')), 'gen3ou@@@+item:quickclaw');
   assert.deepEqual([
     allowed(slow, '2026-06-20'), allowed(met(['Torkoal', 'Gengar'], acts([second], [first]))), allowed(met(['Torkoal', 'Gengar'], acts([first, 'Quick Attack'], [second]))),
@@ -818,6 +818,9 @@ console.log('PASS: an older log is read as Showdown prints it today.');
     allowed(met(['Ludicolo', 'Starmie'], ['|-weather|RainDance'], acts([first], [second]))), allowed(met(['Ludicolo', 'Starmie'], acts([first], [second]))),
     allowed(met(['Ludicolo', 'Starmie'], ['|-weather|RainDance'], acts([first], [second]).slice(0, 2), ['|-weather|none', '|-heal|p1a: A|50/100|[from] item: Leftovers', '|-heal|p2a: B|50/100|[from] item: Leftovers'])),
     allowed(met(['Torkoal', 'Starmie'], ['|faint|p1a: A', '|faint|p2a: B', '|switch|p1a: C|Zapdos|100/100', '|switch|p2a: D|Zapdos|100/100'])),
+    // What the first of the two walks into, or brings, stands between them.
+    ...['|-damage|p1a: C|88/100|[from] Spikes', '|-weather|Sandstorm|[from] ability: Sand Stream|[of] p1a: C'].map(line =>
+      allowed(met(['Torkoal', 'Starmie'], ['|faint|p1a: A', '|faint|p2a: B', '|switch|p1a: C|Tyranitar, M|100/100', line, '|switch|p2a: D|Zapdos|100/100']))),
     // Without its IV in Speed the slowest Tyranitar would come after the fastest Trapinch, but nobody lowers that.
     allowed(met(['Trapinch', 'Tyranitar'], acts([first], [second]))), allowed(met(['Trapinch', 'Snorlax'], acts([first], [second]))),
     // The count of a Perish Song goes by Speed too, by what it was before a Speed Boost of the same turn's end.
@@ -825,7 +828,7 @@ console.log('PASS: an older log is read as Showdown prints it today.');
     allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first))), allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first), sped, sung(second, first))),
     // Whatever a Ninjask had chosen before the Encore would have come first. A Gengar can have chosen a Focus Punch.
     ...['Ninjask', 'Gengar'].map(other => allowed(met(['Torkoal', other], acts([first, 'Encore'], [second, 'Protect']).toSpliced(1, 0, '|-start|p2a: B|Encore')))),
-  ], [false, false, false, false, false, false, true, false, false, false, true, true, false, true, false, false, true, true, false]);
+  ], [false, false, false, false, false, false, true, false, false, false, true, true, true, true, false, true, false, false, true, true, false]);
 }
 console.log('PASS: an order that no usual Speeds give tells of a Quick Claw where one was allowed.');
 
