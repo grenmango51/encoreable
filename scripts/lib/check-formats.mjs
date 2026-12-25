@@ -586,6 +586,18 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // One that charges in the sun is shown that way today.
   const charged = ['|move|p1a: M|Solar Beam||[still]', '|-prepare|p1a: M|Solar Beam', '|-anim|p1a: M|Solar Beam|p2a: S', bugged[1]];
   assert.deepEqual(inTodaysLines(charged), charged);
+  // A Block failed on a Ghost, which is immune today, as it does on one held already.
+  const blocks = (day, foe, ...after) => ['|gen|9', `|t:|${Date.UTC(2026, 10, day) / 1000}`, `|switch|p2a: X|${foe}|100/100`, '|switch|p1a: P|Pyukumuku, F|100/100', ...after];
+  const failed = ['|move|p1a: P|Block||[still]', '|-fail|p1a: P'], immune = ['|move|p1a: P|Block|p2a: X', '|-immune|p2a: X'], tera = '|-terastallize|p2a: X|';
+  for (const [day, foe, before, now] of [[20, 'Aegislash, F', [], immune], [28, 'Aegislash, F', [], failed], [20, 'Snorlax, M', [], failed],
+    [20, 'Snorlax, M', [`${tera}Ghost`], immune], [20, 'Aegislash, F', [`${tera}Fire`], failed], [20, 'Snorlax, M, tera:Ghost', [], immune]]) {
+    assert.deepEqual(inTodaysLines(blocks(day, foe, ...before, ...failed)), blocks(day, foe, ...before, ...now), `${day} ${foe}`);
+  }
+  // A Morpeko that was Hangry as it Terastallized came back as it had begun.
+  const morpeko = (day, back) => ['|gen|9', `|t:|${Date.UTC(2024, 10, day) / 1000}`, '|switch|p2a: M|Morpeko, F|100/100', '|-formechange|p2a: M|Morpeko-Hangry||[from] ability: Hunger Switch',
+    '|-terastallize|p2a: M|Ice', '|switch|p2a: G|Garchomp, M|100/100', `|switch|p2a: M|${back}, F, tera:Ice|58/100`];
+  assert.deepEqual(inTodaysLines(morpeko(2, 'Morpeko')), morpeko(2, 'Morpeko-Hangry'));
+  assert.deepEqual(inTodaysLines(morpeko(12, 'Morpeko')), morpeko(12, 'Morpeko'));
   // A Jaw Lock held its user alone beside a Ghost.
   const bite = (day, ...held) => ['|gen|9', `|t:|${Date.UTC(2026, 10, day) / 1000}`, '|move|p2b: Moon|Jaw Lock|p1b: Dusclops', '|-damage|p1b: Dusclops|76/100', ...held.map(who => `|-activate|${who}|trapped`), '|upkeep'];
   assert.deepEqual([bite(20, 'p2b: Moon'), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')].map(inTodaysLines), [bite(20), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')]);
@@ -772,6 +784,9 @@ console.log('PASS: an order that no usual Speeds give tells of a Quick Claw wher
   assert.equal(formatWhenPlayed('gen3ou', then([...views[0], '|-damage|p1a: A|50/100'], '2026-04-28')), 'gen3ou');
   // Without a mark, what a sixteenth, an eighth or a sixth leaves of full HP shows it.
   const off = (left, day) => formatWhenPlayed('gen3ou', then(['|switch|p1a: A|Starmie|100/100', `|-damage|p1a: A|${left}/100|[from] Spikes`], day));
+  // So does the half that a move like Super Fang leaves of it.
+  const half = (left, move = 'Super Fang') => formatWhenPlayed('gen3ou', then(['|switch|p1a: A|Starmie|100/100', `|move|p2a: B|${move}|p1a: A`, `|-damage|p1a: A|${left}/100`], '2026-04-28')) === down;
+  assert.deepEqual([half(51), half(51, 'Surf')], [false, true]);
   assert.deepEqual([off(93, '2026-05-02'), off(94, '2026-05-02'), off(94, '2026-04-28'), off(88, '2026-04-28'), off(87, '2026-05-10')], [down, 'gen3ou', down, 'gen3ou', 'gen3ou']);
   assert.deepEqual([marked.at(-2), marked.at(-1), views[0].at(-2), views[0].at(-1)].map(line => line.split('|')[3]), ['50/100g', '20/100y', '51/100', '21/100']);
   // Exactly 7% was printed as 8 until 25 June 2025, and a few others like it.

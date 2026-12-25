@@ -4,7 +4,10 @@
  * line says differently. Every rule leaves a log of today as it is, and none adds
  * anything the older log does not tell.
  */
+import { createRequire } from 'module';
 import { dancedAlong, inTodaysWords } from './protocol.mjs';
+
+const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played.
@@ -591,6 +594,48 @@ function trimmed(lines) {
 
 const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
+// Until 24 November 2026 a move that only traps failed on a Ghost, without a word of whom it was
+// meant for. Today it says that the Ghost is immune.
+const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|\[still\]$/;
+function unheld(lines) {
+  if (!playedBefore(lines, HELD_ALONE) || !lines.some((line, i) => ONLY_TRAPS.test(line) && lines[i + 1]?.startsWith('|-fail|'))) return lines;
+  const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)), field = new Map(), out = [...lines];
+  if (!(gen >= 6)) return lines;
+  const typesOf = name => Dex.species.get(name).types;
+  for (const [i, line] of lines.entries()) {
+    const [, kind, who = '', what = '', to = ''] = line.split('|'), at = who.slice(0, 3), was = field.get(at);
+    if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) {
+      const tera = /, tera:(\w+)/.exec(what)?.[1];
+      field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (['switch', 'drag'].includes(kind) ? undefined : was?.tera) });
+    } else if (kind === 'faint') field.delete(at);
+    else if (was && kind === '-terastallize') was.tera = what;
+    else if (was && kind === '-transform') was.types = field.get(what.slice(0, 3))?.types || was.types;
+    else if (was && kind === '-start' && what === 'typechange') was.types = to.split('/');
+    else if (was && kind === '-start' && what === 'typeadd') was.types = [...was.types, to];
+    const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
+    if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}` || !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
+    out[i] = line.replace('||[still]', `|${foes[0].who}`);
+    out[i + 1] = `|-immune|${foes[0].who}`;
+  }
+  return out;
+}
+
+// Until 7 November 2024 a Morpeko that Terastallized while it was Hangry was not so any more
+// once it was called back. Today it stays that way.
+const STAYS_HANGRY = Date.UTC(2024, 10, 7);
+function hangry(lines) {
+  if (!playedBefore(lines, STAYS_HANGRY)) return lines;
+  const now = new Map(), kept = new Set();
+  return lines.map((line) => {
+    const [, kind, who = '', what = ''] = line.split('|'), name = `${who.slice(0, 2)}${who.slice(3)}`;
+    if (kind === '-formechange') now.set(name, what === 'Morpeko-Hangry');
+    if (kind === '-terastallize' && now.get(name)) kept.add(name);
+    if (!['switch', 'drag'].includes(kind)) return line;
+    now.delete(name);
+    return kept.has(name) && what.startsWith('Morpeko,') ? line.replace('|Morpeko,', '|Morpeko-Hangry,') : line;
+  });
+}
+
 // Another server showed a move only after the type that Protean gave its user for it.
 const TYPED = /^\|-start\|([^|]*)\|typechange\|[^|]*\|\[from\] ability: (?:Protean|Libero)$/;
 function heldStill(lines) {
@@ -605,5 +650,5 @@ function heldStill(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

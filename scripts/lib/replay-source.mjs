@@ -126,12 +126,16 @@ function clausesThen(dex, rules, lines) {
 const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
 // What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth
 // or a sixth: 93%, 87% and 83% are rounded down, 95%, 88% and 84% up, and 94% can be either.
+// So does the half that Super Fang takes: 51% is rounded up.
 function roundedFromFull(lines) {
   const full = new Set();
+  let halved = false;
   for (const line of lines) {
     const [, kind, who, what, hp, from] = line.split('|');
     if (['switch', 'drag'].includes(kind)) { if (hp?.startsWith('100/100')) full.add(who); else full.delete(who); }
+    if (kind === 'move') halved = ['Super Fang', "Nature's Madness", 'Ruination'].includes(what);
     if (kind !== '-damage') continue;
+    if (halved && full.has(who) && !hp && /^51\/100(?![gyr])/.test(what)) return false;
     const share = full.delete(who) && /^\[from\] (?:Stealth Rock|Spikes|Sandstorm|brn)$/.test(hp || from || '') && /^(93|95|87|88|83|84)\/100(?![gyr])/.exec(what)?.[1];
     if (share) return ['93', '87', '83'].includes(share);
   }
