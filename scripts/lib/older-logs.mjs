@@ -643,6 +643,9 @@ function hangry(lines) {
   });
 }
 
+// A Court Change with nothing to swap used to say that it swapped before it failed.
+const unswapped = lines => lines.filter((line, i) => line !== '|-swapsideconditions' || !lines[i + 1]?.startsWith('|-fail|'));
+
 // Another server showed a move only after the type that Protean gave its user for it.
 const TYPED = /^\|-start\|([^|]*)\|typechange\|[^|]*\|\[from\] ability: (?:Protean|Libero)$/;
 function heldStill(lines) {
@@ -657,5 +660,5 @@ function heldStill(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

@@ -1273,7 +1273,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     ties.push(tie);
     for (const x of tie.chains) x.ties.push(tie);
   }
-  const apartBy = ({ parts, chains }) => {
+  const apartBy = ({ parts, chains, count }) => {
+    if (count) return count();
     const [one, other] = chains.map((chain, i) => chain.rolls?.get(parts[i]) || []);
     return one.length && other.length && !one.some(roll => other.includes(roll)) ? 1 : 0;
   };
@@ -1373,6 +1374,64 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     [chain.split, chain.rolls] = [own.split, own.rolls];
     return own.count;
   };
+  // Where two such hits or more tie the same two, the rolls that suit each hit can still leave no HP
+  // of both that goes on to the next one. Both are followed together then, where nothing else is wrong.
+  const twos = new Map();
+  for (const { parts, chains } of ties) {
+    const key = chains.map(chain => linked.indexOf(chain)).sort((a, b) => a - b).join();
+    if (!twos.has(key)) twos.set(key, { chains: key.split(',').map(i => linked[i]), pairs: [] });
+    twos.get(key).pairs.push(parts);
+  }
+  const eachAt = part => {
+    const own = windowOf(part), sets = memoOf(own.exact, 'each', own);
+    if (!sets.has(own.key)) sets.set(own.key, dealtAt(own).map(x => [x].flat()));
+    return sets.get(own.key);
+  };
+  for (const { chains, pairs } of twos.values()) {
+    if (pairs.length < 2 || chains[0] === chains[1]) continue;
+    const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), told = chains.flatMap(chain => chain.told);
+    const lines = chains.flatMap((chain, k) => chain.lines.map((line, i) => ({ ...line, k, i }))).sort((a, b) => a.at - b.at || a.k - b.k);
+    const simple = ties.filter(tie => !tie.count && tie.chains.every(chain => chains.includes(chain)));
+    const tie = { parts: pairs[0], chains, wrong: 0, count: () => {
+      if (chains.some(chain => chain.split.length) || simple.some(apartBy)) return 0;
+      const wholes = chains.map(chain => chain.whole());
+      let key = wholes.join();
+      for (const { part } of told) { const own = windowOf(part); key += ` ${own.key},${own.rest}`; }
+      if (!known.has(key)) known.set(key, goThrough(wholes));
+      const { count, parts } = known.get(key);
+      tie.parts = parts;
+      return count;
+    } };
+    // The HP of both and the roll that the next line of the other goes by, as one number.
+    const goThrough = wholes => {
+      const rows = chains.map((chain, k) => chain.wholes.get(wholes[k]));
+      let states = new Set([0]), before = pairs[0][0];
+      for (const { k, i, part, gain, portion } of lines) {
+        const { span, by } = rows[k][i], next = new Set(), whole = wholes[k];
+        const add = (state, hp, roll) => next.add(k ? hp * 4096 + state % 4096 + roll * 16777216 : Math.floor(state / 4096) % 4096 * 4096 + hp + roll * 16777216);
+        const each = part && eachAt(part);
+        for (const state of states) {
+          const was = k ? Math.floor(state / 4096) % 4096 : state % 4096, given = Math.floor(state / 16777216), left = then.has(part) ? 0 : given;
+          if (!span || span[1] < 1) { add(state, 0, left); continue; }
+          const shows = hp => hp >= span[0] && hp <= span[1];
+          if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(state, hp, left); }
+          else if (was && part) {
+            for (let roll = 0; roll < each.length; roll++) {
+              if (given && then.has(part) && given - 1 !== roll && given <= each.length) continue;
+              for (const some of each[roll]) { const hp = gain ? Math.min(whole, was + some) : was - some; if (shows(hp)) add(state, hp, firsts.has(part) ? roll + 1 : left); }
+            }
+          } else if (was && by) { for (let hp = span[0]; hp <= span[1]; hp++) if (hp - was >= by[0] && hp - was <= by.at(-1) || by.at(-1) > 0 && hp === whole && was + by.at(-1) >= whole) add(state, hp, left); }
+          else for (let hp = span[0]; hp <= span[1]; hp++) add(state, hp, left);
+        }
+        if (!next.size) return { count: 1, parts: [before, part || before] };
+        states = next;
+        if (part) before = part;
+      }
+      return { count: 0, parts: pairs[0] };
+    };
+    ties.push(tie);
+    for (const chain of chains) chain.ties.push(tie);
+  }
   // How far a hit is, as a share, from what it took whatever its roll. Where some
   // rolls do it, a little for each that does not.
   const off = part => {

@@ -605,6 +605,9 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
     [20, 'Snorlax, M', [`${tera}Ghost`], immune], [20, 'Aegislash, F', [`${tera}Fire`], failed], [20, 'Snorlax, M, tera:Ghost', [], immune]]) {
     assert.deepEqual(inTodaysLines(blocks(day, foe, ...before, ...failed)), blocks(day, foe, ...before, ...now), `${day} ${foe}`);
   }
+  // A Court Change with nothing on either side said both that it swapped and that it failed.
+  const court = '|move|p1a: C|Court Change||[still]', crossed = '|-swapsideconditions', nothing = '|-fail|p1a: C';
+  assert.deepEqual([[court, crossed, nothing], [court, nothing], [court, crossed, '|-activate|p1a: C|move: Court Change']].map(lines => inTodaysLines(lines).length), [2, 2, 3]);
   // A Magic Coat of Gen 3 went up without a word.
   const coat = '|move|p2a: G|Magic Coat|p2a: G', up = '|-singleturn|p2a: G|move: Magic Coat', toxic = '|move|p1a: S|Toxic|p2a: G';
   for (const lines of [[coat, toxic], [coat, up, toxic]]) assert.deepEqual(inTodaysLines(['|gen|3', ...lines]), ['|gen|3', coat, up, toxic]);

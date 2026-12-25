@@ -4862,6 +4862,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trial;
     };
+    // The others that an order ties to one of these two, with each item that changes their Speeds and by how much.
+    const besideOf = ({ fast, slow }, paces, sets) => {
+      const beside = new Map(paces.flatMap(pace => (pace.slow.slot === fast.slot ? [[pace.fast.slot, 1]] : pace.fast.slot === slow.slot ? [[pace.slow.slot, -1]] : [])));
+      return [...beside].filter(([slot]) => slot && !slot.pinned && slot !== fast.slot && slot !== slow.slot).flatMap(([slot, way]) => [...pacingItems(slot, sets[slot.s][slot.i]).values()].flatMap((item) => {
+        let by = 1;
+        try { validator.dex.items.get(item).onModifySpe?.call({ chainModify: x => { by *= [x].flat().reduce((a, b) => a / b); } }, 100, { volatiles: {} }); } catch { /* It asks for more of its holder. */ }
+        return Math.sign(by - 1) === way ? [[slot, item, by]] : [];
+      }));
+    };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
@@ -4883,7 +4892,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const [health, near, paced] of passes) {
           if (paced && !unfit && !crossed) continue;
           const known = new Map(), chains = new Map(), paces = new Map();
-          let trial = start, furthest = null;
+          let trial = start, furthest = null, worn = false;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
             let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
@@ -4970,6 +4979,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (amiss(other) < amiss(patches)) patches = other;
               else if (still && other.still) break;
               still = other.still;
+            }
+            // Where no Speeds put those two in the order shown, a third one that has to stay between
+            // or outside of them can hold what changes its own (Choice Scarf).
+            const crossing = paced && patches.unpaced && !worn && [...paces.values()].find(({ asked }) => asked);
+            for (const [slot, item, by] of crossing ? besideOf(crossing, [...paces.values()], trial.sets) : []) {
+              const were = new Map(paces);
+              for (const [key, pace] of paces) {
+                const [fast, slow] = [pace.fast, pace.slow].map(end => (end.slot === slot ? { ...end, by: end.by * by } : end));
+                paces.set(key, { ...pace, fast, slow });
+              }
+              const other = answer(round + 1);
+              if (!other.unpaced && other.unfit <= patches.unfit) {
+                patches = Object.assign(other.some(x => x.slot === slot) ? other.map(x => (x.slot === slot ? { slot, patch: { ...x.patch, item } } : x)) : [...other, { slot, patch: { item } }], { unfit: other.unfit });
+                worn = true;
+                break;
+              }
+              paces.clear();
+              for (const [key, pace] of were) paces.set(key, pace);
             }
             ({ unfit } = patches);
             if (!patches.length) break;
