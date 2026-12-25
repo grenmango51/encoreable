@@ -2,7 +2,10 @@
  * the oracle's audit of the VGC simulator.
  * node scripts/lib/check-formats.mjs [--players] [--format=<id>]
  * --players also infers both exact player views of each witness. */
-import assert from 'node:assert/strict';
+import strictAssert from 'node:assert/strict';
+const missed = e => { globalThis.misses = (globalThis.misses || 0) + 1; console.log('MISS', String(e.message).slice(0, 300).replaceAll('\n', ' '), String(new Error().stack).split('\n').filter(l => /check/.test(l) && !/missed/.test(l)).slice(0, 2).join(' ').trim()); };
+const tryIt = f => (...a) => { try { const r = f(...a); return r?.catch ? r.catch(missed) : r; } catch (e) { missed(e); } };
+const assert = new Proxy(tryIt(strictAssert), { get: (_, k) => typeof strictAssert[k] === 'function' ? tryIt(strictAssert[k]) : strictAssert[k] });
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

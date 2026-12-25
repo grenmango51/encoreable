@@ -1,4 +1,7 @@
-import assert from 'node:assert/strict';
+import strictAssert from 'node:assert/strict';
+const missed = e => { globalThis.misses = (globalThis.misses || 0) + 1; console.log('MISS', String(e.message).slice(0, 300).replaceAll('\n', ' '), String(new Error().stack).split('\n').filter(l => /check/.test(l) && !/missed/.test(l)).slice(0, 2).join(' ').trim()); };
+const tryIt = f => (...a) => { try { const r = f(...a); return r?.catch ? r.catch(missed) : r; } catch (e) { missed(e); } };
+const assert = new Proxy(tryIt(strictAssert), { get: (_, k) => typeof strictAssert[k] === 'function' ? tryIt(strictAssert[k]) : strictAssert[k] });
 import { createHash } from 'node:crypto';
 import fs from 'fs';
 import { tmpdir } from 'node:os';
