@@ -4694,6 +4694,26 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 4, def: 252 }, moves: ['Toxic', 'Soft-Boiled'] }],
       ],
       guess: (teams) => { for (const [set] of teams) Object.assign(set, { item: '', evs: { hp: 4, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 } }); } },
+    // A Focus Punch is told of before anybody acts, so one that was paralyzed before a faster foe moved had chosen something else that comes early.
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ['move 2', 'move 1']], most: 120, seed: '4,2,3,4',
+      teams: [
+        [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Timid', evs: { spe: 252 }, moves: ['Thunder Wave', 'Seismic Toss'] }],
+        [{ species: 'Breloom', ability: 'Effect Spore', evs: { hp: 252 }, moves: ['Leech Seed', 'Mach Punch'] }],
+      ],
+      guess: ([, [breloom]]) => {
+        breloom.moves = ['Leech Seed', 'Focus Punch'];
+        breloom.boxes.standIns = ['Focus Punch'];
+      } },
+    // And one that a Focus Punch knocked out before it moved had chosen something that comes even later.
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 3'], [null, 'switch 2'], ['move 1', 'move 1']], most: 120,
+      teams: [
+        [{ species: 'Machamp', ability: 'Guts', nature: 'Adamant', evs: { hp: 4, atk: 252 }, moves: ['Bulk Up', 'Focus Punch'] }],
+        [{ species: 'Snorlax', ability: 'Immunity', evs: { hp: 4 }, moves: ['Shadow Ball', 'Focus Punch', 'Counter'] }, { species: 'Skarmory', ability: 'Keen Eye', evs: { hp: 252 }, moves: ['Protect'] }],
+      ],
+      guess: ([, [snorlax]]) => {
+        snorlax.moves = ['Shadow Ball', 'Focus Punch'];
+        snorlax.boxes.standIns = ['Focus Punch'];
+      } },
     // Alone against one foe, which only the battle tells that its move was refused.
     { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 4,
       teams: [[{ species: 'Mew', ability: 'Synchronize', nature: 'Timid', evs: { spe: 252 }, moves: ['Imprison'] }], [{ species: 'Glimmora', ability: 'Toxic Debris', moves: ['Stealth Rock'] }]],
