@@ -293,7 +293,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
           if (!current && b.event && b.effect?.id) {
             const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
-            if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, read: [] });
+            if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, event: b.event.id, read: [] });
             compared.get(key).read.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
               by: value / this.storedStats[stat], species: this.species.name });
           }
@@ -632,7 +632,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // The first of two equal ones is taken.
       return stats[first] && { slot: read[0].slot, first: stats[first], others: stats.filter((_, i) => i !== first).map(x => ({ ...x, before: stats.indexOf(x) < first })) };
     };
-    const ranks = [...alone.filter(({ turn }) => turn < lastTurn).map(entry => rankOf(entry)).filter(rank => rank.others.length),
+    // What kind of hit a move makes (Tera Blast) is settled before the line it misses.
+    const settled = ({ turn, at, event }) => turn < lastTurn || turn === lastTurn && event === 'ModifyMove' && indexOf(turn, at) < lastIndex;
+    const ranks = [...alone.filter(settled).map(entry => rankOf(entry)).filter(rank => rank.others.length),
       ...added.filter(({ turn }) => turn < lastTurn).map(entry => sumOf(entry))];
     // The line names the stat itself, or one of the two ways that a choice between two went.
     const named = /(atk|def|spa|spd|spe)(?=\||$)/, line = turns[lastTurn]?.[lastIndex] || '', stat = named.exec(line)?.[1];

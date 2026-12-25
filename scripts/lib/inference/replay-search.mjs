@@ -3971,6 +3971,30 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const move of fits.slice(0, 4)) if (await tryChange(slot, { moves: [...own, ...others, move.name] })) return true;
       return false;
     };
+    // A move can take the larger of two stats of its user (Tera Blast), and what it sets off tells
+    // which one (Weak Armor). Where that went the other way in the trial, the user was trained for it.
+    const tryTurned = async () => {
+      const { dex } = validator, line = [...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))].findLast(l => opensMoveAct(l));
+      const [, kind, who, name] = String(line).split('|'), move = kind === 'move' && dex.moves.get(name);
+      if (!move || !['atk', 'spa'].every(stat => new RegExp(`getStat\\(["']${stat}["']`).test(String(move.onModifyMove)))) return false;
+      const slot = slots.find(x => x.side === identSide(who) && x.name === identName(who)), set = slot && best.sets[slot.s][slot.i];
+      if (!set || slot.pinned || options.sets[slot.s][slot.i].nature) return false;
+      const model = new Battle({ formatid });
+      try {
+        const { baseStats } = dex.species.get(set.species), value = stat => model.statModify(baseStats, { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
+        const [less, more] = value('atk') > value('spa') ? ['atk', 'spa'] : ['spa', 'atk'], { plus } = dex.natures.get(set.nature);
+        const evs = invest(set.evs, more, Math.max(set.evs[less], set.evs[more]), training.budget, less);
+        const natures = dex.natures.all().filter(n => n.minus === less || !n.plus).sort((a, b) => (b.plus === plus) - (a.plus === plus) || (b.plus === more) - (a.plus === more));
+        for (const nature of natures.slice(0, 3)) {
+          const trial = !done() && await test(replace(best.sets, slot, { nature: nature.name, evs: { ...evs, [less]: 0 } }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return true;
+        }
+      } finally { model.destroy(); }
+      return false;
+    };
     // Somebody else who stands there can make a hit larger or smaller by an ability (Friend Guard).
     const tryBystanders = async () => {
       const swings = ability => Object.keys(validator.dex.abilities.get(ability))
@@ -5378,6 +5402,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
+      if (!further()) await tryTurned();
       if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
       if (!further()) await solveTyped(fitted);
@@ -5445,7 +5470,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryUntold() || await tryIdle() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await tryUntold() || await tryIdle() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));

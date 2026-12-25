@@ -4910,6 +4910,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
       ],
       guess: sets => { for (const set of sets.flat()) set.item = ''; } },
+    // Only a physical Tera Blast sets off a Weak Armor: the Typhlosion was trained for Attack, not for Special Attack.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1 terastallize, move 1', 'move 1, move 1']], most: 12,
+      teams: [
+        [{ species: 'Typhlosion', ability: 'Blaze', nature: 'Jolly', evs: { atk: 252, spe: 252 }, teraType: 'Water', moves: ['Tera Blast'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Magcargo', ability: 'Weak Armor', item: 'Focus Sash', moves: ['Amnesia'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
+      ],
+      guess: ([[typhlosion]]) => Object.assign(typhlosion, { nature: '', evs: {} }) },
     // Under an Assault Vest the guess left the Bellibolt that flinched nothing but the Electric move, which would have used up the Charge.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 1, move 1']], most: 8,
       teams: [
