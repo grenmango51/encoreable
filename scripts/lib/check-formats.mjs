@@ -3963,6 +3963,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Alomomola', ability: 'Regenerator', item: 'Heavy-Duty Boots', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Protect', 'Body Slam'] }],
     ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 2'], ['move 2', 'move 1']], 0),
     [{ nature: 'Bold', evs: { hp: 252, def: 252 } }, { nature: 'Relaxed', evs: { hp: 252, def: 252 } }], 5],
+    // An Infestation lasts for seven turns only under a Grip Claw.
+    [played('gen9ou', [
+      [{ species: 'Toxapex', ability: 'Regenerator', item: 'Grip Claw', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Infestation', 'Recover'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', item: 'Heavy-Duty Boots', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Soft-Boiled'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ...Array(6).fill(['move 2', 'move 1'])], 0),
+    [{ nature: 'Calm', evs: { hp: 252, spd: 252 } }, { nature: 'Calm', evs: { hp: 252, spd: 252 } }], 8],
     // A dance that Dancer copied is not a move of the Oricorio, nor is it when its Choice Scarf stops it.
     [played('gen9doublesou', [
       [{ species: 'Volcarona', ability: 'Flame Body', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Quiver Dance'] },

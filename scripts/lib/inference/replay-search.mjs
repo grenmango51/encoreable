@@ -4107,7 +4107,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // also wait behind an announcement.
       if (!ability && !item) {
         const ended = [d.expected, d.actual].some(l => /^\|-(?:weather\|none|fieldend|sideend)\b/.test(l));
-        if (!changed.size && !ended || /p[12][a-d]: /.test(d.expected + d.actual)) return false;
+        // So can a partial trap (Grip Claw).
+        const freed = [d.expected, d.actual].some(l => /^\|-end\|.*\|\[partiallytrapped\]/.test(l));
+        if (!freed && (!changed.size && !ended || /p[12][a-d]: /.test(d.expected + d.actual))) return false;
         const { questions } = await inspectStats(base);
         const asked = new Map();
         for (const slot of slots) {
