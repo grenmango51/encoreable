@@ -139,7 +139,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       b.actions.getDamage = function (source, target, ...rest) {
         const outer = current, mine = current = { source, target, turn: b.turn, at: b.log.length, hp: target?.hp, max: target?.maxhp,
-          behind: target?.volatiles?.substitute?.hp, reads: [], cuts: [] };
+          behind: target?.volatiles?.substitute?.hp, maker: target?.volatiles?.substitute?.madeBy, reads: [], cuts: [] };
         // Some amounts go by the HP the two have and not by a stat (Endeavor).
         const [move] = rest, { damageCallback } = move || {};
         if (damageCallback) {
@@ -251,7 +251,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       for (const mon of b.getAllPokemon()) {
         const slot = slots.find(x => mon.set === b.sides[x.s].team[x.i]);
         if (slot) owners.set(mon, slot);
-        const { transformInto, calculateStat, getStat } = mon;
+        const { transformInto, calculateStat, getStat, addVolatile } = mon;
+        // Another can have made the Substitute it stands behind (Shed Tail).
+        mon.addVolatile = function (...args) {
+          const added = addVolatile.apply(this, args), made = this.volatiles.substitute;
+          if (made) made.madeBy ??= { who: `${this.side.id} ${this.name}`, max: this.maxhp };
+          return added;
+        };
         speeds.set(mon, () => getStat.call(mon, 'spe', false, false));
         let { hp } = mon;
         Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
@@ -373,15 +379,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (gift && last && from.now && !cutAt) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
       if (lender?.max && last && !cutAt) line.gift = { who: giver, max: lender.max };
-      // What a drain or a recoil takes off a Substitute that breaks is a share of the quarter of its
-      // user's maximum that made it, if nothing hit it before.
+      // What a drain or a recoil takes off a Substitute that breaks is a share of the quarter of the
+      // maximum of the one that made it, if nothing hit it before.
       const broken = apart && last && !line.shared && !line.left && /\[from\] (?:drain|Recoil)/.test(log[line.at]) &&
         hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
-      if (broken?.behind && broken.amount >= broken.behind && broken.behind === Math.floor(broken.max / 4)) {
+      if (broken?.behind && broken.amount >= broken.behind && broken.behind === Math.floor(broken.maker?.max / 4)) {
         const by = line.now - last.now, [part, of] = (by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const share = cut => max => Math.max(1, cut(Math.floor(max / 4) * part / of));
-        const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.max) === (raised?.value ?? amount ?? -by)) : [];
-        if (cuts.length) line.gift = { who: `${broken.target.side.id} ${broken.target.name}`, max: broken.max,
+        const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.maker.max) === (raised?.value ?? amount ?? -by)) : [];
+        if (cuts.length) line.gift = { ...broken.maker,
           amounts: max => cuts.map(cut => (raised ? raised.apply(cut(max)) : cut(max))) };
       }
       // That is no share of its own maximum, but one of whatever maximum the giver can have.
