@@ -5770,6 +5770,17 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const [bare, worn] = [fit(guess, read), fit(guess, read, { gear })];
     assert(bare.unfit > 0 && worn.unfit === 0 && worn.find(x => x.slot === slot).patch.item === 'Choice Band', JSON.stringify([bare.unfit, worn.unfit, worn]));
   }
+  // Without the Expert Belt it was given it takes amounts that no hit with one comes to.
+  {
+    const play = (item, def) => duel([
+      { species: 'Weavile', ability: 'Pressure', item, level: 24, evs: { spe: 4 }, moves: ['Brick Break'] },
+      { species: 'Porygon2', ability: 'Trace', level: 24, evs: { hp: 252, def }, moves: ['Recover'] },
+    ], again(['move 1', 'move 1'], 4));
+    const real = play('', 0), guess = play('Expert Belt', 252), [slot] = guess.slots, read = await guess.read(real.turns);
+    const gear = new Map([[slot, [{ item: '', by: new Map(read.hits.map(({ key }) => [key, 1 / 1.2])) }]]]);
+    const [bare, worn] = [fit(guess, read), fit(guess, read, { gear })];
+    assert(bare.unfit > 0 && worn.unfit === 0 && worn.find(x => x.slot === slot).patch.item === '', JSON.stringify([bare.unfit, worn.unfit, worn]));
+  }
   // Two that acted in the wrong order ask for other Speeds, along with what the hits need. So do two
   // that fainted together, where those that take their places come in the wrong order.
   for (const play of [

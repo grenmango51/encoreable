@@ -1163,7 +1163,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
     if (same) return part.window;
     const stats = [raises?.value, against?.value];
-    let rest = wornOf(part), force = rest, whole = max;
+    const worn = wornOf(part);
+    let rest = worn, force = rest, whole = max;
     for (const { state, stat, table, value, sign } of ends) {
       const now = table(state.evs, state.nature);
       // The maximum it is a share of gives what is dealt, as a stat does.
@@ -1177,7 +1178,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     exact.rooms ??= new Map();
     if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
     return part.window = { exact, whole, room: exact.rooms.get(whole), at: [Math.exp(force), stats, Math.abs(rest) < 1e-9 ? 1 : Math.exp(rest)],
-      key: (stats[0] || 0) * 2048 + (stats[1] || 0), rest: Math.round(rest * 1e5) };
+      key: (stats[0] || 0) * 2048 + (stats[1] || 0), rest: Math.round(rest * 1e5), loose: exact.loose || Math.abs(worn) > 1e-9 };
+  };
+  // What each roll takes. With another item Showdown cuts other numbers down, so there anything
+  // down to what the next roll takes can be what one does.
+  const dealtAt = ({ exact, at, loose }) => {
+    const each = exact.amounts(...at);
+    return loose ? each.map((x, i) => { const top = [x].flat().at(-1), low = [each[i + 1] ?? x].flat()[0]; return Array.from({ length: Math.max(1, top - low + 1) }, (_, k) => Math.min(low, top) + k); }) : each;
   };
   // What is known for those numbers already, by what else makes more or less of it.
   const memoOf = (exact, name, { rest }) => {
@@ -1192,8 +1199,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!room) return 0;
     const known = memoOf(exact, 'known', own);
     if (!known.has(key)) {
-      const dealt = first?.room && first.exact.amounts(...at);
-      known.set(key, exact.amounts(...at).filter((x, i) => within(x, room) && (!dealt || within(dealt[i], first.room))).length);
+      const dealt = first?.room && dealtAt({ ...first, at });
+      known.set(key, dealtAt(own).filter((x, i) => within(x, room) && (!dealt || within(dealt[i], first.room))).length);
     }
     return known.get(key);
   };
@@ -1245,7 +1252,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const { part, gain, portion } = chain.lines[i], [hps, after] = [reached[i - 1], live || reached[i]];
       live = null;
       if (!after?.goes || !hps) continue;
-      const own = part && windowOf(part), by = part && own.exact.amounts(...own.at).map(x => [x].flat());
+      const own = part && windowOf(part), by = part && dealtAt(own).map(x => [x].flat());
       const leads = (was, amount) => { const hp = gain ? was + amount : was - amount; return after.includes(hp) || gain && hp > whole && after.includes(whole); };
       if (part && chain.ties.some(tie => tie.parts.includes(part))) {
         rolls.set(part, by.flatMap((amounts, roll) => (hps.some(was => amounts.some(amount => leads(was, amount))) ? [roll] : [])));
@@ -1259,7 +1266,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   const amountsAt = part => {
     const own = windowOf(part), sets = memoOf(own.exact, 'sets', own);
-    if (!sets.has(own.key)) sets.set(own.key, new Set(own.exact.amounts(...own.at).flat()));
+    if (!sets.has(own.key)) sets.set(own.key, new Set(dealtAt(own).flat()));
     return sets.get(own.key);
   };
   // How many times no HP gets from one line to the next, or gets there whatever the hits

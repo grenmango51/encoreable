@@ -5114,7 +5114,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const [slot, worn] of found.length ? [] : gear) for (const { patch, own, by } of worn) {
               if (alone.has(by)) continue;
               const heavier = new Map(own.map(hit => [hit, { ...hit, top: hit.top * by.get(hit.key),
-                ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
+                ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, loose: true, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
               const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
               if (off) alone.add(by);
               else found.push(replace(sets, slot, patch));
