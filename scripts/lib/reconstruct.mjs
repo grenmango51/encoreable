@@ -285,7 +285,7 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === 'cant') {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
-      if (left[side] && orig >= 0 && !left[side].has(orig)) {
+      if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
         // A refusal can name the move the player tried to use. Treat
         // this only as a hint among choices offered by this request.
         plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
@@ -2169,7 +2169,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[2] !== ident) continue;
       if (k === 'faint' || k === 'drag' || k === 'switch' || k === 'replace') return null;
       if (k === 'cant') {
-        if (tagsOf(line).of) continue;
+        if (tagsOf(line).of || tagsOf(line).from) continue;
         if (parts[3] === 'flinch') return hitAgain ? null : true;
         if (parts[3] === 'slp' || parts[3] === 'frz' || (parts[3] || '').startsWith('ability:')) return null;
         return false;
@@ -4060,7 +4060,7 @@ const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-prepare\|.*\|\[premajor\]$|^\|-a
 export function opensMoveAct(text) {
   if (!OPENS_ACT.test(text)) return false;
   const kind = text.split('|')[1];
-  if (kind === 'cant') return !tagsOf(text).of;
+  if (kind === 'cant') return !tagsOf(text).of && !tagsOf(text).from;
   if (kind === 'move') {
     const from = tagsOf(text).from;
     return !from || from === 'lockedmove';

@@ -28,7 +28,7 @@ const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
 function opens(line, next) {
   const text = String(line || '');
   const parts = text.split('|');
-  if (parts[1] === 'cant' && tagsOf(text).of) return null;
+  if (parts[1] === 'cant' && (tagsOf(text).of || tagsOf(text).from)) return null;
   if (parts[1] === 'move') {
     const from = tagsOf(text).from;
     return !from || from === 'lockedmove' ? { kind: 'move', ident: parts[2] } : null;

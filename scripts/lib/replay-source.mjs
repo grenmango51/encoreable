@@ -1715,7 +1715,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
     // `|cant|X|ability: A|Move|[of] Y` - Armor Tail, Queenly Majesty, Dazzling,
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
-    if (kind === 'cant' && p[4]) {
+    if (kind === 'cant' && p[4] && !from) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
       else addMove(movesetOf(sKey), p[4]);
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
