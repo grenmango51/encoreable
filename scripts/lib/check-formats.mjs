@@ -694,6 +694,13 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   const [rain, dimmed] = [['|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O', '|-end|p2b: W|Protosynthesis'], '|-end|p1b: S|Protosynthesis'];
   const boosted = ['|-enditem|p1b: S|Booster Energy', '|-activate|p1b: S|ability: Protosynthesis|[fromitem]', bolt[1]];
   assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...rain, dimmed, ...boosted)), visit('2024-05-22', [], ...rain, ...boosted));
+  // What an ally hands on comes with the item that made room for it.
+  const handed = boosted.toSpliced(1, 0, '|-activate|p1a: O|ability: Symbiosis|Choice Specs|[of] p1b: S');
+  assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...handed, ...embodied)), visit('2024-05-22', [], ...embodied, ...handed));
+  // One knocked out along with a Neutralizing Gas has its Slow Start told as the gas ends since 7 September 2025.
+  const slid = (day, ...told) => [`|t:|${Date.parse(day) / 1000}`, '|-damage|p2a: W|0 fnt', '|-damage|p2b: R|0 fnt', '|faint|p2a: W', '|-end|p2a: W|ability: Neutralizing Gas', ...told, '|faint|p2b: R', '|-end|p2b: R|Slow Start|[silent]'];
+  const slowed = '|-start|p2b: R|ability: Slow Start';
+  assert.deepEqual([slid('2025-08-29'), slid('2025-08-29', slowed), slid('2025-10-01')].map(inTodaysLines), [slid('2025-08-29', slowed), slid('2025-08-29', slowed), slid('2025-10-01')]);
   // The Core of a Minior forms after the other abilities as well.
   const [core, scares] = [['|-formechange|p1b: S|Minior-Meteor||[from] ability: Shields Down'], ['|-ability|p1a: O|Intimidate|boost', '|-unboost|p2a: K|atk|1']];
   assert.deepEqual(['2024-05-22', '2025-02-01'].map(day => inTodaysLines(visit(day, [], ...core, ...scares))), [visit('2024-05-22', [], ...scares, ...core), visit('2025-02-01', [], ...core, ...scares)]);
@@ -715,6 +722,9 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   const herd = names => ['|poke|p1|Tauros, M|', ...names.flatMap(name => [`|poke|p1|Tauros-Paldea${name}, M|`, `|switch|p2a: T|Tauros-Paldea${name}, M, shiny|100/100`])];
   const breeds = herd(['-Combat', '-Blaze', '-Aqua']);
   assert.deepEqual([herd(['', '-Fire', '-Water']), breeds].map(inTodaysLines), [breeds, breeds]);
+  // Which Greninja one is has been left open since 18 June 2023.
+  const frog = (day, name) => [`|t:|${Date.parse(day) / 1000}`, `|poke|p1|${name}, M|`, '|switch|p1a: G|Greninja, M|100/100'];
+  assert.deepEqual([frog('2023-04-01', 'Greninja'), frog('2023-04-01', 'Greninja-*'), frog('2023-07-01', 'Greninja')].map(inTodaysLines), [frog('2023-04-01', 'Greninja-*'), frog('2023-04-01', 'Greninja-*'), frog('2023-07-01', 'Greninja')]);
   // Through Gen 5 a Wrap whose user had left ended without a word until 17 April 2025.
   const wrapped = (day, gen = 3) => ['|gen|' + gen, `|t:|${Date.UTC(2025, 3, day) / 1000}`, '|turn|1', '|-activate|p1a: A|move: Wrap|[of] p2a: C', '|-damage|p1a: A|94/100|[from] move: Wrap|[partiallytrapped]', '|upkeep',
     '|turn|2', '|faint|p2a: C', '|switch|p2a: D|Dugtrio, M|100/100', '|-heal|p1a: A|52/100|[from] item: Leftovers', '|-heal|p2a: D|100/100|[from] item: Leftovers', '|upkeep'];
@@ -778,6 +788,7 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   const met = ([one, other], ...rest) => ['|start', `|switch|p1a: A|${one}|100/100`, `|switch|p2a: B|${other}|100/100`, '|turn|1', ...rest.flat()];
   const acts = (...order) => [...order.map(([who, move = 'Growl']) => `|move|${who}|${move}|`), '|upkeep', '|turn|2'], [first, second] = ['p1a: A', 'p2a: B'];
   const poisoned = ['|-damage|p1a: A|50/100 psn|[from] psn', '|-heal|p2a: B|50/100|[from] item: Leftovers', '|upkeep', '|turn|2'];
+  const sung = (...order) => [...order.map(who => `|-start|${who}|perish3|[silent]`), ...order.map(who => `|-start|${who}|perish3`), '|upkeep', '|turn|2'], sped = ['|-ability|p1a: A|Speed Boost|boost', '|-boost|p1a: A|spe|1'];
   const slow = met(['Torkoal', 'Gengar'], acts([first], [second])), allowed = (lines, day = '2026-06-01') => formatWhenPlayed('gen3ou', then(lines, day)) !== 'gen3ou';
   assert.equal(formatWhenPlayed('gen3ou', then(slow, '2026-06-01')), 'gen3ou@@@+item:quickclaw');
   assert.deepEqual([
@@ -790,9 +801,12 @@ console.log('PASS: an older log is read as Showdown prints it today.');
     allowed(met(['Torkoal', 'Starmie'], ['|faint|p1a: A', '|faint|p2a: B', '|switch|p1a: C|Zapdos|100/100', '|switch|p2a: D|Zapdos|100/100'])),
     // Without its IV in Speed the slowest Tyranitar would come after the fastest Trapinch, but nobody lowers that.
     allowed(met(['Trapinch', 'Tyranitar'], acts([first], [second]))), allowed(met(['Trapinch', 'Snorlax'], acts([first], [second]))),
+    // The count of a Perish Song goes by Speed too, by what it was before a Speed Boost of the same turn's end.
+    allowed(met(['Torkoal', 'Gengar'], sung(first, second))), allowed(met(['Torkoal', 'Gengar'], sung(second, first))),
+    allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first))), allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first), sped, sung(second, first))),
     // Whatever a Ninjask had chosen before the Encore would have come first. A Gengar can have chosen a Focus Punch.
     ...['Ninjask', 'Gengar'].map(other => allowed(met(['Torkoal', other], acts([first, 'Encore'], [second, 'Protect']).toSpliced(1, 0, '|-start|p2a: B|Encore')))),
-  ], [false, false, false, false, false, false, true, false, false, false, true, true, false, true, false]);
+  ], [false, false, false, false, false, false, true, false, false, false, true, true, false, true, false, false, true, true, false]);
 }
 console.log('PASS: an order that no usual Speeds give tells of a Quick Claw where one was allowed.');
 
@@ -5115,10 +5129,10 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     guess: sets => { Object.assign(sets[0][0], { moves: ['Hidden Power Grass'], ivs: undefined }); sets[1][0].ability = 'Immunity'; }, most: 400 },
     // A Beast Boost that goes to the Speed leaves its holder little Attack, and with that Speed the one that was faster still needs all of its own.
     { formatid: 'gen9nationaldex', teams: [
-      [{ species: 'Latios', ability: 'Levitate', item: 'Leftovers', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Psychic'] }, { species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', moves: ['Protect'] }],
-      [{ species: 'Kartana', ability: 'Beast Boost', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Night Slash', 'Protect'] }],
+      [{ species: 'Latios', ability: 'Levitate', item: 'Leftovers', nature: 'Timid', evs: { hp: 4, spe: 252 }, moves: ['Psychic'] }, { species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', moves: ['Protect'] }],
+      [{ species: 'Kartana', ability: 'Beast Boost', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, spe: 252 }, ivs: { atk: 0 }, moves: ['Night Slash', 'Protect'] }],
     ], lead: ['team 12', 'team 1'], choices: [['move 1', 'move 1'], ['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 2']],
-    guess: sets => { Object.assign(sets[0][0], { nature: 'Modest', evs: { hp: 252, spa: 252 } }); Object.assign(sets[1][0], { nature: 'Adamant', evs: { hp: 252, atk: 252 } }); }, most: 400 },
+    guess: sets => { for (const team of sets) Object.assign(team[0], { nature: '', evs: {} }); }, most: 400 },
   ]) {
     const game = played(formatid, teams, lead, choices, 0, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
       const { ability, nature, evs, moves } = game.sets[s][i];

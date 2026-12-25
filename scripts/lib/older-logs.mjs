@@ -488,6 +488,8 @@ const HELD_BACK = [
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
   [4, /^\|-enditem\|([^|]*)\|[^|]* Berry\|\[eat\]$/, /^\|-(?:heal|boost|curestatus|start)\|([^|]*)\|/],
 ];
+// What an ally has comes right after the item that made room for it.
+const HANDED_ON = /^\|-activate\|[^|]*\|ability: Symbiosis\|[^|]*\|\[of\] (.*)$/;
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
   const out = lines.slice();
@@ -510,7 +512,7 @@ function hosted(lines) {
       const hurt = first && HAS_HP.test(out[i]) && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
       const into = ranks[hurt ? 0 : rank];
       into.push(out[i]);
-      while (rest && i + 1 < end && rest.exec(out[i + 1])?.[1] === who) into.push(out[++i]);
+      while (rest && i + 1 < end && [rest, HANDED_ON].some(told => told.exec(out[i + 1])?.[1] === who)) into.push(out[++i]);
       roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
     }
     // What the weather or terrain of one roused in another before a third one's took its place is never roused today.
@@ -536,6 +538,10 @@ function bred(lines) {
   return lines.map(line => line.replace(/^(\|(?:poke|switch|drag|replace)\|[^|]*\|Tauros-Paldea)(-Fire|-Water|)(?=[,|])/,
     (all, head, type) => head + BREED[type]));
 }
+
+// The preview leaves open which Greninja one is since 18 June 2023.
+const LEFT_OPEN = Date.UTC(2023, 5, 19);
+const leftOpen = lines => (playedBefore(lines, LEFT_OPEN) ? lines.map(line => line.replace(/^(\|poke\|[^|]*\|Greninja)(?=[,|])/, '$1-*')) : lines);
 
 // The coins that a Pay Day or a Make It Rain scatters are only told of through Gen 4 since 12 December 2022.
 const scattered = lines => (Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)) > 4 ? lines.filter(line => !/^\|-fieldactivate\|move: (?:Pay Day|Make It Rain)$/.test(line)) : lines);
@@ -684,7 +690,19 @@ function bonded(lines) {
   });
 }
 
+// One that was knocked out along with a Neutralizing Gas is told to have a Slow Start as the gas
+// ends, since 7 September 2025.
+const STIRRED = Date.UTC(2025, 8, 8);
+function stirred(lines) {
+  if (!playedBefore(lines, STIRRED)) return lines;
+  return lines.flatMap((line, i) => {
+    if (!/^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(line)) return [line];
+    const next = /^\|faint\|(.*)$/.exec(lines[i + 1])?.[1];
+    return next && lines[i + 2] === `|-end|${next}|Slow Start|[silent]` ? [line, `|-start|${next}|ability: Slow Start`] : [line];
+  });
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [trimmed, scattered, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

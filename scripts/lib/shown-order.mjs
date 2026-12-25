@@ -43,6 +43,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
     const one = active[side];
     if (kind === 'turn') {
       if (ended) weather = '';
+      for (const x of Object.values(active)) if (x.later) { x.stage = Math.min(6, x.stage + x.later); x.later = 0; }
       Object.assign(turn, { acts: [], before: paces(), off: false, encored: null });
       fallen = {}; last = null;
     } else if (kind === 'switch' || kind === 'drag') {
@@ -73,7 +74,12 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       if (!fallen[side]?.mon) delete fallen[side];
       last = null;
     } else if (kind === '-boost' || kind === '-unboost') {
-      if (what === 'spe' && one) one.stage = Math.max(-6, Math.min(6, one.stage + (kind === '-boost' ? 1 : -1) * Number(on)));
+      const by = (kind === '-boost' ? 1 : -1) * Number(on);
+      if (what === 'spe' && one) one[one.lately ? 'later' : 'stage'] = one.lately ? by : Math.max(-6, Math.min(6, one.stage + by));
+      if (one) one.lately = false;
+    } else if (kind === '-ability') {
+      // Every Speed at the end of a turn was read before a Speed Boost there raised one.
+      if (one) one.lately = what === 'Speed Boost';
     } else if (kind === '-setboost') {
       if (what === 'spe' && one) one.stage = Number(on);
     } else if (kind === '-clearallboost') {
@@ -95,8 +101,9 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
     }
     // Two lines in a row at the end of a turn, one for each side, that effects of one place
     // wrote. Among those as fast as one another a second number says which comes first.
-    const effect = /^-(?:damage|heal)$/.test(kind) && from && (from === weather ? { onResidualOrder: 'weather' } : effectOf(from));
-    if (effect?.onResidualOrder) {
+    const effect = kind === '-start' ? /^perish\d$/.test(what) && dex.moves.get('Perish Song').condition :
+      /^-(?:damage|heal)$/.test(kind) && from && (from === weather ? { onResidualOrder: 'weather' } : effectOf(from));
+    if (effect?.onResidualOrder && !line.includes('[silent]')) {
       const then = effect.onResidualSubOrder || 0;
       if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
