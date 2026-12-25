@@ -575,6 +575,10 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const [mine, theirs] = [['p1b: Wyrdeer', 'p2b: Landorus'], ['p2b: Landorus', 'p1b: Wyrdeer']].map(([who, foe]) => [`|-ability|${who}|Intimidate|boost`, `|-unboost|${foe}|atk|1`]);
   const swapped = [...swap('Skill Swap'), ...theirs, ...mine, '|move|p2b: Landorus|Rock Slide|p1b: Wyrdeer'];
   assert.deepEqual([[...swap('move: Skill Swap'), ...mine, ...theirs, swapped.at(-1)], swapped].map(inTodaysLines), [swapped, swapped]);
+  // Between allies it names neither ability, and says that it does not.
+  const among = '|-activate|p1b: Dusclops|Skill Swap|||[of] p1a: Incineroar', hint = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
+  const [cowed, frisked] = [['|-ability|p1b: Dusclops|Intimidate|boost', '|-unboost|p2a: Goodra|atk|1'], ['|-item|p2a: Goodra|Leftovers|[from] ability: Frisk|[of] p1a: Incineroar']];
+  assert.deepEqual([[among.replace('Skill', 'move: Skill'), ...cowed, ...frisked], [among, hint, ...frisked, ...cowed]].map(inTodaysLines), Array(2).fill([among, hint, ...frisked, ...cowed]));
   // Whoever a move of the one before sent in says so. A switch of a later turn, or of the
   // other side, is nobody's.
   const passed = ['|move|p2a: Zapdos|Baton Pass|p2a: Zapdos', '|', '|t:|1635176244', '|switch|p2a: Celebi|Celebi|363/363'];

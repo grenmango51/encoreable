@@ -397,7 +397,7 @@ function givenFirst(lines) {
     const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (x.startsWith(`|-ability|${who}|${ability}`) ||
       x.includes(`|[from] ability: ${ability}`) && x.endsWith(`|[of] ${who}`)));
     const [first, second] = [startOf(user, one), startOf(target, two)];
-    if (first === i + 1 && second > first) out.splice(first, end - first, ...lines.slice(second, end), ...lines.slice(first, second));
+    if (first === i + 1 + (lines[i + 1] === SWAP_HINT) && second > first) out.splice(first, end - first, ...lines.slice(second, end), ...lines.slice(first, second));
   }
   return out;
 }
