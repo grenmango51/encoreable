@@ -291,6 +291,13 @@ function gen3(lines) {
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
     const moved = new Set(entered.flatMap(([, own]) => own)), rest = out.slice(last, end).filter(line => !moved.has(line));
+    // Where two bring the same weather, the first one to enter has started it before the other.
+    for (const [k, [, own]] of turn ? entered.entries() : []) {
+      const at = own.findIndex(line => WEATHER.test(line)), ability = /\[from\] ability: ([^|]*)/.exec(own[at])?.[1];
+      const first = ability && entered.slice(0, k).find(([line, own]) => !own.some(line => line.includes('|0 fnt|')) &&
+        Object.values(Dex.forGen(3).species.get(line.split('|')[3].split(',')[0]).abilities).every(name => name === ability));
+      if (first) first[1].push(own.splice(at, 1)[0].replace(/\|\[of\] .*$/, `|[of] ${first[0].split('|')[2]}`));
+    }
     // One in love with whoever left gets over it once the one that enters is done.
     const over = rest.findIndex(line => /^\|-end\|[^|]*\|Attract\|\[silent\]$/.test(line));
     if (over >= 0) {

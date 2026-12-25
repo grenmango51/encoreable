@@ -983,6 +983,10 @@ console.log('PASS: a thrown Berry was its thrower\'s.');
   const grudge = '|-activate|p2a: Suicune|move: Grudge|Surf', burnt = '|faint|p1a: Ninetales';
   check(play('gen3customgame', [team(['Ninetales', 'Flash Fire', ['Grudge'], '', 60]), team(['Suicune', 'Pressure', ['Surf'], 'Mystic Water', 67])], ['move 1', 'move 1']),
     [[[burnt, grudge], [grudge, burnt]]]);
+  // Where both bring the same weather, the first one to enter now starts it before the other, which could be the faster one.
+  const both = ['p2a', 'p1a'].map(at => `|switch|${at}: Tyranitar|Tyranitar, M|341/341`), storm = at => `|-weather|Sandstorm|[from] ability: Sand Stream|[of] ${at}: Tyranitar`;
+  check(play('gen3customgame', [team(['Forretress', 'Sturdy', ['Explosion']], ['Tyranitar', 'Sand Stream', ['Splash']]), team(['Abra', 'Synchronize', ['Splash']], ['Tyranitar', 'Sand Stream', ['Splash']])],
+    ['move 1', 'move 1'], ['switch 2', 'switch 2']), [[[...both, storm('p1a')], [both[0], storm('p2a'), both[1]]]]);
   // Whoever the Spikes knock out faints before the next one enters, which is too late for that where it was the last one.
   const [ghost, bird] = [['|switch|p2a: Shedinja|Shedinja, M|1/1', '|-damage|p2a: Shedinja|0 fnt|[from] Spikes'], '|switch|p1a: Aerodactyl|Aerodactyl, M|301/301'];
   const spiked = (...third) => play('gen3customgame', [team(['Forretress', 'Sturdy', ['Spikes', 'Explosion']], ['Aerodactyl', 'Rock Head', ['Splash']]),
