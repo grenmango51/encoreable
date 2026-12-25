@@ -4717,13 +4717,17 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [s !== 0 && !other, s !== 1 && !other] });
     assert(built.report.complete && work.rebuilds <= most, `${shown} ${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
-  // An older log states every maximum, which the IVs of a typed move have to leave as it is.
-  {
+  // An older log states every maximum, which the IVs of a typed move have to leave as it is. Where the usual
+  // ones for its type take a point off the highest HP there is, others give the same type.
+  for (const [spread, max] of [
+    [{ evs: { hp: 44, spe: 252 }, ivs: { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 } }, '341/341'],
+    [{ evs: { hp: 252, atk: 252 }, ivs: { hp: 31, atk: 30, def: 31, spa: 30, spd: 30, spe: 30 } }, '394/394'],
+  ]) {
     const game = played('gen3ou', [
-      [{ species: 'Salamence', ability: 'Intimidate', nature: 'Jolly', evs: { hp: 44, spe: 252 }, ivs: { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }, moves: ['Hidden Power Flying'] }],
+      [{ species: 'Salamence', ability: 'Intimidate', nature: 'Jolly', ...spread, moves: ['Hidden Power Flying'] }],
       [{ species: 'Skarmory', ability: 'Keen Eye', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Spikes'] }],
     ], ['move 1', 'move 1'], [['move 1', 'move 1']], -1);
-    assert(game.observed.some(line => line.endsWith('|341/341')));
+    assert(game.observed.some(line => line.endsWith(`|${max}`)));
     const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
     assert(built.report.complete && work.rebuilds <= 120, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }

@@ -2194,7 +2194,18 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       const filled = { ...set, ...guess, ...(guess.ivs && { ivs: { ...guess.ivs } }) };
       current.validateSet(filled, {});
       if (hpAt(model, species, filled, guess.evs.hp) === max) continue;
-      const hp = hpGuess(model, filled, max);
+      let hp = hpGuess(model, filled, max);
+      // Other IVs can give it the same type and leave that point where it is.
+      const typed = hp === undefined && set.moves.map(name => dex.moves.get(name)).find(move => move.id === 'hiddenpower' && move.type !== 'Normal');
+      const masks = typed ? Array.from({ length: 64 }, (_, mask) => STAT_IDS.filter((_, k) => mask >> k & 1)).sort((a, b) => a.length - b.length) : [];
+      for (const lower of masks) {
+        const ivs = Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap - lower.includes(s)]));
+        if (dex.getHiddenPower(ivs).type !== typed.type || !legalSet(current, { ...filled, ivs })) continue;
+        hp = hpGuess(model, { ...filled, ivs }, max);
+        if (hp === undefined) continue;
+        filled.ivs = ivs;
+        break;
+      }
       if (hp !== undefined) Object.assign(guess, { evs: invest(guess.evs, 'hp', hp, training.budget), ivs: TeamValidator.fillStats(filled.ivs, training.ivCap) });
     }
     // Rank further items by what the simulator asked about near the
