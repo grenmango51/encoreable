@@ -5621,6 +5621,30 @@ for (const [species, ability, idle, evs, wrong] of [['Suicune', 'Pressure', 'Rai
   const given = share.exact.amounts(was ? 236 / 299 : real.hp / guess.hp).flat(), room = share.exact.room(share.max);
   assert(given.includes(real.by) && given.some(by => by >= room[0] && by <= room[1]), `${species} ${real.by} ${given} ${room}`);
 }
+// Two rolls that only together print the third line of six hits stand while the rest of that turn is drawn. A play
+// that starts them over takes the first roll that prints each line, and has none left for the third.
+{
+  const formatid = 'gen9doublesubers';
+  const set = (species, gender, ability, moves, more = {}) => ({ species, gender, ability, moves, nature: 'Serious', evs: { hp: 252 }, item: '', ...more });
+  const teams = [
+    [set('Blissey', 'F', 'Natural Cure', ['Calm Mind']), set('Clefairy', 'F', 'Magic Guard', ['Calm Mind'])],
+    [set('Archaludon', 'M', 'Stamina', ['Iron Defense'], { item: 'Leftovers', nature: 'Bold', evs: { hp: 216, def: 140, spe: 128 } }),
+      set('Whimsicott', 'M', 'Prankster', ['Beat Up'], { nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 } }),
+      set('Kingambit', 'M', 'Defiant', ['Protect']), set('Landorus', 'M', 'Sheer Force', ['Protect']), set('Ogerpon', 'F', 'Defiant', ['Protect']), set('Tornadus', 'M', 'Prankster', ['Protect'])],
+  ].map((team, s) => Teams.pack(checkedTeam(formatid, team, `p${s + 1}`)));
+  const battle = new Battle({ formatid, seed: '654,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  battle.makeChoices('team 12', 'team 123456');
+  battle.makeChoices('move 1, move 1', 'move 1, move 1 -1');
+  const observed = inTodaysLines(extractChannelMessages(battle.log.join('\n'), [0])[0]);
+  battle.destroy();
+  const [dropped, kept] = await Promise.all([false, true].map(settledRolls => reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
+    sampleSeed: 1, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true, directed: 0.03,
+    pins: { subs: { 2: 0, 4: 0 }, turns: { 2: 1, 4: 1 }, variants: [] }, settledRolls })));
+  assert.equal(dropped.report.diffs[0]?.index, 7);
+  assert(kept.report.complete, JSON.stringify(kept.report.diffs[0]));
+}
+console.log('PASS: rolls worked out for the lines of a turn stand while the rest of it is drawn.');
+
 // A Counter gives back a hit its user has just taken: read from a guess with another Attack, it goes by the one
 // who dealt that hit, by the same roll, also where it falls on another one that this move brought in.
 for (const [formatid, one, other, next] of [

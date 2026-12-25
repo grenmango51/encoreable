@@ -2596,7 +2596,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }),
       // Where no roll of a hit comes near, no die before it is why.
       ...(retry !== 'full' && { directed: 0.03 }),
-      pins: base?.built.pins,
+      pins: base?.built.pins, settledRolls: retry === 'rolls',
       // An unseen choice keeps its number only under the layout it was found in.
       layouts: base?.built.pins?.layouts ?? base?.built.layouts,
       // When one slot changes, the first disagreement often stays on
@@ -5039,7 +5039,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const refused = new Set();
       for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
         const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
-        let again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
+        const start = { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } };
+        let again = await test(trial.sets, start, 'rolls');
+        // The turn can also ask for them to be drawn anew with the rest of it.
+        if (!better(again.score, trial.score)) {
+          const anew = await test(trial.sets, start, 'prior');
+          if (better(anew.score, again.score)) again = anew;
+        }
         for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
         // A duration drawn in between can come out another length on the way to the next hit.
         if (!again.built.report.complete && otherLength(difference(again)) && better(again.score, trial.score)) again = await otherDice(again);

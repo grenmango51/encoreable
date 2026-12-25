@@ -5365,6 +5365,8 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
  *                     searched. A pin on a turn that fails is dropped and searched.
  *                     `proof`, the dice and choices the proof was read under, only
  *                     says whether the first run broke it (`brokenProof`).
+ * @param settledRolls  the pins on the turn that fails were worked out for its lines:
+ *                     they stay unless the turn gets further without them.
  * @param threads      how many threads the dice search may use, this one included;
  *                     the machine's own count by default. The answer is the same
  *                     for any count.
@@ -5426,6 +5428,7 @@ async function reconstructOnce({
   variantBudget = maxVariants,
   redrawBudget = Infinity,
   directed = false,
+  settledRolls = false,
   samplePriorities = false,
   preferredChoice = null,
   maxBacktracks = 6,
@@ -5685,9 +5688,18 @@ async function reconstructOnce({
     const known = localExact?.get(t);
     const held = known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo;
     const clearFrom = held ? t + 1 : t;
+    const before = settledRolls && !held && { run, subs: { ...subs }, subTurn: { ...subTurn }, variant: variants[t] };
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = carried[k] || 0;
     run = await playTrial('after clearing a turn', clearFrom);
+    // Rolls worked out for the lines of this very turn stand unless it gets further without
+    // them. What comes after those lines is still to be drawn.
+    if (before && run.badTurn === t && scoreOf(before.run, t)[0] >= scoreOf(run, t)[0]) {
+      for (const [i, value] of Object.entries(before.subs)) if (before.subTurn[i] === t) { subs[i] = value; subTurn[i] = t; }
+      variants[t] = before.variant;
+      run = before.run;
+      count('worked out rolls kept');
+    }
   }
 
   // Backtracking throws away turns that were already right, on the chance that a
