@@ -5152,6 +5152,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Iron Valiant', ability: 'Quark Drive', item: 'Iron Ball', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Trick Room', 'Calm Mind'] }],
     ], lead: ['team 12', 'team 12'], choices: [['move 1, move 1 -1', 'move 1, move 1'], ['move 2, move 1 -1', 'move 2 1, move 2'], ['move 1, move 1 -1', 'move 3, move 2']],
     guess: sets => { Object.assign(sets[1][0], { item: 'Black Belt', evs: { hp: 252, def: 252 } }); sets[1][1].item = 'Black Belt'; }, most: 40 },
+    // The Sableye goes ahead by its Prankster, which puts it before the Grafaiai unless that has it too, and that then needs the Whimsicott to have it.
+    { formatid: 'gen9doublesou', teams: [
+      [{ species: 'Grafaiai', ability: 'Prankster', item: 'Leftovers', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Toxic', 'Protect', 'Knock Off'] },
+        { species: 'Sableye', ability: 'Prankster', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Foul Play', 'Protect', 'Will-O-Wisp'] }],
+      [{ species: 'Staraptor', ability: 'Intimidate', item: 'Leftovers', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Agility', 'Protect'] },
+        { species: 'Whimsicott', ability: 'Prankster', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Tailwind', 'Light Screen', 'Protect', 'Moonblast'] }],
+    ], lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1 2', 'move 1, move 1'], ['move 1 1, move 1 2', 'move 2, move 2'], ['move 2, move 2', 'move 1, move 3'], ['move 3 1, move 3 2', 'move 1, move 4 2']],
+    guess: sets => { sets[0][0].ability = 'Unburden'; sets[0][1].ability = 'Keen Eye'; sets[1][1].ability = 'Infiltrator'; }, most: 40 },
     // A Reuniclus that gave its Regenerator away comes back with no more than it left with, so its partner had none to give.
     { formatid: 'gen9doublesou', teams: [
       [{ species: 'Reuniclus', ability: 'Regenerator', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Skill Swap'] },

@@ -4455,6 +4455,29 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (further()) return [];
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
     };
+    // An ability that lets its holder go ahead (Prankster) can put it before one that has the same,
+    // and that one before a third. So each of the two at the next such place gets it, or loses it.
+    const ranked = async (model, { trial: base, moved }, depth = 3) => {
+      const goesAhead = ability => validator.dex.abilities.get(ability).onModifyPriority, [first, second] = actorsOf(difference(base));
+      const made = [];
+      for (const [slot, want] of [[first, true], [second, false]]) {
+        const set = slot && !slot.pinned && base.sets[slot.s][slot.i], id = slot && `${slot.side}:${slot.i}`;
+        const ability = set && Boolean(goesAhead(set.ability)) !== want && !moved.some(x => x.startsWith(`${id}:`)) && slot.abilities.find(x => Boolean(goesAhead(x)) === want);
+        const trial = ability && !done() && await test(replace(base.sets, slot, { ability }), base);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (further()) return;
+        const step = { trial, moved: [...moved, `${id}:swap`] };
+        if (readable(trial)) return step;
+        const paced = await inPlace(model, step);
+        if (further() || paced) return paced;
+        made.push(step);
+      }
+      for (const step of depth > 1 ? made : []) {
+        const kept = await ranked(model, step, depth - 1);
+        if (further() || kept) return kept;
+      }
+    };
     // Another ability, or another variant of a move, can be what this line needs
     // and still undo the hits its holder was fitted to before it. Each of those
     // is a place for the chain to start.
@@ -4474,7 +4497,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (readable(trial) && better(best.score, trial.score)) made.push({ trial, moved });
           noteTurned(slot, trial, patch);
           if (patch.ability && await keptAway(slot, trial)) return [];
-          const paced = patch.ability && await inPlace(model, { trial, moved });
+          const paced = patch.ability && (await inPlace(model, { trial, moved }) ||
+            !further() && validator.dex.abilities.get(patch.ability).onModifyPriority && await ranked(model, { trial, moved }));
           if (further()) return [];
           if (paced) made.push(paced);
         }
