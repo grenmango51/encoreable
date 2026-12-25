@@ -1706,6 +1706,25 @@ console.log('PASS: an earlier item can explain an extra field announcement befor
 }
 console.log('PASS: a fainted partner keeps its side and a hidden choice can wait behind a knockout.');
 
+// How long a trap holds shows first on the turn where it still hurts or already ends.
+{
+  const formatid = 'gen9ou';
+  const teams = [{ species: 'Toxapex', ability: 'Regenerator', moves: ['Infestation', 'Recover'] }, { species: 'Clefable', ability: 'Unaware', moves: ['Soft-Boiled', 'Calm Mind'] }]
+    .map(set => Teams.pack([{ name: set.species, item: '', nature: 'Bold', evs: { hp: 252 }, ...set }]));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+  game.makeChoices('team 1', 'team 1');
+  for (const move of [1, 2, 2, 2, 2, 2]) game.makeChoices(`move ${move}`, 'move 2');
+  const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
+  game.destroy();
+  assert.equal(observed.filter(line => /^\|-damage\|.*\[partiallytrapped\]/.test(line)).length, 5);
+  for (let sampleSeed = 1; sampleSeed <= 4; sampleSeed++) {
+    const { report } = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed, threads: 1,
+      maxProbes: 96, maxBacktracks: 3, maxDieBacktracks: 1, maxVariants: 8, stopAtMismatch: true, fixedReadings: true });
+    assert(report.complete, JSON.stringify(report.diffs));
+  }
+}
+console.log('PASS: a trap that ended too early is drawn again where it began.');
+
 // Turn six needs a change to the faster Pokémon's equipment. The
 // public name on its move belongs to a teammate until the disguise ends.
 {

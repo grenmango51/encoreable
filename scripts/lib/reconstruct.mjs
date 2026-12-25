@@ -6583,14 +6583,18 @@ async function reconstructOnce({
     // A line that is no HP figure - a lock, a sleep or a confusion ending a
     // turn early or late - was decided by a die thrown when it began, which
     // showed nothing then. So every earlier turn is tried, latest first, for a
-    // die that brings this turn closer, and only such a die is redrawn.
-    const attacker = hiddenCulprit(segments[t], run.diffs[0]?.expected, channel);
+    // die that brings this turn closer, and only such a die is redrawn. So it is
+    // for the damage of a trap that ends here instead.
+    const [hurtLine, endLine] = [run.diffs[0]?.expected, run.diffs[0]?.actual].map(l => String(l).split('|'));
+    const outlasted = hurtLine[1] === '-damage' && endLine[1] === '-end' && hurtLine[2] === endLine[2] &&
+      hurtLine.some(part => part.startsWith('[from] ') && part.replace(/^\[from\] (move: )?/, '') === endLine[3]);
+    const attacker = !outlasted && hiddenCulprit(segments[t], run.diffs[0]?.expected, channel);
     // A short trial only goes back to turns that can have moved this HP, and by no more than those can.
     const brief = stopAtMismatch && directed && directed !== true, hurt = !brief || blameTurns(segments, t, run.diffs[0]?.expected, []).length;
     const onAttacker = attacker && (backtracks % 2 === 1 || !hurt);
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
-    const hpFigure = /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
+    const hpFigure = !outlasted && /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
     const [wanted, shown] = stopAtMismatch && hpFigure && !onAttacker ? [run.diffs[0].expected, run.diffs[0].actual].map((l) => {
       const p = String(l).split('|');
       return HP_FIELD[p[1]] && p[2] === String(line).split('|')[2] ? hpRank(String(p[HP_FIELD[p[1]]]).split(' ')[0], false)?.rank : undefined;
