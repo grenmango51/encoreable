@@ -116,17 +116,17 @@ export function maskTimestamps(lines) {
 }
 
 // Showdown used to print the team sizes above the game type and generation, or
-// above the team preview. Today they stand right before the start, so an older log
-// is read in that order.
+// above the team preview. Today they stand right before the start and count those that
+// were picked, so an older log is read that way.
 function headed(lines) {
   const first = lines.findIndex(line => line.startsWith('|teamsize|'));
   if (first < 0) return lines;
   const start = lines.indexOf('|start', first);
   const sizes = lines.slice(first, start).filter(line => line.startsWith('|teamsize|'));
-  const from = start - sizes.length;
+  const from = start - sizes.length, picked = Number(/^\|teampreview\|(\d+)/.exec(lines.find(line => line.startsWith('|teampreview|')))?.[1] || Infinity);
   if (start < 0 || lines.slice(from, start).every(line => line.startsWith('|teamsize|'))) return lines;
   const rest = lines.slice(0, start).filter(line => !line.startsWith('|teamsize|'));
-  return [...rest, ...sizes, ...lines.slice(start)];
+  return [...rest, ...sizes.map(line => line.replace(/\d+$/, size => Math.min(size, picked))), ...lines.slice(start)];
 }
 
 // A dance that Dancer copied fails without a word of where it came from for a Pokemon

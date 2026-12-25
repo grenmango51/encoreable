@@ -477,6 +477,9 @@ console.log('PASS: historical bans require a rejected preview or a recorded evol
     e => e.conflict?.species === 'Urshifu');
   const crowned = ['|poke|p2|Zamazenta-*|', '|switch|p2a: Z|Zamazenta-Crowned|100/100', '|move|p2a: Z|Behemoth Bash|p1a: J'];
   assert.equal(formatWhenPlayed(formatid, crowned), `${formatid}@@@+pokemon:zamazentacrowned`);
+  // A preview says how many of a team could come along where that was a rule of its own.
+  assert.deepEqual([3, 4, 6].map(n => formatWhenPlayed('gen9ou', [`|teampreview|${n}`])), ['gen9ou@@@pickedteamsize=3', 'gen9ou@@@pickedteamsize=4', 'gen9ou@@@pickedteamsize=6']);
+  assert.equal(formatWhenPlayed('gen9ou', ['|teampreview']), 'gen9ou');
 }
 console.log('PASS: an unseen wildcard keeps its uncertainty when the validator accepts a different forme.');
 {
@@ -510,6 +513,8 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   assert.deepEqual(battleLines(today), today);
   assert.deepEqual(battleLines([type, one, two, gen, tier, clear, poke, preview, ...rest]), today);
   assert.deepEqual(battleLines([one, two, type, gen, tier, clear, poke, preview, ...rest]), today);
+  // They counted the whole team where only some of it was picked.
+  assert.deepEqual(battleLines([one, two, type, gen, tier, clear, poke, '|teampreview|3', ...rest]), [type, gen, tier, clear, poke, '|teampreview|3', '|teamsize|p1|3', '|teamsize|p2|3', ...rest]);
   // Versions differ in the silent lines they print for a Pokemon called back or fainted,
   // and in some of their words.
   const back = ['|-start|p1a: K|fallen2|[silent]', '|-end|p1a: G|Protosynthesis|[silent]', '|switch|p1a: D|Dondozo, M|100/100'];

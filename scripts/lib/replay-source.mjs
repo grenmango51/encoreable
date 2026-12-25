@@ -161,12 +161,15 @@ const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quic
 export function formatWhenPlayed(formatid, lines) {
   if (!expandedFormat(formatid)) return formatid;
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  // The preview says how many of them can come along.
+  const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
   const lifted = [
     ...clausesThen(dex, rules, lines),
     ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines) ? ['+item:quickclaw'] : []),
+    ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
