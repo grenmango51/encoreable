@@ -3899,16 +3899,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // A target that never showed its choice may have chosen no move the guesses for it hold.
+    // A target that never showed its choice may have chosen no move the guesses for it hold: a
+    // Sucker Punch that hit takes an attack, one that failed a move that it cannot be used on.
     const tryAttacks = async () => {
-      const slot = missedChoice(diff) && slots.find(x => x.side === identSide(want[4]) && x.name === identName(want[4])), { dex } = validator;
+      const { dex } = validator, missed = missedChoice(diff), failed = !missed && missedChoice({ ...diff, expected: diff.actual, actual: diff.expected });
+      const [, , , name, whom] = missed ? want : got, used = dex.moves.get(name);
+      const slot = (missed || failed) && slots.find(x => x.side === identSide(whom) && x.name === identName(whom));
       const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       if (!optional.length || slot.pinned) return false;
       const required = set.moves.filter(m => !optional.includes(m));
-      const attacks = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
-        .filter(move => move.category !== 'Status' && move.priority >= 0 && !move.flags.charge);
-      for (const first of [false, true]) {
-        const fits = attacks.filter(move => move.priority > 0 === first);
+      const refused = move => used.onTry?.call({ dex, queue: { willMove: () => ({ choice: 'move', move }) } }, { volatiles: {} }, { volatiles: {} }) === false;
+      const fitting = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(move => !move.flags.charge &&
+        (missed ? move.category !== 'Status' && move.priority >= 0 : move.priority < used.priority && refused(move)));
+      for (const usual of [true, false]) {
+        const fits = fitting.filter(move => !move.priority === usual);
         if (fits.some(move => set.moves.includes(move.name))) continue;
         for (const move of fits.slice(0, 4)) {
           if (await tryChange(slot, { moves: [...required, move.name] })) return true;
