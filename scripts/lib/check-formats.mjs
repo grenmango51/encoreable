@@ -575,6 +575,9 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   const [mine, theirs] = [['p1b: Wyrdeer', 'p2b: Landorus'], ['p2b: Landorus', 'p1b: Wyrdeer']].map(([who, foe]) => [`|-ability|${who}|Intimidate|boost`, `|-unboost|${foe}|atk|1`]);
   const swapped = [...swap('Skill Swap'), ...theirs, ...mine, '|move|p2b: Landorus|Rock Slide|p1b: Wyrdeer'];
   assert.deepEqual([[...swap('move: Skill Swap'), ...mine, ...theirs, swapped.at(-1)], swapped].map(inTodaysLines), [swapped, swapped]);
+  // A Jaw Lock held its user alone beside a Ghost.
+  const bite = (day, ...held) => ['|gen|9', `|t:|${Date.UTC(2026, 10, day) / 1000}`, '|move|p2b: Moon|Jaw Lock|p1b: Dusclops', '|-damage|p1b: Dusclops|76/100', ...held.map(who => `|-activate|${who}|trapped`), '|upkeep'];
+  assert.deepEqual([bite(20, 'p2b: Moon'), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')].map(inTodaysLines), [bite(20), bite(20, 'p2b: Moon', 'p1b: Dusclops'), bite(26, 'p2b: Moon')]);
   // Between allies it names neither ability, and says that it does not.
   const among = '|-activate|p1b: Dusclops|Skill Swap|||[of] p1a: Incineroar', hint = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
   const [cowed, frisked] = [['|-ability|p1b: Dusclops|Intimidate|boost', '|-unboost|p2a: Goodra|atk|1'], ['|-item|p2a: Goodra|Leftovers|[from] ability: Frisk|[of] p1a: Incineroar']];
