@@ -545,10 +545,10 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const later = ['|move|p1a: Jirachi|U-turn|p2a: Gengar', '|-immune|p2a: Gengar', '|switch|p2a: Gengar|Gengar, M|100/100', '|turn|3', '|switch|p1a: Swampert|Swampert, F|100/100'];
   const now = [...passed.slice(0, 3), `${passed[3]}|[from] Baton Pass`, ...later];
   assert.deepEqual([[...passed, ...later], now].map(inTodaysLines), [now, now]);
-  // A Terastallized Pokemon no longer has its type told in a silent line. Others do.
-  const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M, tera:Fairy|100/100'];
+  // A Terastallized Pokemon no longer has its type told in a silent line, but where it comes in.
+  const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M|100/100'];
   assert.deepEqual(inTodaysLines([typed('p2a: K', 'Dark'), grown[0], typed('p2a: K', 'Fairy'), grown[1], typed('p1a: K', 'Water'), grown[2], typed('p2a: K', 'Fairy')]),
-    [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2]]);
+    [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2].replace(', M', ', M, tera:Fairy')]);
   // Two that come in at once act by the priority of their effects since 28 January 2025.
   const visit = (day, last, ...effects) => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1b: S|Sinistcha|24/100', ...last, '|switch|p1a: O|Ogerpon-Hearthflame-Tera, F, tera:Fire|36/100', ...effects, '|turn|5'];
   const [tea, embodied] = [['|-heal|p1a: O|61/100|[from] ability: Hospitality|[of] p1b: S'], ['|-ability|p1a: O|Embody Aspect (Hearthflame)|boost', '|-boost|p1a: O|atk|1']];
@@ -4012,6 +4012,18 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
     const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
     assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
+  {
+    // A hit that a Focus Sash had to hold off was that strong by itself. The dice of this
+    // seed make a weaker one a critical hit, which nobody was told of.
+    const bird = spa => [{ species: 'Pelipper', ability: 'Drizzle', nature: 'Bold', evs: { hp: 32, spa }, moves: ['Weather Ball', 'Tailwind'] }, ...others];
+    const game = played('gen9championsdoublesou', [bird(32), [{ species: 'Flamigo', ability: 'Scrappy', item: 'Focus Sash', nature: 'Jolly', evs: { atk: 32, spe: 32 }, moves: ['Protect', 'Bulk Up'] }, ...others]],
+      ['team 123456', 'team 123456'], [['move 2, move 1', 'move 1, move 1'], ['move 1 1, move 1', 'move 2, move 1']], 0);
+    const weak = checkedTeam(game.formatid, bird(0).map(set => ({ nature: 'Serious', item: '', ...set })), 'p1');
+    const built = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: [weak, game.sets[1]].map(team => Teams.pack(team)),
+      sampleSeed: 23, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true });
+    const [{ expected, actual }] = built.report.diffs;
+    assert.deepEqual([expected, actual.split('|', 3).join('|')], ['|-enditem|p2a: Flamigo|Focus Sash', '|-damage|p2a: Flamigo']);
   }
   {
     // Who a Zoroark was shown as says who stood last, until it has Terastallized.

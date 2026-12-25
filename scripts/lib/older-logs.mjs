@@ -350,14 +350,16 @@ function masked(lines) {
 }
 
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
-// came in and at the end of a turn, until 21 December 2022.
+// came in and at the end of a turn, until 21 December 2022. Its details did not say so yet.
 function crowned(lines) {
-  const changed = new Set(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
-  return lines.filter((line) => {
+  const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
+  return lines.flatMap((line) => {
     const [, kind, who, what, , silent] = line.split('|');
-    if (kind === '-terastallize') changed.add(id(who));
+    if (kind === '-terastallize') changed.set(id(who), what);
     if (kind === 'faint') changed.delete(id(who));
-    return !(kind === '-start' && what === 'typechange' && silent === '[silent]' && changed.has(id(who)));
+    const type = changed.get(id(who));
+    if (type && kind === '-start' && what === 'typechange' && silent === '[silent]') return [];
+    return type && ['switch', 'drag'].includes(kind) && !what.includes(', tera:') ? [line.replace(`|${what}|`, `|${what}, tera:${type}|`)] : [line];
   });
 }
 

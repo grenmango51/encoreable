@@ -4060,6 +4060,8 @@ function scoreOf(run, t) {
   if (opensMoveAct(wantText) && opensMoveAct(gotText) && want[2] !== got[2]) {
     return [diff.index, 1, 1];
   }
+  // A critical hit nobody was told of is the wrong die, however strong the hit had to be.
+  if (got[1] === '-crit' && want[1] !== '-crit') return [diff.index, 0, 0];
   let fields = 0;
   while (fields < want.length && fields < got.length && want[fields] === got[fields]) fields++;
   const crossActorMove = want[1] === 'move' && got[1] === 'move' && want[2] !== got[2];
