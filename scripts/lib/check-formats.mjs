@@ -1047,6 +1047,15 @@ for (const set of ambiguous) {
   assert(set.boxes.assumedMoves.every(m => !entry.moves.includes(m)));
 }
 
+// Nor does the Tera type of one that either could have been: both take it as a guess.
+{
+  const lines = ['|poke|p1|Hydreigon, F|', '|poke|p1|Zoroark-Hisui, F|', '|poke|p1|Jirachi|', '|poke|p2|Blissey, F|', '|teampreview', '|start', '|switch|p1a: Hydreigon|Hydreigon, F|100/100',
+    '|switch|p2a: Blissey|Blissey, F|100/100', '|turn|1', '|-terastallize|p1a: Hydreigon|Poison', '|move|p1a: Hydreigon|Focus Blast|p2a: Blissey', '|-miss|p1a: Hydreigon|p2a: Blissey', '|upkeep', '|turn|2'];
+  assert.deepEqual(setsFromLog(lines, 'p1', 'gen9nationaldex', { standIn: true }).sets.map(set => [set.teraType, set.boxes.teraType]), [['Poison', 'assumed'], ['Poison', 'assumed'], [undefined, 'assumed']]);
+  const shown = lines.map(line => line.replace('Focus Blast', 'Draco Meteor'));
+  assert.deepEqual(setsFromLog(shown, 'p1', 'gen9nationaldex', { standIn: true }).sets.map(set => [set.teraType, set.boxes.teraType]), [['Poison', 'read'], [undefined, 'assumed'], [undefined, 'assumed']]);
+}
+
 const national = TeamValidator.get('gen9championsnationaldex');
 assert(national.ruleTable.has('levelclausemod'));
 assert(national.ruleTable.has('natdexmod'));

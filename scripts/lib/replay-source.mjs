@@ -1619,9 +1619,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       abilities.set(sKey, switchedIn.get(sKey));
     }
 
-    if (kind === '-terastallize' && !ambiguousStay.has(sKey)) {
-      const mon = monOf(sKey);
-      if (mon) mon.teraType = p[3];
+    if (kind === '-terastallize') {
+      // Of one that can be the Pokemon shown or an Illusion of it, either can have that type.
+      const mon = monOf(sKey), other = ambiguousStay.get(sKey);
+      if (mon && !other) mon.teraType = p[3];
+      else if (other) for (const one of [mon, monOf(other)]) if (one) one.assumedTera ??= p[3];
     }
     if (kind === '-zpower' && sKey) powering.add(sKey);
     if (expandedFormat(formatid) && sKey) {
@@ -1935,7 +1937,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       gender: mon.gender,
       shiny: mon.shiny,
       level: mon.level || 50,
-      ...(mon.teraType && { teraType: mon.teraType }),
+      ...((mon.teraType || mon.assumedTera) && { teraType: mon.teraType || mon.assumedTera }),
       evs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
       // Champions does not dynamax, and this level is packed with the set.
       // It marks a movepool the log did not fill: an action that never showed
