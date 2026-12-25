@@ -4085,7 +4085,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           .filter(({ slot, patch }) => patch.moves.length && patch.moves.length < base.sets[slot.s][slot.i].moves.length);
         return !!first && await tryChange(first.slot, first.patch, base, second);
       };
-      if (by !== want) return without(told);
+      // One that the log tells of a little later is only in the wrong place.
+      if (by !== want) return !isLater(d) && without(told);
       if (base !== best) return false;
       const named = want[4] && !want[4].startsWith('[') ? toID(want[4]) : '';
       // It names one of several: a guess that it would have named instead is none of them.

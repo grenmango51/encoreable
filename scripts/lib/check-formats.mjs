@@ -4928,6 +4928,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Misdreavus', ability: 'Levitate', evs: { hp: 252 }, moves: ['Imprison', 'Rain Dance'] }],
       ],
       guess: ([, [misdreavus]]) => { misdreavus.moves = ['Imprison']; } },
+    // The Croagunk is only slower than the Slowking beside it: what its Anticipation saw stays among the foes' moves.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1']], most: 12,
+      teams: [
+        [{ species: 'Ursaluna-Bloodmoon', ability: "Mind's Eye", moves: ['Calm Mind', 'Earth Power'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Slowking-Galar', ability: 'Curious Medicine', evs: { spe: 252 }, moves: ['Nasty Plot'] }, { species: 'Croagunk', ability: 'Anticipation', evs: { hp: 252 }, moves: ['Nasty Plot'] }],
+      ],
+      guess: ([[ursaluna], team]) => {
+        for (const set of team) Object.assign(set, { nature: '', evs: {} });
+        Object.assign(ursaluna.boxes, { standIns: ['Earth Power'] });
+      } },
     // Only a physical Tera Blast sets off a Weak Armor: the Typhlosion was trained for Attack, not for Special Attack.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1 terastallize, move 1', 'move 1, move 1']], most: 12,
       teams: [
