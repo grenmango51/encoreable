@@ -1536,6 +1536,17 @@ function missedHit({ built }, diff, turns, slots) {
     ...(struck !== who && { shares: widened(ratio, lost, hidden) }) };
 }
 
+// Whether a move reached its target in only one of the two, where nothing but the HP of the
+// two decides that (Endeavor), which Showdown's own test of it tells.
+function weighsHP(dex, { turn, index, expected, actual }, turns) {
+  const refused = [expected, actual].map(line => /^\|-immune\|[^|]+$/.test(line)), hit = [expected, actual].find((_, k) => !refused[k]);
+  if (refused[0] === refused[1] || !/^\|-(?:damage|activate|end)\|/.test(hit)) return false;
+  const used = turns[turn].slice(0, index).findLast(line => line.startsWith('|move|')), read = new Set();
+  const mon = who => ({ get hp() { read.add(who); return 1; } });
+  try { dex.moves.get(used?.split('|')[3]).onTryImmunity?.call({ dex }, mon('target'), mon('user')); } catch { return false; }
+  return read.size === 2;
+}
+
 // A heal or a passive loss that ends a point off can start from the wrong exact
 // HP: the hit before it printed the right percentage, with more or less behind
 // it. Steps in that hit's damage as far as the point it is off by. An exact
@@ -2628,6 +2639,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const fitting = order === 'fit' || order === 'joint' || order === 'linked';
   const chaining = order === 'chain';
   let explored = null;
+  // Whether what stopped a trial says which way its stats have to go.
+  const readable = trial => Number.isFinite(trial.score[2]) || !trial.built.report.complete &&
+    (Boolean(missedHit(trial, difference(trial), turns, slots)) || weighsHP(validator.dex, difference(trial), turns));
   search: while (!best.built.report.complete && !done()) {
     // Other dice took the same teams further. What was tried from the earlier line
     // says nothing about this one.
@@ -2637,7 +2651,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Retry that order before returning to the next hit.
     if (fitting) order = Number.isFinite(best.score[2]) ? 'fit' : 'repair';
     const diff = difference(best);
-    if (chaining) order = Number.isFinite(best.score[2]) || missedHit(best, diff, turns, slots) ? 'chain' : 'repair';
+    if (chaining) order = readable(best) ? 'chain' : 'repair';
     const relevant = focus(diff, turns, slots, best.built.rawLog);
     const raw = best.built.report.diffs[0];
     onProgress(`trial ${work.rebuilds}: turn ${diff.turn}, line ${diff.index}: ${raw.expected} / ${raw.actual}` +
@@ -2688,9 +2702,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     let next = best;
     const further = () => next.score[0] > best.score[0] || next.score[1] > best.score[1];
-    // Whether what stopped a trial says which way its stats have to go.
-    const readable = trial => Number.isFinite(trial.score[2]) ||
-      !trial.built.report.complete && Boolean(missedHit(trial, difference(trial), turns, slots));
     const retreats = [];
     // And those that stop at the same line with something else in its place.
     const turned = [];
@@ -4774,8 +4785,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // One that goes by the user's HP has no roll to read a direction from.
             const [want, got] = [d.expected, d.actual].map(line => parseFloat(String(line).split('|')[3]));
             // A heal by a stat or by another one's maximum has none either.
-            const at = hitAt(d), missed = at?.leaves !== undefined || at?.gained ? want !== got && { more: want < got === !at.gained } :
-              missedHit(trial, d, turns, slots);
+            const at = hitAt(d), missed = at?.weighed !== undefined ? at.weighed !== null && { more: at.weighed } :
+              at?.leaves !== undefined || at?.gained ? want !== got && { more: want < got === !at.gained } : missedHit(trial, d, turns, slots);
             const back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
             const hit = hitAt(back ? back.diff : d);
             let more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
