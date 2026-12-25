@@ -3980,6 +3980,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Tyrantrum', ability: 'Rock Head', item: 'Choice Scarf', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Stealth Rock'] }],
     ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1'], ['switch 2', 'move 1']], 0),
     [{ nature: 'Modest' }, {}], 20],
+    // Without the Choice Scarf that Showdown refuses, a Ninetales is faster than a Lilligant with
+    // Hustle, which then needs less Attack for its hit than one with Chlorophyll.
+    [played('gen9ou', [
+      [{ species: 'Lilligant-Hisui', ability: 'Hustle', nature: 'Brave', evs: { hp: 252, spd: 252 }, moves: ['Axe Kick', 'Synthesis'] }],
+      [{ species: 'Ninetales', ability: 'Drought', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Calm Mind', 'Will-O-Wisp'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 1']], 0, '7,2,3,4'),
+    [{ ability: 'Chlorophyll', nature: 'Brave' }, { item: 'Choice Scarf', nature: 'Timid' }], 200],
     // A Chilly Reception is told of before it is used, which is when its user's turn to move came.
     [played('gen9ou', [
       [{ species: 'Slowking-Galar', ability: 'Regenerator', nature: 'Sassy', evs: { hp: 252, spd: 252 }, ivs: { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 0 }, moves: ['Chilly Reception'] },

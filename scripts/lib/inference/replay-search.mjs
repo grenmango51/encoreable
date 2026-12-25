@@ -4311,7 +4311,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const trial = toID(ability) !== toID(free.sets[slot.s][slot.i].ability) && !done() && await test(replace(free.sets, slot, { ability }), free);
               if (!trial) continue;
               if (better(trial.score, next.score)) next = trial;
-              const step = !further() && await inPlace(model, { trial, moved: ['item', `${slot.side}:${slot.i}:ability`] });
+              // In order again, a hit since can still have been fitted with the other ability (Hustle).
+              const made = { trial, moved: ['item', `${slot.side}:${slot.i}:ability`] };
+              const step = !further() && (readable(trial) ? made : await inPlace(model, made));
               if (further() || chaining && step && await chase([step])) return true;
             }
           }
