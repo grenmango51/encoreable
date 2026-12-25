@@ -596,6 +596,9 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   assert.deepEqual(inTodaysLines(apart), apart);
   const [costar, wet] = ['|-copyboost|p1b: S|p1a: O|[from] ability: Costar', '|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O'];
   assert.deepEqual(inTodaysLines(visit('2024-12-01', [], costar, wet)), visit('2024-12-01', [], wet, costar));
+  // A Berry waits for what everyone's entrance does.
+  const [bitten, rocks] = [['|-damage|p1b: S|50/100|[from] Stealth Rock', '|-enditem|p1b: S|Sitrus Berry|[eat]', '|-heal|p1b: S|75/100|[from] item: Sitrus Berry'], '|-damage|p1a: O|24/100|[from] Stealth Rock'];
+  assert.deepEqual(inTodaysLines(visit('2024-12-01', [], ...bitten, rocks)), visit('2024-12-01', [], bitten[0], rocks, ...bitten.slice(1)));
   // What another one does before the first move is not theirs.
   const crystal = visit('2024-12-01', [], ...tea, '|-terastallize|p2a: K|Fire');
   assert.deepEqual(inTodaysLines(crystal), crystal);
@@ -4846,16 +4849,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Clefable', ability: 'Unaware', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }, { species: 'Garganacl', ability: 'Purifying Salt', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Salt Cure'] }],
       ],
       guess: ([, [clefable]]) => Object.assign(clefable, { ability: 'Magic Guard' }) },
-    // Late in a battle, two that switch in the wrong order need Speeds that every hit before leaves them.
-    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ...Array.from({ length: 16 }, () => ['move 3', 'move 3']), ['switch 2', 'switch 2'], ['move 1', 'move 1']], most: 60,
+    // After a Skill Swap between allies, which names no ability, what one takes goes by the ability the other one had.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 1, move 1'], ['move 1, move 1', 'move 1 -2, move 1'], ['move 1, move 1', 'move 2 1, move 1']], most: 60, seed: '5,2,3,4',
       teams: [
-        [{ species: 'Metagross', ability: 'Clear Body', nature: 'Adamant', evs: { hp: 100, atk: 156, spe: 252 }, moves: ['Meteor Mash', 'Earthquake', 'Protect'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Seismic Toss'] }],
-        [{ species: 'Suicune', ability: 'Pressure', nature: 'Bold', evs: { hp: 252, def: 160, spa: 96 }, moves: ['Surf', 'Ice Beam', 'Protect'] }, { species: 'Skarmory', ability: 'Keen Eye', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Drill Peck'] }],
+        [{ species: 'Dondozo', ability: 'Oblivious', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Curse'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+        [{ species: 'Sableye', ability: 'Prankster', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Skill Swap', 'Shadow Claw'] }, { species: 'Clodsire', ability: 'Unaware', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Stockpile'] }],
       ],
-      guess: ([[metagross], [suicune]]) => {
-        Object.assign(metagross, { evs: { ...metagross.evs, hp: 252, atk: 252, spe: 4 } });
-        Object.assign(suicune, { evs: { ...suicune.evs, hp: 252, def: 4, spe: 252 } });
-      } },
+      guess: ([, [, clodsire]]) => Object.assign(clodsire, { ability: 'Water Absorb' }) },
+    // What nobody else could dodge missed one that holds a Bright Powder.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1']], most: 60, seed: '29,2,3,4',
+      teams: [
+        [{ species: 'Pincurchin', ability: 'Electric Surge', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Discharge'] }, { species: 'Clodsire', ability: 'Unaware', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Stockpile'] }],
+        [{ species: 'Spectrier', ability: 'Grim Neigh', item: 'Bright Powder', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Nasty Plot'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+      ],
+      guess: ([, [spectrier]]) => Object.assign(spectrier, { item: 'Life Orb' }) },
     // A Volbeat that goes behind a Clodsire under a Tailwind holds a Lagging Tail, and what it did first before that takes Prankster.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2']], most: 60,
       teams: [
