@@ -2387,6 +2387,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const ordered = lines.every(opensMoveAct);
     const [want, got] = lines.map(l => l.split('|'));
     const silent = ordered && !turns[d.turn].some(l => opensMoveAct(l) && l.split('|')[2] === got[2]);
+    // What a move that never came would have used up ends right there (Charge).
+    const [, stopped, idle] = String(turns[d.turn][d.index - 1]).split('|');
+    if (stopped === 'cant' && [want, got].some(p => p[1]?.startsWith('-') && p[2] === idle)) return true;
     if (want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && (!want[4] || missedChoice(d))) return true;
     if (!still.length && !silent) return false;
     return base.built.pins?.variants?.[d.turn] ||
@@ -3923,8 +3926,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const flinches = async () => {
       const made = [];
       if (want[1] !== 'cant' || want[3] !== 'flinch' || got[1] === 'cant' && got[3] === 'flinch') return made;
-      const mover = turns[diff.turn].slice(0, diff.index).map(line => line.split('|'))
-        .findLast(p => p[1] === 'move' && identSide(p[2]) !== identSide(want[2]))?.[2];
+      // Whoever hit it this turn, the last one first: others can have moved since.
+      const movers = [];
+      for (const p of turns[diff.turn].slice(0, diff.index).map(line => line.split('|'))) {
+        if (p[1] === 'move') movers.unshift({ who: p[2], hit: false });
+        if (p[1] === '-damage' && p[2] === want[2] && !p.some(tag => tag.startsWith('[from]')) && movers.length) movers[0].hit = true;
+      }
+      const mover = movers.find(({ who, hit }) => hit && identSide(who) !== identSide(want[2]))?.who;
       const slot = mover && slots.find(x => x.side === identSide(mover) && x.name === identName(mover)), { dex } = validator;
       if (!slot || slot.pinned) return made;
       const set = best.sets[slot.s][slot.i];
@@ -4251,13 +4259,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (toID(current[field]) !== toID(ability || item)) return false;
       const offered = ability ? slot.abilities : slot.items;
       if (!offered.length) return false;
-      let choices = ability ? offered : ['', ...offered], weighed = Boolean(ability);
+      const others = list => [...new Set(list)].filter(value => toID(value) !== toID(current[field]));
+      let choices = others(ability ? offered : ['', ...offered]), weighed = Boolean(ability);
       while (choices.length) {
         const [value] = choices;
         choices = choices.filter(x => x !== value);
-        if (toID(value) === toID(current[field])) continue;
         if (announcements >= 16 || done()) return false;
-        const trial = await test(replace(base.sets, slot, { [field]: value }), base);
+        // With all of them known by now, the last one still tells how the hit it was given for misses.
+        const sets = replace(base.sets, slot, { [field]: value });
+        const trial = await test(sets, base) || !weighed && !choices.length && await test(sets, base, 'again');
         if (!trial) continue;
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
@@ -4272,7 +4282,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const read = readings(hit.target).find(({ by }) => by === slot);
           if (read) {
             const items = askedItems(slot, equipment.get(`${slot.side}:${slot.i}`)?.get(read.at));
-            choices = [...new Set([...(await itemsFor(trial, slot, hit, (hit.diff || other).turn, read.at, items)).slice(0, 8), ...choices])];
+            choices = others([...(await itemsFor(trial, slot, hit, (hit.diff || other).turn, read.at, items)).slice(0, 8), ...choices]);
           }
         }
         // It can also speak of a move only guessed for a foe (Anticipation).
@@ -4294,7 +4304,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const event of events) {
               if (!event.startsWith('#item:')) continue;
               const candidate = validator.dex.items.get(event.slice(6));
-              if (candidate.exists && !choices.includes(candidate.name)) choices.push(candidate.name);
+              if (candidate.exists) choices = others([...choices, candidate.name]);
             }
           }
         }

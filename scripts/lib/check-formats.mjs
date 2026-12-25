@@ -580,6 +580,15 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // The Mega Evolution of whoever used Pursuit came with it, after the switch it caught.
   const [mega, chase] = [['|detailschange|p2a: T|Tyranitar-Mega, M', '|-mega|p2a: T|Tyranitar|Tyranitarite'], '|move|p2a: T|Pursuit|p1a: C|[from] Pursuit'];
   assert.deepEqual(inTodaysLines(['|turn|2', ...mega, chase]), ['|turn|2', '|-activate|p1a: C|move: Pursuit', ...mega, chase]);
+  // What ends as the next one leaves its place is that one's.
+  const gone = visit('2024-05-22', [], '|-activate|p1a: O|ability: Protosynthesis', '|-start|p1a: O|protosynthesisspa', '|-end|p2b: W|Protosynthesis|[silent]', '|switch|p2b: R|Rillaboom, F|100/100');
+  assert.deepEqual(inTodaysLines(gone), gone);
+  // A Mirror Herb waits for the end of the move, and comes ahead of a Berry that its Berserk or Life Orb kept until then.
+  const [copied1, burnt, shaken] = [['|-enditem|p2a: F|Mirror Herb', '|-boost|p2a: F|spa|1|[from] item: Mirror Herb'], '|-damage|p2b: P|40/100|[from] item: Life Orb', ['|-ability|p1b: M|Berserk|boost', '|-boost|p1b: M|spa|1']];
+  const eaten = who => [`|-enditem|${who}|Sitrus Berry|[eat]`, `|-heal|${who}|49/100|[from] item: Sitrus Berry`];
+  const frozen = (...after) => [`|t:|${Date.parse('2024-05-22') / 1000}`, '|move|p2b: P|Ice Beam|p1b: M', '|-damage|p1b: M|24/100', ...shaken, ...after, '|move|p2a: F|Protect|p2a: F'];
+  assert.deepEqual(inTodaysLines(frozen(...copied1, burnt, ...eaten('p1b: M'))), frozen(burnt, ...copied1, ...eaten('p1b: M')));
+  assert.deepEqual(inTodaysLines(frozen(...copied1, ...eaten('p1a: G'), burnt, ...eaten('p2b: P'))), frozen(...eaten('p1a: G'), burnt, ...copied1, ...eaten('p2b: P')));
   // So do a Protosynthesis and the seed of a terrain, but not where the weather they came into is what roused them.
   const [bolt, monkey, seeded] = [['|-activate|p1b: S|ability: Protosynthesis', '|-start|p1b: S|protosynthesisspa'], ['|-fieldstart|move: Grassy Terrain|[from] ability: Grassy Surge|[of] p1a: O'],
     ['|-enditem|p1a: O|Grassy Seed', '|-boost|p1a: O|def|1|[from] item: Grassy Seed']];
@@ -4484,7 +4493,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
   // else does that is an ability with other Speeds (Slush Rush), or other spreads, and then the
   // guesses beside the moves it showed are in the way as well (Last Resort).
   const spare = { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] };
-  for (const { formatid, teams, lead, choices, guess, most, probes = Infinity } of [
+  for (const { formatid, teams, lead, choices, guess, most, probes = Infinity, seed } of [
     { formatid: 'gen9championsdoublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 2, move 1'], ['move 1, move 1', 'move 1 1, move 1']], most: 60,
       teams: [
         [{ species: 'Weavile', ability: 'Pressure', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Swords Dance'] }, { species: 'Slowbro', ability: 'Oblivious', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Calm Mind'] }, ...bench],
@@ -4507,6 +4516,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Silvally', ability: 'RKS System', item: 'Lum Berry', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Multi-Attack', 'Crunch'] }],
       ],
       guess: ([, [silvally]]) => Object.assign(silvally, { item: 'Choice Scarf' }) },
+    // The Avalugg flinched from a hit of the Maushold, though the Blissey has moved since.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1, move 1']], most: 100, seed: '7,2,3,4',
+      teams: [
+        [{ species: 'Maushold', ability: 'Friend Guard', item: "King's Rock", moves: ['Population Bomb'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Avalugg', ability: 'Sturdy', moves: ['Recover'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
+      ],
+      guess: ([[maushold]]) => Object.assign(maushold, { item: 'Wide Lens' }) },
+    // An Electric move that never came would have used up the Charge: the Bellibolt that flinched chose another.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 3, move 1', 'move 1 1, move 1'], ['move 1 1, move 1', 'move 2, move 1'], ['move 2 1, move 1', 'move 2, move 1'], ['move 3, move 1', 'move 2, move 1']], most: 10,
+      teams: [
+        [{ species: 'Bellibolt', ability: 'Electromorphosis', evs: { hp: 252, spa: 252 }, moves: ['Thunderbolt', 'Thunder', 'Muddy Water'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+        [{ species: 'Incineroar', ability: 'Blaze', evs: { hp: 252, atk: 252 }, moves: ['Fake Out', 'Bulk Up'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Amnesia'] }],
+      ],
+      guess: sets => { for (const set of sets.flat()) set.item = ''; } },
     // Imprison refuses its foes the moves its user knows as well.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1 -1'], ['move 1, move 1', 'move 1, move 1 -1']], most: 4,
       teams: [
@@ -4561,7 +4584,7 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         mew.boxes.standIns = ['Stealth Rock'];
       } },
   ]) {
-    const game = played(formatid, teams, lead, choices, 0), sets = readOff(game).map((team, s) => team.map((set, i) => {
+    const game = played(formatid, teams, lead, choices, 0, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
       const { ability, nature, evs, moves } = game.sets[s][i];
       return Object.assign(set, { ability, nature, evs, moves });
     }));

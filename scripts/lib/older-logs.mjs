@@ -160,6 +160,19 @@ const WAITING = [
   { item: 'Mirror Herb', since: Date.UTC(2025, 0, 30), then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && line.endsWith('|[from] item: Mirror Herb') },
   { item: 'Eject Pack', since: Date.UTC(2025, 4, 17), then: () => false },
 ];
+// The Berry that one eats once a move is over comes last: for what its own Life Orb cost it, or
+// where its Berserk had to wait for the whole of the move first.
+function beforeEating(lines, at) {
+  const began = lines.slice(0, at).findLastIndex(line => line.startsWith('|move|')), waits = new Set();
+  let first = at;
+  for (let i = began + 1; i < at; i++) {
+    const [, kind, who, what] = lines[i].split('|');
+    if (kind === '-damage' && lines[i].endsWith('|[from] item: Life Orb') || kind === '-ability' && /^(?:Berserk|Anger Shell)$/.test(what)) waits.add(who);
+    if (first === at && kind === '-enditem' && waits.has(who) && lines[i].endsWith('|[eat]')) first = i;
+    else if (first < at && !(waits.has(who) && /^-(?:enditem|heal|boost|curestatus|start)$/.test(kind))) first = at;
+  }
+  return first;
+}
 const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
 function waited(lines) {
   const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
@@ -185,7 +198,7 @@ function waited(lines) {
       let at = mover ? beforeMoving(out, out.length, mover) : out.length;
       // What ends as one leaves comes with whoever takes its place.
       while (left && out[at - 1]?.startsWith(`|-end|${left}`) && out[at - 1].endsWith('|[silent]')) at--;
-      out.splice(at, 0, ...used());
+      out.splice(entered ? at : beforeEating(out, at), 0, ...used());
     }
     if (/^\|(?:switch|drag|move)\|/.test(lines[i])) entered = !lines[i].startsWith('|move|');
     out.push(lines[i]);
@@ -403,7 +416,11 @@ function hosted(lines) {
   const out = lines.slice();
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
-    const entered = new Set(), end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line));
+    const entered = new Set();
+    let end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line));
+    // What ends as one leaves comes with whoever takes its place.
+    const left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(out[end])?.[1];
+    while (left && end > at && out[end - 1].startsWith(`|-end|${left}`) && out[end - 1].endsWith('|[silent]')) end--;
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
     const ranks = [[], [], [], []];
     // What an effect of the field set off came right after it, as it does today.

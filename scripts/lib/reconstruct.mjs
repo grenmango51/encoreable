@@ -6127,7 +6127,7 @@ async function reconstructOnce({
               heldSubs = prunedSubs;
               heldSubTurn = prunedSubTurn;
             }
-            if (openSheet && hasHidden && spec && !rHit && spent[t] < maxProbes && score[0] < base.score[0]) {
+            if ((openSheet || guessed) && hasHidden && spec && !rHit && spent[t] < maxProbes && score[0] < base.score[0]) {
               const moves = spec.map(o => o.base).join('|');
               // Restoring an earlier roll can bring the next die back
               // into view. Continue only on a strictly longer prefix.
