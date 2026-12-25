@@ -3866,10 +3866,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // order: it gave one another priority, or let the trial get as far as an order
     // that was wrong already. The Speeds then have to fit as well.
     const inPlace = async (model, step) => {
-      if (step.trial.built.report.complete || ![actorsOf(difference(step.trial)).length, closing(difference(step.trial)), relieving(difference(step.trial))].some(Boolean)) return;
+      const d = difference(step.trial);
+      if (step.trial.built.report.complete || !actorsOf(d).length && ![closing, relieving, arriving].some(paced => paced(d))) return;
       const paced = await allInOrder(model, step);
       if (paced && better(paced.trial.score, next.score)) next = paced.trial;
       return paced && readable(paced.trial) ? paced : undefined;
+    };
+    const placed = async (step) => {
+      const model = new Battle({ formatid });
+      try { return await inPlace(model, step); } finally { model.destroy(); }
     };
     // A move that failed only in the trial can go by every move its user knows (Last
     // Resort): the guesses for the ones not shown are what it failed for.
@@ -4476,7 +4481,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (better(trial.score, next.score)) next = trial;
             if (further()) return true;
             const moved = `${slot.side}:${slot.i}:item`, other = difference(trial);
-            if (readable(trial)) undone.push({ trial, moved: [moved] });
+            // The item it replaces can have kept its holder slow (Iron Ball), so that only other Speeds go with this one.
+            const step = readable(trial) ? { trial, moved: [moved] } : await placed({ trial, moved: [moved] });
+            if (further()) return true;
+            if (step) undone.push(step);
             // Another effect can end there as well, by an item of its own.
             if (other.turn === d.turn && other.index === d.index && other.actual !== actual &&
               await tryAnnouncement(trial, new Set([...changed, moved]), undone)) return true;
