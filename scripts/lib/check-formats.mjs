@@ -5860,6 +5860,12 @@ const announced = setsFromLog(interruptedLog, 'p1', adv, { standIn: true }).sets
 assert(announced.moves.includes('Focus Punch') && announced.moves.includes('Pursuit'));
 // Both are its own: the Pursuit went after one that left, and only who chose a Focus Punch charges.
 assert.deepEqual(announced.boxes.shownMoves, ['Pursuit', 'Focus Punch']);
+const charging = ['|poke|p1|Sneasler, L50, M|', '|poke|p2|Kingambit, L50, F|', '|teampreview', '|start', '|switch|p1a: Sneasler|Sneasler, L50, M|100/100', '|switch|p2a: Kingambit|Kingambit, L50, F|100/100',
+  '|turn|1', '|-singleturn|p1a: Sneasler|move: Focus Punch', '|move|p2a: Kingambit|Iron Head|p1a: Sneasler', '|-damage|p1a: Sneasler|0 fnt', '|faint|p1a: Sneasler', '|upkeep'];
+for (const formatid of ['gen9championsvgc2026regmd', 'gen9championsdoublesou']) {
+  const { moves, boxes } = setsFromLog(charging, 'p1', formatid, { standIn: true }).sets[0];
+  assert.deepEqual([moves[0], (boxes.standIns || []).includes('Focus Punch')], ['Focus Punch', false], formatid);
+}
 const played = await reconstruct({
   formatid: adv, packedTeams: interruptTeams, playerNames: ['A', 'B'], observed: interruptedLog, channel: 0, threads: 1,
 });
