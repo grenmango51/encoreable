@@ -4354,8 +4354,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|')), actors = actorsOf(d);
       const slot = actors[1], { dex } = validator, last = want[1] === 'move' && dex.moves.get(want[3]);
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
+      // An Encore before it acts puts another move in the place of the one it had chosen.
+      const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
       if (!last?.exists || got[1] !== 'move' || !optional.length || slot.pinned ||
-        turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
+        !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
       const lowest = Math.min(...set.moves.map(m => place(dex.moves.get(m))));
@@ -6004,16 +6006,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const { actual } = difference(from), told = String(actual).split('|'), teller = shownBy(told[2]);
         const said = [tagsOf(String(actual)).from, ['-item', '-enditem'].includes(told[1]) && `item: ${told[3]}`, told[1] === '-ability' && `ability: ${told[3]}`];
         for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
-          const now = from.sets[teller.s][teller.i][field], others = field === 'ability' ? teller.abilities.filter(other => toID(other) !== toID(now)) : teller.items.length ? [''] : [];
+          const { [field]: now, ability } = from.sets[teller.s][teller.i], abilities = teller.abilities.filter(other => toID(other) !== toID(ability)).map(ability => ({ ability }));
+          // One that it is known to hold can say nothing beside another ability (Sheer Force).
+          const others = field === 'item' && teller.items.length ? [{ item: '' }] : abilities;
           const key = `${position}|${before}${now}`;
           if (!now || !others.length || solved.has(key) || !said.includes(`${field}: ${now}`)) continue;
           solved.add(key);
           for (const other of others) {
-            const bare = await test(replace(from.sets, teller, { [field]: other }), from, 'redraw');
+            const bare = await test(replace(from.sets, teller, other), from, 'redraw');
             if (bare && readable(bare)) {
               const fitted = await solveHits(bare);
               if (!further()) await solveSwapped(fitted);
-            } else if (bare && !before && !better(from.score, bare.score) && !further()) await bared(bare, `${now}|`);
+            } else if (bare && !before && !further()) await bared(bare, `${now}|`);
             if (further()) return true;
           }
         }

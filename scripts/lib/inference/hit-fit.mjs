@@ -1594,9 +1594,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   for (const tie of ties) tie.wrong = apartBy(tie);
   let now = 0, best = 0, wrong = [], apart = [], lost = [], tries = 0, at = 0;
   let kept = all.map(({ evs, nature, worn }) => ({ evs, nature, worn }));
+  // Below none at all it is the IV that goes down, by whole ones.
+  const bounded = (to, least) => { const ev = Math.max(least, Math.min(cap, to)); return ev < 0 ? ev - ev % step : ev; };
   // The investment with this one in `stat`, paid for by others where the budget needs it.
   const paid = ({ evs, held, least, first }, stat, to) => {
-    const next = { ...evs, [stat]: Math.max(least, Math.min(cap, to)) };
+    const next = { ...evs, [stat]: bounded(to, least) };
     let excess = spent(next);
     for (let k = Math.floor(random() * donors.length), left = donors.length; excess > 0 && left > 0; k++, left--) {
       const from = donors[k % donors.length];
@@ -1621,7 +1623,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // Another maximum moves every hit on a Pokemon. Its defences go as far the other way, so
   // that those hits stay about as they are.
   const levelled = (state, to) => {
-    const { evs, nature, least, first } = state, next = { ...evs, hp: Math.max(least, Math.min(cap, to)) }, ends = new Map(state.hits.flatMap(part => part.ends).filter(end => end.state === state).map(end => [end.stat, end]));
+    const { evs, nature, least, first } = state, next = { ...evs, hp: bounded(to, least) }, ends = new Map(state.hits.flatMap(part => part.ends).filter(end => end.state === state).map(end => [end.stat, end]));
     const { table } = ends.get('hp') || {}, by = table && table(next, nature) - table(evs, nature);
     if (by) for (const stat of ['def', 'spd']) if (ends.has(stat)) next[stat] = nearest(state, ends.get(stat), -by);
     let excess = spent(next);

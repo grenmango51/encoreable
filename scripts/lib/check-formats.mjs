@@ -5168,6 +5168,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         { species: 'Clefable', ability: 'Unaware', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Follow Me'] }],
     ], lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1 1, move 1']],
     guess: sets => { for (const set of sets[0]) Object.assign(set, { nature: '', evs: {} }); }, most: 20 },
+    // The Encore came before the Whimsicott did anything, so it had not chosen the Sunny Day that it then had to use, nor anything else its Prankster puts first.
+    { formatid: 'gen9nationaldex', teams: [
+      [{ species: 'Whimsicott', ability: 'Prankster', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Sunny Day', 'Moonblast'] }],
+      [{ species: 'Alakazam', ability: 'Magic Guard', item: 'Leftovers', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Encore', 'Nasty Plot'] }],
+    ], lead: ['team 1', 'team 1'], choices: [['move 1', 'move 2'], ['move 2', 'move 1']],
+    guess: sets => { sets[0][0].moves = ['Sunny Day', 'Tailwind']; Object.assign(sets[0][0].boxes, { ability: 'read', standIns: ['Tailwind'] }); }, most: 40 },
     // The Sableye goes ahead by its Prankster, which puts it before the Grafaiai unless that has it too, and that then needs the Whimsicott to have it.
     { formatid: 'gen9doublesou', teams: [
       [{ species: 'Grafaiai', ability: 'Prankster', item: 'Leftovers', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Toxic', 'Protect', 'Knock Off'] },
@@ -5602,6 +5608,15 @@ for (const [formatid, attacker, defender, choice] of [
   assert.deepEqual([found.unfit, evs.hp, ivs], [0, 120, { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }], JSON.stringify(found));
   assert.equal(ivsLeftOpen(validator, { ...set, ivs }, 31), undefined);
   assert.equal(ivsLeftOpen(validator, { ...set, moves: ['Dragon Dance'] }, 31), undefined);
+}
+// Slower than one is without any investment it gets by whole IVs, also from the few points that a spread has left over.
+{
+  const formatid = 'gen9ou', training = trainingFor(formatid), model = new Battle({ formatid }), slot = { s: 0, i: 0, side: 'p1', name: 'Tyranitar', max: null };
+  const set = { species: 'Tyranitar', name: 'Tyranitar', level: 100, ability: 'Sand Stream', item: 'Leftovers', nature: 'Adamant', moves: ['Rock Slide'], evs: { hp: 246, atk: 252, def: 4, spa: 0, spd: 0, spe: 6 } };
+  const all = Array.from({ length: 20 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, seed, chains: [{ slot, max: 402, body: 'Tyranitar', items: [] }], unshown: () => max => Number(max !== 404),
+    paces: [{ fast: { by: 1, value: 150 }, slow: { slot, by: 1, value: 159, species: 'Tyranitar' } }] }));
+  model.destroy();
+  for (const found of all) assert(!found.unpaced && Object.values(found[0].patch.ivs || {}).every(Number.isInteger), JSON.stringify(found));
 }
 // Where the points a hit needs are in Speed, they can come from there, as far as whoever the
 // log shows to be slower stays slower.
