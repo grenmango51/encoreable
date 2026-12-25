@@ -1018,6 +1018,9 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   assert.equal(shows('gen3ou', 'Electrode', '|move|p1a: J|Thunderbolt|p2a: K'), 'gen3ou');
   assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Sand Attack|p2a: K'), 'gen3ou@@@!accuracytrapclause');
   assert.equal(shows('gen3ou', 'Dugtrio, M', '|move|p1a: J|Earthquake|p2a: K'), 'gen3ou');
+  // a banned move of one that may be a disguised Zoroark, whichever of the two it was
+  assert.equal(formatWhenPlayed('gen9ou', ['|poke|p1|Glimmora, F|', '|poke|p1|Zoroark-Hisui, F|', '|poke|p2|Blissey, F|',
+    '|switch|p1a: Glimmora|Glimmora, F|100/100', '|move|p1a: Glimmora|Tera Blast|p2a: K']), 'gen9ou@@@+move:terablast');
   // no legal set at all is no ban, and VGC keeps its own regulations
   assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd);
   assert.equal(formatWhenPlayed('gen9championsvgc2026regmd', ['|poke|p1|Pheromosa|']), 'gen9championsvgc2026regmd');

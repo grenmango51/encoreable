@@ -178,9 +178,11 @@ export function formatWhenPlayed(formatid, lines) {
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
     for (;;) {
-      let conflict;
-      try { setsFromLog(lines, side, formatid, { standIn: true }); } catch (e) { conflict = e.conflict; }
-      const rule = conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
+      let conflict, boxes = [];
+      try { ({ boxes } = setsFromLog(lines, side, formatid, { standIn: true })); } catch (e) { conflict = e.conflict; }
+      // One chosen under a possible Illusion is refused to neither of the two that can have chosen it.
+      const chosen = boxes.flatMap(box => box.assumedMoves || []).map(move => `move:${toID(move)}`).find(id => rules.isBanned(id) && !formatid.includes(`+${id}`));
+      const rule = chosen ? `+${chosen}` : conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
       // refused even with its ban lifted: something else is wrong with it
       if (!rule || formatid.split(/@@@|,/).includes(rule)) break;
       formatid += (formatid.includes('@@@') ? ',' : '@@@') + rule;
