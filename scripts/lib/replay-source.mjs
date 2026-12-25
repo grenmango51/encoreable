@@ -155,7 +155,7 @@ const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quic
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
  * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move, an effect
- * that only an item lets last so long or an order that no Speeds give. Showdown takes
+ * that only an item lets last so long or an order that no usual Speeds give. Showdown takes
  * such exceptions in the format's name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines) {

@@ -714,7 +714,7 @@ console.log('PASS: an older log is read as Showdown prints it today.');
   assert.deepEqual(inTodaysLines([...rated, '|rated|Smogon Premier League', ice]), [...rated, ice]);
 }
 
-// Quick Claw was allowed until 12 June 2026. Only an order that no Speeds give tells of one: not two as fast as
+// Quick Claw was allowed until 12 June 2026. Only an order that no usual Speeds give tells of one: not two as fast as
 // one another, a Swift Swim to the end of the rain's last turn, a paralysis or a move that comes first by itself.
 {
   const then = (lines, day) => ['|tier|[Gen 3] OU', `|t:|${Date.parse(day) / 1000}`, ...lines];
@@ -731,9 +731,11 @@ console.log('PASS: an older log is read as Showdown prints it today.');
     allowed(met(['Ludicolo', 'Starmie'], ['|-weather|RainDance'], acts([first], [second]))), allowed(met(['Ludicolo', 'Starmie'], acts([first], [second]))),
     allowed(met(['Ludicolo', 'Starmie'], ['|-weather|RainDance'], acts([first], [second]).slice(0, 2), ['|-weather|none', '|-heal|p1a: A|50/100|[from] item: Leftovers', '|-heal|p2a: B|50/100|[from] item: Leftovers'])),
     allowed(met(['Torkoal', 'Starmie'], ['|faint|p1a: A', '|faint|p2a: B', '|switch|p1a: C|Zapdos|100/100', '|switch|p2a: D|Zapdos|100/100'])),
-  ], [false, false, false, false, false, false, true, false, false, false, true]);
+    // Without its IV in Speed the slowest Tyranitar would come after the fastest Trapinch, but nobody lowers that.
+    allowed(met(['Trapinch', 'Tyranitar'], acts([first], [second]))), allowed(met(['Trapinch', 'Snorlax'], acts([first], [second]))),
+  ], [false, false, false, false, false, false, true, false, false, false, true, true, false]);
 }
-console.log('PASS: an order that no Speeds give tells of a Quick Claw where one was allowed.');
+console.log('PASS: an order that no usual Speeds give tells of a Quick Claw where one was allowed.');
 
 // HP as it was printed: exactly for both sides until November 2023, and in the spring of
 // 2026 rounded down with a half and a fifth marked, for some days in every format.

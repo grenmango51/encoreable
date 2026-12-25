@@ -1,14 +1,17 @@
 /**
- * Whether any Speeds at all give the orders a log shows.
+ * Whether the Speeds that Pokemon are given allow the orders a log shows.
  *
  * Gen 3's Quick Claw prints nothing: its holder only acts first. Where it was
- * allowed, an order that no EVs, IVs and natures allow is all that tells of it.
+ * allowed, an order that no EVs and natures allow is all that tells of it.
  */
+
+// Hardly any Pokemon gives up Speed that costs it nothing: what a Hidden Power's type takes, and a nature.
+const LEAST = [30, 0, 0.9], MOST = [31, 63, 1.1];
 
 const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3, 7 / 2, 4];
 
 /**
- * True where no Speeds allow the orders in `lines`, a singles battle of a generation
+ * True where no such Speeds allow the orders in `lines`, a singles battle of a generation
  * that settles the order of a turn before it begins. An order counts when it goes by
  * Speed alone: two moves of one priority, two replacements, and two lines that one
  * weather or effects of one place at the end of a turn wrote.
@@ -21,7 +24,7 @@ export function outOfOrder(dex, lines) {
   const enter = (side, who, details) => {
     const [name, ...rest] = details.split(', '), species = dex.species.get(name), level = Number(rest.find(x => /^L\d+$/.test(x))?.slice(1) || 100);
     const key = `${side}|${who}|${name}`;
-    if (!mons.has(key)) mons.set(key, { low: statOf(species, level, [0, 0, 0.9]), high: statOf(species, level, [31, 63, 1.1]), species, status: '' });
+    if (!mons.has(key)) mons.set(key, { low: statOf(species, level, LEAST), high: statOf(species, level, MOST), species, status: '' });
     active[side] = { mon: mons.get(key), stage: 0 };
   };
   // What multiplies its Speed now, at the least and at the most: an ability that goes by the
