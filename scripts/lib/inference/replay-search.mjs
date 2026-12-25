@@ -4426,7 +4426,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // move it is known by, and than the action shown here.
     const tryLater = async (model, base = best) => {
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|')), actors = actorsOf(d);
-      const slot = actors[1], { dex } = validator, last = want[1] === 'move' && dex.moves.get(want[3]);
+      const slot = actors[1], { dex } = validator;
+      // One that was asleep shows what it chose in the next line, if at all (Sleep Talk).
+      const after = turns[d.turn]?.[d.index + 1] || '', shown = want[1] === 'move' ? want[3] : after.startsWith(`|move|${want[2]}|`) && after.split('|')[3];
+      const last = shown ? dex.moves.get(shown) : want[1] === 'cant' && { exists: true, priority: 0 };
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       // An Encore before it acts puts another move in the place of the one it had chosen.
       const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);

@@ -4941,6 +4941,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         for (const set of [druddigon, snorlax]) { Object.assign(set, { nature: '', evs: {} }); set.boxes.item = 'read'; }
         druddigon.ability = 'Rough Skin';
       } },
+    // The Suicune that a sleeping Snorlax knocked out had been the faster one until then: it had chosen a Roar.
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2']], most: 12, seed: '1,2,3,4',
+      teams: [
+        [{ species: 'Suicune', ability: 'Pressure', nature: 'Timid', evs: { spe: 252 }, moves: ['Surf', 'Roar'] }],
+        [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Adamant', evs: { atk: 252 }, moves: ['Rest', 'Sleep Talk', 'Self-Destruct'] }],
+      ],
+      guess: ([[suicune]]) => { suicune.moves = ['Surf', 'Calm Mind']; Object.assign(suicune.boxes, { standIns: ['Calm Mind'] }); } },
     // The Croagunk is only slower than the Slowking beside it: what its Anticipation saw stays among the foes' moves.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1']], most: 12,
       teams: [
