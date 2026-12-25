@@ -73,14 +73,20 @@ export function formatFromTier(lines) {
 
 /**
  * What let a weather, a terrain or a screen last longer than it does by itself: the
- * items Showdown asks its source for when it sets how long it lasts.
+ * items Showdown asks its source for when it sets how long it lasts, each by the line
+ * that tells of the start.
  */
 function lengthened(dex, lines) {
-  const since = new Map(), items = new Set();
-  const source = { hasItem: id => { items.add(id); return false; }, hasAbility: () => false };
-  let turn = 0;
-  for (const line of lines) {
+  const since = new Map(), items = new Map();
+  let turn = 0, start;
+  const source = { hasItem: id => { items.set(start.at, id); return false; }, hasAbility: () => false };
+  for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
+    if (kind === '-swapsideconditions') {
+      const sides = [...since].filter(([key]) => /^p[12] /.test(key));
+      for (const [key] of sides) since.delete(key);
+      for (const [key, from] of sides) since.set((key[1] === '1' ? 'p2' : 'p1') + key.slice(2), from);
+    }
     // One that comes up after the end of a turn first counts down in the next.
     if (kind === 'upkeep') turn++;
     if (!/^-(?:weather|(?:side|field)(?:start|end))$/.test(kind)) continue;
@@ -88,14 +94,19 @@ function lengthened(dex, lines) {
     const name = kind.startsWith('-side') ? second : first, key = `${place} ${toID(name.replace(/^move: /, ''))}`;
     if (kind === '-weather' ? !line.includes('[upkeep]') && name !== 'none' : kind.endsWith('start')) {
       if (kind === '-weather') for (const old of since.keys()) if (old.startsWith(place)) since.delete(old);
-      since.set(key, { turn, effect: kind === '-weather' ? dex.conditions.get(name) : dex.moves.get(name.replace(/^move: /, '')).condition });
+      const effect = kind === '-weather' ? dex.conditions.get(name) : dex.moves.get(name.replace(/^move: /, '')).condition;
+      // One that an ability brought could stay for good.
+      const by = dex.abilities.get(/\|\[from\] ability: ([^|]+)/.exec(line)?.[1] || ''), state = { duration: effect?.duration };
+      if (kind === '-weather' && by.exists) effect.onFieldStart?.call({ gen: dex.gen, effectState: state, add() {} }, null, null, by);
+      if (state.duration) since.set(key, { at, turn, effect });
+      else since.delete(key);
       continue;
     }
-    const { turn: start, effect } = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key) || {};
+    start = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key);
     // It ends in the last of its turns, and is still up at the end of any earlier one.
     const ended = kind !== '-weather' || name === 'none';
-    if (!effect?.durationCallback || turn - start + (ended ? 0 : 1) < effect.duration) continue;
-    effect.durationCallback.call({}, source, source, null);
+    if (!start?.effect.durationCallback || turn - start.turn + (ended ? 0 : 1) < start.effect.duration) continue;
+    start.effect.durationCallback.call({}, source, source, null);
   }
   return items;
 }
@@ -182,7 +193,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...clausesThen(dex, rules, lines),
     ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
-    ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
+    ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
     ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
@@ -1679,6 +1690,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const powering = new Set();
   const standing = new Map(), barbed = new Set();
 
+  const lasting = lengthened(dex, unmasked);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
     const kind = p[1];
@@ -1686,6 +1698,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const from = tags.from || '';
     const sKey = keyOf(identOf(p[2]));
     const oKey = keyOf(identOf(tags.of));
+    // Only what its user held then lets a screen, a weather or a terrain last that long.
+    if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();

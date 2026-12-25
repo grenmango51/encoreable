@@ -4736,6 +4736,19 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     [1, 2].map(n => [`move ${n} 1, move 1`, 'move 1, move 1']), 0);
     assert.deepEqual(readOff(game)[0].find(set => set.species === 'Gengar').boxes.barredItems?.sort(), choice);
   }
+  // A screen or a weather that lasts longer than it does by itself says what its user held when it began.
+  {
+    const hatterene = item => ({ species: 'Hatterene', ability: 'Magic Bounce', item, moves: ['Light Screen', 'Calm Mind'] });
+    const held = (first, second, choices) => readOff(played('gen9ou', [first, second], ['team 12', 'team 12'].map((team, i) => team.slice(0, 5 + [first, second][i].length)), choices, 0))
+      .map(sets => sets.map(set => set.boxes.item === 'read' && set.item));
+    const bulky = { species: 'Clodsire', ability: 'Unaware', moves: ['Recover'] }, calm = n => Array(n).fill(['move 2', 'move 1']);
+    assert.deepEqual(['Light Clay', ''].map(item => held([hatterene(item)], [bulky], [['move 1', 'move 1'], ...calm(8)])[0]), [['Light Clay'], [false]]);
+    const toad = item => ({ species: 'Politoed', ability: 'Drizzle', item, moves: ['Protect', 'Haze'] });
+    assert.deepEqual(['Damp Rock', ''].map(item => held([toad(item)], [bulky], calm(8))[0]), [['Damp Rock'], [false]]);
+    // Those that changed sides are still their users' own.
+    const ace = { species: 'Cinderace', ability: 'Blaze', moves: ['Court Change', 'Bulk Up'] };
+    assert.deepEqual(held([hatterene(''), ace], [hatterene('Light Clay')], [['move 1', 'move 2'], ['switch 2', 'move 1'], ['move 1', 'move 2'], ...Array(7).fill(['move 2', 'move 2'])]), [[false, false], ['Light Clay']]);
+  }
   // One that a partial trap holds can only leave with an item for that.
   {
     const bulky = { nature: 'Calm', evs: { hp: 252, spd: 252 } };
