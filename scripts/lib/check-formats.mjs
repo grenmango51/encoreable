@@ -549,6 +549,12 @@ console.log('PASS: a move an Illusion user cannot have settles who was there.');
   const typed = (who, type) => `|-start|${who}|typechange|${type}|[silent]`, grown = ['|-terastallize|p2a: K|Fairy', '|move|p2a: K|Tera Blast|p1a: T', '|switch|p2a: K|Kingambit, M, tera:Fairy|100/100'];
   assert.deepEqual(inTodaysLines([typed('p2a: K', 'Dark'), grown[0], typed('p2a: K', 'Fairy'), grown[1], typed('p1a: K', 'Water'), grown[2], typed('p2a: K', 'Fairy')]),
     [typed('p2a: K', 'Dark'), grown[0], grown[1], typed('p1a: K', 'Water'), grown[2]]);
+  // Two that come in at once act by the priority of their effects since 28 January 2025.
+  const visit = (day, last, ...effects) => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1b: S|Sinistcha|24/100', ...last, '|switch|p1a: O|Ogerpon-Hearthflame-Tera, F, tera:Fire|36/100', ...effects, '|turn|5'];
+  const [tea, embodied] = [['|-heal|p1a: O|61/100|[from] ability: Hospitality|[of] p1b: S'], ['|-ability|p1a: O|Embody Aspect (Hearthflame)|boost', '|-boost|p1a: O|atk|1']];
+  for (const day of ['2024-12-01', '2025-02-01']) assert.deepEqual(inTodaysLines(visit(day, [], ...tea, ...embodied)), day < '2025' ? visit(day, [], ...embodied, ...tea) : visit(day, [], ...tea, ...embodied));
+  const apart = visit('2024-12-01', [...tea, '|move|p2a: K|Protect|p2a: K'], ...embodied);
+  assert.deepEqual(inTodaysLines(apart), apart);
   // A Tera Blast names its type with the move since 18 September 2023, an Ivy Cudgel since 14 November.
   const blasts = (day, blast = '', cudgel = '') => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1a: O|Ogerpon-Wellspring, F|100/100', '|move|p2a: K|Tera Blast|p1a: O', grown[0], `|move|p2a: K|Tera Blast|p1a: O${blast}|[miss]`,
     '|move|p2a: K|Tera Blast||[still]', `|move|p1a: O|Ivy Cudgel|p2a: K${cudgel}`, '|switch|p1a: O|Ogerpon, F|100/100', '|move|p1a: O|Ivy Cudgel|p2a: K'];

@@ -361,6 +361,27 @@ function crowned(lines) {
   });
 }
 
+// Of several that came in at once, each had all its effects before the next one until 28
+// January 2025. Today a Hospitality waits for the abilities of the others.
+const TOGETHER = Date.UTC(2025, 0, 29);
+function hosted(lines) {
+  if (!playedBefore(lines, TOGETHER)) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const guest = /^\|-heal\|([^|]*)\|.*\|\[from\] ability: Hospitality\|/.exec(out[i])?.[1];
+    if (!guest) continue;
+    let start = i;
+    while (out[start - 1]?.startsWith('|-')) start--;
+    const end = from(out, i + 1, line => line.startsWith('|-'));
+    const entered = [1, 2].every(k => /^\|(?:switch|drag)\|/.test(out[start - k]));
+    if (!entered || out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest)) continue;
+    out.splice(end - 1, 0, ...out.splice(i, 1));
+    i = end - 1;
+  }
+  return out;
+}
+const HAS_HP = /^\|-(?:damage|heal|sethp)\|/;
+
 // The breeds of a Paldean Tauros went by their types, and the first one by no name of its
 // own, until 21 January 2023.
 const BREED = { '-Fire': '-Blaze', '-Water': '-Aqua', '': '-Combat' };
@@ -371,5 +392,5 @@ function bred(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, syrupOnce, gen3, givenFirst, shone].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

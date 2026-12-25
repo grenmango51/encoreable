@@ -2919,9 +2919,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
         const lines = [d.expected, d.actual].map(String);
-        let who = lines.map(line => /^p[12][a-d]: /.test(line.split('|')[2]) ? line.split('|')[2] : tagsOf(line).of);
-        // What an ability does to an ally comes when its own user does (Hospitality).
-        if (who[0] === who[1]) who = lines.map((line, i) => /^ability: /.test(tagsOf(line).from) && tagsOf(line).of || who[i]);
+        const who = lines.map(line => /^p[12][a-d]: /.test(line.split('|')[2]) ? line.split('|')[2] : tagsOf(line).of);
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return;
