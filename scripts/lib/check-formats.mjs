@@ -603,6 +603,9 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
     ['|-enditem|p1a: O|Grassy Seed', '|-boost|p1a: O|def|1|[from] item: Grassy Seed']];
   assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...monkey, ...seeded)), visit('2024-05-22', [], ...monkey, ...seeded, ...bolt));
   assert.deepEqual(inTodaysLines(visit('2024-05-22', [], ...bolt, ...seeded, ...embodied)), visit('2024-05-22', [], ...embodied, ...seeded, ...bolt));
+  // Nor is what the next one's turn begins with an effect of those who came in.
+  const [woke, cold, chilly] = ['|-curestatus|p2a: K|slp|[msg]', '|move|p2a: K|Chilly Reception|p2a: K', '|-prepare|p2a: K|Chilly Reception|[premajor]'];
+  assert.deepEqual([[], [woke]].map(first => inTodaysLines(visit('2024-05-22', [], ...bolt, ...first, cold))), [[], [woke]].map(first => visit('2024-05-22', [], ...bolt, chilly, ...first, cold)));
   // Roused by a sun that the next one's rain put out at once, it is not roused at all today, but for a Booster Energy.
   const [rain, dimmed] = [['|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O', '|-end|p2b: W|Protosynthesis'], '|-end|p1b: S|Protosynthesis'];
   const boosted = ['|-enditem|p1b: S|Booster Energy', '|-activate|p1b: S|ability: Protosynthesis|[fromitem]', bolt[1]];
