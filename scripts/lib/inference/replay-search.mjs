@@ -3056,6 +3056,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const crossed = new Set();
     // One that was shown to have its Speed for its best stat (Quark Drive) keeps the others below it.
     const swiftest = new Set(turns.flat().map(line => /^\|-start\|(p[12])[a-d]: ([^|]*)\|(?:protosynthesis|quarkdrive)spe/.exec(line)?.slice(1).join(': ')));
+    // Without a boost since it came in, only a Speed that the others can stay below under some nature goes with that.
+    const unaided = new Set(), boosted = new Set();
+    for (const line of turns.flat()) {
+      const [, kind, who = '', what = ''] = line.split('|'), id = `${identSide(who)}: ${identName(who)}`;
+      if (kind === 'switch' || kind === 'drag') boosted.delete(id);
+      else if (/^-(?:boost|unboost|setboost|swapboost|copyboost|invertboost)$/.test(kind)) boosted.add(id);
+      else if (kind === '-start' && /^(?:protosynthesis|quarkdrive)spe/.test(what) && !boosted.has(id)) unaided.add(id);
+    }
+    const staysBest = (model, slot, set, nature, value) => !unaided.has(`${slot.side}: ${slot.name}`) || ['atk', 'def', 'spa', 'spd'].every(s =>
+      model.statModify(model.dex.species.get(set.species).baseStats, { ...set, nature, evs: { ...set.evs, [s]: 0 }, ivs: { [s]: training.evs ? training.ivsOf(set, s)[0] : set.ivs?.[s] ?? training.ivCap } }, s) < value);
     const belowSpeed = (model, slot, set, patch) => {
       if (!swiftest.has(`${slot.side}: ${slot.name}`)) return patch;
       const next = { ...set, ...patch, evs: { ...set.evs, ...patch.evs }, ivs: { ...set.ivs, ...patch.ivs } }, { baseStats } = model.dex.species.get(set.species);
@@ -3091,7 +3101,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!known.has(slot)) {
             const set = base.sets[slot.s][slot.i];
             const now = model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
-            known.set(slot, { now, speeds: speedsOf(model, set, options.sets[slot.s][slot.i].nature, training) });
+            const fixed = options.sets[slot.s][slot.i].nature, all = speedsOf(model, set, fixed, training), alike = nature => (fixed ? [model.dex.natures.get(nature)] : model.dex.natures.all())
+              .filter(n => ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
+            const best = all.filter(x => alike(x.set.nature).some(n => staysBest(model, slot, set, n.name, x.value)));
+            known.set(slot, { now, speeds: best.length ? best : all });
           }
           return { ...switching ? { side: slot.side, name: slot.name } : { side: identSide(name), name: identName(name) },
             slot, speeds: known.get(slot).speeds };
@@ -3127,7 +3140,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const natures = model.dex.natures.all().filter(n => !formes.has(slot) ||
               ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
             sets = replace(sets, slot, belowSpeed(model, slot, set, heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
-              natures.map(n => n.name), training, unread(slot, difference(base))) ||
+              natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, difference(base))) ||
               { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
@@ -5241,6 +5254,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const step = await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
           else if (step) made.push(step);
+          if (!further() && actors.every(Boolean) && crossed.size) await tryPacers(model);
         } finally { model.destroy(); }
         if (further() || await chase(made)) break experiments;
         // The item that makes an effect last can be right although the hits then need more

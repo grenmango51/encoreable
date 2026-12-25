@@ -4579,6 +4579,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Greninja', ability: 'Torrent', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Spikes', 'Substitute'] }, { species: 'Hydreigon', ability: 'Levitate', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Nasty Plot', 'Work Up'] }],
       ],
       guess: ([[excadrill]]) => { excadrill.ability = 'Sand Rush'; } },
+    // The Great Tusk was shown to have its Speed for its best stat, so a Garchomp faster than that is slower than no Breloom without a scarf.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 12'], choices: [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'switch 2'], ['move 1', 'move 1']], most: 20,
+      teams: [
+        [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Jolly', evs: { hp: 4, spe: 252 }, moves: ['Swords Dance'] }],
+        [{ species: 'Breloom', ability: 'Technician', item: 'Choice Scarf', nature: 'Jolly', evs: { hp: 4, spe: 252 }, moves: ['Bulk Up'] },
+          { species: 'Great Tusk', ability: 'Protosynthesis', item: 'Booster Energy', nature: 'Jolly', evs: { hp: 4, spe: 252 }, moves: ['Bulk Up'] }],
+      ],
+      guess: ([[garchomp], [breloom]]) => { garchomp.item = breloom.item = ''; } },
     // The Big Root that explains the first heal takes too much with the Leech Seed: the Venusaur has fewer HP.
     { formatid: 'gen9ou', lead: ['team 1', 'team 12'], choices: [['move 1', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1']], most: 40,
       teams: [
