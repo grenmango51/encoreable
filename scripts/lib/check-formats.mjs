@@ -5175,6 +5175,29 @@ for (const [species, ability, idle, evs, wrong] of [['Suicune', 'Pressure', 'Rai
   const given = share.exact.amounts(was ? 236 / 299 : real.hp / guess.hp).flat(), room = share.exact.room(share.max);
   assert(given.includes(real.by) && given.some(by => by >= room[0] && by <= room[1]), `${species} ${real.by} ${given} ${room}`);
 }
+// A Counter gives back a hit its user has just taken: read from a guess with another Attack, it goes by the one
+// who dealt that hit, by the same roll.
+for (const [formatid, one, other] of [
+  ['gen3ou', { species: 'Snorlax', ability: 'Immunity', moves: ['Body Slam'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Counter'] }],
+  ['gen9ou', { species: 'Snorlax', ability: 'Immunity', moves: ['Body Slam'] }, { species: 'Donphan', ability: 'Sturdy', moves: ['Counter'] }],
+  ['gen9ou', { species: 'Dragonite', ability: 'Multiscale', moves: ['Extreme Speed'] }, { species: 'Kingambit', ability: 'Defiant', moves: ['Metal Burst'] }],
+]) {
+  const play = atk => {
+    const teams = [{ ...one, evs: { hp: 252, atk } }, { ...other, evs: { hp: 252, def: 252 } }].map((set, s) => Teams.pack(checkedTeam(formatid, [{ nature: 'Serious', item: '', ...set }], sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
+    if (formatid === 'gen9ou') game.makeChoices('team 1', 'team 1');
+    game.makeChoices('move 1', 'move 1');
+    const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0])), [mon] = game.p1.pokemon;
+    const seen = { inputLog, turns, by: mon.maxhp - mon.hp, atk: mon.storedStats.atk };
+    game.destroy();
+    return seen;
+  };
+  const [real, guess] = [play(252), play(0)], [dealt, at] = ['p2a', 'p1a'].map(who => real.turns[1].findIndex(line => line.startsWith(`|-damage|${who}: `)));
+  const slots = [one, other].map(({ species }, s) => ({ s, i: 0, side: sides[s], name: species, max: null }));
+  const { hits } = await readHits({ built: { inputLog: guess.inputLog } }, slots, real.turns, 0, { turn: 1, index: real.turns[1].length });
+  const back = hits.find(hit => hit.key === `1|${at}`), given = back?.exact?.amounts(real.atk / guess.atk).flat();
+  assert(real.by > guess.by && back?.raises?.stat === 'atk' && back.exact.of === `1|${dealt}` && given.includes(real.by), `${formatid} ${other.species} ${real.by} ${guess.by} ${given}`);
+}
 // Read from a guess with other stats, a hit still tells the amount of each roll at the real
 // ones, and a spread is only offered where one of them leaves an HP the log allows.
 for (const [formatid, attacker, defender, choice] of [

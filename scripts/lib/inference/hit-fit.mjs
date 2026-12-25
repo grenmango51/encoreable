@@ -144,6 +144,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [move] = rest, { damageCallback } = move || {};
         if (damageCallback) {
           mine.from = { mon: source, hp: source.hp, max: source.maxhp };
+          // Some give back what their user has just taken, however often over (Counter).
+          if (/\.damage\b/.test(String(damageCallback))) mine.returns = hits.findLast(x => x.turn === b.turn && x.target === source && x.source === target);
           move.damageCallback = function (...args) {
             asked = new Set();
             const { random } = b, drawn = [];
@@ -330,6 +332,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A share of the HP it had is the same share of any other (Super Fang).
       if (line?.hit === hit && !line.held && hit.asked?.size === 1 && hit.asked.has(hit.target)) line.portion = shareStep(hit.hp, -hit.amount);
     }
+    for (const line of lines) {
+      const { returns, amount } = line.hit || {}, dealt = returns && !line.held && lines.find(x => x.hit === returns);
+      if (dealt) line.back = { dealt, hit: returns, part: amount / returns.amount, sign: -1, step: shareStep(returns.amount, -amount) };
+    }
     // Between two hits a Pokemon gains and loses known shares of its maximum, so
     // every HP printed there narrows the one behind all of them.
     const latest = new Map();
@@ -429,16 +435,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (fit.length) halves[sign] = fit;
     }
     for (const line of lines) {
-      const { last, turn, index, shared } = line, hit = line.hit || shared?.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
+      const { last, turn, index, back } = line, shared = back || !line.hit && line.shared, hit = shared?.hit || line.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
       if (!was || !is) continue;
       const [raises, against] = hit.reads;
-      if (shared && !line.hit) {
+      if (shared) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
-        const { dealt } = shared, share = shared.sign > 0 ? hit.drain : hit.recoil, full = shared.sign > 0 && FULL.test(tokenOf(line.line));
-        const step = line.part = raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutting(shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit);
+        const { dealt } = shared, share = shared.sign > 0 ? hit.drain : hit.recoil, full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
+        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutting(shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
-          ...(amounts && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
+          ...(amounts && is[1] > 0 && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
             const [was, is] = [wholes(last, max), wholes(line, max)];
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
           }, amounts: (...at) => amounts(...at).map(x => [step(x)].flat().map(Math.abs)) } }) });
@@ -789,6 +795,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const changeOf = line => {
     const { hit, shared, now, last } = line;
     if (under) return under.change(line);
+    if (line.back?.hit.die) return [line.back.hit.die, face => [line.back.step(line.back.hit.at(face))]];
     if (hit) return hit.die && [hit.die, face => [-hit.at(face)]];
     if (!shared?.hit.die) return;
     const { hit: dealt, sign } = shared, [, part] = partOf(line);
@@ -903,11 +910,11 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       return rolls ? [[own, rolls]] : [];
     });
   }));
-  // A drain or a recoil ties the roll of one Pokemon to the HP of another, so that
+  // A drain, a recoil or a Counter ties the roll of one Pokemon to the HP of another, so that
   // roll has to suit both.
   const tied = new Map();
-  for (const { hit, shared, who } of lines) {
-    const die = !hit && shared?.hit.die, struck = die && lines.find(x => x.hit === shared.hit)?.who, all = struck && struck !== who && [struck, who].map(x => groups.get(x));
+  for (const { hit, back, shared: share, who } of lines) {
+    const shared = back || !hit && share, die = shared?.hit?.die, struck = die && lines.find(x => x.hit === shared.hit)?.who, all = struck && struck !== who && [struck, who].map(x => groups.get(x));
     if (all && all.every(x => alone.has(x))) tied.set(die, all);
   }
   let left = 600;
@@ -961,7 +968,7 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
     return maxima.get(key);
   };
   const change = line => {
-    const { hit, shared, part, stay, step } = line;
+    const { back, stay, step } = line, hit = !back && line.hit, shared = back || line.shared, part = back?.step || line.part;
     if (hit?.asked?.size) return line.portion && [null, (face, hp) => line.portion(hp)];
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
