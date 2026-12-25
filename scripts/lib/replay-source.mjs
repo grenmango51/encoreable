@@ -106,20 +106,28 @@ function lengthened(dex, lines) {
  */
 function clausesThen(dex, rules, lines) {
   const name = text => toID(text.split(':')[0]);
-  const then = new Set(lines.filter(line => line.startsWith('|rule|')).map(line => name(line.slice(6))));
+  const printed = new Map(lines.filter(line => line.startsWith('|rule|')).map(line => [name(line.slice(6)), line])), then = new Set(printed.keys());
   if (!then.size) return [];
   const now = new Set(), gone = [];
   for (const id of rules.keys()) {
     const { onBegin } = dex.formats.get(id), shown = [];
     if (!/^\w+$/.test(id) || !onBegin) continue;
-    try { onBegin.call({ add: (kind, text) => { if (kind === 'rule') shown.push(name(text)); }, getAllPokemon: () => [], sides: [] }); } catch { /* it printed first */ }
+    try { onBegin.call({ add: (kind, text) => { if (kind === 'rule') shown.push(name(text)); }, getAllPokemon: () => [], sides: [], ruleTable: rules }); } catch { /* it printed first */ }
     for (const one of shown) now.add(one);
     if (shown.length && !shown.some(one => then.has(one))) gone.push(id);
   }
   // One that stands for several takes them with it: those the log lists come back.
   const parts = new Set(gone.flatMap(id => (dex.formats.get(id).ruleset || []).map(toID)));
-  return [...gone.filter(id => !parts.has(id)).map(id => `!${id}`), ...[...then].filter(one =>
-    parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
+  // Some come with a number, which their line says (Item Clause: Limit 1 of each item).
+  const asRule = (one) => {
+    const id = [one, one.replace(/^\d+/, '')].find(id => dex.formats.get(id).exists), rule = dex.formats.get(id);
+    if (!id || !['Rule', 'ValidatorRule'].includes(rule.effectType)) return [];
+    if (!rule.hasValue) return rules.has(id) && !parts.has(id) ? [] : [id];
+    const value = /: Limit (\d+) /.exec(printed.get(one))?.[1];
+    return value ? [`${id}=${value}`] : [];
+  };
+  const back = [...then].filter(one => parts.has(one) || !now.has(one)).flatMap(asRule);
+  return [...gone.filter(id => !parts.has(id) && !back.some(rule => rule.startsWith(`${id}=`))).map(id => `!${id}`), ...back];
 }
 
 // When Showdown rounded down the HP it printed (rounded-hp.mjs): from and until, on its main server and the tournament one. Others never did.
@@ -188,7 +196,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
       const chosen = boxes.flatMap(box => box.assumedMoves || []).map(move => `move:${toID(move)}`).find(id => rules.isBanned(id) && !formatid.includes(`+${id}`));
       const rule = chosen ? `+${chosen}` : conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
       // refused even with its ban lifted: something else is wrong with it
-      if (!rule || formatid.split(/@@@|,/).includes(rule)) break;
+      if (!rule || rule.split(',').every(one => formatid.split(/@@@|,/).includes(one))) break;
       formatid += (formatid.includes('@@@') ? ',' : '@@@') + rule;
     }
   }

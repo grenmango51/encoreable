@@ -264,7 +264,14 @@ export function completeRoster(formatid, seen, size, date, gaps = []) {
 function rejectedPreview(validator, set, lines, side) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
-  if (!species.exists || set.boxes.maskedForm) return;
+  if (!species.exists) return;
+  // A wildcard stands for any of its formes. Where today's rules take none of them, all may have been allowed.
+  if (set.boxes.maskedForm) {
+    if (set.boxes.entered) return;
+    const formes = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !sp.battleOnly && !/Gmax$/.test(sp.forme) && !sp.isNonstandard);
+    const reasons = formes.map(sp => validator.checkSpecies({ species: sp.name, name: sp.name, ability: sp.abilities[0], item: '', moves: [] }, sp, sp, {}));
+    return reasons.length && reasons.every(Boolean) ? { rule: formes.map(sp => `+pokemon:${sp.id}`).join(), reason: reasons[0] } : undefined;
+  }
   // The preview names it, or its first entrance does: Gen 3 has no preview, and a
   // wildcard on one (Urshifu-*) names no forme.
   const preview = lines.find((line) => {
@@ -331,6 +338,22 @@ function rejectedShown(validator, set, legal) {
   }
 }
 
+// So can what the whole team shows break a clause on teams (a Baton Pass along with Belly Drum).
+function rejectedTeam(validator, team) {
+  const { dex, ruleTable, format } = validator;
+  const shown = team.map(set => ({ ...copySet(set), item: set.boxes.item === 'read' ? set.item : '', ability: ['read', 'only'].includes(set.boxes.ability) ? set.ability : '',
+    moves: set.moves.filter(move => ![...set.boxes.standIns, ...set.boxes.assumedMoves || []].includes(move)) }));
+  for (const id of ruleTable.keys()) {
+    const { onValidateTeam } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
+    const [reason] = onValidateTeam?.call(validator, shown, format, {}) || [];
+    if (reason) return { rule: `!${id}`, reason };
+  }
+}
+
+const refused = (validator, conflict) => Object.assign(new Error(
+  `The current ${validator.format.name} validator rejects this replay. ${conflict.reason} The rules may have changed since the battle.`
+), { conflict });
+
 // A set can pass validateSet and still break a team rule on its
 // own. If dropping the guessed fillers lets the entire team pass,
 // restore as many as it accepts. Keep every observed move in place.
@@ -346,7 +369,11 @@ function legalFillers(validator, team) {
     const required = set.moves.filter(m => !set.boxes.standIns.includes(m));
     return subset(set, required.length ? required : set.moves.slice(0, 1));
   });
-  if (!valid(result)) return team;
+  if (!valid(result)) {
+    const conflict = rejectedTeam(validator, team);
+    if (conflict) throw refused(validator, conflict);
+    return team;
+  }
   for (const [i, set] of team.entries()) {
     for (const move of set.boxes.standIns) {
       const current = result[i];
@@ -507,9 +534,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
       rejectedShown(validator, set, without => abilities.some(ability => moves.length && !without.validateSet(copySet({
         ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...moves], nature: 'Serious', evs: { hp: 1 },
       }), {})?.length));
-    if (conflict) throw Object.assign(new Error(
-      `The current ${validator.format.name} validator rejects this replay. ${conflict.reason} The rules may have changed since the battle.`
-    ), { conflict });
+    if (conflict) throw refused(validator, conflict);
     throw Object.assign(new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`),
       { noStart: true });
   };

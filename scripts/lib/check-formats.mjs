@@ -1045,6 +1045,13 @@ console.log('PASS: abilities, items, costs and announcements of older logs are r
   // a banned move of one that may be a disguised Zoroark, whichever of the two it was
   assert.equal(formatWhenPlayed('gen9ou', ['|poke|p1|Glimmora, F|', '|poke|p1|Zoroark-Hisui, F|', '|poke|p2|Blissey, F|',
     '|switch|p1a: Glimmora|Glimmora, F|100/100', '|move|p1a: Glimmora|Tera Blast|p2a: K']), 'gen9ou@@@+move:terablast');
+  // clauses that come with a number, a team that broke one on teams (only with what it showed), and every forme of a wildcard that is banned today
+  const limits = [...rules, '|rule|Item Clause: Limit 1 of each item', '|rule|2 Ability Clause: Limit 2 of each ability'];
+  assert.equal(formatWhenPlayed(doubles, limits), doubles + '@@@itemclause=1,abilityclause=2');
+  assert.equal(Dex.formats.getRuleTable(Dex.formats.get(formatWhenPlayed(doubles, limits))).valueRules.get('abilityclause'), '2');
+  const passed = (...moves) => shows('gen3ou', 'Smeargle, M', ...['Baton Pass', ...moves].map(move => `|move|p1a: J|${move}|p2a: K`));
+  assert.deepEqual([passed('Spore'), passed('Belly Drum', 'Recycle')], ['gen3ou', 'gen3ou@@@!oneboostpasserclause']);
+  assert.equal(formatWhenPlayed(doubles, ['|poke|p1|Urshifu-*, F|', '|poke|p2|Blissey, F|']), doubles + '@@@+pokemon:urshifu,+pokemon:urshifurapidstrike');
   // no legal set at all is no ban, and VGC keeps its own regulations
   assert.equal(formatWhenPlayed(cnd, [...starmie, '|move|p1a: J|Behemoth Bash|p2a: T']), cnd);
   assert.equal(formatWhenPlayed('gen9championsvgc2026regmd', ['|poke|p1|Pheromosa|']), 'gen9championsvgc2026regmd');
