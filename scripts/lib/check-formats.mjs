@@ -5781,6 +5781,22 @@ for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['
     const [bare, worn] = [fit(guess, read), fit(guess, read, { gear })];
     assert(bare.unfit > 0 && worn.unfit === 0 && worn.find(x => x.slot === slot).patch.item === '', JSON.stringify([bare.unfit, worn.unfit, worn]));
   }
+  // Where few steps leave a hit wrong, it is put right by what costs the others the least.
+  {
+    let found = 0;
+    for (const seed of [1, 2, 3]) {
+      const real = duel([
+        { species: 'Garchomp', ability: 'Rough Skin', nature: 'Adamant', evs: { hp: 60, atk: 196, spd: 252 }, moves: ['Brick Break', 'Swift', 'Dragon Claw'] },
+        { species: 'Volcanion', ability: 'Water Absorb', nature: 'Quiet', evs: { hp: 252, spa: 180, def: 76 }, moves: ['Body Slam', 'Flame Charge', 'Hidden Power'] },
+      ], [[2, 1], [1, 2], [0, 3], [2, 2], [0, 0], [2, 1], [1, 1], [3, 0]].map(both => both.map(n => (n ? `move ${n}` : 'switch 2'))),
+      { seed: `${seed},2,3,4`, formatid: 'gen9nationaldex', bench: [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 40, def: 252, spd: 216 }, moves: ['Seismic Toss', 'Soft-Boiled'] }] });
+      const slots = real.sets.flatMap((team, s) => team.map(({ name }, i) => ({ s, i, side: sides[s], name, max: null })));
+      const read = await readHits({ built: { inputLog: real.inputLog } }, slots, real.turns, 0, { turn: real.end, index: real.turns.at(-1).length });
+      const sets = real.sets.map(team => team.map(set => ({ ...set, nature: 'Serious', evs: bare({}) })));
+      for (let seed = 1; seed <= 6; seed++) found += !fit({ ...real, sets }, read, { health: true, near: true, steps: 60, seed }).unfit;
+    }
+    assert(found >= 16, String(found));
+  }
   // Two that acted in the wrong order ask for other Speeds, along with what the hits need. So do two
   // that fainted together, where those that take their places come in the wrong order.
   for (const play of [

@@ -1649,13 +1649,65 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   all.forEach((state, i) => Object.assign(state, kept[i]));
   parts.forEach(off);
-  const unfit = parts.filter(part => part.wrong && !part.pace).length + linked.reduce((sum, chain) => sum + splits(chain), 0) + ties.filter(apartBy).length +
+  const amiss = () => parts.filter(part => part.wrong && !part.pace).length + linked.reduce((sum, chain) => sum + splits(chain), 0) + ties.filter(apartBy).length +
     unprinted().length + all.filter(state => torn(state)).length;
+  // What puts one right can put another wrong: a larger maximum asks for a harder hit before it, and
+  // that for another target of the same attacker. So whatever is wrong is put right by the change that
+  // costs the others the least, and what has changed then stays for a while.
+  const chase = () => {
+    const around = state => {
+      const tied = ties.length ? new Set([...state.chains].flatMap(chain => chain.ties)) : [];
+      let sum = cost(state);
+      for (const part of state.hits) sum += off(part);
+      for (const chain of state.chains) sum += 0.03 * splits(chain);
+      for (const tie of tied) sum += 0.03 * apartBy(tie);
+      return sum;
+    };
+    const stays = new Map(), every = Array.from({ length: cap / step + 1 }, (_, n) => n * step);
+    let far = 0, least = 0, found = null;
+    for (let k = 0; k < 150; k++) {
+      const asked = [...parts.filter(part => off(part) && part.wrong).map(part => [part.ends, () => !(off(part) && part.wrong)]),
+        ...linked.flatMap(chain => { const count = splits(chain); return count ? chain.split.map(part => [part.ends, () => splits(chain) < count]) : []; }),
+        ...ties.filter(apartBy).flatMap(tie => tie.parts.map(part => [part.ends, () => !apartBy(tie)]))];
+      if (!asked.length) break;
+      const [ends, mended] = pick(asked), free = ends.filter(({ state, stat }) => !(stays.get(state)?.[stat] > k));
+      if (!free.length) continue;
+      const { state, stat } = pick(free), { evs, nature, worn } = state, was = around(state);
+      const values = stat === 'hp' ? maximaOf(state) : state.least && random() < 0.2 ? [...every, ...every.slice(1, training.ivCap + 1).map(v => -v)] : every;
+      let next = null, low = Infinity;
+      for (const kind of new Set([nature, pick(state.natures), pick(state.natures)])) for (const gear of new Set([worn, Math.floor(random() * state.gear.length)])) {
+        for (const v of values) {
+          if (v === evs[stat] && (stat === 'hp' || kind === nature && gear === worn)) continue;
+          const other = stat === 'hp' && random() < 0.5 ? levelled({ ...state, nature: kind }, v) : paid(state, stat, v);
+          if (!other) continue;
+          Object.assign(state, { evs: other, nature: kind, worn: gear });
+          const sum = around(state) + (mended() ? 0 : 1);
+          if (sum < low) [low, next] = [sum, { evs: other, nature: kind, worn: gear }];
+          Object.assign(state, { evs, nature, worn });
+        }
+      }
+      if (!next) continue;
+      Object.assign(state, next);
+      low = around(state);
+      stays.set(state, { ...stays.get(state), [stat]: k + 4 + Math.floor(random() * 6) });
+      far += low - was;
+      if (far < least - 1e-9) [least, found] = [far, all.map(({ evs, nature, worn }) => ({ evs, nature, worn }))];
+    }
+    return found;
+  };
+  let unfit = amiss();
+  const bottom = unfit && steps ? fewest() : 0;
+  if (steps && unfit > bottom) {
+    const put = found => { all.forEach((state, i) => Object.assign(state, found[i])); parts.forEach(off); return amiss(); };
+    const found = chase(), left = put(found || kept);
+    if (left < unfit) [unfit, at] = [left, steps];
+    else if (found) put(kept);
+  }
   const unpaced = parts.filter(part => part.wrong && part.pace).length;
   return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))
     .map(({ slot, set, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
       evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
       ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap + Math.min(0, evs[s]) / step])) } : set.ivs && { ivs: set.ivs }) } })),
   // The fewest that any seed leaves, and whether this one was done almost as it began.
-  { unpaced, unfit, fewest: unfit && steps ? fewest() : 0, still: at < 128 });
+  { unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
 }
