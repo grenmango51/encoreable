@@ -1680,10 +1680,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       else if (other) for (const one of [mon, monOf(other)]) if (one) one.assumedTera ??= p[3];
     }
     if (kind === '-zpower' && sKey) powering.add(sKey);
+    // One that charges (Focus Punch) says that its user chose it, also where it never comes to use it.
+    const announced = sKey && announcedMove(dex, p, from);
+    if (announced && (kind === '-singleturn' || expandedFormat(formatid))) addMove(movesetOf(sKey), announced.name, kind !== '-singleturn');
     if (expandedFormat(formatid) && sKey) {
-      const announced = announcedMove(dex, p, from);
-      // One that charges (Focus Punch) says that its user chose it, also where it never comes to use it.
-      if (announced) addMove(movesetOf(sKey), announced.name, kind !== '-singleturn');
       if (sKey === lastMover && p[4] && (kind === '-start' || kind === '-activate')) {
         const acquired = acquiredMove(dex, formatid, lastMove, p);
         if (acquired) {
