@@ -1074,6 +1074,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const iv = set.ivs?.[s] ?? training.ivCap, top = under && training.ivsOf?.(set, s).at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
     return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
   }, set);
+  // An event leaves only some of them to choose from, and then the nearest of those counts.
+  const ivAt = ({ set, legal }, s, v) => {
+    const iv = training.ivCap + Math.min(0, v) / step;
+    if (!training.ivsOf) return iv;
+    if (!legal.has(s)) legal.set(s, training.ivsOf(set, s));
+    return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
+  };
   const states = new Map(), linked = [];
   const stateOf = slot => {
     if (!slot || slot.pinned) return null;
@@ -1091,7 +1098,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
           excess -= take;
         }
       }
-      states.set(slot, { slot, set, own, held, least, first, evs, nature: own, tables: new Map(), hits: [], chains: [],
+      states.set(slot, { slot, set, own, held, least, first, evs, nature: own, legal: new Map(), tables: new Map(), hits: [], chains: [],
         worn: 0, gear: [null, ...gear?.get(slot) || []],
         natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => paces || kind.signs.spe === own.signs.spe) });
     }
@@ -1105,7 +1112,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const by = (v, nature) => {
       const row = table[nature.signs[stat] + 1], at = under + v;
       if (!row[at]) {
-        const ev = Math.max(0, v), iv = least ? training.ivCap + Math.min(0, v) / step : set.ivs?.[stat] ?? training.ivCap;
+        const ev = Math.max(0, v), iv = least ? ivAt(state, stat, v) : set.ivs?.[stat] ?? training.ivCap;
         row[at] = Math.log(stat === 'hp' ? hpAt(model, forme, set, ev, iv) :
           model.statModify(forme.baseStats, { ...set, nature: nature.name, evs: { [stat]: ev }, ivs: { [stat]: iv } }, stat));
       }
@@ -1836,9 +1843,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   const unpaced = parts.filter(part => part.wrong && part.pace).length;
   return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))
-    .map(({ slot, set, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
+    .map(({ slot, set, legal, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
       evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
-      ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap + Math.min(0, evs[s]) / step])) } : set.ivs && { ivs: set.ivs }) } })),
+      ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) } })),
   // The fewest that any seed leaves, and whether this one was done almost as it began.
   { unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
 }

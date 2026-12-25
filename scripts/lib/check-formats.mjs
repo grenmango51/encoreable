@@ -4968,6 +4968,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         for (const set of team) Object.assign(set, { nature: '', evs: {} });
         Object.assign(ursaluna.boxes, { standIns: ['Earth Power'] });
       } },
+    // The Attack of the Raging Bolt was no less than its Special Attack, bred as low as its event allows, and of two equal stats the first is raised.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1']], most: 12,
+      teams: [
+        [{ species: 'Raging Bolt', ability: 'Protosynthesis', item: 'Life Orb', nature: 'Adamant', evs: { hp: 4, atk: 252, spe: 252 }, ivs: { spa: 20 }, moves: ['Outrage'] }],
+        [{ species: 'Torkoal', ability: 'Drought', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Amnesia'] }],
+      ],
+      guess: ([[bolt]]) => Object.assign(bolt, { nature: '', evs: {}, ivs: {} }) },
     // Only a physical Tera Blast sets off a Weak Armor: the Typhlosion was trained for Attack, not for Special Attack.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1 terastallize, move 1', 'move 1, move 1']], most: 12,
       teams: [
@@ -5696,6 +5703,15 @@ for (const [formatid, attacker, defender, choice] of [
   assert.deepEqual([found.unfit, evs.hp, ivs], [0, 120, { hp: 30, atk: 30, def: 30, spa: 30, spd: 30, spe: 31 }], JSON.stringify(found));
   assert.equal(ivsLeftOpen(validator, { ...set, ivs }, 31), undefined);
   assert.equal(ivsLeftOpen(validator, { ...set, moves: ['Dragon Dance'] }, 31), undefined);
+}
+// The event a Raging Bolt comes from leaves each of its IVs at 20, or at 31 by training.
+{
+  const formatid = 'gen9ou', validator = TeamValidator.get(formatid), training = { ...trainingFor(formatid), ivsOf: (set, stat) => legalIvs(validator, set, stat, 31) }, model = new Battle({ formatid });
+  const set = { species: 'Raging Bolt', name: 'Raging Bolt', level: 100, ability: 'Protosynthesis', item: 'Leftovers', nature: 'Modest', moves: ['Thunderclap'], evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 } };
+  const slot = { s: 0, i: 0, side: 'p1', name: 'Raging Bolt', max: null };
+  const all = Array.from({ length: 8 }, (_, seed) => fitHits(model, [], [[set], []], { training, fixed: () => true, health: true, seed, chains: [{ slot, max: 391, body: 'Raging Bolt', items: [] }], unshown: () => max => Number(max > 387) }));
+  model.destroy();
+  for (const found of all) assert(!found.unfit && found[0].patch.ivs.hp === 20 && !validator.validateSet({ ...set, ...found[0].patch }, {}), JSON.stringify(found));
 }
 // Slower than one is without any investment it gets by whole IVs, also from the few points that a spread has left over.
 {
