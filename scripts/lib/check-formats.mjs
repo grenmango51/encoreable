@@ -4867,6 +4867,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Spectrier', ability: 'Grim Neigh', item: 'Bright Powder', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Nasty Plot'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
       ],
       guess: ([, [spectrier]]) => Object.assign(spectrier, { item: 'Life Orb' }) },
+    // Two Speeds put the abilities of two that came in together in their order. An Iron Ball does as well, but has its holder healed by the terrain.
+    { formatid: 'gen9championsvgc2026regmd', lead: ['team 1234', 'team 1234'], choices: [['move 1, move 1', 'move 1 1, move 1 1']], most: 60, seed: '1,2,3,4',
+      teams: [
+        [{ species: 'Pelipper', ability: 'Drizzle', nature: 'Relaxed', evs: { hp: 32, def: 32 }, moves: ['Tailwind'] }, { species: 'Archaludon', ability: 'Stamina', nature: 'Modest', evs: { hp: 32, spa: 32 }, moves: ['Protect'] }],
+        [{ species: 'Incineroar', ability: 'Intimidate', nature: 'Careful', evs: { hp: 32, spd: 32 }, moves: ['Fake Out'] }, { species: 'Rillaboom', ability: 'Grassy Surge', nature: 'Adamant', evs: { hp: 32, atk: 32 }, moves: ['Fake Out'] }],
+      ].map(team => [...team, ...bench, { species: 'Garchomp', ability: 'Rough Skin', evs: { hp: 32 }, moves: ['Protect'] }].slice(0, 6)),
+      guess: ([[pelipper], [incineroar]]) => { Object.assign(pelipper, { nature: 'Timid', evs: { hp: 2, spa: 32, spe: 32 }, item: '' }); Object.assign(incineroar, { nature: 'Sassy', evs: { hp: 32, spd: 32 } }); } },
+    // A rain that goes on is a Damp Rock's, and in the place of an Iron Ball it takes two other Speeds.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 2', 'move 2'], ...Array(5).fill(['move 1', 'move 1'])], most: 300, seed: '1,2,3,4',
+      teams: [
+        [{ species: 'Politoed', ability: 'Drizzle', item: 'Damp Rock', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Haze', 'Weather Ball'] }],
+        [{ species: 'Umbreon', ability: 'Synchronize', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Curse', 'Foul Play'] }],
+      ],
+      guess: ([[politoed], [umbreon]]) => { Object.assign(politoed, { nature: 'Timid', evs: { hp: 252, spe: 252 }, item: 'Iron Ball' }); Object.assign(umbreon, { nature: 'Sassy', evs: { hp: 252, spd: 252 } }); } },
     // What a Flare Blitz costs says how much was left of the Klefki it knocked out, which only a Big Root had healed that far.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 2', 'move 1'], ['move 2', 'move 2'], ['move 1', 'move 2']], most: 400, seed: '2,2,3,4',
       teams: [
