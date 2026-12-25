@@ -579,6 +579,8 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   for (const day of ['2024-12-01', '2025-02-01']) assert.deepEqual(inTodaysLines(visit(day, [], ...tea, ...embodied)), day < '2025' ? visit(day, [], ...embodied, ...tea) : visit(day, [], ...tea, ...embodied));
   const apart = visit('2024-12-01', [...tea, '|move|p2a: K|Protect|p2a: K'], ...embodied);
   assert.deepEqual(inTodaysLines(apart), apart);
+  const [costar, wet] = ['|-copyboost|p1b: S|p1a: O|[from] ability: Costar', '|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O'];
+  assert.deepEqual(inTodaysLines(visit('2024-12-01', [], costar, wet)), visit('2024-12-01', [], wet, costar));
   // What another one does before the first move is not theirs.
   const crystal = visit('2024-12-01', [], ...tea, '|-terastallize|p2a: K|Fire');
   assert.deepEqual(inTodaysLines(crystal), crystal);
