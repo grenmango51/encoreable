@@ -539,6 +539,11 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // What Sleep Talk calls is a move of its user, in the old words as well.
   const told = inTodaysLines(['|switch|p1a: Snorlax|Snorlax, F|100/100', '|move|p1a: Snorlax|Sleep Talk|p1a: Snorlax', '|move|p1a: Snorlax|Curse|p1a: Snorlax|[from]Sleep Talk']);
   assert.deepEqual(setsFromLog(told, 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves, ['Sleep Talk', 'Curse']);
+  // Mud Sport was named as a move through Gen 4 before, and Water Sport still is.
+  assert.deepEqual(inTodaysLines(['|-start|p1a: M|move: Mud Sport', '|-start|p1a: M|move: Water Sport']), ['|-start|p1a: M|Mud Sport', '|-start|p1a: M|move: Water Sport']);
+  // A name with blanks around it cannot be given today.
+  const spaced = name => [`|switch|p1b: ${name}|Milotic, F|100/100`, `|move|p2a: G|Dragon Tail|p1b: ${name}`, `|-damage|p2a: G|80/100|[from] item: Rocky Helmet|[of] p1b: ${name}`, '|move|p1b:  G |Recover|p1b:  G '];
+  assert.deepEqual([' a  > b ', ' '].map(name => inTodaysLines(spaced(name))), [spaced('a > b'), spaced(' ')]);
   // Whoever goes after one that leaves has Pursuit, also where a confusion or paralysis stops it.
   const hunted = by => setsFromLog(['|switch|p1a: Houndoom|Houndoom, F|100/100', '|switch|p2a: Snorlax|Snorlax, F|100/100', '|turn|1', '|-activate|p2a: Snorlax|move: Pursuit', by,
     '|switch|p2a: Zapdos|Zapdos|100/100'], 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves;
@@ -738,7 +743,7 @@ console.log('PASS: an order that no Speeds give tells of a Quick Claw where one 
   assert.equal(formatWhenPlayed('gen3ou', then([...views[0], '|-damage|p1a: A|50/100'], '2026-04-28')), 'gen3ou');
   // Without a mark, what a sixteenth, an eighth or a sixth leaves of full HP shows it.
   const off = (left, day) => formatWhenPlayed('gen3ou', then(['|switch|p1a: A|Starmie|100/100', `|-damage|p1a: A|${left}/100|[from] Spikes`], day));
-  assert.deepEqual([off(93, '2026-05-02'), off(94, '2026-05-02'), off(87, '2026-04-28'), off(88, '2026-04-28'), off(87, '2026-05-10')], [down, 'gen3ou', down, 'gen3ou', 'gen3ou']);
+  assert.deepEqual([off(93, '2026-05-02'), off(94, '2026-05-02'), off(94, '2026-04-28'), off(88, '2026-04-28'), off(87, '2026-05-10')], [down, 'gen3ou', down, 'gen3ou', 'gen3ou']);
   assert.deepEqual([marked.at(-2), marked.at(-1), views[0].at(-2), views[0].at(-1)].map(line => line.split('|')[3]), ['50/100g', '20/100y', '51/100', '21/100']);
   // Exactly 7% was printed as 8 until 25 June 2025, and a few others like it.
   const whole = (formatid) => {

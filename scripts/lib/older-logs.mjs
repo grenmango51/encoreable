@@ -557,9 +557,21 @@ function rushed(lines) {
   });
 }
 
+// Showdown takes some signs out of a name after it has trimmed the name, which can leave blanks around
+// it. No name can be given that way again: such a Pokemon goes by the name without them.
+function trimmed(lines) {
+  const names = new Map();
+  for (const line of lines) {
+    const [, side, name] = /^\|(?:switch|drag|replace)\|(p[1-4])[a-d]: ([^|]*)\|/.exec(line) || [], now = name?.replace(/\s+/g, ' ').trim();
+    if (now && now !== name) names.set(`${side} ${name}`, now);
+  }
+  if (!names.size) return lines;
+  return lines.map(line => line.split('|').map(part => part.replace(/^((?:\[of\] )?(p[1-4])[a-d]?: )(.*)$/, (all, head, side, name) => (names.has(`${side} ${name}`) ? head + names.get(`${side} ${name}`) : all))).join('|'));
+}
+
 const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [trimmed, named, bred, crowned, masked, ended, caught, prepared, hosted, waited, balloonFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
