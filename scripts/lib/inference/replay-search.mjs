@@ -2977,7 +2977,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
         const lines = [d.expected, d.actual].map(String);
-        const who = lines.map(line => /^p[12][a-d]: /.test(line.split('|')[2]) ? line.split('|')[2] : tagsOf(line).of);
+        // What an ability does to another tells of its holder (Frisk).
+        const who = lines.map((line) => {
+          const [, kind, it] = line.split('|'), { from, of } = tagsOf(line);
+          return /^p[12][a-d]: /.test(it) && !(of && kind !== '-ability' && /^ability: /.test(from)) ? it : of;
+        });
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return;
@@ -4340,8 +4344,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // refusal. We need that trial's earlier mismatch and its reads,
         // even if the same team has been tested with other pins.
         if (done()) return true;
-        const free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
+        let free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
+        // A move that needs its target to hold something (Poltergeist) says that it is another item.
+        const [asked, failed] = [difference(free).expected, difference(free).actual].map(line => String(line).split('|'));
+        if (asked[1] === 'move' && failed.includes('[still]') && !asked.includes('[still]') && asked.slice(1, 4).join() === failed.slice(1, 4).join() &&
+          identSide(asked[4]) === refused.side && identName(asked[4]) === refused.name && /\.item\b/.test(String(dex.moves.get(asked[3]).onTry))) {
+          const others = refused.items.filter(item => item && item !== current.item && !dex.items.get(item).isChoice);
+          // One that does nothing stands for all that were not seen to do anything.
+          const idle = dex.items.all().find(item => !item.isChoice && !item.zMove && !item.megaStone && !item.itemUser && !Object.values(item).some(x => typeof x === 'function') &&
+            !validator.checkItem({ ...current, item: item.name }, item, {}));
+          for (const item of [...others.slice(0, 3), ...idle ? [idle.name] : []]) {
+            const worn = !done() && await test(replace(best.sets, refused, { item }), best, 'refusal');
+            if (worn && better(worn.score, free.score)) free = worn;
+          }
+        }
         if (better(free.score, next.score)) { next = free; return true; }
         // The hits so far were fitted with that item, and so was who acted first (Choice Scarf):
         // both at once, without it.

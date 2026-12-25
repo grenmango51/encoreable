@@ -4090,6 +4090,12 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
       [{ species: 'Torkoal', ability: 'White Smoke', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Iron Defense'] }],
     ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['switch 2', 'move 1']], 0),
     [{}, {}], 5],
+    // What a Frisk finds is told of whoever holds it, but the Pokemon that looked is the one that came first.
+    [played('gen9nationaldex', [
+      [{ species: 'Banette', ability: 'Frisk', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Protect'] }],
+      [{ species: 'Landorus-Therian', ability: 'Intimidate', item: 'Leftovers', evs: { hp: 252, def: 252 }, moves: ['Protect'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0),
+    [{ nature: 'Serious', evs: { hp: 252, atk: 252 } }, { nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 } }], 60],
     // Two that turn out equally fast in the last turn threw for their order in the first one too, and every die since then moved.
     [played('gen3ou', [
       [{ species: 'Flygon', ability: 'Levitate', item: 'Leftovers', evs: { hp: 252, spd: 4 }, moves: ['Earthquake', 'Protect'] }, { species: 'Gengar', ability: 'Levitate', moves: ['Protect'] }],
@@ -4387,6 +4393,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         Object.assign(kangaskhan, { item: 'Choice Band', nature: 'Jolly', evs: { ...kangaskhan.evs, atk: 0, hp: 32 }, moves: ['Fake Out', 'Last Resort', 'Sucker Punch', 'Crunch'] });
         kangaskhan.boxes.standIns = ['Sucker Punch', 'Crunch'];
       } },
+    // A Silvally that used two moves in a row holds no Choice Scarf, but the Poltergeist that hit it says that it holds something.
+    { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 2', 'move 1']], most: 60,
+      teams: [
+        [{ species: 'Golurk', ability: 'Iron Fist', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Poltergeist', 'Iron Defense'] }],
+        [{ species: 'Silvally', ability: 'RKS System', item: 'Lum Berry', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Multi-Attack', 'Crunch'] }],
+      ],
+      guess: ([, [silvally]]) => Object.assign(silvally, { item: 'Choice Scarf' }) },
     // Imprison refuses its foes the moves its user knows as well.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1 -1'], ['move 1, move 1', 'move 1, move 1 -1']], most: 4,
       teams: [
