@@ -4826,6 +4826,23 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Starmie', ability: 'Natural Cure', nature: 'Timid', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Recover'] }],
       ],
       guess: ([[torkoal]]) => { torkoal.item = 'Leftovers'; } },
+    // A drop that never came is one a Clear Amulet kept away as well as a Covert Cloak, which would have kept the Throat Chop away too.
+    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 1']], most: 60,
+      teams: [
+        [{ species: 'Incineroar', ability: 'Blaze', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Snarl', 'Throat Chop'] }],
+        [{ species: 'Entei', ability: 'Inner Focus', item: 'Clear Amulet', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+      ],
+      guess: ([, [entei]]) => Object.assign(entei, { item: 'Covert Cloak' }) },
+    // Late in a battle, two that switch in the wrong order need Speeds that every hit before leaves them.
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ...Array.from({ length: 16 }, () => ['move 3', 'move 3']), ['switch 2', 'switch 2'], ['move 1', 'move 1']], most: 60,
+      teams: [
+        [{ species: 'Metagross', ability: 'Clear Body', nature: 'Adamant', evs: { hp: 100, atk: 156, spe: 252 }, moves: ['Meteor Mash', 'Earthquake', 'Protect'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Seismic Toss'] }],
+        [{ species: 'Suicune', ability: 'Pressure', nature: 'Bold', evs: { hp: 252, def: 160, spa: 96 }, moves: ['Surf', 'Ice Beam', 'Protect'] }, { species: 'Skarmory', ability: 'Keen Eye', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Drill Peck'] }],
+      ],
+      guess: ([[metagross], [suicune]]) => {
+        Object.assign(metagross, { evs: { ...metagross.evs, hp: 252, atk: 252, spe: 4 } });
+        Object.assign(suicune, { evs: { ...suicune.evs, hp: 252, def: 4, spe: 252 } });
+      } },
     // A Volbeat that goes behind a Clodsire under a Tailwind holds a Lagging Tail, and what it did first before that takes Prankster.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2']], most: 60,
       teams: [
@@ -5821,7 +5838,8 @@ const interruptedLog = extractChannelMessages(interrupted.log.join('\n'), [0])[0
 interrupted.destroy();
 const announced = setsFromLog(interruptedLog, 'p1', adv, { standIn: true }).sets[0];
 assert(announced.moves.includes('Focus Punch') && announced.moves.includes('Pursuit'));
-assert.deepEqual(announced.boxes.shownMoves, []);
+// Only the one that charges is one its user chose for sure.
+assert.deepEqual(announced.boxes.shownMoves, ['Focus Punch']);
 const played = await reconstruct({
   formatid: adv, packedTeams: interruptTeams, playerNames: ['A', 'B'], observed: interruptedLog, channel: 0, threads: 1,
 });

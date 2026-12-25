@@ -1682,7 +1682,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === '-zpower' && sKey) powering.add(sKey);
     if (expandedFormat(formatid) && sKey) {
       const announced = announcedMove(dex, p, from);
-      if (announced) addMove(movesetOf(sKey), announced.name, true);
+      // One that charges (Focus Punch) says that its user chose it, also where it never comes to use it.
+      if (announced) addMove(movesetOf(sKey), announced.name, !announced.priorityChargeCallback);
       if (sKey === lastMover && p[4] && (kind === '-start' || kind === '-activate')) {
         const acquired = acquiredMove(dex, formatid, lastMove, p);
         if (acquired) {

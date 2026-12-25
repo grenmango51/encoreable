@@ -11,8 +11,8 @@ const TIMESTAMP = 't:';
 
 // A queued move may announce itself before its user ever acts. Other
 // callbacks execute the queued move during a switch, with the move itself
-// as its [from] tag. Use these lines to order guesses, never to prove a
-// move slot. Showdown must still offer the choice and reproduce the log.
+// as its [from] tag. The second kind orders guesses and proves no move slot:
+// Showdown must still offer the choice and reproduce the log.
 export function announcedMove(dex, parts, from) {
   if (parts[1] === '-singleturn' && parts[3]?.startsWith('move: ')) {
     const move = dex.moves.get(parts[3].slice(6));
