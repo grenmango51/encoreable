@@ -736,6 +736,9 @@ console.log('PASS: an order that no Speeds give tells of a Quick Claw where one 
   assert.equal(formatWhenPlayed('gen3ou', then(views[0], '2026-05-10')), 'gen3ou');
   assert.equal(formatWhenPlayed('gen3ou', then(marked, '2026-05-02')), down);
   assert.equal(formatWhenPlayed('gen3ou', then([...views[0], '|-damage|p1a: A|50/100'], '2026-04-28')), 'gen3ou');
+  // Without a mark, what a sixteenth, an eighth or a sixth leaves of full HP shows it.
+  const off = (left, day) => formatWhenPlayed('gen3ou', then(['|switch|p1a: A|Starmie|100/100', `|-damage|p1a: A|${left}/100|[from] Spikes`], day));
+  assert.deepEqual([off(93, '2026-05-02'), off(94, '2026-05-02'), off(87, '2026-04-28'), off(88, '2026-04-28'), off(87, '2026-05-10')], [down, 'gen3ou', down, 'gen3ou', 'gen3ou']);
   assert.deepEqual([marked.at(-2), marked.at(-1), views[0].at(-2), views[0].at(-1)].map(line => line.split('|')[3]), ['50/100g', '20/100y', '51/100', '21/100']);
   // Exactly 7% was printed as 8 until 25 June 2025, and a few others like it.
   const whole = (formatid) => {

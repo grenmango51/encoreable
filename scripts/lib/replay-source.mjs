@@ -124,11 +124,22 @@ function clausesThen(dex, rules, lines) {
 
 // When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
 const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
+// What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth or a sixth.
+function roundedFromFull(lines) {
+  const full = new Set();
+  for (const line of lines) {
+    const [, kind, who, what, hp, from] = line.split('|');
+    if (['switch', 'drag'].includes(kind)) { if (hp?.startsWith('100/100')) full.add(who); else full.delete(who); }
+    if (kind !== '-damage') continue;
+    const share = full.delete(who) && /^\[from\] (?:Stealth Rock|Spikes|Sandstorm|brn)$/.test(hp || from || '') && /^(93|94|87|88|83|84)\/100(?![gyr])/.exec(what)?.[1];
+    if (share) return ['93', '87', '83'].includes(share);
+  }
+}
 function roundedDown(dex, lines) {
   const date = Date.parse(battleDateOf(lines));
   if (!(date >= ROUNDED[0] && date < ROUNDED[2]) || dex.currentMod.startsWith('champions')) return false;
   const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
-  return said.length ? said.some(Boolean) : date < ROUNDED[1];
+  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? date < ROUNDED[1];
 }
 
 // Until 25 June 2025 a few whole percentages were printed as the next one. Only a log with one of those needs to know.
