@@ -560,6 +560,12 @@ console.log('PASS: a move or an ability an Illusion user cannot have settles who
   // An old White Herb is used once the move is over, which through Gen 4 is before its target faints.
   const herb = gen => [`|gen|${gen}`, '|t:|1700000000', '|move|p2a: Z|Overheat|p1a: J', '|-damage|p1a: J|0 fnt', '|-unboost|p2a: Z|spa|2', '|-enditem|p2a: Z|White Herb', '|-clearnegativeboost|p2a: Z|[silent]', '|faint|p1a: J', '|switch|p1a: N|Ninjask, F|72/100'];
   assert.deepEqual([inTodaysLines(herb(3)), inTodaysLines(herb(9))], [herb(3), herb(9).with(5, '|faint|p1a: J').with(6, '|-enditem|p2a: Z|White Herb').with(7, '|-clearnegativeboost|p2a: Z|[silent]')]);
+  // And one that a Pickup found as the turn ended is used before the turn is over.
+  const found = ['|gen|9', '|t:|1700000000', '|-item|p2a: Z|White Herb|[from] ability: Pickup', '|upkeep', '|-enditem|p2a: Z|White Herb', '|-clearnegativeboost|p2a: Z|[silent]', '|turn|2'];
+  assert.deepEqual(inTodaysLines(found), [...found.slice(0, 3), ...found.slice(4, 6), '|upkeep', '|turn|2']);
+  // What a Mind Blown costs comes after the knock-out it made, also where that ends a Mega Evolution.
+  const blown = ['|gen|9', '|t:|1763000000', '|move|p2a: Z|Mind Blown|p1a: J', '|-damage|p1a: J|0 fnt', '|-damage|p2a: Z|50/100|[from] mindblown', '|faint|p1a: J', '|detailschange|p1: J|Houndoom, F|[silent]', '|-ability|p2a: Z|Beast Boost|boost', '|-boost|p2a: Z|spa|1', '|turn|6'];
+  assert.deepEqual(inTodaysLines(blown), [...blown.slice(0, 4), ...blown.slice(5, 9), blown[4], '|turn|6']);
   const puff = ally => [`|move|p1b: Ribombee|Pollen Puff|${ally}: Chandelure`, `|-immune|${ally}: Chandelure`];
   assert.deepEqual([inTodaysLines(puff('p1a')), inTodaysLines(puff('p2a'))], [puff('p1a').slice(0, 1), puff('p2a')]);
   const syrup = '|-ability|p2b: Gala|Supersweet Syrup';
@@ -4833,6 +4839,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Entei', ability: 'Inner Focus', item: 'Clear Amulet', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
       ],
       guess: ([, [entei]]) => Object.assign(entei, { item: 'Covert Cloak' }) },
+    // What hurts a Mew that transformed goes by the ability of the one it copied.
+    { formatid: 'gen9ou', lead: ['team 12', 'team 12'], choices: [['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1'], ['move 1', 'move 1']], most: 40,
+      teams: [
+        [{ species: 'Mew', ability: 'Synchronize', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Transform'] }],
+        [{ species: 'Clefable', ability: 'Unaware', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }, { species: 'Garganacl', ability: 'Purifying Salt', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Salt Cure'] }],
+      ],
+      guess: ([, [clefable]]) => Object.assign(clefable, { ability: 'Magic Guard' }) },
     // Late in a battle, two that switch in the wrong order need Speeds that every hit before leaves them.
     { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ...Array.from({ length: 16 }, () => ['move 3', 'move 3']), ['switch 2', 'switch 2'], ['move 1', 'move 1']], most: 60,
       teams: [
