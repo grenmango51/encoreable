@@ -4928,6 +4928,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
         [{ species: 'Misdreavus', ability: 'Levitate', evs: { hp: 252 }, moves: ['Imprison', 'Rain Dance'] }],
       ],
       guess: ([, [misdreavus]]) => { misdreavus.moves = ['Imprison']; } },
+    // A Rough Skin would have hurt the Snorlax: the Druddigon has Sheer Force, for which its own hit is solved again.
+    { formatid: 'gen9nationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 1', 'move 2']], most: 400,
+      teams: [
+        [{ species: 'Druddigon', ability: 'Sheer Force', item: 'Leftovers', nature: 'Jolly', evs: { hp: 4, atk: 252, spe: 252 }, moves: ['Fire Punch'] }],
+        [{ species: 'Snorlax', ability: 'Immunity', item: 'Leftovers', evs: { def: 252 }, moves: ['Amnesia', 'Headbutt'] }],
+      ],
+      guess: ([[druddigon], [snorlax]]) => {
+        for (const set of [druddigon, snorlax]) { Object.assign(set, { nature: '', evs: {} }); set.boxes.item = 'read'; }
+        druddigon.ability = 'Rough Skin';
+      } },
     // The Croagunk is only slower than the Slowking beside it: what its Anticipation saw stays among the foes' moves.
     { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 1, move 1']], most: 12,
       teams: [

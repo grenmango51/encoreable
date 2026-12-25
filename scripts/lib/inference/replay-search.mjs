@@ -6078,8 +6078,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // ability (Solar Power), in whose place its holder has another. Without the one, the
       // other can tell of itself there.
       const bared = async (from, before = '') => {
-        const { actual } = difference(from), told = String(actual).split('|'), teller = shownBy(told[2]);
-        const said = [tagsOf(String(actual)).from, ['-item', '-enditem'].includes(told[1]) && `item: ${told[3]}`, told[1] === '-ability' && `ability: ${told[3]}`];
+        const { actual } = difference(from), told = String(actual).split('|'), { from: cause, of: giver } = tagsOf(String(actual));
+        // What it did to another one names its holder last (Rough Skin).
+        const does = x => x && ['ability', 'item'].some(field => cause === `${field}: ${from.sets[x.s][x.i][field]}`);
+        const teller = [shownBy(giver)].find(does) || shownBy(told[2]);
+        const said = [cause, ['-item', '-enditem'].includes(told[1]) && `item: ${told[3]}`, told[1] === '-ability' && `ability: ${told[3]}`];
         for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
           const { [field]: now, ability } = from.sets[teller.s][teller.i], abilities = teller.abilities.filter(other => toID(other) !== toID(ability)).map(ability => ({ ability }));
           // One that it is known to hold can say nothing beside another ability (Sheer Force).
