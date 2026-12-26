@@ -4225,16 +4225,16 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
 /** EV formats use the same verified stream, hidden-equipment alternatives
  * and order reader. They project the simulator's distinct stored stats to
  * EV/IV pairs instead of allocating a joint Stat Point table. */
-async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden, readTraining }) {
+async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden, readTraining, beforeTurn = Infinity }) {
   verificationFlags();
   const lines = inputLog.filter(l => l.startsWith('>'));
   const pre = await replayRaw(lines);
   const view = channelView(pre, channel);
-  const prefix = verifiedPrefix(view, observed, Infinity, false);
-  if (!prefix.verifiedAll) return null;
+  const prefix = verifiedPrefix(view, observed, beforeTurn, false);
+  if (!prefix.verifiedAll && prefix.turn !== beforeTurn) return null;
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache: new Map(), simCache: new Map(),
-    record: true, exact: false, beforeTurn: Infinity, hidden, readTraining,
+    record: true, exact: false, beforeTurn, hidden, readTraining,
   });
 }
 

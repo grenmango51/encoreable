@@ -872,7 +872,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     // The last hit used what was left. Its share and the HP it
     // changes can both vary while the earlier displays stay put.
     const previous = lines[i - 1];
-    if (ofRest && left === previous && left.who !== who && (!under || !left.hit)) {
+    if (ofRest && left === previous && left.who !== who) {
       paired.set(left, { other: line, amounts: (a, b) => a === left.last.now ? [[left.now, b + line.by]] :
         ofRest.sharesOf(a).map(x => [left.now, b + Math.sign(line.by) * x]) });
     } else if (meets && !meets.first && meets.other === previous) {
@@ -916,15 +916,19 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       };
       const pair = paired.get(line), other = pair ? all.indexOf(pair.other.who) : -1;
       const change = last && (under || now && now !== max) && !line.held && changeAt(line);
-      if (other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other])) {
+      const together = other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other]);
+      const share = together && ((state, changes, die, face) => {
         const whole = maxOf(pair.other);
-        for (const state of states.values()) {
-          for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
-            const left = Math.min(two, whole);
-            if (one != null && shows(left, whole, roomOf(pair.other))) add(Math.min(one, max), state.changes, state, undefined, undefined, [[other, left]]);
-          }
+        for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
+          const left = Math.min(two, whole);
+          if (one != null && shows(left, whole, roomOf(pair.other))) add(Math.min(one, max), changes, state, die, face, [[other, left]]);
         }
         next.met = pair.other;
+      });
+      // Under a proposed spread, the final hit may need another roll
+      // to finish the target. Carry its share with each such roll.
+      if (together && !(under && change && !now)) {
+        for (const state of states.values()) share(state, state.changes);
       } else if (under) {
         const from = Math.max(1, Math.ceil((room?.[0] ?? now / line.max) * max - 1e-6));
         if (now && line.now === line.max || line.held || !now && !change) for (const before of any()) add(line.held || !now ? now : max, before?.changes || 0, before);
@@ -939,7 +943,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           for (let face = 0; face < (change[0] ? ROLLS : 1); face++) {
             if (change[0] && !free(state, change[0], face)) continue;
             const changes = state.changes + (change[0] ? more(state, change[0], face) : 0), [least, most] = [change[1](face, hp)].flat().sort((a, b) => a - b).reduce(([low], x) => [low ?? x, x], []);
-            if (!now && hp + least <= 0) add(0, changes, state, change[0], face);
+            if (!now && hp + least <= 0) {
+              if (together) share(state, changes, change[0], face);
+              else add(0, changes, state, change[0], face);
+            }
             for (let by = least; by <= most; by++) {
               if (now && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, change[0], face);
             }

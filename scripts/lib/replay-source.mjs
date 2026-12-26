@@ -1170,55 +1170,67 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = 
   return out;
 }
 
-// A closed player view can use its ordinary evidence when the potential
-// disguise stayed in preview. Every entry must be accounted for as the
-// Pokémon actually shown. A missing name or a replacement leaves us out.
-export function previewDisguiseRuledOut(lines, formatid, side, index) {
+// The whole turns before this one have identified actors. Stop both teams
+// together: even after a disguise switches out, its field effects, HP and
+// earlier orders can still affect other Pokémon. Trust only public reveals
+// (when the reader follows them) and the full legal move pools.
+export function illusionEntrances(lines, formatid, side, index) {
+  const unknown = { before: 0, previewOnly: false };
   const sheets = illusionSheetsFromLog(lines, formatid, side);
   const members = sheets[side]?.members;
-  if (!members?.[index]?.illusion || new Set(members.map(m => m.name)).size !== members.length) return false;
-  if (lines.some(l => l.startsWith(`|replace|${side}`) || l.startsWith(`|swap|${side}`))) return false;
-  const entries = lines.filter(l => l.startsWith(`|switch|${side}`) || l.startsWith(`|drag|${side}`));
-  if (!entries.length || illusionStays(lines, sheets).length !== entries.length) return false;
-  return !unmaskIllusion(lines, sheets).disguises[side].length && !unsettledStays(lines, sheets).length;
-}
-
-// A public replacement names the original actor back to its entrance.
-// An inferred replacement, a missing name, an unaccounted entrance or
-// a swap leaves the identities unresolved. Use the full legal move pools.
-export function settledEntrances(lines, formatid, side, index) {
-  const sheets = illusionSheetsFromLog(lines, formatid, side);
-  const members = sheets[side]?.members;
-  if (!members?.[index]?.illusion || new Set(members.map(m => m.name)).size !== members.length) return false;
+  if (!members?.[index]?.illusion || new Set(members.map(m => m.name)).size !== members.length) return unknown;
   const name = members[index].name;
-  if (lines.some(l => l.startsWith(`|swap|${side}`))) return false;
+  if (lines.some(l => l.startsWith(`|swap|${side}`))) return unknown;
   const dex = Dex.forFormat(formatid);
   const family = details => dex.species.get(parseDetails(details).species.replace(/-\*$/, '')).baseSpecies;
   const roster = lines.filter(l => l.startsWith(`|poke|${side}|`));
   const families = new Map(members.map((m, i) => [m.name, family(roster[i].split('|')[3])]));
   const revealed = unmaskIllusion(lines).lines;
+  const inferred = unmaskIllusion(revealed, sheets).lines;
   const stays = new Set(illusionStays(revealed, sheets).map(s => s.at));
+  let before = Infinity;
+  for (const { turn } of unsettledStays(revealed, sheets)) before = Math.min(before, turn);
   const pending = new Map();
-  let entered = false;
+  let entered = false, previewOnly = true, turn = 0;
   for (const [at, line] of lines.entries()) {
     const [, kind, where] = line.split('|');
+    if (kind === 'turn') turn = Number(where);
     if (!['switch', 'drag', 'replace'].includes(kind)) continue;
     const who = identOf(where);
     if (who?.side !== side) continue;
     const slot = where.slice(0, 3);
     if (kind === 'replace') {
-      if (who.name !== name || !pending.get(slot)) return false;
+      if (who.name !== name || !pending.get(slot)) return unknown;
       pending.delete(slot);
       continue;
     }
     entered = true;
+    if (inferred[at] !== revealed[at]) before = Math.min(before, turn);
     const [, , actor, details] = revealed[at].split('|');
     const shown = identOf(actor);
-    if (!shown || !families.has(shown.name) || family(details) !== families.get(shown.name)) return false;
-    if (shown.name !== name && !stays.has(at)) return false;
+    if (!shown || !families.has(shown.name) || family(details) !== families.get(shown.name)) return unknown;
+    if (shown.name === name) previewOnly = false;
+    else if (!stays.has(at)) return unknown;
     pending.set(slot, who.name !== name && shown.name === name);
   }
-  return entered && !unmaskIllusion(revealed, sheets).disguises[side].length && !unsettledStays(revealed, sheets).length;
+  return entered ? { before, previewOnly: previewOnly && before === Infinity } : unknown;
+}
+
+export function previewDisguiseRuledOut(lines, formatid, side, index) {
+  return illusionEntrances(lines, formatid, side, index).previewOnly;
+}
+
+export function settledEntrances(lines, formatid, side, index) {
+  return illusionEntrances(lines, formatid, side, index).before === Infinity;
+}
+
+// A forced reading is a playback choice. Its indices refer to the
+// unfiltered protocol (without non-string metadata), like illusionStays.
+export function forcedBefore(lines, forced) {
+  if (!forced?.length) return Infinity;
+  const at = Math.min(...forced);
+  if (!/^\|(switch|drag)\|/.test(lines[at])) return 0;
+  return Number(lines.slice(0, at).findLast(l => l.startsWith('|turn|'))?.split('|')[2] || 0);
 }
 
 /**
