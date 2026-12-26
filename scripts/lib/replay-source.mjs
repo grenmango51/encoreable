@@ -1541,7 +1541,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   /** What a line naming a Pokemon's item is about: what it holds, or what it last held. */
   const itemOf = key => holding(key) || lost.get(key) || null;
   const nameItem = (h, item) => {
-    if (!h?.origin || item == null || (!item && !trackItemOrigins)) return;
+    if (!h?.origin || item == null || (!item && (!trackItemOrigins || h.maybeSpent))) return;
     const resolved = item ? dex.items.get(item).name || item : '';
     if (h.ambiguous || h.uncertain) {
       monOf(h.origin)?.assumedItems.add(resolved);
@@ -1624,6 +1624,21 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
     held.set(key, null);
     return h;
+  };
+  // Whether a move takes the item of its user without a line (Natural Gift): Showdown's own
+  // callback is asked with every item.
+  const spending = new Map();
+  const spends = (move) => {
+    if (!spending.has(move.id)) {
+      spending.set(move.id, Boolean(move.onPrepareHit) && dex.items.all().some((item) => {
+        let spent = false, told = false;
+        const user = { ignoringItem: () => false, getItem: () => item, setItem: (id) => { spent = !id; } };
+        const battle = { dex, debug() {}, runEvent() {}, add: () => { told = true; } };
+        try { move.onPrepareHit.call(battle, {}, user, { ...move }); } catch { return false; }
+        return spent && !told;
+      }));
+    }
+    return spending.get(move.id);
   };
   const gainOf = (parts, tags) => {
     const who = keyOf(identOf(parts[2]));
@@ -1853,6 +1868,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === 'move') {
       lastMover = sKey;
       lastMove = p[3];
+      if (sKey && tags.notarget === undefined && spends(dex.moves.get(p[3]))) {
+        // One that failed may have failed before or after it took the item.
+        if (tags.still === undefined) loseItem(sKey);
+        else if (holding(sKey)) holding(sKey).maybeSpent = true;
+      }
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
         const mon = ms?.origin === sKey && monOf(sKey);
@@ -1948,6 +1968,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       trick = { [sKey]: oKey, [oKey]: sKey };
     }
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
+    // A Berry says when it is eaten. One that waits for a later move (Micle Berry) ends
+    // once more under its name, also where somebody else's was thrown at this one.
+    const waited = kind === '-enditem' && p.length === 4 && dex.items.get(p[3]);
+    if (waited && waited.isBerry && waited.condition) continue;
     if (kind === '-enditem' && sKey) {
       if (/^move: (Trick|Switcheroo)$/.test(from)) {
         const given = holding(trick?.[sKey]);
