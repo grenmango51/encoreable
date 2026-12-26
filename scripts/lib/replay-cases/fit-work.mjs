@@ -23,6 +23,15 @@ export default async ({ played }) => {
   for (const [set] of sets) set.level = 100;
   clearCensus();
   try {
+    const guess = structuredClone(sets);
+    Object.assign(guess[0][0], { evs: { spe: 252 }, ivs: { atk: 0 } });
+    const test = repair => fitHits(model, hits, guess, { training, fixed: () => false, health: true, chains, steps: 1, repair });
+    // A deliberately short anneal needs its first chase to fit. A
+    // retry of this same question need only do the annealing.
+    assert(test(false).unfit > 0);
+    assert.equal(test(true).unfit, 0);
+    assert.equal(takeCensus().counts['hit fit chases skipped on retry'], 1);
+    clearCensus();
     fitHits(model, hits, sets, { training, fixed: () => false, health: true, chains, steps: 256 });
   } finally { model.destroy(); }
   const { counts } = takeCensus();

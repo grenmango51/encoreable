@@ -1051,7 +1051,7 @@ function dice(seed) {
  * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, repair = true, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -1865,7 +1865,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   let unfit = amiss();
   const bottom = unfit && steps ? fewest() : 0;
-  if (steps && unfit > bottom) {
+  if (steps && unfit > bottom && !repair) count('hit fit chases skipped on retry');
+  if (steps && unfit > bottom && repair) {
     const put = found => { all.forEach((state, i) => Object.assign(state, found[i])); parts.forEach(off); return amiss(); };
     const found = chase(), left = put(found || kept);
     count('hit fit chases');

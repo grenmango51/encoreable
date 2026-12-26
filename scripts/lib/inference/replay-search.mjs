@@ -5173,7 +5173,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
-            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
+            const answer = (seed, repair = true) => fitHits(model, asked, trial.sets, { training, repair, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
               near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && [...paces.values()], chains: [...chains.values()], splits: read.splits, seed });
             // Working one out again from other numbers costs far less than a trial.
             let patches = answer(round + 1);
@@ -5181,7 +5181,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // No other seed fits what cannot fit, and where two found nothing better than they began
             // with, neither does a third.
             for (let again = 1, still = patches.still; amiss(patches) > patches.fewest && again < 4; again++) {
-              const other = answer(round + 1 + 97 * again);
+              // Try the final chase once per question. Another seed gets
+              // the full annealing budget on the same hits and bounds.
+              const other = answer(round + 1 + 97 * again, false);
               if (amiss(other) < amiss(patches)) patches = other;
               else if (still && other.still) break;
               still = other.still;
