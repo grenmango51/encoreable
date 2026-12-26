@@ -264,6 +264,13 @@ function linkedDomains(kn, profiles, masks, ivs) {
 
 export function acceptsEVs(kn, evs, nature = null, ivs = null) {
   if (!evs || STAT_IDS.reduce((sum, s) => sum + (evs[s] ?? 0), 0) > kn.budget) return false;
+  // A complete set belongs to exactly one class. Test it directly
+  // before asking the existing tables about the exact IVs.
+  if (ivs && kn.ivClasses) {
+    const n = STAT_IDS.reduce((n, s, j) => n | (((ivs[s] ?? kn.ivCap) & 1) << j), 0);
+    if (!kn.ivClasses.includes(n)) return false;
+    kn = { ...kn, ivClasses: null, axes: kn.axes?.length ? kn.axes : null };
+  }
   return profilesOf(kn).some(({ names, row }) => {
     if (nature && names[0] && !names.includes(nature)) return false;
     const kept = STAT_IDS.every(stat => {
@@ -407,13 +414,14 @@ function evCount(kn, { profiles, masks, link }) {
   const empty = () => new Float64Array(kn.budget + 1);
   // Every EV of a stat added to each state. Consecutive investments
   // that leave a state the same profiles add one sliding window.
-  const spend = (counts, row) => {
+  const spend = (counts, row, last = false) => {
     const next = new Map(), classes = [];
     for (let ev = 0; ev <= kn.cap; ev++) if (!ev || row[ev] !== row[ev - 1]) classes.push(ev);
     for (const [before, ways] of counts) {
+      const compatible = j => last ? !!(before & row[j]) : before & row[j];
       for (let i = 0; i < classes.length;) {
-        const first = classes[i], after = before & row[first];
-        do i++; while (i < classes.length && (before & row[classes[i]]) === after);
+        const first = classes[i], after = compatible(first);
+        do i++; while (i < classes.length && compatible(classes[i]) === after);
         if (!after) continue;
         const end = classes[i] ?? kn.cap + 1;
         if (!next.has(after)) next.set(after, empty());
@@ -443,7 +451,11 @@ function evCount(kn, { profiles, masks, link }) {
     const start = empty();
     start[0] = 1;
     counts.set(kn.axes ? storedBit(profiles.length) - 1n : bit(profiles.length) - 1, start);
-    for (const s of STAT_IDS) counts = spend(counts, masks[s]);
+    // Spend the most discriminating row last. With no stats left
+    // to check, any nonempty mask is equivalent to any other.
+    const order = STAT_IDS.map(s => ({ row: masks[s], size: kn.ivClasses && new Set(masks[s]).size }));
+    if (kn.ivClasses) order.sort((a, b) => a.size - b.size);
+    for (const [i, { row }] of order.entries()) counts = spend(counts, row, i === order.length - 1);
   } else {
     // Here a profile is a nature at one HP input. An HP investment leaves
     // at most one input per IV. Fix it, spend on the stats whose hits
@@ -482,13 +494,20 @@ function evCount(kn, { profiles, masks, link }) {
 export function evSets(kn) {
   const { cap, ivCap, budget } = kn, full = { ways: new Float64Array(cap + 1).fill(ivCap + 1) };
   const kept = new Map([[undefined, full]]);
+  const byCounts = kn.ivClasses && new Map();
   const waysOf = row => {
     if (!kept.has(row)) {
-      kept.set(row, { ways: Float64Array.from({ length: cap + 1 }, (_, ev) => {
+      const ways = Float64Array.from({ length: cap + 1 }, (_, ev) => {
         let left = 0;
         for (let mask = row[ev]; mask; mask = (mask & (mask - 1)) >>> 0) left++;
         return left;
-      }) });
+      });
+      // Disjoint parity masks can leave identical numbers of IVs at
+      // every EV. Count that product once across the classes.
+      const key = byCounts && String.fromCharCode(...ways);
+      const entry = byCounts?.get(key) || { ways };
+      byCounts?.set(key, entry);
+      kept.set(row, entry);
     }
     return kept.get(row);
   };
@@ -661,6 +680,8 @@ function readTypes({ battle, view, byIdent, events }) {
   for (const [i, { line }] of view.entries()) {
     const [, kind, who, name, target, from] = line.split('|');
     if (kind === 'turn') turn = Number(who);
+    // A volatile can waive a natural immunity even at the same types.
+    if (kind === '-start' && dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity) return;
     if (kind !== 'move' || from || !target) continue;
     const move = dex.moves.get(name);
     if (!/\.hpType\b/.test(String(move.onModifyMove))) continue;
@@ -678,7 +699,8 @@ function readTypes({ battle, view, byIdent, events }) {
       const ivs = statsWith((s, j) => n >> j & 1);
       return { n, type: dex.getHiddenPower(ivs).type };
     });
-    const rows = all.filter(({ type }) => Math.sign(dex.getEffectiveness(type, types)) === effect);
+    const rows = all.filter(({ type }) => (move.ignoreImmunity || dex.getImmunity(type, types)) &&
+      Math.sign(dex.getEffectiveness(type, types)) === effect);
     possibilities.set(user, { rows, turn, name });
   }
   for (const [rec, { rows, turn, name }] of possibilities) {

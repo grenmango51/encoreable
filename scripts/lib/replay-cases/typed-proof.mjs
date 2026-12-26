@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { inferSpreads } from '../inference/infer.mjs';
-import { acceptsEVs, evSets } from '../inference/evs.mjs';
+import { acceptsEVs, evSets, evSummary } from '../inference/evs.mjs';
 
 export default async ({ played }) => {
   const match = (atk, hp = 30) => played('gen3ou', [
@@ -31,4 +31,25 @@ export default async ({ played }) => {
   assert(!acceptsEVs(kn, set.evs, set.nature, {}));
   const fraction = evSets(kn) / evSets(broad);
   assert(fraction > 0 && fraction < 0.25);
+  assert(Math.abs(fraction - kn.ivClasses.length / 64) < 1e-10);
+  assert.equal(evSummary(kn).spreads, evSummary(broad).spreads);
+
+  // A changed target type can reverse the answer entirely.
+  const changed = played('gen3ou', [
+    [{ species: 'Zapdos', ability: 'Pressure', moves: ['Agility', 'Hidden Power Fire'] }],
+    [{ species: 'Porygon2', ability: 'Trace', moves: ['Conversion', 'Ice Beam', 'Recover'] }],
+  ], ['move 1', 'move 1'], [['move 2', 'move 3']], 2);
+  assert(changed.observed.some(l => l.includes('|typechange|')));
+  const again = await inferSpreads({ ...changed, known: [false, true] });
+  assert(again.complete);
+  assert.equal(again.knowledge.get('p1:0').ivClasses, undefined);
+
+  const waived = played('gen3ou', [
+    [{ species: 'Smeargle', ability: 'Own Tempo', moves: ['Foresight', 'Hidden Power Fighting'] }],
+    [{ species: 'Gengar', ability: 'Levitate', moves: ['Mean Look'] }],
+  ], ['move 1', 'move 1'], [['move 2', 'move 1']], 2);
+  assert(waived.observed.includes('|-resisted|p2a: Gengar'));
+  const waivedResult = await inferSpreads({ ...waived, known: [false, true] });
+  assert(waivedResult.complete);
+  assert.equal(waivedResult.knowledge.get('p1:0').ivClasses, undefined);
 };
