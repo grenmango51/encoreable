@@ -11,7 +11,7 @@ import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, i
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
-import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
+import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, orderSpeeds, pinKnowledge, restrictKnowledge, spreadAt, tighten, valuesOfKnowledge,
@@ -1350,8 +1350,9 @@ async function timesOf(trial, asked, turn, wanted) {
   return all;
 }
 
-// An item this format allows on that set and that the moves chosen with it do not rule out.
-const canHold = (validator, set, item) => !set.boxes?.barredItems?.includes(item.name) && !validator.checkItem({ ...set, item: item.name }, item, {});
+// An item this format allows on that set and that nothing known about it or its teammates rules out.
+const canHold = (validator, set, item) => !set.boxes?.barredItems?.includes(item.name) && !validator.checkItem({ ...set, item: item.name }, item, {}) &&
+  (requiredItems(validator, set.species)?.has(item.name) ?? true);
 
 // The items that would, without a word, have changed what one of these events did to this
 // Pokemon in that turn, and those that would have spared it a part of that: a hit's
@@ -2193,12 +2194,17 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   };
   const old = usage && usage.format !== baseFormat(formatid) ? TeamValidator.get(usage.format) : null;
   const slots = [];
+  const clause = current.ruleTable.has('itemclause') && dex.formats.get('itemclause').onValidateTeam;
   const popular = new Map();
   for (const row of Object.values(usage?.sets || {})) {
     for (const item of row.items) popular.set(item, (popular.get(item) || 0) + 1);
   }
   const teams = sets.map((team, s) => team.map((set, i) => {
     if (known[s]) return set;
+    // What its teammates are known to hold can be all that the clause lets the team have of it.
+    const shown = clause && set.boxes?.item === 'assumed' ? team.filter(other => other.item && other.boxes?.item !== 'assumed') : [];
+    const taken = shown.map(other => other.item).filter(item => clause.call(current, [...shown, { ...set, item }], current.format, {})?.length);
+    if (taken.length) set = Object.defineProperty({ ...set }, 'boxes', { value: { ...set.boxes, barredItems: [...set.boxes.barredItems || [], ...taken] } });
     const side = `p${s + 1}`;
     const name = set.name || set.species;
     const pinned = pin?.id === `${side}:${i}`;
@@ -2239,9 +2245,10 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       (!item.megaStone || item.megaStone[species.baseSpecies]) &&
       !current.checkItem({ ...set, item: item.name }, item, {}) &&
       old.checkItem({ ...set, item: item.name }, old.dex.items.get(item.id), {})).map(it => it.name) : [];
-    const barred = set.boxes?.barredItems || [];
-    const items = set.boxes?.item === 'assumed'
-      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))].filter(item => !barred.includes(item)) : [];
+    const barred = set.boxes?.barredItems || [], required = requiredItems(current, set.species);
+    // The one item that its forme cannot be without is as good as shown.
+    const items = set.boxes?.item === 'assumed' && required?.size !== 1
+      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))].filter(item => !barred.includes(item) && (required?.has(item) ?? true)) : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
     const guesses = spreads.map(({ evs, nature, ivs }) => ({
       evs: fullEvs(evs), nature: set.nature || nature || 'Serious', ...(ivs && { ivs }),
