@@ -11912,12 +11912,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const single = battle.singleEvent;
     battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
       const run = () => single.apply(this, arguments);
-      // Some self-targeted status moves pay their cost directly in Hit.
-      // The loss itself names no cause. Require the public move, its
+      // A self-targeted Hit can spend HP or heal, including by weather.
+      // The HP line names no cause. Require the public move, its
       // original callback and just one line from that callback.
       if (name === 'Hit' && !state.dry && !state.ended && effect === move && effect?.effectType === 'Move' &&
           p === source && byPokemon.has(p) && effect.target === 'self' && effect.category === 'Status' &&
-          /\.directDamage\(/.test(effect.onHit) && battle.dex.moves.get(effect.id).onHit === effect.onHit &&
+          /\.(directDamage|heal)\(/.test(effect.onHit) && !/\.volatiles\b/.test(effect.onHit) &&
+          battle.dex.moves.get(effect.id).onHit === effect.onHit &&
           battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${effect.name}|${p}`)) {
         const apply = readChange(p, run, ask => training.residual(byPokemon.get(p), effect, ask, false));
         const out = run();
