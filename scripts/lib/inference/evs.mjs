@@ -14,8 +14,9 @@ import { EV_INPUTS, evEvidence, trainingEvidence } from './evidence.mjs';
 import { couldDisguise, identName, identSide, tagsOf } from '../reconstruct.mjs';
 import { createRequire } from 'module';
 
-const { TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 const allIVs = 0xffffffff;
+const NATURES = Dex.natures.all().length;
 const sequence = n => Array.from({ length: n }, (_, i) => i);
 const statsWith = fn => Object.fromEntries(STAT_IDS.map((s, i) => [s, fn(s, i)]));
 const bounds = values => values.length ? { min: values[0], max: values.at(-1), count: values.length } : null;
@@ -56,7 +57,7 @@ export function intersectEVs(kn, other) {
 // A Pokémon has one nature for all six stats. Group natures only while
 // they have exactly the same retained IV masks at every EV investment.
 function profilesOf(kn) {
-  const groups = Object.values(kn.conditional)[0] || kn.axes?.[0].groups;
+  const groups = Object.values(kn.conditional)[0] || kn.axes?.[0]?.groups;
   const profiles = new Map();
   for (const name of groups?.flatMap(g => g.natures) || [null]) {
     const indices = STAT_IDS.map(s => kn.conditional[s]?.findIndex(g => g.natures.includes(name)) ?? -1);
@@ -416,6 +417,55 @@ function evCount(kn, { profiles, masks, link }) {
   let total = 0;
   for (const ways of counts.values()) for (const count of ways) total += count;
   return total;
+}
+
+/**
+ * How many whole sets are left: EVs, IVs and nature together. `spreads`
+ * counts an investment as long as any IVs and nature allow it, and 32 IVs
+ * make up for much of what a hit says of a stat. This count does not: it is
+ * what the Stat Point formats count, which have no IVs and take each nature
+ * for itself.
+ */
+export function evSets(kn) {
+  const { cap, ivCap, budget } = kn, full = { ways: new Float64Array(cap + 1).fill(ivCap + 1) };
+  const kept = new Map([[undefined, full]]);
+  const waysOf = row => {
+    if (!kept.has(row)) {
+      kept.set(row, { ways: Float64Array.from({ length: cap + 1 }, (_, ev) => {
+        let left = 0;
+        for (let mask = row[ev]; mask; mask = (mask & (mask - 1)) >>> 0) left++;
+        return left;
+      }) });
+    }
+    return kept.get(row);
+  };
+  // The profiles of a nature differ in the maximum HP and in what goes by
+  // it. The other stats are added up first, and once.
+  const byHP = new Set([...(kn.axes || []).map(a => a.stat), ...(kn.link ? [kn.link.stat] : [])]);
+  const order = STAT_IDS.filter(s => s !== 'hp').sort((a, b) => byHP.has(a) - byHP.has(b));
+  const none = { cost: Float64Array.from({ length: budget + 1 }, (_, cost) => Number(!cost)), next: new Map() };
+  const spend = (state, row) => {
+    if (!state.next.has(row)) {
+      const cost = new Float64Array(budget + 1);
+      for (let ev = 0; ev <= cap; ev++) {
+        if (row.ways[ev]) for (let to = ev; to <= budget; to++) cost[to] += row.ways[ev] * state.cost[to - ev];
+      }
+      state.next.set(row, { cost, next: new Map() });
+    }
+    return state.next.get(row);
+  };
+  let sets = 0;
+  for (const { names, row } of profilesOf({ ...kn, axes: kn.axes || [] })) {
+    const { cost } = order.reduce((state, s) => spend(state, waysOf(row[s])), none), hp = waysOf(row.hp).ways;
+    let affordable = 0, ways = 0;
+    // From the least room for HP to the most.
+    for (let spent = budget; spent >= 0; spent--) {
+      affordable += hp[budget - spent] || 0;
+      ways += cost[spent] * affordable;
+    }
+    sets += ways * (names[0] ? names.length : NATURES);
+  }
+  return sets;
 }
 
 export function evSummary(kn) {

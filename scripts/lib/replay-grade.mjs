@@ -19,6 +19,7 @@ import { fullEvs, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, outsideUsageFields } from './inference/usage.mjs';
 import { trainingFor, replayMovePool } from './replay-teams.mjs';
+import { evKnowledge, evSets } from './inference/evs.mjs';
 
 const require = createRequire(import.meta.url);
 const { BattleStream, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
@@ -258,10 +259,10 @@ function gradeEvidence(inf, inputs, truth, witness) {
   const missing = [], removed = [], misread = [], outside = [], invalid = [], pokemon = [];
   const stats = {
     slots: 0, seen: 0, narrower: 0, bits: 0, exact: 0, bounded: 0,
-    ...(evs && { stored: 0, storedOnly: 0 }),
+    ...(evs && { stored: 0, storedOnly: 0, setBits: 0 }),
     items: 0, abilities: 0, itemFixed: 0, abilityFixed: 0, natureFixed: 0, movesRead: 0,
   };
-  const hidden = inf.pokemon.filter(p => !p.known);
+  const hidden = inf.pokemon.filter(p => !p.known), whole = evs && evSets(evKnowledge(trainingFor(formatid)));
   for (const [s, team] of (truth || sets).entries()) {
     if (known[s]) continue;
     for (const [i, real] of team.entries()) {
@@ -283,8 +284,9 @@ function gradeEvidence(inf, inputs, truth, witness) {
         const trial = witness[s]?.[i];
         if (!trial || !p.contains(fullEvs(trial.evs), trial.nature, trial.ivs)) invalid.push(id);
       }
+      const left = evs && evSets(inf.knowledge.get(id));
       pokemon.push({
-        id, species: real.species, seen: p.seen, kept: misread.length + removed.length === before, spreads: p.spreads,
+        id, species: real.species, seen: p.seen, ...(evs && { sets: left }), kept: misread.length + removed.length === before, spreads: p.spreads,
         witness: !invalid.includes(id), exact: STAT_IDS.filter(stat => p.stats[stat]?.count === 1),
       });
       if (!p.seen) continue;
@@ -297,6 +299,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
         if (p.from === p.spreads) stats.storedOnly++;
       }
       if (p.from && p.spreads) stats.bits += Math.log2(p.from / p.spreads);
+      if (evs) stats.setBits += Math.log2(whole / left);
       for (const stat of STAT_IDS) {
         const r = p.stats[stat];
         if (r?.count === 1) stats.exact++;
@@ -322,6 +325,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
     if (witness && !valid(witness)) invalid.push('team stat link');
   }
   stats.bits = +stats.bits.toFixed(5);
+  if (evs) stats.setBits = +stats.setBits.toFixed(5);
   return {
     pokemon, stats, misread, outside, invalid, removed: outside.length ? [] : removed,
     ...(outside.length && { removedOutside: removed }),
