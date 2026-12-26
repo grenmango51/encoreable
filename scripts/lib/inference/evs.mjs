@@ -737,7 +737,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
-    if (move && suggest) return;
+    if (move && suggest?.outgoing) return;
     const healing = move && (effect.heal || /\.heal\(/.test(effect.onHit));
     const budget = move ? (healing ? 'heal' : 'cost') :
       condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';

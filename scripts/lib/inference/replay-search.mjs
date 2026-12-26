@@ -6019,8 +6019,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (partner) break;
         }
       }
-      const followHits = order === 'guided' && training.evs && (known.some(Boolean) || partner) &&
-        want[1] === '-heal' && diff.turn >= 3 && best.score[2] >= -2;
+      const followHits = order === 'guided' && training.evs && want[1] === '-heal' &&
+        diff.turn >= 3 && best.score[2] >= -2 && (known.some(Boolean) || partner ||
+          !tagsOf(diff.expected).from && turn.slice(0, diff.index).some(l => l.startsWith(`|-damage|${want[2]}|`)));
       // A supplied team's exact loss can instead suggest a change
       // to the opposing attacker, including the rolls on earlier hits.
       const outgoing = training.evs && known[channel - 1] && want[1] === '-damage' &&
