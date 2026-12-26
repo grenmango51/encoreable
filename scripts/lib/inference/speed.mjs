@@ -1370,6 +1370,23 @@ export function attachSpeed(battle, {
         }
       }
     }
+    // A cached Speed used to order handlers and a Speed read at
+    // queue sort can come from the same item. Handler and switch
+    // orders already have a fixed priority. Keep ties possible.
+    const heldOrder = (X, Y, speeds, actor, priority) => {
+      if (!speedInputs || !X || !Y || X.kn.known === Y.kn.known) return;
+      const fast = Y.kn.known;
+      const rec = fast ? X : Y;
+      const speed = speeds.get(rec)?.held;
+      if (!speed) return;
+      const queue = actor?.moves?.held;
+      if (actor && (!queue || queue.id !== actor.action.move.id || queue.state !== speed.state)) return;
+      const other = speeds.get(fast ? Y : X);
+      const fixed = fast ? other?.lo || other : other?.hi || other;
+      if (fixed?.table.length !== 1) return;
+      if (!heldOrders.has(speed.state)) heldOrders.set(speed.state, []);
+      heldOrders.get(speed.state).push({ rec, fast, speed, queue, fixed: fixed.table[0], priority });
+    };
     const pushPairRule = ({ u, v, S }) => {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
       const pu = prioritiesIn(u, S);
@@ -1377,23 +1394,13 @@ export function attachSpeed(battle, {
       if (!pu.length || !pv.length) return;
       const X = byPokemon.get(u.pokemon);
       const Y = byPokemon.get(v.pokemon);
-      if (speedInputs && X && Y && X.kn.known !== Y.kn.known &&
-          u.action.choice === 'move' && v.action.choice === 'move' && shown.get(u.action)?.on && shown.get(v.action)?.on) {
-        const fast = Y.kn.known;
-        const rec = fast ? X : Y;
-        const actor = fast ? u : v;
-        const queue = actor.moves?.held;
-        const speed = S.speeds.get(rec)?.held;
-        const other = S.speeds.get(fast ? Y : X);
-        const fixed = fast ? other?.lo || other : other?.hi || other;
-        if (queue && queue.id === actor.action.move.id && speed && queue.state === speed.state && fixed?.table.length === 1) {
-          if (!heldOrders.has(queue.state)) heldOrders.set(queue.state, []);
-          heldOrders.get(queue.state).push({ rec, fast, speed, queue, fixed: fixed.table[0],
-            priority: fast ? Math.min(...pv) : Math.max(...pu) });
-        }
+      if (speedInputs && u.action.choice === 'move' && v.action.choice === 'move' &&
+          shown.get(u.action)?.on && shown.get(v.action)?.on) {
+        heldOrder(X, Y, S.speeds, Y?.kn.known ? u : v, Y?.kn.known ? Math.min(...pv) : Math.max(...pu));
       }
       if (Math.max(...pu) !== Math.min(...pv)) return;
       const rule = X && Y && X !== Y ? ruleOf(X, Y, S.speeds, S.turn, `${label(X)} ${verbOf(u.action)} before ${label(Y)}`) : null;
+      if (rule && SWITCHES.has(u.action.choice) && SWITCHES.has(v.action.choice)) heldOrder(X, Y, S.speeds);
       if (rule) rules.push(rule);
     };
     const rules = [];
@@ -1427,6 +1434,7 @@ export function attachSpeed(battle, {
       const name = it => (entry.kind === 'eachEvent' ? entry.eventid : it.effect?.name || entry.eventid);
       const strict = !!entry.strict?.(x, y);
       const rule = ruleOf(x.rec, y.rec, entry.speeds, entry.turn, `${label(x.rec)}'s ${name(x)} came before ${label(y.rec)}'s ${name(y)}`, strict);
+      if (rule && x.plain && y.plain) heldOrder(x.rec, y.rec, entry.speeds);
       if (rule) rules.push(rule);
     };
     for (const entry of eventSorts) {
@@ -1759,18 +1767,21 @@ export function attachSpeed(battle, {
     for (const orders of heldOrders.values()) {
       const { rec, speed } = orders[0];
       const impossible = new Set();
-      const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...o.queue.groups.keys()]));
+      const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...(o.queue?.groups.keys() || [])]));
       const supported = new Uint8Array(rec.flat.spe.length);
       const remaining = new Set(speed.ids.filter(id => !refused.get(rec.id)?.has(id)).map(id => ids.has(id) ? id : ''));
       for (const id of remaining) {
         const alive = rec.flat.spe.slice();
         for (const { fast, speed, queue, fixed, priority } of orders) {
-          const ps = queue.groups.get(id) || queue.groups.get('');
           const rows = speed.groups.get(id) || speed.groups.get('');
-          if (!ps?.length || !rows) continue;
-          const best = fast ? Math.max(...ps) : Math.min(...ps);
-          if (fast ? best > priority : best < priority) continue;
-          if (best !== priority) { alive.fill(0); break; }
+          if (!rows) continue;
+          if (queue) {
+            const ps = queue.groups.get(id) || queue.groups.get('');
+            if (!ps?.length) continue;
+            const best = fast ? Math.max(...ps) : Math.min(...ps);
+            if (fast ? best > priority : best < priority) continue;
+            if (best !== priority) { alive.fill(0); break; }
+          }
           for (let i = 0; i < alive.length; i++) {
             if (alive[i] && rows.every(r => fast ? outOfOrder(r.table[i], fixed) : outOfOrder(fixed, r.table[i]))) alive[i] = 0;
           }

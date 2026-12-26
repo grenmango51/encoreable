@@ -27,7 +27,7 @@ export default async ({ played }) => {
     assert.deepEqual(visible(other), visible(game));
     assert(result.equipment.get(p.id).abilities.includes(ability));
     const set = other.sets[0][0];
-    assert(p.contains(set.evs, set.nature, set.ivs));
+    assert(p.contains(set.evs, set.nature, set.ivs || {}));
   }
 
   // The same smaller loss is possible with boosted and unboosted
@@ -39,6 +39,6 @@ export default async ({ played }) => {
     assert.deepEqual(visible(other), visible(weaker));
     const set = other.sets[0][0];
     assert(two.equipment.get(q.id).items.includes(set.item || ''));
-    assert(q.contains(set.evs, set.nature, set.ivs));
+    assert(q.contains(set.evs, set.nature, set.ivs || {}));
   }
 };

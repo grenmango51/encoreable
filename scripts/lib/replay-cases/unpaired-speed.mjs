@@ -15,7 +15,7 @@ export default async ({ played }) => {
   assert(result.complete);
   const p = result.pokemon.find(p => p.id === 'p2:0');
   const real = game.sets[1][0];
-  assert(p.contains(real.evs, real.nature, real.ivs));
+  assert(p.contains(real.evs, real.nature, real.ivs || {}));
   assert(p.initialStats?.spe);
   assert(result.work.events < 185000, String(result.work.events));
 };
