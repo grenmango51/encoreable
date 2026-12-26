@@ -154,10 +154,12 @@ function focus(diff, turns, slots, log = []) {
     }
   };
   // A move that only failed in the trial is followed by whose ability or item
-  // stopped it.
-  if (/^\|move\|.*\|\[still\]/.test(diff.actual || '') && !/\|\[still\]/.test(diff.expected || '')) {
+  // stopped it. So is one that was sent back there (Magic Bounce), whose targets
+  // are then told on that second move.
+  const [wanted, gotten] = [diff.expected, diff.actual].map(line => String(line || ''));
+  if (gotten.startsWith('|move|') && (/\|\[still\]/.test(gotten) && !/\|\[still\]/.test(wanted) || wanted.startsWith(`${gotten}|[spread]`))) {
     const why = log[log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)) + 1];
-    if (/\|(ability|item): /.test(why || '')) read(why);
+    if (/[| ](ability|item): /.test(why || '')) read(why);
   }
   read(diff.expected);
   read(diff.actual);
