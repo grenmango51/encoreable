@@ -809,10 +809,10 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
-function recoilReader(context, spaceOf, displaysFor, chains) {
+function responseReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted } = context;
   let remaining = 12_000;
-  return (user, hit, total, ask) => {
+  return (user, hit, total, ask, effect) => {
     const { rec: target, start, end } = hit;
     const p = user.pokemon;
     const { suggest } = context;
@@ -820,7 +820,9 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
     if ([user, target].some(({ pokemon: q, startSpecies }) =>
       q.transformed || q.species !== startSpecies || q.baseMaxhp !== q.maxhp)) return;
     const after = healthChange(context, user, battle.log.length, true);
-    if (!after || after.after.kind !== '-damage' || after.tags.from !== 'Recoil') return;
+    const from = effect ? `${effect.effectType.toLowerCase()}: ${effect.name}` : 'Recoil';
+    if (!after || after.after.kind !== '-damage' || after.tags.from !== from ||
+        effect && after.tags.of !== String(target.pokemon)) return;
     if (suggest && (suggest.at !== after.at || target.kn.known)) return;
     const taken = healthChange(context, target, start, true);
     if (!taken || taken.at >= end || taken.after.kind !== '-damage' || taken.tags.from) return;
@@ -889,7 +891,8 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
       }
       const cuts = Array.from(before, ([rec, prior]) => cut(rec, prior));
       if (cuts.some(c => c.initialStats || c.narrowed.length)) events.push({
-        turn: battle.turn, what: `${user.name}'s recoil after hitting ${target.name}`,
+        turn: battle.turn, what: effect ? `${target.name}'s ${effect.name} affected ${user.name}` :
+          `${user.name}'s recoil after hitting ${target.name}`,
         shown: `${after.before.token} → ${after.after.token}`, residual: '-damage', cuts,
       });
     };
@@ -1488,7 +1491,7 @@ function readTraining(context) {
     spaceOf,
     // A public effect can act on someone other than its holder. For
     // DamagingHit the callback also gets the previous damage as input.
-    // Require that exact amount from the preceding pair of displays.
+    // When not replaying every compatible loss, require the exact amount.
     recipient(holder, damage) {
       if (context.suggest) return;
       const i = context.view.findIndex(e => e.at >= battle.log.length);
@@ -1526,7 +1529,8 @@ function readTraining(context) {
     damage: damageReader(context, spaceOf, displaysFor, chains, links),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
-    recoil: recoilReader(context, spaceOf, displaysFor, chains),
+    recoil: responseReader(context, spaceOf, displaysFor, chains),
+    contact: responseReader(context, spaceOf, displaysFor, chains),
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
