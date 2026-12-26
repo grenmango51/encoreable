@@ -4601,7 +4601,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!hiddenSlots.length || dryProof) return read();
     dryProof = true;
     try {
-      return read();
+      return watched(`a reading ${String(read).slice(0, 60)}`, read)();
     } catch (error) {
       if (error !== UNRESOLVED_DRY) throw error;
       count('proofs set aside because a dry answer depended on unshown equipment');
@@ -5622,10 +5622,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const withHidden = (assign, fn) => {
     const run = rowRun;
     rowRun = null;
+    if (assign.some(([slot]) => !slot)) { process.stderr.write(`[dbg] a slot is missing: ${JSON.stringify(assign.map(([sl, id]) => [sl?.rec.id, sl?.kind, id]))}; live ${JSON.stringify(liveSlots().map(sl => [sl.rec.id, sl.kind]))} ${new Error().stack.split('\n').slice(2, 7).join(' ')}\n`); }
     const undo = assign.map(([slot, id]) => swapHidden(slot, id));
     try { return fn(); } finally {
       for (const u of undo.reverse()) u();
       rowRun = run;
+    }
+  };
+  const print = () => JSON.stringify(battle.sides.flatMap(sd => sd.pokemon.map(p => [p.name, p.item, p.ability, p.lastItem, p.usedItemThisTurn, p.hp, p.maxhp, p.baseMaxhp, p.storedStats, p.boosts, p.status, Object.keys(p.volatiles), p.terastallized, p.types, serState(p.itemState), serState(p.abilityState)])).concat([[battle.field.weather, battle.field.terrain, Object.keys(battle.field.pseudoWeather), battle.sides.map(x => Object.keys(x.sideConditions)), serState(battle.event), battle.eventDepth, battle.log.length]]));
+  const watched = (name, fn) => function (...args) {
+    const was = print();
+    let threw = null;
+    try { return fn.apply(this, args); } catch (e) { threw = e; throw e; } finally {
+      const now = print();
+      if (now !== was && !globalThis.dbgSaid) { globalThis.dbgSaid = 1; const x = JSON.parse(was), y = JSON.parse(now); process.stderr.write(`[dbg] ${name} left the battle changed (${threw ? String(threw?.message || String(threw)) : 'no throw'}): ${JSON.stringify(x.map((q, i) => JSON.stringify(q) === JSON.stringify(y[i]) ? 0 : [q, y[i]]).filter(Boolean))}\n`); }
     }
   };
   // Whether the hit, under some assignment of unshown items and abilities,
@@ -10223,7 +10233,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const unread = band('down', `${effect.name} hit ${named(rec)}`);
         change = independent(() => {
           if (hit?.preparation && !hit.cutoff) {
-            const prepared = preparedMoveChange(rec, hit, { ...ctx, effect });
+            const prepared = watched('a prepared move', preparedMoveChange)(rec, hit, { ...ctx, effect });
             if (prepared) return prepared;
             count('hits with unresolved alternate move preparation');
           }
@@ -10241,7 +10251,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             return moveChange(rec, hit, damage, hitCtx);
           } catch (error) {
             if (error !== UNRESOLVED_DRY || !hit.prepAt?.start || hit.cutoff) throw error;
-            return preparedMoveChange(rec, { ...hit, preparation: hit.prepAt }, hitCtx);
+            return watched('a prepared move', preparedMoveChange)(rec, { ...hit, preparation: hit.prepAt }, hitCtx);
           }
         }, null);
         if (hitKeys && change) change.hitReading = hitReading(hit);
