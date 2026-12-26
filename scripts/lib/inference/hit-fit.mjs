@@ -176,14 +176,23 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (damageCallback) move.damageCallback = damageCallback;
         }
       };
-      // Whether a move reaches its target at all can go by the HP the two have (Endeavor).
+      // Whether a move reaches its target at all can go by the HP the two have (Endeavor). To ask
+      // for a type reads the HP of everyone as well, to see who is still up (Leech Seed): only
+      // where more for the one or for the other makes a difference are the two compared.
       const { singleEvent } = b;
       b.singleEvent = function (event, effect, state, target, source, ...rest) {
-        if (event !== 'TryImmunity' || !target?.maxhp || !source?.maxhp) return singleEvent.call(this, event, effect, state, target, source, ...rest);
+        const ask = () => singleEvent.call(this, event, effect, state, target, source, ...rest);
+        if (event !== 'TryImmunity' || !target?.maxhp || !source?.maxhp) return ask();
         const outer = asked, at = this.log.length, mine = asked = new Set();
-        try { return singleEvent.call(this, event, effect, state, target, source, ...rest); } finally {
+        try { return ask(); } finally {
+          asked = null;
+          const { prng } = this, hps = [target.hp, source.hp], [more, less] = mine.has(target) && mine.has(source) ? [[2, 1], [1, 2]].map(([one, other]) => {
+            [target.hp, source.hp] = [one, other];
+            this.prng = prng.clone();
+            try { return ask(); } finally { [target.hp, source.hp] = hps; this.prng = prng; }
+          }) : [];
           asked = outer;
-          if (mine.has(target) && mine.has(source)) weighed.push({ turn: this.turn, at, target, source, hp: target.hp, max: target.maxhp, left: source.hp, of: source.maxhp });
+          if (more !== less) weighed.push({ turn: this.turn, at, target, source, hp: target.hp, max: target.maxhp, left: source.hp, of: source.maxhp });
         }
       };
       // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
@@ -279,7 +288,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.heal = function (amount, ...args) {
           // Some are a stat the move has just read (Strength Sap).
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null, raised: raised?.made === amount ? raised : null, dealt: portion?.dealt });
+          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === (raised?.made === amount ? raised.value : amount) ? read : null, raised: raised?.made === amount ? raised : null, dealt: portion?.dealt });
           raised = null;
           return heal.call(this, amount, ...args);
         };
@@ -564,13 +573,22 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
       }
     }
-    // A heal by a stat says how that one compares with the maximum.
-    for (const { turn, index, last, own, who, max, line, healed: { by, amount } = {} } of lines) {
+    // A heal by a stat says how that one compares with the maximum, and gives just as much whatever
+    // HP it meets. Of one whose set is known it is a number that nothing changes.
+    for (const line of lines) {
+      const { turn, index, last, own, who, max, healed: { by, amount, raised } = {} } = line;
       const was = by && last && behind(last.own), is = by && behind(own), slot = by && (by.of.transformed && copied.get(by.of) || owners.get(by.of));
-      if (!was || !is || !slot) continue;
-      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
-        raises: { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name }, top: amount, low: 1,
-        takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max] });
+      if (!was || !is) continue;
+      const raises = slot && { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name };
+      const full = FULL.test(tokenOf(line.line)), gives = raises && becomes(raises.value, by.value);
+      const amountAt = value => { const whole = gives ? gives(value) : by.value; return raised ? raised.apply(whole) : whole; };
+      if (!raises || gives) line.gains = { read: raises, amountAt };
+      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true, raises, top: amount, low: 1,
+        takes: [is[0] - was[1] - 1 / max, full ? Infinity : is[1] - was[0] + 1 / max],
+        ...(line.gains && { exact: { room: whole => {
+          const [before, after] = [wholes(last, whole), wholes(line, whole)];
+          return before && after && [after[0] - before[1], full ? Infinity : after[1] - before[0]];
+        }, amounts: (times, stats, rest = 1) => [[Math.floor(amountAt(stats?.[0] ?? raises?.value) * rest + 1e-6)]] } }) });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
     for (const hit of hits) {
@@ -1056,6 +1074,7 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
   const change = line => {
     const { back, stay, step } = line, hit = !back && line.hit, shared = back || line.shared, part = back?.step || line.part;
     if (hit?.asked?.size) return line.portion && [null, (face, hp) => line.portion(hp)];
+    if (line.gains) return [null, () => line.gains.amountAt(now(line.gains.read))];
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
     if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => at(face).flatMap(x => part(x))] : undefined;
