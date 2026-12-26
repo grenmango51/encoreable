@@ -15,7 +15,7 @@ import { plantRecipe, PLANT_DATE } from './replay-plants.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { clearCensus, eventsNow } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
-import { fullEvs, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
+import { fullEvs, packedSpread, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, outsideUsageFields } from './inference/usage.mjs';
 import { trainingFor, replayMovePool } from './replay-teams.mjs';
@@ -233,9 +233,9 @@ const includes = (values, value) => values.some(v => toID(v) === toID(value));
  * has to assume. A guessed move, ability or species isn't a conclusion. */
 function checkSet({ observed, dex, p, initial, read, real, eq }) {
   const misread = [], removed = [];
-  const evs = fullEvs(real.evs);
+  const [evs, nature, ivs] = packedSpread(real);
   const unresolved = initial.boxes?.species === 'assumed';
-  if (!p.contains(evs, real.nature, real.ivs)) removed.push('spread/nature/IVs');
+  if (!p.contains(evs, nature, ivs)) removed.push('spread/nature/IVs');
   if (p.teraTypes?.length && real.teraType && !includes(p.teraTypes, real.teraType)) removed.push('Tera type');
   for (const [field, values] of [['item', eq?.items], ['ability', eq?.abilities]]) {
     if (initial.boxes?.[field] === 'read' && toID(initial[field]) !== toID(real[field])) misread.push(field);
@@ -281,7 +281,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
       }
       if (witness) {
         const trial = witness[s]?.[i];
-        if (!trial || !p.contains(fullEvs(trial.evs), trial.nature, trial.ivs)) invalid.push(id);
+        if (!trial || !p.contains(...packedSpread(trial))) invalid.push(id);
       }
       pokemon.push({
         id, species: real.species, seen: p.seen, kept: misread.length + removed.length === before, spreads: p.spreads,
