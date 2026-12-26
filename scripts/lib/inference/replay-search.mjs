@@ -3199,7 +3199,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
-        const lines = [d.expected, d.actual].map(String), who = lines.map(holderOf);
+        const lines = arriving(d) || [d.expected, d.actual].map(String), who = lines.map(holderOf);
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
@@ -4522,7 +4522,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const trial = !done() && await test(replace(best.sets, slot, { item: '' }), best);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
-      const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved: [`${slot.side}:${slot.i}:item`] };
+      const moved = [`${slot.side}:${slot.i}:item`];
+      if (!further() && arriving(difference(trial))) await placed({ trial, moved });
+      const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved };
       // With other moves to choose from it can have been the slower one.
       if (step && !further() && !readable(fitted)) await placed(step);
       // What it held can still have made its hits larger.
@@ -5576,9 +5578,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Two effects of two Pokemon that came in together.
     const arriving = d => {
-      const lines = [d.expected, d.actual].map(String), [first, second] = lines.map(holderOf), before = turns[d.turn].slice(0, d.index), came = new Set();
+      if (!String(d.expected).startsWith('|-')) return;
+      const before = turns[d.turn].slice(0, d.index), came = new Set();
       for (let k = before.findLastIndex(line => /^\|(?:switch|move)\|/.test(line)); before[k]?.startsWith('|switch|'); k--) came.add(before[k].split('|')[2]);
-      return lines.every(line => line.startsWith('|-')) && first !== second && came.has(first) && came.has(second) && isLater(d);
+      if (came.size < 2) return;
+      // The second effect can be silent if it ran first, before the
+      // other changed the field. Try the order of the two in the log.
+      const previous = before.at(-1);
+      const lines = String(d.actual).startsWith('|-') && isLater(d) ? [d.expected, d.actual]
+        : previous?.split('|')[1] === d.expected.split('|')[1] && [previous, d.expected];
+      if (!lines) return;
+      const [first, second] = lines.map(holderOf);
+      if (first !== second && came.has(first) && came.has(second)) return lines;
     };
     // Two that switch in, where nothing but the Speeds of those they relieve decides who is first.
     const relieving = d => {

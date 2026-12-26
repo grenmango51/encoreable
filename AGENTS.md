@@ -202,6 +202,8 @@ the first entrance. Prefer guesses whose gender still matches the
 preview after validation. Guessed moves can be dropped to pass a team rule.
 Different opening announcements can suggest an order for the leads.
 When a third lead announces first after a trial change, try moving it too.
+When two replacements change the field in succession, the second
+announcement can be missing if the trial ran that effect first.
 The additional formats retry legal teams in several orders, retaining the longest
 reproduced prefix. A blocked status can still produce an announcement. If the recording
 lacks that line, try the other outcome of the secondary draw. A rule that refuses one
