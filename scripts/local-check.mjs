@@ -11,7 +11,7 @@ import {
   checkOracleLateLoadRejection, checkOracleReferenceText, checkOracleRestore,
   closedMimicCases, replayOracle, summarizeChoiceVerification,
 } from './lib/false-oracle.mjs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { writeReconstruction } from './lib/recordings.mjs';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
@@ -40,6 +40,15 @@ import './provision-local-server.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const RUNTIME_DIR = path.join(process.cwd(), 'runtime');
+// The checks of the other formats take as long as everything below. They run beside it, in processes of
+// their own, where loading another mod cannot disturb the audit of the VGC simulator either.
+const formats = [1, 2, 3].map(share => new Promise(done => {
+  const child = spawn(process.execPath, [path.join(__dirname, 'lib/check-formats.mjs'), `--share=${share}/3`], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { said += text; });
+  child.on('close', code => done({ code, said }));
+  process.on('exit', () => child.kill());
+}));
 const configPath = path.join(RUNTIME_DIR, 'config', 'config.js');
 const QUEUE = 'runtime/sim/battle-queue.ts';
 const queuePath = path.join(RUNTIME_DIR, 'sim', 'battle-queue.ts');
@@ -2367,4 +2376,7 @@ if (process.platform !== 'win32') {
   execFileSync(process.execPath, ['--test', path.join(__dirname, 'lib/check-score-queue.mjs')], { stdio: 'inherit' });
 }
 console.log(`Oracle checks: ${simulatorLoadCount()} unexpected late module loads.`);
-execFileSync(process.execPath, [path.join(__dirname, 'lib/check-formats.mjs')], { stdio: 'inherit' });
+for (const [i, checked] of (await Promise.all(formats)).entries()) {
+  process.stdout.write(checked.said);
+  assert(checked.code === 0, `share ${i + 1} of ${formats.length} of scripts/lib/check-formats.mjs failed`);
+}

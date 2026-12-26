@@ -437,35 +437,53 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
   })];
 }
 
+/** The share of its HP that a Pokemon with this ability gets back as it leaves, as the simulator has it (Regenerator). */
+function healedLeaving(formatid, { species, level }, ability) {
+  const dex = Dex.forFormat(formatid);
+  if (!dex.abilities.get(ability).onSwitchOut) return 0;
+  const team = [{ name: species, species, level, item: '', ability, moves: ['splash'], nature: 'Serious', evs: {}, ivs: {} }];
+  const battle = new Battle({ formatid, p1: { name: 'A', team }, p2: { name: 'B', team } });
+  try {
+    const [pokemon] = battle.sides[0].pokemon;
+    pokemon.isActive = true;
+    pokemon.hp = 1;
+    battle.singleEvent('SwitchOut', pokemon.getAbility(), pokemon.abilityState, pokemon);
+    return (pokemon.hp - 1) / pokemon.maxhp;
+  } finally {
+    battle.destroy();
+  }
+}
+
 /**
- * The fewest switch-ins read as the Illusion user that leave everybody with the HP
- * they were last shown on. Nothing changes HP on the bench unseen, so a Pokemon
- * that comes back with other HP was not the same one. None where the names shown
- * already fit, or where no few of them do.
+ * The readings of the fewest switch-ins as the Illusion user that leave everybody with
+ * the HP they were last shown on. Hardly anything changes HP on the bench unseen, so a
+ * Pokemon that comes back with other HP was not the same one: `told` says whose HP, and
+ * which change of it, tells. The names shown alone where they already fit, or where no
+ * few of them do. `fits` says it of any other reading.
  */
-function steadyReading(open, unmaskedFor) {
+function steadyReadings(open, unmaskedFor, told) {
   const breakOf = (lines) => {
     const last = new Map();
     for (const [at, line] of lines.entries()) {
       const p = line.split('|'), field = HP_FIELD[p[1]];
       if (!field || !/^p[12]/.test(p[2])) continue;
-      const who = `${identSide(p[2])}: ${identName(p[2])}`, hp = parseFloat(p[field]);
-      if (field === 4 && p[1] !== 'replace' && last.has(who) && last.get(who) !== hp) return { at, who };
+      const who = `${identSide(p[2])}: ${identName(p[2])}`, [hp, max] = String(p[field]).split('/').map(parseFloat);
+      if (field === 4 && p[1] !== 'replace' && last.has(who) && told(who, last.get(who), hp, max)) return { at, who };
       last.set(who, hp);
     }
     return null;
   };
-  const queue = [[]];
-  for (let n = 0; n < queue.length && n < 64; n++) {
+  const queue = [[]], steady = [];
+  for (let n = 0; n < queue.length && n < 64 && !(steady.length && queue[n].length > steady[0].length); n++) {
     const forced = queue[n], off = breakOf(unmaskedFor(forced));
-    if (!off) return forced;
+    if (!off) { steady.push(forced); continue; }
     for (const { at } of open.filter(stay => stay.at <= off.at && !forced.includes(stay.at) &&
       `${stay.side}: ${stay.name}` === off.who).sort((a, b) => b.at - a.at)) {
       const next = [...forced, at].sort((a, b) => a - b);
       if (!queue.some(other => String(other) === String(next))) queue.push(next);
     }
   }
-  return [];
+  return steady.length ? { steady, fits: forced => !breakOf(unmaskedFor(forced)) } : { steady: [[]], fits: () => true };
 }
 
 /**
@@ -485,7 +503,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
   if (!open.length) return searchReplay(options, propose, { priorityPools });
   const readings = [];
   const tried = new Set();
-  const read = async (forced) => {
+  const read = async (forced, from) => {
     tried.add(String(forced));
     if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
     // What happened to one that only the Illusion user explains tells of that one's stats, read or not.
@@ -500,7 +518,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     }
     const trial = await searchReplay({ ...options, forced, unmasked, sets: teams },
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
-    if (trial) readings.push({ forced, trial });
+    if (trial) readings.push({ forced, trial, from, over: from && String(reach(from)) });
   };
   const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
   const further = (a, b) => {
@@ -508,18 +526,38 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1];
   };
   const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
+  // Only those in doubt count, and one can come back healthier by what its ability does as it leaves.
+  const doubted = new Map();
+  for (const [s, team] of sets.entries()) for (const set of team) {
+    const side = `p${s + 1}`, name = set.name || set.species, dex = Dex.forFormat(formatid);
+    if (!open.some(stay => stay.side === side && (stay.name === name || couldDisguise(dex, set)))) continue;
+    const abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [set.ability];
+    doubted.set(`${side}: ${name}`, [...new Set([0, ...abilities.map(ability => healedLeaving(formatid, set, ability))])]);
+  }
+  const { steady, fits } = steadyReadings(open, forced => linesForForced(sets, known, lines, formatid, forced),
+    (who, was, hp, max) => doubted.has(who) && !doubted.get(who).some(share => Math.abs(Math.min(max, was + share * max) - hp) <= (share && max / 50)));
+  // What entering costs is a share of its own HP that only who came in decides.
+  const costOfEntering = ({ at }, said) => {
+    let k = at + 1;
+    while (lines[k]?.startsWith('|-') && lines[k] !== said[0]) k++;
+    const [a, b] = said.map(line => line.split('|')[3].split(' ')[0].split('/')).map(([hp, max]) => max ? hp / max : 0);
+    return lines[k] === said[0] && Math.abs(a - b) > 0.02;
+  };
   // The readings a stop asks for. While its search can go on, only those of a
-  // switch-in the stop names, and not over how much HP a hit or a heal left.
+  // switch-in the stop names, and not over how much HP a hit or a heal left. The
+  // HP shown can fit one switch-in or another as the Illusion user: the others first.
   const suspects = ({ forced, trial }, more = trial.more) => {
     const { turn, expected, actual } = trial.built.report.diffs[0];
     const said = [expected, actual].map(String);
     const identity = !said.every(line => /^\|-(damage|heal|sethp)\|/.test(line));
     const named = ({ slot, name }) => said.some(line => line.includes(`${slot}: ${name}`));
-    return open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn && (!more || identity && named(stay)))
-      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at)
-      .map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(next => !tried.has(String(next)));
+    const asked = open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn &&
+      (!more || named(stay) && (identity || costOfEntering(stay, said))))
+      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at);
+    return [...asked.flatMap(({ at }) => steady.filter(other => other.includes(at))),
+      ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(fits)].filter(next => !tried.has(String(next)));
   };
-  await read(steadyReading(open, forced => linesForForced(sets, known, lines, formatid, forced)));
+  await read(steady[0]);
   if (!readings.length) await read([]);
   if (!readings.length) return null;
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
@@ -529,9 +567,10 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       await read([]);
       continue;
     }
-    const base = furthest(waiting);
-    const next = room ? suspects(base) : [];
-    if (next.length) await read(next[0]);
+    const best = furthest(waiting), next = room ? suspects(best) : [];
+    // One that answers the stop the furthest one is at gets as much work before that goes on.
+    const base = waiting.find(r => r.from === best && r.over === String(reach(best)) && r.trial.work.rebuilds < best.trial.work.rebuilds) || best;
+    if (next.length) await read(next[0], best);
     else if (base.trial.more) base.trial = await base.trial.more(room ? trial => !trial.built.report.complete && suspects({ ...base, trial }, true).length : undefined);
     else base.spent = true;
   }
@@ -3665,8 +3704,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false, events: 0 };
       splitPokemon.push(entry);
       const { surviving } = entry;
-      const dbg2 = (cls, why) => globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG
-        && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
+      const dbg2 = !globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG ? null : (cls, why) =>
+        process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
       queued.push({ s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes: rawClasses });
     }
     // Each Pokemon's classes are read in turn with the others', its own
@@ -3678,7 +3717,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const cls = classes[round];
         if (cls.unread || !withinStage2()) {
           if (!cls.unread) {
-            dbg2(cls, 'budget');
+            dbg2?.(cls, 'budget');
             count('closed 2B classes kept unread at the budget');
           }
           entry.budgetHit = true;
@@ -3707,7 +3746,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         entry.events += eventsNow() - preEv;
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
-          dbg2(cls, 'refuted by prefix evidence');
+          dbg2?.(cls, 'refuted by prefix evidence');
           continue;
         }
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
@@ -3736,14 +3775,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             count('closed 2B class probes, refuted events', eventsNow() - probeEv);
             entry.events += eventsNow() - probeEv;
             count('closed equipment class refuted by simulator');
-            dbg2(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
+            dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
             continue;
           }
         }
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
         if (complete) {
-          dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.cutShort ? ', nature passes cut short' : ''})`);
+          if (dbg2) {
+            const { natures } = pre.focusKn;
+            const names = natures ? [...natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n) : candSets[s][i].nature;
+            dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${names}${pre.cutShort ? ', nature passes cut short' : ''})`);
+          }
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
@@ -3754,7 +3797,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         // Shown otherwise before the replay's end, and not refuted: a rebuild
         // pinned to the class seldom finished, and one that stopped proved
         // nothing, so the class keeps what its read left.
-        dbg2(cls, 'diverges, kept on its read');
+        dbg2?.(cls, 'diverges, kept on its read');
         entry.budgetHit = true;
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
       }
