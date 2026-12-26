@@ -809,7 +809,7 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
-function responseReader(context, spaceOf, displaysFor, chains) {
+function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
   const { battle, events, tainted } = context;
   let remaining = 12_000;
   return (user, hit, total, ask, effect) => {
@@ -820,9 +820,9 @@ function responseReader(context, spaceOf, displaysFor, chains) {
     if ([user, target].some(({ pokemon: q, startSpecies }) =>
       q.transformed || q.species !== startSpecies || q.baseMaxhp !== q.maxhp)) return;
     const after = healthChange(context, user, battle.log.length, true);
-    const from = effect ? `${effect.effectType.toLowerCase()}: ${effect.name}` : 'Recoil';
-    if (!after || after.after.kind !== '-damage' || after.tags.from !== from ||
-        effect && after.tags.of !== String(target.pokemon)) return;
+    const from = effect ? `${effect.effectType.toLowerCase()}: ${effect.name}` : drain ? 'drain' : 'Recoil';
+    if (!after || after.after.kind !== (drain ? '-heal' : '-damage') || after.tags.from !== from ||
+        (effect || drain) && after.tags.of !== String(target.pokemon)) return;
     if (suggest && (suggest.at !== after.at || target.kn.known)) return;
     const taken = healthChange(context, target, start, true);
     if (!taken || taken.at >= end || taken.after.kind !== '-damage' || taken.tags.from) return;
@@ -892,8 +892,8 @@ function responseReader(context, spaceOf, displaysFor, chains) {
       const cuts = Array.from(before, ([rec, prior]) => cut(rec, prior));
       if (cuts.some(c => c.initialStats || c.narrowed.length)) events.push({
         turn: battle.turn, what: effect ? `${target.name}'s ${effect.name} affected ${user.name}` :
-          `${user.name}'s recoil after hitting ${target.name}`,
-        shown: `${after.before.token} → ${after.after.token}`, residual: '-damage', cuts,
+          `${user.name}'s ${drain ? 'drain' : 'recoil'} after hitting ${target.name}`,
+        shown: `${after.before.token} → ${after.after.token}`, residual: after.after.kind, cuts,
       });
     };
   };
@@ -1540,6 +1540,7 @@ function readTraining(context) {
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: responseReader(context, spaceOf, displaysFor, chains),
+    drain: responseReader(context, spaceOf, displaysFor, chains, true),
     contact: responseReader(context, spaceOf, displaysFor, chains),
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {

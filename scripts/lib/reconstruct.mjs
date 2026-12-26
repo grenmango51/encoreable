@@ -292,18 +292,21 @@ function planSegment(segment, dex, readAnnouncements) {
       continue;
     }
 
+    // A self-hit gives the same clue to the invisible choice's
+    // priority as a refusal: this is where it tried to move.
+    const stoppedHere = kind === 'cant' || kind === '-damage' && tagsOf(line).from === 'confusion';
     // An Instruct has its target use its last move again, which that one did not choose here.
     if (kind === '-singleturn' && parts[3] === 'move: Instruct') instructed.add(parts[2]);
-    else if ((kind === 'cant' || kind === 'move') && instructed.delete(parts[2])) continue;
+    else if ((stoppedHere || kind === 'move') && instructed.delete(parts[2])) continue;
 
-    if (kind === 'cant') {
+    if (stoppedHere) {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
       if (stopped.has(i)) plan.hints[side][orig] = 'pursuit';
-      else if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
+      else if (left[side] && orig >= 0 && !left[side].has(orig) && (kind !== 'cant' || !tagsOf(line).from)) {
         // A refusal can name the move the player tried to use. Treat
         // this only as a hint among choices offered by this request.
-        plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
+        plan.order.push({ side, slot: orig, kind: 'cant', tried: kind === 'cant' ? toID(parts[4] || '') : '' });
       }
       continue;
     }
@@ -1409,6 +1412,16 @@ function choiceFor(side, plan, state, notes) {
       // make the player's choice different, so try that slot first.
       const loc = action.target ? targetLoc(side, action.aimed || action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
+      // Failed choices can look alike but leave different PP. Prefer a
+      // foe without a deduction handler over a guess from a later use.
+      const guess = action.landsOn && !action.aimed && !side.battle.dex.moves.get(action.moveid).flags.charge;
+      if ((!action.target || guess) && options.length > 1) {
+        const extra = suffix => side.foe.active[Number(suffix) - 1]?.getAbility().onDeductPP;
+        if (extra(options[0])) {
+          const free = options.findIndex(s => Number(s) > 0 && !extra(s));
+          if (free > 0) options.unshift(...options.splice(free, 1));
+        }
+      }
       if (action.redirected && options[0] === ` ${loc > 0 ? '+' : ''}${loc}`) options.push(options.shift());
       // A fainted target can lose the letter of its position but
       // still name the ally's side. Prefer a legal choice on that side.

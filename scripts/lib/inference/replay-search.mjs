@@ -3293,10 +3293,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (told && (told.strict || !tied)) return reached;
         if (told) told.strict = true;
         else pairs.push(pair);
+        // A shared end-of-turn effect can run in the opposite order
+        // to the moves. Let the closest Speeds tie on the first try.
+        const prior = closing && turns[d.turn].slice(0, d.index).filter(opensMoveAct).map(holderOf);
+        const reverse = prior && prior.indexOf(who[1]) >= 0 && prior.indexOf(who[1]) < prior.indexOf(who[0]) &&
+          tagsOf(lines[0]).from === tagsOf(lines[1]).from;
         // Both meet halfway. Where that undoes an earlier hit, one of them alone
         // may still have the room.
         const meet = async held => {
-          const speeds = orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
+          const speeds = !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
             orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
           let { sets } = base;
           const changed = [];
@@ -4538,7 +4543,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         // Or the guess gave it one that it never had (Choice Scarf).
         if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(set.item).onModifySpe) {
-          kinds.set('', slot.items.find(item => !validator.dex.items.get(item).onModifySpe) ?? '');
+          // A replacement from usage can add recoil to an earlier hit.
+          // Try removing the guess without introducing another effect.
+          kinds.set('', '');
         }
         for (const [handler, item] of slot && !slot.pinned ? pacingItems(slot, set) : []) if (!kinds.has(handler)) kinds.set(handler, item);
         for (const item of kinds.values()) {
