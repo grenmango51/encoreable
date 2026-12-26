@@ -750,7 +750,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   that stat with each possible current HP at each maximum, including
   through visible recovery. A gap loses the exact HP. For counts, slider
   edits and pins, keep the strongest of those stat links to HP on each
-  Pokémon. Other links still contribute their individual stat bounds.
+  Pokémon. First require a common maximum across those links, with one
+  nature and enough EVs to pay for every linked and unlinked stat.
   Showdown's randomizer distinguishes damage from other dice of the same size.
   Rows with the same input to modifyDamage can reuse its answer when only
   calculateStat read the changed stats. `ENCOREABLE_VERIFY_ROWS` compares

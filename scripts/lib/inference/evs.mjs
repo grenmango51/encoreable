@@ -883,6 +883,68 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
   };
 }
 
+// Several hits can link different stats to one maximum. In each nature
+// and at each maximum, give every other stat its cheapest supported
+// investment. A value that cannot be paid for even then has no partner.
+function shareMaximum(rec, battle, events) {
+  const links = [...rec.links.values()], { maximum } = links[0], { kn } = rec;
+  if (links.length < 2 || !links.every(link => link.maximum === maximum)) return;
+  const costs = (space, byPair, row) => {
+    const least = Array(space.values.length).fill(Infinity);
+    let at = 0;
+    for (let ev = 0; ev <= kn.cap; ev++) {
+      const mask = row?.[ev] ?? allIVs;
+      for (let iv = 0; iv <= kn.ivCap; iv++, at++) {
+        const i = byPair[at];
+        if (ev < least[i] && (mask & bit(iv))) least[i] = ev;
+      }
+    }
+    return least;
+  };
+  const hp = costs(maximum, maximum.sets[0].byPair, kn.pairs.hp);
+  const shared = links.map(() => Array(hp.length).fill(0n));
+  const memo = new Map();
+  for (const { names, row, cost, min } of profilesOf(kn)) {
+    const other = links.reduce((sum, { axis }) => sum - min[axis.stat], cost - min.hp);
+    const byStat = [];
+    for (const { axis: { space, stat } } of links) {
+      const group = space.sets.find(g => names.every(n => g.natures.includes(n)));
+      if (!group || !kn.conditional[stat]) return;
+      if (!memo.has(group)) memo.set(group, costs(space, group.byPair, row[stat]));
+      byStat.push(memo.get(group));
+    }
+    for (const [k, spent] of hp.entries()) {
+      if (!Number.isFinite(spent)) continue;
+      const best = links.map(({ support }, i) => {
+        let least = Infinity;
+        for (const [j, ev] of byStat[i].entries()) if (ev < least && (support[k] & storedBit(j))) least = ev;
+        return least;
+      });
+      const spare = kn.budget - spent - other - best.reduce((a, b) => a + b);
+      if (spare < 0) continue;
+      for (const [i, values] of byStat.entries()) {
+        let kept = 0n;
+        for (const [j, ev] of values.entries()) if (ev <= spare + best[i]) kept |= storedBit(j);
+        shared[i][k] |= kept & links[i].support[k];
+      }
+    }
+  }
+  if (!shared[0].some(Boolean)) return;
+  const before = evSummary(kn);
+  project(rec, 'hp', maximum, shared[0]);
+  for (const [i, link] of links.entries()) {
+    const { stat, space } = link.axis;
+    link.support = shared[i];
+    const supported = shared[i].reduce((x, y) => x | y);
+    project(rec, stat, space, space.values.map((_, v) => supported & storedBit(v)));
+  }
+  const change = cut(rec, before);
+  if (change.initialStats || change.after < change.before) events.push({
+    turn: battle.turn, what: `${rec.name}'s common HP maximum`,
+    shown: links.map(({ axis }) => battle.dex.stats.names[axis.stat]).join(' and '), cuts: [change],
+  });
+}
+
 const DAMAGE_ROWS = 36_000;
 
 // A simulator row says which maxima work with a pair of stored stats.
@@ -1316,6 +1378,7 @@ function readTraining(context) {
       // strongest, retaining all other observations as marginals.
       for (const rec of recs) {
         if (!rec.links?.size) continue;
+        if (!context.suggest) shareMaximum(rec, battle, events);
         const { kn } = rec, width = kn.ivCap + 1;
         const before = evSummary(kn);
         let best;
