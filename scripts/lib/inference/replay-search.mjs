@@ -3468,13 +3468,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = base.sets[slot.s][slot.i];
       const optional = set.boxes?.standIns || [];
       const required = set.moves.filter(m => !optional.includes(m));
-      const priority = m => validator.dex.moves.get(m).priority;
       // An ability can move some of them forward (Gale Wings).
       const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, set)]; };
       const has = set.moves.map(m => places(m).join()), known = set.moves.flatMap(places);
       // A guess can also be what put its place on an earlier turn right, and
-      // stays: one of each priority, as far as there is room.
-      const kept = [...required, ...optional].filter((m, k, all) => k < required.length || !all.slice(0, k).some(x => priority(x) === priority(m))).slice(0, 3);
+      // stays: one of each priority, including the ability's change.
+      const kept = [...required, ...optional].filter((m, k, all) => k < required.length ||
+        !all.slice(0, k).some(x => places(x).join() === places(m).join())).slice(0, 3);
       const kinds = new Map();
       for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
