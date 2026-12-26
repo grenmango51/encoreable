@@ -4508,9 +4508,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the new item is still in place. None of this is an exclusion.
     const mendRefused = async () => {
       for (const { slot, moves } of refusedFor(best)) if (await tryChange(slot, { moves })) return true;
-      // A Pokemon left with nothing but Struggle was refused the move it showed.
-      const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' &&
-        slots.find(slot => slot.side === identSide(got[2]) && slot.name === identName(got[2]));
+      // A forced Struggle can also hide a transformation: Showdown
+      // omits the option, and the user may faint before showing a move.
+      const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' ? shownBy(got[2]) :
+        ['-terastallize', '-mega'].includes(want[1]) && unsaid(diff.turn, want[2]) && shownBy(want[2]);
       for (const id of struggled ? [`${struggled.side}:${struggled.i}`] : diff.refused || []) {
         const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
         if (!refused) continue;
