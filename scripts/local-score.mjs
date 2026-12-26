@@ -994,6 +994,9 @@ const COST_FLOOR = 3e6;
 const RUN_COST = 1.1;
 const roughly = n => (n > 0 ? Number(n.toPrecision(2)) : n);
 
+// These pass 2 ** 53, so the order they are added up in shows in the last digits.
+const tenDigits = n => Number(n.toPrecision(10));
+
 /** What the baseline holds of a case: its result, each Pokemon's spreads and what it cost. */
 const baselineOf = records => Object.fromEntries(records.map(r => [keyOf(r), {
   result: r.result,
@@ -1001,6 +1004,9 @@ const baselineOf = records => Object.fromEntries(records.map(r => [keyOf(r), {
   ...(r.broken ? { broken: r.broken } : {}),
   ...(typeof r.work?.events === 'number' ? { events: roughly(r.work.events) } : {}),
   spreads: Object.fromEntries((r.pokemon || []).map(p => [p.id, p.spreads])),
+  // Where IVs are hidden too, the sets kept with IVs and nature: an investment
+  // counts among the spreads as long as any IVs make up for it.
+  ...(r.pokemon?.some(p => p.sets) ? { sets: Object.fromEntries(r.pokemon.map(p => [p.id, tenDigits(p.sets)])) } : {}),
 }]));
 
 /**
@@ -1031,10 +1037,10 @@ function compare(records, baseline, { whole = false } = {}) {
       if (r.broken > before) worse.push(`${key}: ${r.broken} broken proof(s), was ${before}: ${r.brokenAt?.[0] || ''}`);
       else if (r.broken < before) better.push(`${key}: ${r.broken} broken proof(s), was ${before}`);
     }
-    for (const p of r.pokemon || []) {
-      const before = was.spreads?.[p.id];
-      if (before === undefined || before === p.spreads) continue;
-      (p.spreads > before ? worse : better).push(`${key}: ${p.id} ${p.species} keeps ${p.spreads.toLocaleString()} spreads, was ${before.toLocaleString()}`);
+    for (const p of r.pokemon || []) for (const [of, kept] of [['spreads', p.spreads], ['sets', p.sets && tenDigits(p.sets)]]) {
+      const before = was[of]?.[p.id];
+      if (before === undefined || kept === undefined || before === kept) continue;
+      (kept > before ? worse : better).push(`${key}: ${p.id} ${p.species} keeps ${kept.toLocaleString()} ${of}, was ${before.toLocaleString()}`);
     }
     // What it cost, once the baseline counts it. A case that crashed or did
     // not say has no cost to compare.

@@ -8,6 +8,7 @@
  * rule prints those the way they were.
  */
 import { createRequire } from 'module';
+import { printEnergyLast } from './older-logs.mjs';
 
 const { Dex, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -78,8 +79,25 @@ Dex.data.Rulesets[toID(SILENT_GUARD)] = {
   onBegin() { silentGuard(this); },
 };
 
+export const DELAYED_ENERGY = 'Delayed Energy Mod';
+function delayEnergy(battle) {
+  const { fieldEvent } = battle;
+  battle.fieldEvent = function (id, targets) {
+    const at = this.log.length;
+    const result = fieldEvent.call(this, id, targets);
+    if (id === 'SwitchIn' && targets?.length > 1) printEnergyLast(this.log, at);
+    return result;
+  };
+}
+
+Dex.data.Rulesets[toID(DELAYED_ENERGY)] = {
+  effectType: 'Rule', name: DELAYED_ENERGY, desc: 'Prints Booster Energy after simultaneous entrance abilities',
+  onBegin() { delayEnergy(this); },
+};
+
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
   if (battle.ruleTable.has(toID(SHARE_FIRST))) shareFirst(battle);

@@ -521,6 +521,24 @@ const HELD_BACK = [
 ];
 // What an ally has comes right after the item that made room for it.
 const HANDED_ON = /^\|-activate\|[^|]*\|ability: Symbiosis\|[^|]*\|\[of\] (.*)$/;
+// Before Showdown 7bb2fd186 the item waited until no runSwitch
+// remained. Today it can race an ability at the same priority. Keep
+// its messages together, after those abilities in either speed order.
+const [, energy, activation] = HELD_BACK.find(([rank]) => rank === 3);
+export const delayedEnergy = lines => playedBefore(lines, TOGETHER) &&
+  lines.some(line => energy.test(line)) && lines.some(line => HELD_BACK.some(([rank, first]) => rank === 2 && first.test(line)));
+export function printEnergyLast(log, at) {
+  const later = [];
+  for (let i = at; i < log.length; i++) {
+    const who = energy.exec(log[i])?.[1];
+    if (!who) continue;
+    let end = i + 1;
+    while ([activation, HANDED_ON].some(re => re.exec(log[end])?.[1] === who)) end++;
+    later.push(...log.splice(i, end - i));
+    i--;
+  }
+  log.push(...later);
+}
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
   const out = lines.slice();
@@ -541,7 +559,12 @@ function hosted(lines) {
       const held = HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])), [rank, first, rest] = held && !(roused && held[3]) ? held : [0];
       const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
       const hurt = first && HAS_HP.test(out[i]) && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
-      const into = ranks[hurt ? 0 : rank];
+      // An immediate cure of a status just inflicted on entry still
+      // precedes the ability announcements in today's simulator.
+      const status = who && out[i - 1].startsWith(`|-status|${who}|`) && out[i - 1].split('|')[3];
+      const cured = status && out[i + 1]?.startsWith(`|-curestatus|${who}|${status}|`) &&
+        Dex.items.get(out[i].split('|')[3]).onAfterSetStatus;
+      const into = ranks[hurt || cured ? 0 : rank];
       into.push(out[i]);
       while (rest && i + 1 < end && [rest, HANDED_ON].some(told => told.exec(out[i + 1])?.[1] === who)) into.push(out[++i]);
       roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
@@ -651,7 +674,8 @@ function trimmed(lines) {
 const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
 
 // Until 24 November 2026 a move that only traps failed on a Ghost, without a word of whom it was
-// meant for. Today it says that the Ghost is immune.
+// meant for. Today it says that the Ghost is immune. One in disguise does not look like a Ghost:
+// it is one where neither a Substitute nor an earlier hold explains that the move failed.
 const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|\[still\]$/;
 function unheld(lines) {
   if (!playedBefore(lines, HELD_ALONE) || !lines.some((line, i) => ONLY_TRAPS.test(line) && lines[i + 1]?.startsWith('|-fail|'))) return lines;
@@ -662,14 +686,19 @@ function unheld(lines) {
     const [, kind, who = '', what = '', to = ''] = line.split('|'), at = who.slice(0, 3), was = field.get(at);
     if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) {
       const tera = /, tera:(\w+)/.exec(what)?.[1];
-      field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (['switch', 'drag'].includes(kind) ? undefined : was?.tera) });
+      const came = ['switch', 'drag'].includes(kind), passed = /\|\[from\] (?:Baton Pass|Shed Tail)/.test(line);
+      field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (came ? undefined : was?.tera), held: !came && was?.held, behind: (!came || passed) && was?.behind });
+      if (came) for (const [other, foe] of field) if (other[1] !== at[1]) foe.held = false;
     } else if (kind === 'faint') field.delete(at);
+    else if (was && kind === '-activate' && what === 'trapped') was.held = true;
+    else if (was && ['-start', '-end'].includes(kind) && what === 'Substitute') was.behind = kind === '-start';
     else if (was && kind === '-terastallize') was.tera = what;
     else if (was && kind === '-transform') was.types = field.get(what.slice(0, 3))?.types || was.types;
     else if (was && kind === '-start' && what === 'typechange') was.types = to.split('/');
     else if (was && kind === '-start' && what === 'typeadd') was.types = [...was.types, to];
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
-    if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}` || !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
+    if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
+    if ((foes[0].held || foes[0].behind) && !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
     out[i] = line.replace('||[still]', `|${foes[0].who}`);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }
@@ -815,7 +844,25 @@ function thrown(lines) {
   });
 }
 
+// Until 14 March 2024 an Upper Hand asked whether it met anything only after its target's
+// immunity: against one that had come in or moved already it fails before that now.
+const ASKED_LATE = Date.UTC(2024, 2, 15);
+function askedFirst(lines) {
+  if (!playedBefore(lines, ASKED_LATE)) return lines;
+  const acted = new Set(), out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    const [, kind, who, what, target] = line.split('|');
+    if (kind === 'turn') acted.clear();
+    if (kind === 'move' && what === 'Upper Hand' && acted.has(target) && lines[i + 1] === `|-immune|${target}`) {
+      out[i] = `|move|${who}|Upper Hand||[still]`;
+      out[i + 1] = `|-fail|${who}`;
+    }
+    if (kind === 'move' || kind === 'switch' || kind === 'drag') acted.add(who);
+  }
+  return out;
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

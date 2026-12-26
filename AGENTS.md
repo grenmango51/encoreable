@@ -25,7 +25,9 @@ stops the reader before it applies the standard validator. Their bans change, so
 replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
 preview (or of an entrance, where no preview names it), a Mega Evolution, a chosen move, an ability or item a line
 shows (or the only ability a species has) or an item that made a weather, terrain or screen last longer, and a clause
-that prints no line of its own where what a set shows breaks it. It follows the clauses the log itself lists, in the format's own name
+that prints no line of its own where what a set shows breaks it. In Gen 3,
+an order that needs a formerly legal silent item can include a pair
+of voluntary switches, read by the two leaving the field. It follows the clauses the log itself lists, in the format's own name
 (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's validator and battles read. Nothing else is lifted.
 `battleLines` brings an older log to today's header order and wording (`OLD_WORDING`), and leaves out
 the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in
@@ -102,14 +104,17 @@ Random battles and Gen 9 VGC are out of scope.
   closed player reading only if every entrance is settled, with the simulator's
   full move pools for all possible formes and no forced disguise. In EV formats
   a public replacement can settle the actor back to its entrance. A revealed
-  Illusion user cannot switch in for itself. A swap clears that evidence. Unresolved
+  Illusion user cannot switch in for itself. A swap clears that evidence.
+  A powered move under an unresolved disguise suggests crystals and moves
+  on either possible user without requiring them on either. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates.
   A pair of Attack, Special Attack or Speed investments must survive together
-  under at least one of the equipment classes read for that nature. An unresolved
+  under at least one equipment class for that nature. The same holds for
+  one of those investments with the HP and defence key. An unresolved
   dry answer drops its dependent proof, widening its HP change or leaving a stat write unmapped
   as needed. The grade counts real sets
   outside the cut separately, including when their spreads are dropped, and so the dropped
@@ -215,7 +220,9 @@ reproduced prefix. A blocked status can still produce an announcement. If the re
 lacks that line, try the other outcome of the secondary draw. A rule that refuses one
 says so in a message, which shows that the draw came up.
 When an HP figure still differs, the search can pay for an
-investment from different stats and try nearby simulator maxima. A changed
+investment from different stats and try nearby simulator maxima.
+When fitting a sequence of recoveries, try changing the HP IV and
+investment together for maxima neither change reaches alone. A changed
 announcement can trigger an earlier redraw, and a final start can leave
 optional hidden items empty. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
@@ -237,6 +244,8 @@ the optional guesses removed. When the refusal names another move,
 try removing a guess that let a foe disable the recorded choice.
 A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
+A move stopped before execution can need both a different priority
+and the removal of an item that locked its user to a previous choice.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
 In EV formats it tries items checked on the fewest holders first and
@@ -259,6 +268,8 @@ A teammate whose hit no longer fits can also drop a guessed item.
 The next loss after a direct hit can need different rolls for the
 first recipient and a new investment for the second.
 A different knockout can change the lines that follow that hit.
+For a recovery by a move, private trials can run the same callback
+used for evidence on the recipient after its earlier hit.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. When two recipients share an attacker,
 try its investment with earlier rolls for both. Recalculate entry
@@ -276,6 +287,13 @@ the search can try its index in the array Showdown sampled. A locked
 continuation still needs a choice in the replay. Its release gives
 no further evidence about starting move slots. A choice refused over a
 lock, or a move only one log shows as locked, redraws how long the lock lasts.
+A move's BasePower handler runs inside each guarded EV damage row.
+An unmodelled stat, HP read or extra draw still discards that hit.
+An EV damage reading can reuse a successful accuracy check
+on one target. A draw inside an accuracy handler stays unresolved.
+An unannounced fractional priority can still be read when the
+only return of a value needs a publicly announced item consumption.
+The dry priority call refuses that consumption.
 A public item consumption can supply an
 HP reading through Showdown's Eat callback if the holder, effect and
 single change agree and no unresolved input affects the answer.
@@ -417,7 +435,9 @@ Recoil off a knockout, like a drain, is a share of the HP the target had left.
 Outside VGC a search that no order gets further starts over from other dice
 (`FRESH_STARTS`) before it tries more teams from where it stopped: every order goes on
 from the spreads the first hits suggested, and those hang on the dice they were tried
-with.
+with. In EV formats, if another seed stops on exactly the same pair of
+lines without a comparable amount, go straight to the wider search.
+A refused choice still gets every seed.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves,
@@ -431,6 +451,8 @@ comes closer. A heal that goes by another Pokémon's stat (Strength Sap) moves t
 The census counts spread fitting separately from simulator events. It reports
 annealing steps, constraint scores, roll and HP path queries, and how often
 the final chase reduces the number of constraints left wrong.
+For a single edit the score of a constraint whose stat inputs stay
+the same can be reused. `ENCOREABLE_VERIFY_FITS` scores it again.
 Where the first few steps of a chain do not mend a hit, and before any of them once
 every order has run out, the search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
 each hit. Damage goes by the first over the second, so spreads under which every
@@ -766,12 +788,18 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   read at most one unresolved stored stat per participant. For an ordinary
   knockout every roll reaching the preceding HP fits. Under hidden
   equipment, ask about preparation and delivery on their own budget.
-  A raw roll that already supports every starting HP needs no further
-  delivery probes. Stop a row when a roll reaches every possible
-  starting HP. The same lower bound applies to fixed damage.
+  A single uncertain chance before the calculation is usable when
+  replaying its other outcome under each assignment gives a miss
+  without another draw. Stop a row when a raw roll reaches every
+  possible starting HP. It needs no further delivery probes.
+  The same lower bound applies to fixed damage.
   For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
+  For two unknown inputs, keep the maxima supported by each asked pair.
+  An unasked pair keeps all maxima. At the end, intersect hits that read
+  the same two stored stats and maximum, then project back through the
+  other observations and the recipient’s HP links. Private trials contribute nothing.
   When the sole unknown input is the recipient's stored stat, carry
   that stat with each possible current HP at each maximum, including
   through visible recovery. A gap loses the exact HP. A change of form

@@ -26,8 +26,8 @@ import { createRequire } from 'module';
 import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { inTodaysLines } from './older-logs.mjs';
-import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
+import { DELAYED_ENERGY, ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -230,6 +230,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const lifted = [
     ...clausesThen(dex, rules, lines),
     ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
+    ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
@@ -1845,8 +1846,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         const mon = ms?.origin === sKey && monOf(sKey);
         // One that transformed uses the moves of another with its own crystal.
         const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
-        if (species && !ms.ambiguous) {
-          const options = zMoveOptions(formatid, species, p[3], poweredBase(dex, p[3], from));
+        const optionsFor = species => zMoveOptions(formatid, species, p[3], poweredBase(dex, p[3], from));
+        if (mon && ms.ambiguous) {
+          // A powered choice under a possible disguise suggests a request
+          // for either actor, without revealing either one's item or slot.
+          for (const candidate of [mon, monOf(ms.ambiguous)]) {
+            if (candidate) candidate.zOptions = optionsFor(candidate.species);
+          }
+        } else if (species && !ms.ambiguous) {
+          const options = optionsFor(species);
           const items = new Set(options.map(o => o.item));
           const moves = new Set(options.map(o => o.move));
           if (items.size === 1) nameItem(holding(sKey), options[0].item);
