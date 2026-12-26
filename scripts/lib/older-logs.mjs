@@ -204,7 +204,12 @@ function waited(lines) {
   for (let i = 0; i < lines.length; i++) {
     const [, holder, item] = /^\|-(?:enditem|ability(?=\|[^|]*\|Opportunist\|boost$))\|([^|]*)\|([^|]*)(?:\|boost)?$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
     if (use) {
-      const end = from(lines, i + 1, line => use.then(line, holder)), told = lines.slice(i, end);
+      // Before 7bb2fd186 and 3db46c58e the boost was outside useItem,
+      // so an ally could hand over its item before the boost was printed.
+      const handed = line => HANDED_ON.exec(line)?.[1] === holder;
+      const end = from(lines, i + 1, line => use.then(line, holder) || handed(line));
+      const told = lines.slice(i, end);
+      if (handed(told[1])) told.push(...told.splice(1, 1));
       i = end - 1;
       // One picked up as the turn ended was used after the last of that, and is now a part of it.
       const ending = out.lastIndexOf('|upkeep');
