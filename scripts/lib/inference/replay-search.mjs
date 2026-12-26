@@ -1505,9 +1505,10 @@ function levels(set, stat, dex, fixedNature, training) {
 function otherLength(diff) {
   if (diff.locked) return true;
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
-  return want[2] && want[2] === got[2] && want[3] && want[3] === got[3] &&
-    (want[1] !== got[1] || want[1] === '-end' && want.includes('[silent]') !== got.includes('[silent]') ||
-      want[1] === 'move' && want.includes('[from] lockedmove') !== got.includes('[from] lockedmove'));
+  if (!want[2] || want[2] !== got[2]) return false;
+  // Once it has ended its user can choose another move.
+  if (want[1] === 'move' && got[1] === 'move') return want.includes('[from] lockedmove') !== got.includes('[from] lockedmove');
+  return want[3] && want[3] === got[3] && (want[1] !== got[1] || want[1] === '-end' && want.includes('[silent]') !== got.includes('[silent]'));
 }
 
 // Whether the same move only landed on other targets than the replay shows. Two
@@ -4257,8 +4258,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const usual of [true, false]) {
           const fits = fitting.filter(move => !move.priority === usual);
           if (fits.some(move => set.moves.includes(move.name))) continue;
+          const { isChoice, onDisableMove } = slot.items.length ? dex.items.get(set.item) : {};
           for (const move of fits.slice(0, 4)) {
-            if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+            const moves = [...required, move.name];
+            if (await tryChange(slot, { moves })) return true;
+            // What it is only guessed to hold can keep it from choosing that (Assault Vest, a Choice item),
+            // and its hits then need something else.
+            if (!isChoice && !(onDisableMove && move.category === 'Status')) continue;
+            const bare = !done() && await test(replace(best.sets, slot, { moves, item: '' }), best);
+            if (!bare) continue;
+            if (better(bare.score, next.score)) next = bare;
+            const fitted = !further() && readable(bare) && await solveHits(bare);
+            if (fitted && !further()) await solveHolding(fitted);
+            if (further()) return true;
           }
         }
       }
