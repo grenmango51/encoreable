@@ -12033,7 +12033,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const hit = target && pendingHits.get(target);
         if (!hit || hit.source !== source || hit.move !== effect || hit.real !== damage[i]) continue;
         pendingHits.delete(target);
-        const apply = independent(() => trainingRows(hit), null);
+        const apply = process.env.ENCOREABLE_NOOLD && !training.proposing ? null : independent(() => trainingRows(hit), null);
         if (apply) edits.push(apply);
       }
       const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
@@ -12046,7 +12046,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (hit && hit.source === source && hit.move === effect && hit.real === damage[0]) {
         if (prepLooked) prepLooked.spreads++;
         pendingHits.delete(target);
-        const apply = independent(() => trainingRows(hit), null);
+        const apply = process.env.ENCOREABLE_NOOLD && !training.proposing ? null : independent(() => trainingRows(hit), null);
         const before = target.hp;
         const start = battle.log.length;
         const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
