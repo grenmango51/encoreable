@@ -1558,6 +1558,52 @@ function readTraining(context) {
   return {
     state,
     spaceOf,
+    // getBestStat with unmodified=true reads each stat separately.
+    // Ask getStat which stored values give the highest possible winner
+    // and the lowest competitors in the current field and boosts. Each
+    // test gives the proposed winner every advantage, even letting the
+    // other stats come from different natures. Showdown settles ties.
+    highest(rec, best, unboosted, getBestStat) {
+      const p = rec.pokemon;
+      // Before Showdown 08e1601d7 even a pick made after a boost
+      // compared only the original stored stats.
+      if (tainted() || p.species !== rec.startSpecies || !(context.date >= Date.UTC(2022, 11, 1))) return;
+      const stats = STAT_IDS.filter(s => s !== 'hp');
+      if (stats.some(s => p.storedStats[s] !== battle.statModify(p.species.baseStats, p.set, s))) return;
+      const spaces = stats.map(s => spaceOf(rec, s));
+      const probe = Object.create(p);
+      probe.storedStats = { ...p.storedStats };
+      for (const [i, stat] of stats.entries()) {
+        let extreme;
+        for (const value of spaces[i].values) {
+          probe.storedStats[stat] = value;
+          const score = probe.getStat(stat, unboosted, true);
+          if (!extreme || (stat === best ? score > extreme.score : score < extreme.score)) extreme = { value, score };
+        }
+        probe.storedStats[stat] = extreme.value;
+      }
+      const masks = spaces.map(({ values }, i) => {
+        const stat = stats[i], saved = probe.storedStats[stat];
+        const kept = values.map(value => {
+          probe.storedStats[stat] = value;
+          return getBestStat.call(probe, unboosted, true) === best;
+        });
+        probe.storedStats[stat] = saved;
+        return kept;
+      });
+      if (stats.some((s, i) => !masks[i][spaces[i].values.indexOf(p.storedStats[s])])) return;
+      return () => {
+        if (tainted()) return;
+        const before = evSummary(rec.kn);
+        for (const [i, stat] of stats.entries()) {
+          if (!masks[i].every(Boolean)) project(rec, stat, spaces[i], masks[i]);
+        }
+        const change = cut(rec, before);
+        if (change.initialStats || change.narrowed.length) events.push({
+          turn: battle.turn, what: `${rec.name}'s highest stat`, shown: best, cuts: [change],
+        });
+      };
+    },
     // A public effect can act on someone other than its holder. For
     // DamagingHit the callback also gets the previous damage as input.
     // When not replaying every compatible loss, require the exact amount.
@@ -1791,9 +1837,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
     const covered = new Set();
-    const sideSlots = Date.parse(options.battleDate ?? battleDateOf(observed)) < SWITCHES_TOGETHER;
+    const date = Date.parse(options.battleDate ?? battleDateOf(observed));
+    const sideSlots = date < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
-      readTraining: context => readTraining({ ...context, covered, sideSlots }) });
+      readTraining: context => readTraining({ ...context, covered, sideSlots, date }) });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
