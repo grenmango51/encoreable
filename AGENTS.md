@@ -236,7 +236,9 @@ order. A forme change can separate natures tied on entry, so the
 search tries each even at the same initial Speed. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. A repair of the earlier order tries to keep the
-other stats used in hits matched before the item changed. If restoring that order disturbs a hit, refit
+other stats used in hits matched before the item changed. If an earlier
+Speed depended on a guessed ability, try the other abilities that
+leave Speed alone, since one of them can announce itself. If restoring that order disturbs a hit, refit
 it with the new item and Speeds. When resuming a trial after team selection, a refused choice
 points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with

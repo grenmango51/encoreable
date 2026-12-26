@@ -4492,16 +4492,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         .filter(line => line.startsWith('|move|')).map(line => line.split('|')[2]).map(who => identSide(who) + identName(who)));
       for (const slot of slots) {
         if (slot.pinned || !seen.has(slot.side + slot.name) || !paces(best.sets[slot.s][slot.i].ability)) continue;
-        const ability = slot.abilities.find(ability => !paces(ability));
-        const trial = ability && !done() && await test(replace(best.sets, slot, { ability }), best);
-        if (!trial) continue;
-        if (better(trial.score, next.score)) next = trial;
-        // Its other Speeds can take points a hit was fitted with, and then the order here
-        // is still to be mended.
-        const moved = [`${slot.side}:${slot.i}:ability`], paced = !further() && await inPlace(model, { trial, moved });
-        const fitted = paced && !further() && await solveHits(paced.trial);
-        if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
-        if (further()) return true;
+        // A different ability may announce itself before this order.
+        // Another that leaves Speed alone can still fit the prefix.
+        for (const ability of slot.abilities) {
+          if (done()) return;
+          if (paces(ability)) continue;
+          const trial = await test(replace(best.sets, slot, { ability }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          // Its other Speeds can take points a hit was fitted with, and then the order here
+          // is still to be mended.
+          const moved = [`${slot.side}:${slot.i}:ability`], paced = !further() && await inPlace(model, { trial, moved });
+          const fitted = paced && !further() && await solveHits(paced.trial);
+          if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
+          if (further()) return true;
+        }
       }
       // Two that switch go by those they take the place of.
       const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
