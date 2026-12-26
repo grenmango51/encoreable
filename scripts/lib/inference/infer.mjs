@@ -459,7 +459,7 @@ function healedLeaving(formatid, { species, level }, ability) {
  * the HP they were last shown on. Hardly anything changes HP on the bench unseen, so a
  * Pokemon that comes back with other HP was not the same one: `told` says whose HP, and
  * which change of it, tells. The names shown alone where they already fit, or where no
- * few of them do.
+ * few of them do. `fits` says it of any other reading.
  */
 function steadyReadings(open, unmaskedFor, told) {
   const breakOf = (lines) => {
@@ -483,7 +483,7 @@ function steadyReadings(open, unmaskedFor, told) {
       if (!queue.some(other => String(other) === String(next))) queue.push(next);
     }
   }
-  return steady.length ? steady : [[]];
+  return steady.length ? { steady, fits: forced => !breakOf(unmaskedFor(forced)) } : { steady: [[]], fits: () => true };
 }
 
 /**
@@ -503,7 +503,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
   if (!open.length) return searchReplay(options, propose, { priorityPools });
   const readings = [];
   const tried = new Set();
-  const read = async (forced) => {
+  const read = async (forced, from) => {
     tried.add(String(forced));
     if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
     // What happened to one that only the Illusion user explains tells of that one's stats, read or not.
@@ -518,7 +518,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     }
     const trial = await searchReplay({ ...options, forced, unmasked, sets: teams },
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
-    if (trial) readings.push({ forced, trial });
+    if (trial) readings.push({ forced, trial, from, over: from && String(reach(from)) });
   };
   const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
   const further = (a, b) => {
@@ -534,7 +534,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     const abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [set.ability];
     doubted.set(`${side}: ${name}`, [...new Set([0, ...abilities.map(ability => healedLeaving(formatid, set, ability))])]);
   }
-  const steady = steadyReadings(open, forced => linesForForced(sets, known, lines, formatid, forced),
+  const { steady, fits } = steadyReadings(open, forced => linesForForced(sets, known, lines, formatid, forced),
     (who, was, hp, max) => doubted.has(who) && !doubted.get(who).some(share => Math.abs(Math.min(max, was + share * max) - hp) <= (share && max / 50)));
   // What entering costs is a share of its own HP that only who came in decides.
   const costOfEntering = ({ at }, said) => {
@@ -555,7 +555,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       (!more || named(stay) && (identity || costOfEntering(stay, said))))
       .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at);
     return [...asked.flatMap(({ at }) => steady.filter(other => other.includes(at))),
-      ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b))].filter(next => !tried.has(String(next)));
+      ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(fits)].filter(next => !tried.has(String(next)));
   };
   await read(steady[0]);
   if (!readings.length) await read([]);
@@ -567,9 +567,10 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       await read([]);
       continue;
     }
-    const base = furthest(waiting);
-    const next = room ? suspects(base) : [];
-    if (next.length) await read(next[0]);
+    const best = furthest(waiting), next = room ? suspects(best) : [];
+    // One that answers the stop the furthest one is at gets as much work before that goes on.
+    const base = waiting.find(r => r.from === best && r.over === String(reach(best)) && r.trial.work.rebuilds < best.trial.work.rebuilds) || best;
+    if (next.length) await read(next[0], best);
     else if (base.trial.more) base.trial = await base.trial.more(room ? trial => !trial.built.report.complete && suspects({ ...base, trial }, true).length : undefined);
     else base.spent = true;
   }
