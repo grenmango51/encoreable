@@ -36,6 +36,7 @@ import { armLine, parseSpec } from './lib/rng-control.mjs';
 
 // 1. Provision to ensure config exists
 import './provision-local-server.mjs';
+const zzLog = console.log; let zzT = Date.now(); const zz0 = zzT; console.log = (...a) => { const n = Date.now(); zzLog(((n - zzT) / 1000).toFixed(1), ((n - zz0) / 1000).toFixed(0), ...a); zzT = n; };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -34,6 +34,7 @@ import { opensMoveAct, partyMatchesDisguises, reconstruct, splitTurns, suppliedH
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines, beatUpOff } from './protocol.mjs';
+const zzLog = console.log; let zzT = Date.now(); const zz0 = zzT; console.log = (...a) => { const n = Date.now(); zzLog(((n - zzT) / 1000).toFixed(1), ((n - zz0) / 1000).toFixed(0), ...a); zzT = n; };
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
