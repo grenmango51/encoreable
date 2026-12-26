@@ -5306,7 +5306,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   // What each run looked up: per Pokemon, the handler names asked of it.
   let lookups = null;
-  let damageTypes = null, findingDamage = false;
+  let checkingTypes = null, finding = null;
   // The same, in the real battle, while a move is used up to its first damage
   // calculation (`useMove`): what readied the move - its type, its flags, its
   // hits - which a hit's dry rows, starting from the readied move, never ask.
@@ -5347,7 +5347,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     resolveCallback = (p, effect, name) => rawGetCallback.call(battle, p, effect, name);
     const getCallback = dispatch(rawGetCallback);
     const askedOf = (target, callbackName) => {
-      if (damageTypes && callbackName === 'onSourceModifyDamage' && !findingDamage) damageTypes.add(null);
+      if (checkingTypes && callbackName !== finding) checkingTypes.get(callbackName)?.add(null);
       if (priorAttacks && !state.dry && (callbackName === 'onTryMove' || callbackName === 'onSourceTryPrimaryHit' ||
           callbackName === 'onModifyDamage' || callbackName === 'onSourceAccuracy') &&
           target && typeof target === 'object') priorAttacks.add(target);
@@ -5364,11 +5364,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return getCallback.call(this, target, effect, callbackName);
     };
     battle.singleEvent = function (eventid, effect, effectState, target, ...rest) {
-      if (damageTypes && eventid === 'SourceModifyDamage') damageTypes.add(null);
       const into = lookupsNow();
       if (into && target && typeof target === 'object' && (effect?.effectType === 'Item' || effect?.effectType === 'Ability')) {
         let names = into.get(target);
         if (!names) into.set(target, names = new Set());
+        checkingTypes?.get(`on${eventid}`)?.add(null);
         names.add(`on${eventid}`);
       }
       return singleEvent.call(this, eventid, effect, effectState, target, ...rest);
@@ -5551,31 +5551,32 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // inside one test on the move's type. Only use this when no other
   // listener could have changed the move or the event order. Record
   // every invocation across the stored-stat rows of this assignment.
-  const typeGuard = /^onSourceModifyDamage\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+  const typeGuard = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
   function isolatedTypes(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
-    const types = new Set();
-    damageTypes = types;
+    const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()]]);
+    checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect) {
-      if (event !== 'ModifyDamage' || onEffect || typeof amount !== 'number' || typeof move?.type !== 'string') {
+      const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' : null;
+      if (!name || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
         return run.apply(this, arguments);
       }
-      types.add(move.type);
-      findingDamage = true;
+      types.get(name).add(move.type);
+      finding = name;
       try { return run.apply(this, arguments); }
-      finally { findingDamage = false; }
+      finally { finding = null; }
     });
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
       const handlers = find.apply(this, args);
-      if (findingDamage) {
-        findingDamage = false;
-        if (handlers.length || args[1] !== 'ModifyDamage') types.add(null);
+      if (finding) {
+        if (handlers.length || args[1] !== (finding === 'onBasePower' ? 'BasePower' : 'ModifyDamage')) types.get(finding).add(null);
+        finding = null;
       }
       return handlers;
     });
     try { return { ...recording(fn), types }; }
     finally {
-      damageTypes = null;
+      checkingTypes = null;
       restoreFind();
       restoreRun();
     }
@@ -5685,9 +5686,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // or a constant it uses as the answer (Stall's fractional priority).
       const fn = resolveCallback(slot.rec.pokemon, info.effect, name);
       if (fn !== undefined && fn !== null) {
-        if (name === 'onSourceModifyDamage' && slot.kind === 'item' && !info.conds.length && types?.size && !types.has(null)) {
+        const seen = types?.get(name);
+        if (slot.kind === 'item' && !info.conds.length && seen?.size && !seen.has(null)) {
           const guard = typeGuard.exec(String(fn));
-          if (guard && !types.has(guard[2])) continue;
+          if (guard && !seen.has(guard[2])) continue;
         }
         if (forPrepared && name === 'onModifyMove' && isPureLockModifyMove(fn)) {
           // Only locks a choice volatile without touching `move`; its stat
