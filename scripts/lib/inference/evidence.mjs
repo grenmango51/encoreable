@@ -88,8 +88,15 @@ export async function evEvidence({ knowledge, natures, ...options }) {
       maskKeys: mask => Array.from(hp).filter(i => mask[i]), ev: true });
   }
   const inputs = new Map();
-  for (const [id, { known }] of knowledge) {
+  for (const [id, { known, pairs }] of knowledge) {
     const keys = new Uint8Array(size).fill(1);
+    // The first pass has already checked some HP displays. Reuse
+    // every input any surviving EV/IV pair supplies, across natures.
+    if (!known && pairs?.hp) {
+      let support = 0n;
+      for (const [ev, ivs] of pairs.hp.entries()) support |= BigInt((ivs ?? 0xffffffff) >>> 0) << BigInt(ev >> 2);
+      if (support) for (let h = 0; h < size; h++) keys[h] = Number((support >> BigInt(h)) & 1n);
+    }
     const dom = Object.fromEntries(FLAT.map(s => [s, new Uint8Array(size).fill(1, 0, 1)]));
     inputs.set(id, { known, keys, dom, ties: {},
       natures: known ? null : new Map(natures.map(n => [n, { keys, dom }])) });
