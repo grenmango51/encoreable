@@ -12321,8 +12321,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (condition && callbackName === 'onResidual' && handler.state.sourceSlot) {
           const user = battle.getAtSlot(handler.state.sourceSlot), other = byPokemon.get(user);
           const known = rec.exact && rec.kn.known ? 0 : other?.exact && other.kn.known ? 1 : null;
-          const i = view.findIndex(e => e.at >= battle.log.length);
-          const [loss, gain] = view.slice(i, i + 2), fields = loss?.line.split('|');
+          const visible = training.trialView || view;
+          const i = visible.findIndex(e => e.at >= battle.log.length);
+          const [loss, gain] = visible.slice(i, i + 2), fields = loss?.line.split('|');
           if (other && other.side !== rec.side && known != null && fields?.[1] === '-damage' && fields[2] === String(p) &&
               fields[4] === '[from] ' + effect.name && fields[5] === '[of] ' + user &&
               gain?.line.startsWith(`|-heal|${user}|`) && gain.line.endsWith('|[silent]')) {
