@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { setsFromLog } from '../replay-source.mjs';
+import { inTodaysLines } from '../older-logs.mjs';
+
+function startingItems({ observed, formatid, channel }) {
+  return ['p1', 'p2'].map(side => {
+    const [set] = setsFromLog(observed, side, formatid, { standIn: true, channel }).sets;
+    assert.equal(set.boxes.item, 'read');
+    return set.item;
+  });
+}
+
+export default async ({ played }) => {
+  for (const receiver of [0, 1]) for (const other of ['', 'Leftovers']) {
+    const teams = [0, 1].map(s => [{ species: 'Gardevoir', ability: 'Synchronize',
+      moves: ['Charm', 'Trick', 'Calm Mind'], item: s === receiver ? other : 'White Herb' }]);
+    const game = played('gen9ou', teams, ['team 1', 'team 1'],
+      [receiver ? ['move 1', 'move 3'] : ['move 3', 'move 1'], ['move 2', 'move 3']], 0);
+    assert.deepEqual(startingItems(game), teams.map(([set]) => set.item));
+    const lines = game.observed.map(line => line.startsWith('|t:|') ? '|t:|1700000000' : line);
+    const use = lines.findIndex(line => line.endsWith('|White Herb') && line.startsWith('|-enditem|'));
+    assert(lines[use + 1].startsWith('|-clearnegativeboost|'));
+    assert.deepEqual(inTodaysLines(lines), lines);
+    // Before onStart, both halves of the exchange were announced first.
+    const older = [...lines], used = older.splice(use, 2);
+    older.splice(older.findLastIndex(line => line.endsWith('|[from] move: Trick')) + 1, 0, ...used);
+    assert.deepEqual(inTodaysLines(older), lines);
+  }
+  // The recipient consumes the item before the log names the donor.
+  // Some transfers announce a silent loss as well. A later restoration
+  // still concerns the item brought by the other side.
+  for (const [species, ability, moves, reply] of [
+    ['Mew', 'Synchronize', ['Calm Mind', 'Thief', 'Recycle'], 'Calm Mind'],
+    ['Delphox', 'Magician', ['Calm Mind', 'Ember'], 'Calm Mind'],
+    ['Weavile', 'Pickpocket', ['Agility', 'Swords Dance'], 'Quick Attack'],
+  ]) for (const channel of [0, 1, 2]) {
+    const choices = [['move 1', 'move 1'], ['move 2', 'move 2']];
+    if (moves.length === 3) choices.push(['move 3', 'move 2']);
+    const game = played('gen9nationaldex', [
+      [{ species, ability, moves }],
+      [{ species: 'Sylveon', ability: 'Cute Charm', moves: ['Charm', reply], item: 'White Herb' }],
+    ], ['team 1', 'team 1'], choices, channel);
+    assert(game.observed.includes(`|-enditem|p1a: ${species}|White Herb`));
+    assert.deepEqual(startingItems(game), ['', 'White Herb']);
+    if (!channel) {
+      const lines = game.observed.map(line => line.startsWith('|t:|') ? '|t:|1700000000' : line);
+      const older = [...lines], used = older.splice(older.indexOf(`|-enditem|p1a: ${species}|White Herb`), 2);
+      older.splice(older.findIndex(line => line.startsWith(`|-item|p1a: ${species}|White Herb|`)) + 1, 0, ...used);
+      assert.deepEqual(inTodaysLines(older), lines);
+    }
+  }
+};
