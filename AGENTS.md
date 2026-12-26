@@ -273,6 +273,8 @@ For an exact hit on a supplied team, try the opposing attacker's
 investment with one compatible roll for each earlier hit on the
 same stat. A repeated action in consecutive turns can suggest the same
 repair under a guessed maximum when both parties are hidden.
+When the same move on the same target prints a different animation,
+try each stat Showdown read preparing it, including the target’s.
 A changed stat announcement can suggest lowering a second
 investment. Even a trial hit that knocks out the recipient can
 suggest an edit for a nonlethal hit.
