@@ -21,7 +21,10 @@ export default async ({ played, searchReplay }) => {
   const rec = result.pokemon.find(p => p.id === 'p1:0');
   const earlier = await read('2022-11-25');
   const open = earlier.pokemon.find(p => p.id === 'p1:0');
-  for (const [iv, nature] of [[25, 'Jolly'], [26, 'Jolly'], [0, 'Serious'], [1, 'Serious']]) {
+  // The competing Defence at IV 6 wins under Serious, but not
+  // with the favourable Speed of another nature.
+  for (const [iv, nature] of [[25, 'Jolly'], [26, 'Jolly'], [0, 'Serious'], [1, 'Serious'],
+    [5, 'Serious'], [6, 'Serious'], [6, 'Jolly'], [18, 'Naive']]) {
     const other = play(iv, nature);
     const [set] = other.sets[0];
     const speed = other.observed.some(l => l.endsWith('|protosynthesisspe'));

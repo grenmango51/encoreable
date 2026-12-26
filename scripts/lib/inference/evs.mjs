@@ -1560,9 +1560,8 @@ function readTraining(context) {
     spaceOf,
     // getBestStat with unmodified=true reads each stat separately.
     // Ask getStat which stored values give the highest possible winner
-    // and the lowest competitors in the current field and boosts. Each
-    // test gives the proposed winner every advantage, even letting the
-    // other stats come from different natures. Showdown settles ties.
+    // and the lowest competitors under each nature. Give the winner
+    // every advantage within that nature. Showdown settles ties.
     highest(rec, best, unboosted, getBestStat) {
       const p = rec.pokemon;
       // Before Showdown 08e1601d7 even a pick made after a boost
@@ -1573,33 +1572,59 @@ function readTraining(context) {
       const spaces = stats.map(s => spaceOf(rec, s));
       const probe = Object.create(p);
       probe.storedStats = { ...p.storedStats };
-      for (const [i, stat] of stats.entries()) {
-        let extreme;
-        for (const value of spaces[i].values) {
-          probe.storedStats[stat] = value;
-          const score = probe.getStat(stat, unboosted, true);
-          if (!extreme || (stat === best ? score > extreme.score : score < extreme.score)) extreme = { value, score };
+      const favored = spaces.map(({ sets, values }, i) => {
+        const stat = stats[i], options = new Map();
+        for (const { byInput, natures } of sets) {
+          let extreme;
+          for (const index of byInput) {
+            probe.storedStats[stat] = values[index];
+            const score = probe.getStat(stat, unboosted, true);
+            if (!extreme || (stat === best ? score > extreme.score : score < extreme.score)) extreme = { index, score };
+          }
+          for (const name of natures) options.set(name, { byInput, value: values[extreme.index] });
         }
-        probe.storedStats[stat] = extreme.value;
-      }
-      const masks = spaces.map(({ values }, i) => {
-        const stat = stats[i], saved = probe.storedStats[stat];
-        const kept = values.map(value => {
-          probe.storedStats[stat] = value;
-          return getBestStat.call(probe, unboosted, true) === best;
-        });
-        probe.storedStats[stat] = saved;
-        return kept;
+        return options;
       });
-      if (stats.some((s, i) => !masks[i][spaces[i].values.indexOf(p.storedStats[s])])) return;
+      const masks = spaces.map(({ values }) => new Uint8Array(values.length));
+      const conditions = stats.map(() => new Map());
+      for (const nature of favored[0].keys()) {
+        for (const [i, stat] of stats.entries()) probe.storedStats[stat] = favored[i].get(nature).value;
+        for (const [i, stat] of stats.entries()) {
+          const { value, byInput } = favored[i].get(nature);
+          let support = 0n;
+          for (let input = 0; input < byInput.length; input++) {
+            const index = byInput[input];
+            probe.storedStats[stat] = spaces[i].values[index];
+            if (getBestStat.call(probe, unboosted, true) !== best) continue;
+            support |= storedBit(input);
+            masks[i][index] = 1;
+          }
+          probe.storedStats[stat] = value;
+          conditions[i].set(nature, support);
+        }
+      }
+      // Every stat of the live set must still have a witness under its
+      // own nature, including when another nature reaches the same stat.
+      if (stats.some((stat, i) => !favored[i].get(p.set.nature)?.byInput.some((index, j) =>
+        spaces[i].values[index] === p.storedStats[stat] && (conditions[i].get(p.set.nature) & storedBit(j))))) return;
       return () => {
         if (tainted()) return;
         const before = evSummary(rec.kn);
         for (const [i, stat] of stats.entries()) {
           if (!masks[i].every(Boolean)) project(rec, stat, spaces[i], masks[i]);
+          // Preserve the cases where the same stored value wins for
+          // only some natures. One support row covers every HP input.
+          const groups = new Map();
+          let tighter = false;
+          for (const [nature, support] of conditions[i]) {
+            if (!groups.has(support)) groups.set(support, { natures: [], support: [support.toString(16)] });
+            groups.get(support).natures.push(nature);
+            tighter ||= favored[i].get(nature).byInput.some((index, j) => masks[i][index] && !(support & storedBit(j)));
+          }
+          if (tighter) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()] });
         }
         const change = cut(rec, before);
-        if (change.initialStats || change.narrowed.length) events.push({
+        if (change.initialStats || change.narrowed.length || change.after < change.before) events.push({
           turn: battle.turn, what: `${rec.name}'s highest stat`, shown: best, cuts: [change],
         });
       };
