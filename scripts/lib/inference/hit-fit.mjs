@@ -17,6 +17,9 @@ const require = createRequire(import.meta.url);
 const { Battle, BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
+/** A copy of a move to ask one more question with: it can use up a list of its own when it is asked (Beat Up's allies). */
+export const spareMove = move => (typeof move !== 'object' ? move : Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])));
+
 /** Who made the Wish that healed here, where it goes by that one's maximum (not through Gen 4). */
 export function wished(line, dex) {
   const { from, wisher } = tagsOf(line), who = line.split('|')[2];
@@ -134,6 +137,23 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // An item can make more of a heal that was cut already (Big Root).
         if (this.event?.id === 'TryHeal' && made !== value) raised = { value, made, apply };
         return made;
+      };
+      // Some moves put another number in the place of a stat, the same whatever that one is (Beat Up).
+      const { runEvent } = b;
+      b.runEvent = function (event, target, source, effect, value, ...rest) {
+        const mine = current && /^Modify(?:Atk|Def|SpA|SpD)$/.test(event) && current, spare = mine && spareMove(effect);
+        const got = runEvent.call(this, event, target, source, effect, value, ...rest), own = mine && got !== value && mine.reads[mine.side];
+        if (!own) return got;
+        const { log: { length }, prng } = this;
+        current = { reads: [], cuts: [] };
+        try {
+          const twice = withDice(this, prng.clone(), () => runEvent.call(this, event, target, source, spare, 2 * value, ...rest));
+          if (twice === got) Object.assign(own, { slot: undefined, value: got, made: [{ value: got, made: got, apply: x => x }] });
+        } finally {
+          this.log.length = length;
+          current = mine;
+        }
+        return got;
       };
       b.actions.modifyDamage = function (base, ...args) {
         if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
@@ -1125,7 +1145,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return [...kinds.values()].find(({ signs }) => STAT_IDS.every(s => signs[s] === (plus === minus ? 0 : (plus === s) - (minus === s))));
   };
   // Four EVs do as much for a stat as one IV, so a lower IV counts as less than nothing invested.
-  // The type of a Hidden Power goes by the IVs, which then stay.
+  // The type of a Hidden Power goes by whether each of them is odd (through Gen 6), which then stays.
   const under = training.evs ? step * training.ivCap : 0, spent = evs => STAT_IDS.reduce((sum, s) => sum + Math.max(0, evs[s]), -training.budget);
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
@@ -1138,7 +1158,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const ivAt = ({ set, legal }, s, v) => {
     const iv = training.ivCap + Math.min(0, v) / step;
     if (!training.ivsOf) return iv;
-    if (!legal.has(s)) legal.set(s, training.ivsOf(set, s));
+    if (!legal.has(s)) {
+      const typed = model.gen < 7 && set.moves?.some(move => model.dex.moves.get(move).id.startsWith('hiddenpower')), own = set.ivs?.[s] ?? training.ivCap;
+      legal.set(s, training.ivsOf(set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
+    }
     return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
   };
   const states = new Map(), linked = [];
@@ -1146,8 +1169,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!slot || slot.pinned) return null;
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
-      const least = given.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id)) ? 0 : -under, set = least ? given : raised(given);
-      const invested = (s, ev) => { const less = least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
+      const least = -under, set = raised(given);
+      // The highest that the type allows takes nothing off.
+      const invested = (s, ev) => {
+        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== training.ivsOf?.(set, s).at(-1) ? training.ivCap - iv : 0;
+        return less ? ev - ev % step - less * step : ev;
+      };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
       if (held) {
         evs.hp = invested('hp', maxima.get(slot));
