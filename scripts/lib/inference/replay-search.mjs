@@ -2002,8 +2002,7 @@ const TRIALS_PER_TURN = 28, START_LIMIT = 740;
 const WIDER = 4, MOST_PASSES = 8;
 // The turn from which on the spreads for all the hits so far are solved before anything else is tried.
 const LATE = 16;
-// How often a search that got nowhere starts over, every other time without the first
-// order, and how far apart the seeds of its dice are.
+// Alternate the two openings on each seed before moving to different dice.
 const FRESH_STARTS = 3, FRESH_SEED = 100;
 // Each goes on from the furthest trial there is. The first one follows an edit through the
 // hits before it, which takes a fresh team further than common sets and other equipment do.
@@ -2030,8 +2029,10 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const work = searchWork();
   let best;
   let capped = false;
-  const orders = options.maxTrials != null ? ['guided'] :
-    options.known.some(Boolean) ? ORDERS.slice(1) : ORDERS;
+  // With the other team known, a short search from common sets often suffices.
+  const common = ORDERS.slice(1);
+  const knownSide = options.known.some(Boolean);
+  const orders = options.maxTrials != null ? ['guided'] : knownSide ? common : ORDERS;
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.
   let firstSeed = options.sampleSeed ?? 1;
@@ -2069,14 +2070,16 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       best = undefined;
       firstSeed = (options.sampleSeed ?? 1) + (n >> 1) * FRESH_SEED;
       searchedOnce = n > 1;
-      options.onProgress?.(`Starting the replay over from ${n % 2 ? 'common sets' : 'other dice'}.`);
-      yield* advance(n % 2 ? ORDERS.slice(1) : ORDERS);
+      const next = n % 2 ? (knownSide ? ORDERS : common) : orders;
+      options.onProgress?.(`Starting the replay over from ${next === common ? 'common sets' : 'linked edits'}.`);
+      yield* advance(next);
       const [previous, current] = [kept, best].map(trial => trial.resume);
       if (!better(current.score, previous.score)) best = kept;
       // Repeating the very same disagreement with other dice is a
       // reason to widen the team search. Keep trying dice for amounts,
       // rejected requests and different lines at the same position.
-      if (start.training.evs && current.score[2] === -Infinity && level(current.score, previous.score)) {
+      if (start.training.evs && current.sampleSeed !== previous.sampleSeed &&
+          current.score[2] === -Infinity && level(current.score, previous.score)) {
         const [a, b] = [previous, current].map(t => t.built.report.diffs[0]);
         if (a.index >= 0 && b.index === a.index && a.expected === b.expected && a.actual === b.actual) break;
       }
