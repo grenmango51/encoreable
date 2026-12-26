@@ -4,7 +4,7 @@
  * simulator stats only while asking about an observation. A missing table
  * means all inputs remain possible. No SP grids or usage cut are involved.
  */
-import { fullEvs, STAT_IDS } from './knowledge.mjs';
+import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { settledEntrances } from '../replay-source.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
@@ -1386,8 +1386,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
     }
   }
-  // Showdown omits the EV field when all six investments are zero.
-  if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, fullEvs(used.evs), used.nature, used.ivs))) {
+  if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
     for (const { kn } of units) {

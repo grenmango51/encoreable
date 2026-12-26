@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { packedSpread } from '../inference/knowledge.mjs';
 import { inferSpreads } from '../inference/infer.mjs';
 import { verifiedReplay } from '../reconstruct.mjs';
 
@@ -23,7 +24,16 @@ export default async ({ played, readOff }) => {
     assert(result.complete && !result.warnings.length);
     const target = result.pokemon.find(p => p.id === 'p2:0');
     assert(result.equipment.get(target.id).items.includes('Focus Band'));
-    const possible = ({ sets: [, [set]] }) => target.contains(set.evs, set.nature, set.ivs);
+    const possible = ({ sets: [, [set]] }) => target.contains(...packedSpread(set));
+    if (play === fixed) {
+      // This investment works with a lower IV. The actual packed
+      // set omits the default IVs and survives the hit.
+      const survives = fixed(68, ''), set = survives.sets[1][0];
+      assert.equal(set.ivs, undefined);
+      assert(!verifiedReplay(game.observed, survives.observed).match);
+      assert(target.contains(set.evs, set.nature));
+      assert(!possible(survives));
+    }
     assert(possible(game) && possible(other) && !possible(survives));
     assert(result.events.some(e => e.shown === '100/100 → 0'));
   }
