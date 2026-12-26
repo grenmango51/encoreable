@@ -5533,7 +5533,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const asked = slots.filter(slot => !slot.pinned).map(slot => ({ slot, field: 'ability',
           names: slot.abilities.filter(ability => toID(ability) !== toID(start.sets[slot.s][slot.i].ability)) })).filter(({ names }) => names.length);
         const dealt = read.hits.filter(hit => hit.at !== undefined), before = [...gear.values()].flat().length;
+        console.log('SWAPAB', JSON.stringify(difference(start)).slice(0, 200), start.sets.flat().map(x => x.species + ' ' + x.ability).join(', '), '| slots', slots.map(x => x.name + ':' + x.abilities.join('/')).join(', '));
         const times = dealt.length && asked.length ? await timesOf(start, asked, Math.max(...dealt.map(hit => hit.turn))) : [];
+        console.log('TIMES', asked.map(x => x.slot.name + ' ' + x.names.join('/')).join(' ; '), 'dealt', dealt.map(h => h.key + '@' + h.at + ' ' + h.target?.name).join(), JSON.stringify(times.map(t => t.map(x => [x.turn, x.at, x.target, [...x.weights]].flat(9).join(' ')))).slice(0, 9000));
         times.forEach((times, k) => offer(asked[k].slot, 'ability', asked[k].names, dealt, times));
         if ([...gear.values()].flat().length > before) await swapEach();
       } finally { model.destroy(); }
