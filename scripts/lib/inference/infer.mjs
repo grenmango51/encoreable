@@ -2613,13 +2613,12 @@ function natureReader(dex, id) {
 }
 
 async function settleClosedFocus({
-  inputLog, observed, channel, baseKnowledge, focusId, hidden, simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2, naturePasses = true,
+  inputLog, observed, channel, baseKnowledge, focusId, hidden, cache = new Map(), simCache, disguiseCandidates, deadline,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
   const activeHidden = hidden && Object.keys(hidden).length ? hidden : null;
-  const cache = new Map();
   let orders = [];
   let anyMoved = false;
   let prevMovedNatures = null;
@@ -2644,9 +2643,17 @@ async function settleClosedFocus({
 
     let subMovedAny = false;
     const nextMovedNatures = new Map();
+    const recById = unchangedSkipIds ? new Map(basePass.recs.map(r => [r.id, r])) : null;
     for (const id of targetIds) {
       const k = kn.get(id);
       if (!k?.natures || isEmptiedKn(k)) continue;
+      if (pass === 0 && !moved && unchangedSkipIds) {
+        const rec = recById.get(id);
+        const touched = unchangedSkipIds.has(id)
+          || [...(rec?.partners || []), ...(rec?.coupled || [])].some(p => unchangedSkipIds.has(p))
+          || orders.some(o => (o.fast === id && unchangedSkipIds.has(o.slow)) || (o.slow === id && unchangedSkipIds.has(o.fast)));
+        if (!touched) continue;
+      }
       const runOnly = pass > 0 && !moved ? prevMovedNatures?.get(id) : null;
       if (pass > 0 && !moved && !runOnly?.size) continue;
       let subMoved = false;
@@ -2867,9 +2874,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       hypotheses: false,
       parallel: null,
       noRestarts: extra.noRestarts ?? true,
-      // A guess's final reading is kept only where it rebuilt the log, or is
-      // the one the climb ends on (`final`): a restart joins its reading in.
-      finalIfRebuilt: extra.noRestarts !== false && !extra.final,
+      // Skip the unpruned final reading during the climb: when a complete
+      // witness is settled, Stage 2A refutes impossible equipment first and
+      // the final reading runs once on the pruned hidden sets.
+      skipFinal: !extra.final,
       spend: freshSpend,
       hidden: hiddenOf(candSets), finalBefore,
       joints: false,
@@ -2883,7 +2891,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       ruled.get(`${out.side}:${out.index}`)?.add(toID(out.ability));
       res.ruledOutAbility = out;
     }
-    if (extra.noRestarts !== false && !extra.final && !res.built.report.complete) res.finalSkipped = true;
+    if (!extra.final) res.finalSkipped = true;
     const diff = res.built.report.diffs[0];
     if (player) options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
     if (!res.complete && eventsNow() >= pause) res.cutShort = true;
@@ -3347,26 +3355,41 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       else await climb();
     }
   }
-  if (playback) await readPlayback();
-  // The guess the climb ends on without a rebuild is read once more with its
-  // final reading, which the climb spared every guess that did not rebuild.
-  if (!playback && best.finalSkipped) {
-    best = await runHypothesis(bestSets, { final: true });
-  }
+  // Determine whether the witness from Phase A is settled BEFORE running the
+  // final evidence pass, so settled battles run Stage 2A equipment refutation
+  // first and run only one final reading on the pruned hidden lists.
+  const builtPhaseA = playback ? playback.built : best?.built;
+  const playbackItemConflict = Boolean(playback?.built.report.complete)
+    && (options.pin || ((expandedFormat(formatid) || closedPlayerView(formatid, channel)) && bestSets.some(team => team.some(set => set?.boxes))))
+    && bestSets.some(team => itemClauseProblems(formatid, team)?.length);
+  const playbackEquipCut = Boolean(playback && player && usage && playback.built.report.complete
+    && bestSets.some((team, s) => !known?.[s] && team.some((set, i) =>
+      ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed' && !candidatesFor(s, i, field, bestSets).length))));
+  const phaseAComplete = playback
+    ? Boolean(playback.built.report.complete) && !playbackItemConflict && !playbackEquipCut
+    : Boolean(best?.complete);
 
   // The simulator follows the revealed actor back to its entrance.
   // Equipment refutations still use raw names, so keep them out of
   // a battle with a replacement or a switch-in as the Illusion user.
-  const before = Math.min(finalBefore, forcedBefore(lines, best.built.forced));
-  const settled = !exhausted && best.complete && (!disguises.length || before === Infinity);
-  const prefix = !exhausted && best.complete && finalBefore < Infinity && before > 0;
+  const before = Math.min(finalBefore, forcedBefore(lines, builtPhaseA?.forced));
+  const settled = !exhausted && phaseAComplete && (!disguises.length || before === Infinity);
+  const prefix = !exhausted && phaseAComplete && finalBefore < Infinity && before > 0;
   const statsOnly = disguises.length && (!player || identities.length > 1 || !identities[0].previewOnly);
-  if (!best.complete) limits.add('searches');
-  options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : prefix ? `identified through turn ${before - 1}` : 'every spread kept'}`);
+  const runStage2 = settled && !statsOnly;
   let equipment = null;
-  if (prefix) {
-    best.checks.push({ turn: before, what: 'Identities', reason: 'a possible disguise makes attribution uncertain from here' });
-  } else if (!settled) {
+  if (!runStage2) {
+    if (playback) await readPlayback();
+    // The guess the climb ends on without a rebuild is read once more with its
+    // final reading, which the climb spared every guess during the search.
+    if (!playback && best.finalSkipped) {
+      best = await runHypothesis(bestSets, { final: true });
+    }
+    if (!best.complete) limits.add('searches');
+    options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : prefix ? `identified through turn ${before - 1}` : 'every spread kept'}`);
+    if (prefix) {
+      best.checks.push({ turn: before, what: 'Identities', reason: 'a possible disguise makes attribution uncertain from here' });
+    } else if (!settled) {
     for (const p of best.pokemon) {
       if (p.known) continue;
       const kn = best.knowledge.get(p.id);
@@ -3409,16 +3432,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         equipment.set(p.id, { items, abilities, classes: [{ items, abilities, knowledge: best.knowledge.get(p.id) }] });
       }
     }
-  } else if (!statsOnly) {
-    // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
+    }
+  } else {
+    // Stage 2A FIRST: Sound simulator-proved equipment refutation before the
+    // final reading, so the final reading runs once on the pruned hidden sets
+    // and carries its caches directly into Stage 2B.
     const stageStartEvents = eventsNow();
-    const priorEvents = stage2Question(best, stage2Least);
-    const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15)));
-    const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
-    // Stage 2B's budget starts where Stage 2A's work ends: a refutation that
-    // needed many runs leaves the classes their own share.
-    let stage2EventDeadline = stageStartEvents + stage2bEventCap;
-    const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
+    const stage2aPrior = Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
+    const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
+    const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5));
 
     const survivingItems = new Map();
     const survivingAbilities = new Map();
@@ -3433,13 +3455,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
     const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
-      formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
-      eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
+      formatid, dex, built: builtPhaseA, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
+      eventCap: stage2aEventCap,
+      eventCapMax: stage2aEventCapMax,
     });
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
-    const stage2bStart = eventsNow();
-    count('closed stage 2A events', stage2bStart - stageStartEvents);
-    stage2EventDeadline = stage2bStart + stage2bEventCap;
+    const stage2aEvents = eventsNow() - stageStartEvents;
+    count('closed stage 2A events', stage2aEvents);
 
     // With `holdsOne`, the excluded Pokemon is a class of one item: Item
     // Clause keeps that item off its teammates, so their hidden lists drop it.
@@ -3494,28 +3516,54 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       return isEmptiedKn(out) ? cloneOneKn(bound) : out;
     };
 
+    // Shared caches across the single post-2A final reading and all Stage 2B
+    // passes: `simCache` carries pure tables and per-hidden simMemo buckets,
+    // and `cacheByLog` keeps one cache per input log (raw log, memo, and
+    // per-assignment damage rows) so repeated reads on the base log or on a
+    // reread swap log never replay or recompute rows. The key is the log
+    // itself: what it was patched with does not tell two logs apart.
     const simCache = new Map();
+    const cacheByLog = new Map();
+    const cacheFor = (inputLog) => {
+      const key = inputLog.join('\n');
+      let c = cacheByLog.get(key);
+      if (!c) cacheByLog.set(key, c = new Map(builtPhaseA.rawLog && builtPhaseA.inputLog === inputLog ? [['scaffold', builtPhaseA]] : []));
+      return c;
+    };
     const disguiseCandidates = new Set();
     const prunedBaseHidden = prunedHiddenOf(bestSets);
-    let prunedBaseKn = cloneKnowledge(best.knowledge);
-    // If Stage 2A pruned any equipment, immediately re-settle on best.built with the smaller hidden set!
-    if (refutedCount > 0 && withinStage2()) {
-      const reSettled = await settleClosedFocus({
-        inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-        focusId: null, hidden: prunedBaseHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
-        ...QUICK_READ,
-      });
-      for (const p of best.pokemon) {
-        if (p.known) continue;
-        const rkn = reSettled.knowledge.get(p.id);
-        const bkn = prunedBaseKn.get(p.id);
-        if (rkn && bkn && !isEmptiedKn(rkn)) {
-          intersectKnowledge(bkn, maskKeys(rkn.keys), rkn.dom, rkn.ties, rkn.natures);
-          tighten(bkn);
-        }
-      }
-      if (reSettled.orders?.length) best.orders = reSettled.orders;
+
+    // One final reading on the Stage-2A-pruned hidden lists.
+    const climbEvents = playback ? 0 : (best?.work?.events || 0);
+    const climbChecks = playback ? [] : (best?.checks || []);
+    const finalPlayback = playback || {
+      built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
+      work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
+    };
+    const basePassCache = cacheFor(builtPhaseA.inputLog);
+    const readRes = absorb(await inferSpreads({
+      ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
+      hypotheses: false, noRestarts: true, readings: false,
+      finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false,
+      simCache, finalCache: basePassCache,
+    }));
+    if (!playback) {
+      readRes.work.events = (readRes.work.events || 0) + climbEvents;
+      if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
     }
+    best = readRes;
+    options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
+
+    const priorEvents = stage2Question(best, stage2Least);
+    const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
+    // Stage 2B's budget starts after Stage 2A and the pruned final reading.
+    const stage2bStart = eventsNow();
+    let stage2EventDeadline = stage2bStart + stage2bEventCap;
+    const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
+
+    let prunedBaseKn = cloneKnowledge(best.knowledge);
+    const prunedBaseHiddenSig = JSON.stringify(prunedBaseHidden);
+    const preStage2BSpreads = new Map([...prunedBaseKn].filter(([, k]) => !k.known).map(([id, k]) => [id, spreadsLeft(k)]));
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
@@ -3638,7 +3686,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const oneEv = eventsNow();
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-            focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+            focusId: pid, hidden: classHidden, cache: cacheFor(swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
             ...QUICK_READ,
           });
           if (!res.empty && res.focusKn) {
@@ -3696,7 +3744,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const preEv = eventsNow();
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: pid, hidden: classHidden, simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          focusId: pid, hidden: classHidden, cache: cacheFor(swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
           ...QUICK_READ,
         }));
         const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
@@ -3825,7 +3873,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const rrEv = eventsNow();
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, simCache, disguiseCandidates, deadline,
+          focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, cache: cacheFor(c.reread.inputLog), simCache, disguiseCandidates, deadline,
           eventDeadline: stage2EventDeadline, ...QUICK_READ,
         });
         count('closed classes read again on narrower hidden lists');
@@ -3854,10 +3902,21 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const finalHidden = prunedHiddenOf(bestSets);
     const tfEv = eventsNow();
     if (stage2bChanged && withinStage2()) {
+      const sameHiddenAsFinal = JSON.stringify(finalHidden) === prunedBaseHiddenSig;
+      let unchangedSkipIds = null;
+      if (sameHiddenAsFinal) {
+        if (best.orders?.length) {
+          orderSpeeds(prunedBaseKn, best.orders);
+          for (const [, k] of prunedBaseKn) if (!k.known) tighten(k);
+        }
+        unchangedSkipIds = new Set([...prunedBaseKn]
+          .filter(([id, k]) => !k.known && spreadsLeft(k) < (preStage2BSpreads.get(id) ?? Infinity))
+          .map(([id]) => id));
+      }
       const teamFinal = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-        focusId: null, hidden: finalHidden, simCache, disguiseCandidates, deadline,
-        eventDeadline: stage2EventDeadline, maxPasses: 1,
+        focusId: null, hidden: finalHidden, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline,
+        eventDeadline: stage2EventDeadline, maxPasses: 1, unchangedSkipIds,
       });
       for (const [pid, tkn] of teamFinal.knowledge) {
         const bkn = prunedBaseKn.get(pid);
@@ -3895,7 +3954,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
         await settleClosedFocus({
           inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: null, hidden: scout, simCache, disguiseCandidates, deadline, ...QUICK_READ,
+          focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
         });
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
@@ -3925,7 +3984,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             }
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, simCache, disguiseCandidates, deadline, ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
             });
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
@@ -4160,6 +4219,11 @@ async function inferOnce({
   // keeps nothing but where a rebuild that did not stopped (the closed
   // climb's guesses) spares the pass.
   finalIfRebuilt = false,
+  // Skip the final reading altogether (the caller runs it once after pruning
+  // hidden equipment).
+  skipFinal = false,
+  simCache: givenSimCache = null,
+  finalCache: givenFinalCache = null,
   finalBefore = Infinity,
 }) {
   if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
@@ -4305,7 +4369,7 @@ async function inferOnce({
 
   // Cross-round simulator cache: keyed by full battle-state + move/crit/draws
   // signature, so dry damage rows never re-run `getDamage` across rounds.
-  const simCache = new Map();
+  const simCache = givenSimCache || new Map();
 
   // Every speed order a round's own evidence read, by its two Pokemon and
   // tables: applied in every settle after, the guess picker's too, so a pin
@@ -4441,6 +4505,9 @@ async function inferOnce({
         return out;
       };
       let prevSubMoved = false;
+      let prevMovedNatures = new Map();
+      let prevMovedIds = new Set();
+      let prevOnlyLive = new Map();
       while (passes < 8 * S) {
         if (passes > 0 && overBudget()) { markBudgetLimit(); break; }
         readJoints = null;
@@ -4490,21 +4557,41 @@ async function inferOnce({
         const extraChecks = [...(basePass.checks || [])];
         const checkKeys = new Set(extraChecks.map(c => `${c.turn}|${c.what}|${c.reason}`));
         let anySubMoved = false;
+        const recById = new Map(basePass.recs.map(r => [r.id, r]));
+        const nextMovedNatures = new Map();
+        const nextMovedIds = new Set();
+        const curOnlyLive = new Map(activeMulti.map(oid => [oid, onlyLiveNature(knowledge.get(oid))]));
 
         for (const id of subTargets) {
           if (overBudget()) { markBudgetLimit(); break; }
           const kn = knowledge.get(id);
+          let runOnly = null;
+          if (passes > 1 && !baseMoved && !needRecord) {
+            const rec = recById.get(id);
+            const otherPinnedChanged = activeMulti.some(oid => oid !== id && curOnlyLive.get(oid) !== prevOnlyLive.get(oid));
+            const partnerMoved = otherPinnedChanged
+              || [...(rec?.partners || []), ...(rec?.coupled || [])].some(p => p !== id && prevMovedIds.has(p))
+              || passOrders.some(o => (o.fast === id && o.slow !== id && prevMovedIds.has(o.slow))
+                || (o.slow === id && o.fast !== id && prevMovedIds.has(o.fast)));
+            if (!partnerMoved) {
+              if (!prevMovedIds.has(id)) continue;
+              runOnly = prevMovedNatures.get(id) || null;
+              if (runOnly && !runOnly.size) continue;
+            }
+          }
           let subMoved = false;
+          const movedSet = new Set();
           const byNat = new Map();
           const readNature = natureReader(dex, id);
           for (const [n, sub] of kn.natures) {
+            if (runOnly && !runOnly.has(n)) continue;
             const seedSub = needRecord ? preBase.get(id).natures.get(n) : sub;
             if (!aliveSub(seedSub)) continue;
             if (overBudget()) { markBudgetLimit(); break; }
             const passKn = new Map(knowledge);
             for (const otherId of activeMulti) {
               if (otherId === id) continue;
-              const only = onlyLiveNature(knowledge.get(otherId));
+              const only = curOnlyLive.get(otherId);
               if (only) passKn.set(otherId, only);
             }
             passKn.set(id, seedSub);
@@ -4520,7 +4607,7 @@ async function inferOnce({
             const r = subPass.recs.find(x => x.id === id);
             if (r) {
               for (const l of r.lent || []) extraLent.get(id)?.add(l);
-              if (aliveSub(sub) && intersectKnowledge(sub, r.keys, r.flat, r.ties)) { tighten(sub); subMoved = true; }
+              if (aliveSub(sub) && intersectKnowledge(sub, r.keys, r.flat, r.ties)) { tighten(sub); subMoved = true; movedSet.add(n); }
             }
             for (const j of subPass.readJoints?.() || []) {
               if (j.attacker !== id && j.defender !== id) continue;
@@ -4532,21 +4619,36 @@ async function inferOnce({
               if (!checkKeys.has(ck)) { checkKeys.add(ck); extraChecks.push(c); }
             }
           }
-          if (subMoved) { syncKnowledge(kn); anySubMoved = true; }
+          if (subMoved) {
+            syncKnowledge(kn);
+            anySubMoved = true;
+            nextMovedIds.add(id);
+            nextMovedNatures.set(id, movedSet);
+          }
           if (needRecord) subEvents.set(id, byNat);
         }
 
         if (watch) await report('evidence', before);
         if (anySubMoved) {
+          const beforePost = new Map(activeMulti.map(oid => [oid, spreadsLeft(knowledge.get(oid))]));
           anySubMoved = orderSpeeds(knowledge, passOrders) || anySubMoved;
           if (watch) await report('orders');
           for (const kn of knowledge.values()) anySubMoved = tighten(kn) || anySubMoved;
           if (watch) await report('budget');
+          for (const oid of activeMulti) {
+            if (spreadsLeft(knowledge.get(oid)) < beforePost.get(oid)) {
+              nextMovedIds.add(oid);
+              nextMovedNatures.delete(oid);
+            }
+          }
         } else if (watch) {
           await report('orders');
           await report('budget');
         }
         prevSubMoved = anySubMoved;
+        prevMovedNatures = nextMovedNatures;
+        prevMovedIds = nextMovedIds;
+        prevOnlyLive = curOnlyLive;
         const moved = baseMoved || anySubMoved;
 
         if (!first) {
@@ -6826,7 +6928,7 @@ async function inferOnce({
   };
   if (playback) {
     Object.assign(work, playback.work);
-    rounds = work.rounds = 1 + (playback.work.rounds || 0);
+    if (!playback.finalOnly) rounds = work.rounds = 1 + (playback.work.rounds || 0);
     for (const limit of built.cost.limits) limits.add(limit);
     if (!built.report.complete) stop = playback.capped ? 'trialTeams' : 'searches';
   }
@@ -7691,10 +7793,10 @@ async function inferOnce({
   wantJoints = joints === true || joints === 'final';
   // The earlier verified scaffold was read under this pin. Its trace
   // belongs to that input alone, even after proving the new witness.
-  const finalCache = pinScaffold?.cache ?? passCache(built);
+  const finalCache = givenFinalCache || pinScaffold?.cache || passCache(built);
   const finalInput = pinScaffold?.inputLog ?? built.inputLog;
-  const skipFinal = before === 0 || (!built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget())));
-  const result = skipFinal
+  const skipFinalNow = skipFinal || before === 0 || (!built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget())));
+  const result = skipFinalNow
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }
     : await settle(finalInput, final, finalCache, !focusId && !pinPrior, false, [], before, 'final');
   const finalOrderMap = new Map([...(hidden ? [] : orders.values()), ...(result.orders || [])].map(o => [orderKey(o), o]));
@@ -7711,7 +7813,7 @@ async function inferOnce({
     for (let n = 0; n < 2; n++) {
       const pass = await evidencePass({
         inputLog: finalInput, observed: lines, channel, knowledge: final,
-        cache: finalCache, record: false, joints: 'deferred', traceOnly: true, hidden,
+        cache: finalCache, simCache, record: false, joints: 'deferred', traceOnly: true, hidden,
       });
       if (!pass) break;
       result.passes++;

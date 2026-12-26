@@ -3044,7 +3044,8 @@ console.log('PASS: two hits on a supplied team keep the earlier stat announcemen
 
 // The recipient's item could change preparation, the calculation or
 // the Damage event. Keep the union under every eligible assignment.
-// Another uncertain draw before the calculation sets the hit aside.
+// An unresolved preparation sets aside that hit, leaving the
+// independent hit in the other direction available.
 if (mine()) {
   for (const [formatid, species, move, seed, hp, item] of [
     [adv, 'Alakazam', 'Psychic', 4, 0, 'Focus Band'],
@@ -3070,12 +3071,16 @@ if (mine()) {
     const real = teams[1][0], recipient = result.pokemon.find(p => p.id === 'p2:0');
     assert(recipient.contains(fullEvs(real.evs), real.nature, real.ivs));
     const choices = result.equipment.get(recipient.id);
-    assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
+    if (species === 'Espeon') assert.deepEqual(choices.items, [item]);
+    else assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
     assert(choices.abilities.length > 1 && choices.abilities.some(v => toID(v) === toID(real.ability)));
-    // What the other one deals back is a hit of its own.
-    const read = result.events.some(e => e.damage && e.what === `${species}'s ${move} hit Snorlax`);
-    assert.equal(read, move !== 'Focus Blast');
-    if (read) assert(recipient.spreads < recipient.from);
+    const hits = result.events.filter(e => e.damage);
+    if (move === 'Focus Blast') {
+      assert.deepEqual(hits.map(e => e.what), ["Snorlax's Body Slam hit Gardevoir"]);
+    } else {
+      assert(hits.some(e => e.what.startsWith(species)));
+      assert(recipient.spreads < recipient.from);
+    }
     const fresh = await playInput(result.built.inputLog);
     assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
   }
@@ -3169,7 +3174,10 @@ if (mine()) {
     const real = teams[1][slot], source = result.pokemon.find(p => p.id === 'p2:' + slot);
     assert(source.contains(fullEvs(real.evs), real.nature, real.ivs));
     const choices = result.equipment.get(source.id);
-    assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
+    // Only the Band reaches these larger losses. The critical hit
+    // and the item with an opening counter still have alternatives.
+    if (item === 'Choice Band') assert.deepEqual(choices.items, [item]);
+    else assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
     assert(choices.abilities.some(v => toID(v) === toID(real.ability)));
     const bounds = source.initialStats?.atk;
     assert(bounds && bounds.min <= attack && attack <= bounds.max);
@@ -3540,8 +3548,8 @@ if (mine()) {
   console.log('PASS: HP follows side and volatile conditions without assuming their hidden counters.');
 }
 // On this hit Showdown throws two dice with sixteen faces. Only the
-// one thrown by randomizer is the damage roll. A revealed item permits
-// an investment reading. The same move with an unshown item does not.
+// one thrown by randomizer is the damage roll. The first item is
+// revealed directly. Only the second can reach the larger loss.
 if (mine()) {
   for (const item of ['Leftovers', 'Magnet']) {
     const teams = [
@@ -3562,8 +3570,7 @@ if (mine()) {
     assert(inf.complete && zapdos.contains(real.evs, real.nature, real.ivs));
     assert(inf.events.some(e => e.damage));
     assert(zapdos.stats.spa.min > 0);
-    assert(inf.equipment.get('p1:0').items.some(value => toID(value) === toID(item)));
-    assert.equal(inf.equipment.get('p1:0').items.length === 1, item === 'Leftovers');
+    assert.deepEqual(inf.equipment.get('p1:0').items, [item]);
   }
   console.log('PASS: Gen 3 damage and critical draws with the same range.');
 }
