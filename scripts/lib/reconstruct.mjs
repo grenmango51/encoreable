@@ -302,8 +302,9 @@ function planSegment(segment, dex, readAnnouncements) {
       if (stopped.has(i)) plan.hints[side][orig] = 'pursuit';
       else if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
         // A refusal can name the move the player tried to use. Treat
-        // this only as a hint among choices offered by this request.
-        plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
+        // this only as a hint among choices offered by this request,
+        // where Encore replaced it or it is the move of a foe.
+        plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || ''), chosen: !encored.has(parts[2]) && !tagsOf(line).of });
       }
       continue;
     }
@@ -1356,13 +1357,14 @@ function choiceFor(side, plan, state, notes) {
       const shown = action?.recovered || (state.openSheet && action?.target);
       const loc = shown && action.target ? targetLoc(side, action.target) : null;
       const hint = plan.hints?.[sideId][i] || order[at]?.tried;
+      const named = order[at]?.chosen && slot.moves.some(m => m.id === hint && !m.disabled);
       const usable = slot.moves
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
           const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
           return { ...m, j, prio, miss };
         })
-        .filter(m => !m.disabled)
+        .filter(m => !m.disabled && (!named || m.id === hint))
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
           || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
           || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
