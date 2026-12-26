@@ -5744,14 +5744,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (;;) {
         const combos = product(slots.map((_, k) => ['', ...rel[k]]));
         if (!combos) return false;
-        // Every assignment already visited is in this larger product.
-        // Each new legal one needs at least one branch. If the table
-        // cannot finish, leave that work for the next hit.
-        const room = forPrepared?.budget?.branches;
-        if (room != null && combos.length - seen.size > room &&
-            (!hasItemClause || combos.filter(c => itemClauseOk(slots, c)).length - seen.size > room)) {
-          count('EV preparations over the branch budget before a batch');
-          return false;
+        if (forPrepared?.canFit) {
+          // Each larger product still includes every assignment visited.
+          const legal = hasItemClause ? combos.filter(c => itemClauseOk(slots, c)) : combos;
+          if (!forPrepared.canFit(legal.length - seen.size)) return false;
         }
         let grew = false;
         for (const combo of combos) {
@@ -11543,6 +11539,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
+    // Each new assignment needs at least one branch. Without a loss
+    // or knockout shortcut the same input space is read in full on
+    // every branch. Leave the budget for later hits if this table
+    // already needs more than remains.
+    const canFit = pending => {
+      if (pending > budget.branches) {
+        count('EV preparations over the branch budget before a batch');
+        return false;
+      }
+      if (!knockout && !loss && !fixedDamage && pending * aggregate.size > budget.rows) {
+        count('EV preparations over the row budget before a batch');
+        return false;
+      }
+      return true;
+    };
     const table = (_, inputs, ask) => {
       if (fixedDamage) {
         if (inputs.length) throw UNRESOLVED_DRY;
@@ -11615,7 +11626,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (start?.event) replay(assign, true, 1, start);
       }
     };
-    const choices = hiddenAlternatives(null, prep.slots, ask, { fixedCrit, first, budget });
+    const choices = hiddenAlternatives(null, prep.slots, ask, { fixedCrit, first, canFit });
     if (choices === false || !aggregate.size) return;
     if (seen) {
       // Check even the individual alternatives the lookup recorder
