@@ -721,7 +721,6 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
       if (tainted() || at < start || at >= end || battle.log[at] !== line) return;
       const prior = evSummary(target.kn);
       if (!path.apply()) return;
-      context.covered?.add(hit.from);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${before.token} → ${after.token}`, damage: true, cuts: [cut(target, prior)],
@@ -1321,7 +1320,6 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
         link?.apply();
       }
-      context.covered?.add(hit.from);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
@@ -1589,15 +1587,13 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   }
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
-    const covered = new Set();
-    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden,
-      readTraining: context => readTraining({ ...context, covered }) });
+    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, readTraining });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
       else if (channel > 0 && known[channel - 1] && !possible.size && !pin) {
-        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, covered,
+        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden,
           natures: dex.natures.all().map(n => n.name) });
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);

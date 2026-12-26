@@ -73,10 +73,13 @@ export const { evidencePass, trainingEvidence, replayRaw, NATURE_STATS, NATURE_I
 // The damage reader already tags each amount with the stored values that
 // gave it. Its nature projection recovers the individual inputs per HP.
 export const EV_INPUTS = 95;
+// Simulator events this pass may take. It then stops at the next command
+// with what it has proved.
+const EV_BUDGET = 1_000_000;
 const inputOf = set => Object.fromEntries(STAT_IDS.map(s =>
   [s, (set.ivs?.[s] ?? 31) + Math.floor((set.evs?.[s] ?? 0) / 4)]));
 let evReader;
-export async function evEvidence({ knowledge, natures, covered, ...options }) {
+export async function evEvidence({ knowledge, natures, ...options }) {
   const size = EV_INPUTS;
   if (!evReader) {
     const hp = Uint8Array.from({ length: size }, (_, i) => i);
@@ -93,7 +96,7 @@ export async function evEvidence({ knowledge, natures, covered, ...options }) {
   }
   const start = eventsNow();
   const result = await evReader.evidencePass({ ...options, knowledge: inputs, cache: new Map(), simCache: new Map(),
-    record: false, natureHits: { project: true, covered, until: start + 100_000 } });
+    record: false, natureHits: { project: true, until: start + EV_BUDGET } });
   count('EV shared reader events', eventsNow() - start);
   return result;
 }
@@ -4602,11 +4605,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // What readied the move of the hit being read (`prepLooked`), by Pokemon.
   let hitPrep = null;
   let hiddenSafe = 0;
-  // Budget only complete observations. Interrupting a dry question
-  // abandons it just like any other unresolved dependency. At the next
-  // command boundary the reader stops with the prefix it has proved.
-  let room = 32_000;
-  if (ev) state.overBudget = () => room <= 0 || eventsNow() >= natureHits.until;
+  // Interrupting a dry question abandons it like any other unresolved
+  // dependency, so only complete observations count.
+  if (ev) state.overBudget = () => eventsNow() >= natureHits.until;
   let dryProof = false;
   let checkingHidden = 0;
   const taint = () => {
@@ -5823,7 +5824,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * Pokemon off the field that the run may change.
    */
   function guarded(fn, extra = []) {
-    if (ev && dryProof && !checkingHidden && (--room <= 0 || state.overBudget())) throw UNRESOLVED_DRY;
+    if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
     state.dry++;
     const dry = st.dry;
     st.dry ||= { roll: 0, draws: null };
@@ -11720,20 +11721,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const blockedBySub = !!(sub && source !== target && !move.flags?.bypasssub && !move.infiltrates);
     if (training) {
       pendingHits.set(target, {
-        source, target, move, clone, crit, real, from, items: pre, getDamage: origGetDamage, draws: thrown, blockedBySub, suppress,
+        source, target, move, clone, crit, real, items: pre, getDamage: origGetDamage, draws: thrown, blockedBySub, suppress,
         rollAt: draws.length === 1 ? draws[0] : null,
       });
       return real;
     }
-    if (ev) {
-      // A missed question is an ordinary unmeasured loss. Leave large
-      // pools to the preparation reader, which already covers them.
-      const owner = byPokemon.get(target)?.kn.known ? byPokemon.get(source) : byPokemon.get(target);
-      if (unknownInput || state.overBudget() || hidden?.[owner?.id]?.items?.length > 8 ||
-          natureHits.covered.has(from)) {
-        pendingHits.delete(target);
-        return real;
-      }
+    if (ev && (unknownInput || state.overBudget())) {
+      pendingHits.delete(target);
+      return real;
     }
     const post = snapItems([source, target]);
     try {
