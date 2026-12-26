@@ -432,7 +432,7 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
     const sheets = illusionSheetsFromLog(lines, formatid, side);
     const shown = unmaskIllusion(lines).lines, seen = unmaskIllusion(lines, sheets).lines;
     const proved = illusionStays(shown, sheets).filter(({ at }) => seen[at] !== shown[at]).map(({ at, turn }) =>
-      ({ at, turn, side, slot: lines[at].split('|')[2].slice(0, 3), name: identName(lines[at].split('|')[2]) }));
+      ({ at, turn, side, slot: lines[at].split('|')[2].slice(0, 3), name: identName(lines[at].split('|')[2]), proved: true }));
     return [...proved, ...unsettledStays(lines, sheets)];
   })];
 }
@@ -488,7 +488,8 @@ export async function searchReadings(options, propose = null, { priorityPools = 
   const read = async (forced) => {
     tried.add(String(forced));
     if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
-    const unmasked = forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
+    // What happened to one that only the Illusion user explains tells of that one's stats, read or not.
+    const unmasked = forced.length || open.some(stay => stay.proved) ? linesForForced(sets, known, lines, formatid, forced) : null;
     let teams;
     try {
       teams = setsForForced(sets, known, lines, formatid, forced, pin?.id, channel);

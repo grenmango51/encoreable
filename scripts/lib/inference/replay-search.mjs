@@ -10,7 +10,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsGiven, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
+import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -124,6 +124,17 @@ function copiedFrom(log = [], diff, name) {
   return of(name);
 }
 
+// Whose ability the one that comes back in at the difference had as it left (Skill Swap).
+function leftWith(log = [], diff) {
+  const line = log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)), [, , place, name] = /^\|(switch|drag)\|(p[12][a-d]): ([^|]+)\|/.exec(diff.actual || '') || [];
+  if (line < 0 || !name) return;
+  // The line before it can say the same for its own side alone.
+  const at = log[line - 2]?.startsWith('|split|') ? line - 2 : line;
+  const isIn = line => /^\|(?:switch|drag|replace)\|/.test(line), came = log.slice(0, at).findLastIndex(line => isIn(line) && identSide(line.split('|')[2]) === place.slice(0, 2) && identName(line.split('|')[2]) === name);
+  const who = log[came]?.split('|')[2], out = came < 0 ? -1 : log.findIndex((line, i) => i > came && i < at && isIn(line) && line.split('|')[2].startsWith(who.slice(0, 3)));
+  return out < 0 ? undefined : copiedFrom(log.slice(0, out), null, who);
+}
+
 // Try the subjects of the differing lines, then the participants of the
 // preceding action. A mismatch orders experiments, it never blames a set.
 function focus(diff, turns, slots, log = []) {
@@ -153,6 +164,7 @@ function focus(diff, turns, slots, log = []) {
   }
   read(diff.expected);
   read(diff.actual);
+  read(leftWith(log, diff));
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
     // slot might be responsible, including the first to move in doubles.
@@ -264,7 +276,27 @@ function moveVariants(dex, set, prior, lines, side) {
       variants.push({ j, name: other.name, rank: rank < 0 ? Infinity : rank });
     }
   }
+  // Since Gen 5 one that transforms keeps the type of its own IVs for the move it copies.
+  if (dex.gen >= 5) for (const move of copiedMoves(dex, lines, side, set)) {
+    const kinds = dex.moves.all().filter(other => other.id === move.id && toID(other.name) !== move.id);
+    const shown = variantsByHits(dex, lines, side, set.name || set.species, move).filter(x => x.fits === x.all);
+    for (const { name, type } of kinds) if (!shown.length || shown.some(x => x.name === name)) variants.push({ j: -1, name, type, rank: Infinity });
+  }
   return variants.length > 1 || variants.some(v => v.name !== set.moves[v.j]) ? variants.sort((a, b) => a.rank - b.rank) : [];
+}
+
+// The moves of a set's own name that it used only while it was another Pokemon.
+function copiedMoves(dex, lines, side, set) {
+  const name = set.name || set.species, copied = new Set();
+  let other = false;
+  for (const line of lines) {
+    const [, kind, who = '', what] = line.split('|');
+    if (identSide(who) !== side || identName(who) !== name) continue;
+    if (['switch', 'drag', 'replace'].includes(kind)) other = false;
+    else if (kind === '-transform') other = true;
+    else if (other && kind === 'move' && !set.moves.some(m => dex.moves.get(m).id === dex.moves.get(what).id)) copied.add(dex.moves.get(what));
+  }
+  return copied;
 }
 
 /** Move investment into one stat without assuming every point was spent. */
@@ -1473,6 +1505,21 @@ function atClose(diff, turns) {
   return end >= 0 && !rest.slice(0, end).some(line => opensMoveAct(line) || /^\|(?:switch|drag)\|/.test(line));
 }
 
+// How much of a hit of this type the ability of whoever it is for lets through (Thick Fat).
+function easedBy(dex, ability, move) {
+  let times = 1;
+  const battle = { debug() {}, chainModify: by => { times *= Array.isArray(by) ? by[0] / by[1] : by; } }, handlers = dex.abilities.get(ability);
+  for (const kind of ['Atk', 'SpA', 'Damage']) try { handlers[`onSourceModify${kind}`]?.call(battle, 1, {}, {}, move); } catch { /* It goes by something else. */ }
+  try { handlers.onSourceBasePower?.call(battle, move.basePower, {}, {}, move); } catch { /* So does this. */ }
+  return times;
+}
+
+// Whose effect a line tells of. What an ability does to another tells of its holder (Frisk).
+function holderOf(line) {
+  const [, kind, it] = line.split('|'), { from, of } = tagsOf(line);
+  return /^p[12][a-d]: /.test(it) && !(of && kind !== '-ability' && /^ability: /.test(from)) ? it : of;
+}
+
 // Whose Speed this Pokemon acts by just before the replay went another way: its
 // own, or that of the one it has copied since it came in.
 function pacedBy(who, diff, turns, slots) {
@@ -1788,6 +1835,10 @@ export function unshownBy(formatid, set, shares, slot, turns) {
     const key = all.find(key => shares.get(key)?.[0] < shares.get(key)?.[1]);
     return key ? [[name, { parts: fractionsIn(shares.get(key)), grows: !keys.includes(key) }]] : [];
   }));
+  // What the one that gets it holds can change how much that is (Big Root).
+  let by;
+  mon.getItem().onTryHeal?.call({ chainModify: (x) => { by = x; } }, 1, mon, null, battle.dex.conditions.get('leechseed'));
+  const got = hp => (by ? battle.modify(hp, by) : hp);
   return (max, given) => {
     const displays = healthDisplays(mon, false, max);
     let hidden, token, wrong = 0;
@@ -1805,7 +1856,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
-        const amounts = gift ? lastOf(gifts[i].last, gift) : simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
+        const amounts = gift ? lastOf(gifts[i].last, gift).map(got) : simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
           return amounts.includes(moved) || hp === max && moved <= most;
@@ -2078,12 +2129,9 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   // Edits start from the IVs the set has in battle, also where it leaves them to Showdown.
   const given = new Map();
   training.settled = (set) => {
-    if (!training.evs || STAT_IDS.every(stat => set.ivs?.[stat] != null)) return set;
+    if (!training.evs) return set;
     const key = JSON.stringify([set.species, set.ability, set.moves, set.ivs]);
-    if (!given.has(key)) {
-      const ivs = TeamValidator.fillStats(ivsGiven(current, set) || null, training.ivCap);
-      given.set(key, STAT_IDS.some(stat => ivs[stat] !== training.ivCap) && ivs);
-    }
+    if (!given.has(key)) given.set(key, ivsLeftOpen(current, set, training.ivCap));
     return given.get(key) ? { ...set, ivs: { ...given.get(key) } } : set;
   };
   const old = usage && usage.format !== baseFormat(formatid) ? TeamValidator.get(usage.format) : null;
@@ -2150,7 +2198,18 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       const filled = { ...set, ...guess, ...(guess.ivs && { ivs: { ...guess.ivs } }) };
       current.validateSet(filled, {});
       if (hpAt(model, species, filled, guess.evs.hp) === max) continue;
-      const hp = hpGuess(model, filled, max);
+      let hp = hpGuess(model, filled, max);
+      // Other IVs can give it the same type and leave that point where it is.
+      const typed = hp === undefined && set.moves.map(name => dex.moves.get(name)).find(move => move.id === 'hiddenpower' && move.type !== 'Normal');
+      const masks = typed ? Array.from({ length: 64 }, (_, mask) => STAT_IDS.filter((_, k) => mask >> k & 1)).sort((a, b) => a.length - b.length) : [];
+      for (const lower of masks) {
+        const ivs = Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap - lower.includes(s)]));
+        if (dex.getHiddenPower(ivs).type !== typed.type || !legalSet(current, { ...filled, ivs })) continue;
+        hp = hpGuess(model, { ...filled, ivs }, max);
+        if (hp === undefined) continue;
+        filled.ivs = ivs;
+        break;
+      }
       if (hp !== undefined) Object.assign(guess, { evs: invest(guess.evs, 'hp', hp, training.budget), ivs: TeamValidator.fillStats(filled.ivs, training.ivCap) });
     }
     // Rank further items by what the simulator asked about near the
@@ -2460,17 +2519,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     return valid.get(key);
   };
+  // One that flinched or slept never said what it had chosen.
+  const unsaid = (turn, whom) => !turns[turn].some((line) => {
+    const [, kind, who, , move] = line.split('|');
+    return who === whom && (kind === 'move' || kind === 'cant' && move);
+  });
+  const failedOnlyIn = (got, want) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && got.includes('[still]') && !want.includes('[still]');
   // A move that failed only in the trial can go by what its target had chosen (Sucker
   // Punch), and by the priority of that (Upper Hand). One knocked out before it acted
   // never showed it.
   const missedChoice = ({ turn, expected, actual }) => {
     const [want, got] = [expected, actual].map(line => String(line).split('|'));
-    return want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && got.includes('[still]') && !want.includes('[still]') &&
-      !turns[turn].some((line) => {
-        // One that flinched or slept never said what it had chosen.
-        const [, kind, who, , move] = line.split('|');
-        return who === want[4] && (kind === 'move' || kind === 'cant' && move);
-      });
+    return failedOnlyIn(got, want) && unsaid(turn, want[4]);
   };
   // A Pokemon that could not move, hit itself or fainted first never shows what it
   // chose, and when it would have moved can depend on that: walk every choice of such
@@ -2551,7 +2611,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }),
       // Where no roll of a hit comes near, no die before it is why.
       ...(retry !== 'full' && { directed: 0.03 }),
-      pins: base?.built.pins,
+      pins: base?.built.pins, settledRolls: retry === 'rolls',
       // An unseen choice keeps its number only under the layout it was found in.
       layouts: base?.built.pins?.layouts ?? base?.built.layouts,
       // When one slot changes, the first disagreement often stays on
@@ -3135,12 +3195,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
-        const lines = [d.expected, d.actual].map(String);
-        // What an ability does to another tells of its holder (Frisk).
-        const who = lines.map((line) => {
-          const [, kind, it] = line.split('|'), { from, of } = tagsOf(line);
-          return /^p[12][a-d]: /.test(it) && !(of && kind !== '-ability' && /^ability: /.test(from)) ? it : of;
-        });
+        const lines = [d.expected, d.actual].map(String), who = lines.map(holderOf);
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
@@ -3256,7 +3311,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (model) try {
         for (const move of ordinary) {
           const trial = !done() && await test(replace(base.sets, slot, { moves: [...required, move.name] }), base, 'prior');
-          if (trial) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          const paced = trial && await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          // What the others gave up for their Speed can be what an earlier hit went by.
+          if (paced && !further()) await solveHits(paced.trial);
           if (further()) return true;
         }
       } finally { model.destroy(); }
@@ -3833,13 +3890,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the validator noted in it, belong to the one it has now.
     const typed = (slot, { sets } = best) => {
       const set = sets[slot.s][slot.i], packed = pack(sets[slot.s], slot.s);
-      const others = slot.variants.filter(({ j, name }) => name !== set.moves[j]);
+      const others = slot.variants.filter(({ j, name, type }) => (j < 0 ? type !== set.hpType : name !== set.moves[j]));
       if (!others.length) return [];
       // The validator filled in the IVs a set left open.
       const ivs = set.ivs || packed && Teams.unpack(packed)[slot.i]?.ivs;
       const model = new Battle({ formatid });
       try {
-        return others.map(({ j, name }) => ({ moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
+        return others.map(({ j, name, type }) => (j < 0 ? { hpType: type } : { moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
           ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, diff)) }));
       } finally { model.destroy(); }
     };
@@ -3865,10 +3922,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // order: it gave one another priority, or let the trial get as far as an order
     // that was wrong already. The Speeds then have to fit as well.
     const inPlace = async (model, step) => {
-      if (step.trial.built.report.complete || ![actorsOf(difference(step.trial)).length, closing(difference(step.trial)), relieving(difference(step.trial))].some(Boolean)) return;
+      const d = difference(step.trial);
+      if (step.trial.built.report.complete || !actorsOf(d).length && ![closing, relieving, arriving].some(paced => paced(d))) return;
       const paced = await allInOrder(model, step);
       if (paced && better(paced.trial.score, next.score)) next = paced.trial;
       return paced && readable(paced.trial) ? paced : undefined;
+    };
+    const placed = async (step) => {
+      const model = new Battle({ formatid });
+      try { return await inPlace(model, step); } finally { model.destroy(); }
     };
     // A move that failed only in the trial can go by every move its user knows (Last
     // Resort): the guesses for the ones not shown are what it failed for.
@@ -3889,15 +3951,108 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const told = move => Boolean(early(move)) && [early(move), move.condition?.onStart].some(tell => /-singleturn/.test(String(tell)));
       const slot = got[1] === '-singleturn' && told(dex.moves.get(String(got[3]).replace(/^move: /, ''))) &&
         slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2]));
-      const set = slot && best.sets[slot.s][slot.i], moves = set && withoutFillers(set);
-      if (!moves || slot.pinned || turns[diff.turn].some(line => line.startsWith(`|move|${got[2]}|`))) return false;
+      const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
+      if (!guessed.length || slot.pinned || turns[diff.turn].some(line => line.startsWith(`|move|${got[2]}|`))) return false;
+      // Of one that never showed a move every one is a guess.
+      const moves = set.moves.filter(name => !guessed.includes(name));
+      if (moves.length === set.moves.length) return false;
       const kinds = new Map(moves.map(name => dex.moves.get(name)).filter(move => !told(move)).map(move => [placeOf(move, set), null]));
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), place = placeOf(move, set);
         if (!told(move) && !kinds.has(place)) kinds.set(place, move);
       }
       const others = [...kinds].filter(([, move]) => move).sort(([a], [b]) => Math.abs(a) - Math.abs(b)).map(([, move]) => [...moves, move.name]);
-      for (const chosen of [moves, ...others]) if (await tryChange(slot, { moves: chosen })) return true;
+      for (const chosen of [...moves.length ? [moves] : [], ...others]) if (await tryChange(slot, { moves: chosen })) return true;
+      return false;
+    };
+    // The choice of one that could not move can still use something up (Charge). Its item can
+    // leave the guess no choice that does what the log shows, so it takes an attack that does.
+    const tryIdle = async () => {
+      const { dex } = validator, [, stopped, idle] = String(turns[diff.turn]?.[diff.index - 1]).split('|');
+      const ended = stopped === 'cant' && [want, got].find(p => p[1] === '-end' && p[2] === idle);
+      const aborted = ended && dex.conditions.get(String(ended[3]).replace(/^move: /, '')).onMoveAborted;
+      const slot = aborted && slots.find(x => x.side === identSide(idle) && x.name === identName(idle));
+      const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
+      if (!guessed.length || slot.pinned) return false;
+      const ends = (move) => {
+        let gone = false;
+        aborted.call({ dex }, { removeVolatile: () => { gone = true; } }, null, move);
+        return gone;
+      };
+      const own = set.moves.filter(m => !guessed.includes(m)), attack = move => move.category !== 'Status' && !move.flags.charge;
+      const others = set.moves.filter(m => guessed.includes(m)).sort((a, b) => attack(dex.moves.get(b)) - attack(dex.moves.get(a))).slice(0, 3 - own.length);
+      const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
+        .filter(move => attack(move) && ends(move) === (ended === want) && !set.moves.includes(move.name));
+      for (const move of fits.slice(0, 4)) if (await tryChange(slot, { moves: [...own, ...others, move.name] })) return true;
+      return false;
+    };
+    // What stops one kind of move can say so without the move it stopped (Throat Chop): its own
+    // handler says which of those that its victim can know it was.
+    const tryBlocked = async () => {
+      const { dex } = validator, [, cause] = want[1] === 'cant' && !want[4] && /^move: (.*)/.exec(want[3]) || [], by = cause && dex.moves.get(cause).condition?.onBeforeMove;
+      const slot = by && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
+      if (!guessed.length || slot.pinned) return false;
+      const stops = name => {
+        const move = dex.moves.get(name);
+        try { return by.call({ dex, add() {} }, { volatiles: {} }, null, { ...move, flags: { ...move.flags } }) === false; } catch { return false; }
+      };
+      if (set.moves.some(stops)) return false;
+      const own = set.moves.filter(m => !guessed.includes(m)), others = set.moves.filter(m => guessed.includes(m)).slice(0, 3 - own.length);
+      const fits = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id).name).filter(stops);
+      for (const move of fits.slice(0, 4)) if (await tryChange(slot, { moves: [...own, ...others, move] })) return true;
+      return false;
+    };
+    // A move can fail unless a foe knows one of its user's moves (Imprison, through Gen 4). Where it
+    // failed only in the trial, one of the two shares a move that the other has, or both have one more.
+    const trySame = async () => {
+      const { dex } = validator, { onTryHit } = dex.moves.get(want[3]);
+      if (!failedOnlyIn(got, want) || !/\.foes\(\)[^]*\.moves\b/.test(String(onTryHit))) return false;
+      const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      const parts = x => {
+        const { species, moves, boxes } = best.sets[x.s][x.i], guessed = boxes?.standIns || [];
+        const own = moves.filter(m => !guessed.includes(m)), room = !x.pinned && own.length < 4;
+        return { slot: x, own, guessed: moves.filter(m => guessed.includes(m)), pool: room ? [...replayMovePool(dex, formatid, dex.species.get(species).id)].map(id => dex.moves.get(id).name) : [] };
+      };
+      const having = ({ slot, own, guessed }, move) => (own.includes(move) || guessed.includes(move) ? null :
+        { slot, patch: { moves: [...own, move, ...guessed.slice(0, 3 - own.length)] } });
+      for (const foe of slot ? [...standing(diff, turns, slots).values()].filter(x => x && x.side !== slot.side) : []) {
+        const user = parts(slot), other = parts(foe), before = (turns[diff.turn] || []).slice(diff.index);
+        // One that this foe uses from here on was not taken from it.
+        const used = [...before, ...turns.slice(diff.turn + 1, diff.turn + 3).flat()].map(line => line.split('|')).filter(p => p[1] === 'move' && identName(p[2]) === foe.name).map(p => p[3]);
+        const shared = [...other.own, ...other.guessed].filter(m => user.pool.includes(m));
+        const lent = [...user.own, ...user.guessed].filter(m => other.pool.includes(m));
+        const both = user.pool.filter(m => other.pool.includes(m));
+        const free = [...new Set([...shared, ...lent, ...both])].filter(m => !used.includes(m));
+        for (const move of free.slice(0, 6)) {
+          const [edit, second] = [having(user, move), having(other, move)].filter(Boolean);
+          if (edit && await tryChange(edit.slot, edit.patch, best, second)) return true;
+        }
+      }
+      return false;
+    };
+    // A move can take the larger of two stats of its user (Tera Blast), and what it sets off tells
+    // which one (Weak Armor). Where that went the other way in the trial, the user was trained for it.
+    const tryTurned = async () => {
+      const { dex } = validator, line = [...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))].findLast(l => opensMoveAct(l));
+      const [, kind, who, name] = String(line).split('|'), move = kind === 'move' && dex.moves.get(name);
+      if (!move || !['atk', 'spa'].every(stat => new RegExp(`getStat\\(["']${stat}["']`).test(String(move.onModifyMove)))) return false;
+      const slot = slots.find(x => x.side === identSide(who) && x.name === identName(who)), set = slot && best.sets[slot.s][slot.i];
+      if (!set || slot.pinned || options.sets[slot.s][slot.i].nature) return false;
+      const model = new Battle({ formatid });
+      try {
+        const { baseStats } = dex.species.get(set.species), value = stat => model.statModify(baseStats, { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
+        const [less, more] = value('atk') > value('spa') ? ['atk', 'spa'] : ['spa', 'atk'], { plus } = dex.natures.get(set.nature);
+        const evs = invest(set.evs, more, Math.max(set.evs[less], set.evs[more]), training.budget, less);
+        const natures = dex.natures.all().filter(n => n.minus === less || !n.plus).sort((a, b) => (b.plus === plus) - (a.plus === plus) || (b.plus === more) - (a.plus === more));
+        for (const nature of natures.slice(0, 3)) {
+          const trial = !done() && await test(replace(best.sets, slot, { nature: nature.name, evs: { ...evs, [less]: 0 } }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return true;
+        }
+      } finally { model.destroy(); }
       return false;
     };
     // Somebody else who stands there can make a hit larger or smaller by an ability (Friend Guard).
@@ -3916,20 +4071,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A target that never showed its choice may have chosen no move the guesses for it hold: a
     // Sucker Punch that hit takes an attack, one that failed a move that it cannot be used on.
     const tryAttacks = async () => {
-      const { dex } = validator, missed = missedChoice(diff), failed = !missed && missedChoice({ ...diff, expected: diff.actual, actual: diff.expected });
-      const [, , , name, whom] = missed ? want : got, used = dex.moves.get(name);
-      const slot = (missed || failed) && slots.find(x => x.side === identSide(whom) && x.name === identName(whom));
-      const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
-      if (!optional.length || slot.pinned) return false;
-      const required = set.moves.filter(m => !optional.includes(m));
-      const refused = move => used.onTry?.call({ dex, queue: { willMove: () => ({ choice: 'move', move }) } }, { volatiles: {} }, { volatiles: {} }) === false;
-      const fitting = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(move => !move.flags.charge &&
-        (missed ? move.category !== 'Status' && move.priority >= 0 : move.priority < used.priority && refused(move)));
-      for (const usual of [true, false]) {
-        const fits = fitting.filter(move => !move.priority === usual);
-        if (fits.some(move => set.moves.includes(move.name))) continue;
-        for (const move of fits.slice(0, 4)) {
-          if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+      const { dex } = validator, missed = missedChoice(diff), used = dex.moves.get(want[3]);
+      // The line of one that failed does not say which foe it was used on.
+      const aimed = missed ? [want[4]] : failedOnlyIn(want, got) ? [...new Set([got[4], ...[...standing(diff, turns, slots)]
+        .filter(([place, x]) => x && x.side !== identSide(want[2])).map(([place, x]) => `${place}: ${x.name}`)])].filter(whom => unsaid(diff.turn, whom)) : [];
+      for (const whom of aimed) {
+        const slot = slots.find(x => x.side === identSide(whom) && x.name === identName(whom));
+        const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
+        if (!optional.length || slot.pinned) continue;
+        const required = set.moves.filter(m => !optional.includes(m));
+        const refused = move => used.onTry?.call({ dex, queue: { willMove: () => ({ choice: 'move', move }) } }, { volatiles: {} }, { volatiles: {} }) === false;
+        const fitting = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(move => !move.flags.charge &&
+          (missed ? move.category !== 'Status' && move.priority >= 0 : move.priority < used.priority && refused(move)));
+        for (const usual of [true, false]) {
+          const fits = fitting.filter(move => !move.priority === usual);
+          if (fits.some(move => set.moves.includes(move.name))) continue;
+          for (const move of fits.slice(0, 4)) {
+            if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+          }
         }
       }
       return false;
@@ -3958,7 +4117,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           .filter(({ slot, patch }) => patch.moves.length && patch.moves.length < base.sets[slot.s][slot.i].moves.length);
         return !!first && await tryChange(first.slot, first.patch, base, second);
       };
-      if (by !== want) return without(told);
+      // One that the log tells of a little later is only in the wrong place.
+      if (by !== want) return !isLater(d) && without(told);
       if (base !== best) return false;
       const named = want[4] && !want[4].startsWith('[') ? toID(want[4]) : '';
       // It names one of several: a guess that it would have named instead is none of them.
@@ -4039,19 +4199,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
       if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
         !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
-      const set = base.sets[slot.s][slot.i], spares = ability => SPARING.some(event => validator.dex.abilities.get(ability)[`on${event}`]);
+      const set = base.sets[slot.s][slot.i], events = [...SPARING, ...hurt ? ['Damage'] : []];
+      const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
+      // An ability can spare an ally the same (Flower Veil).
+      const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
       const items = slot.items.length ? [...await askedByName(base, slot), ...hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
-      for (const patch of [...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability)).map(ability => ({ ability }))]) {
-        const trial = !done() && await test(replace(base.sets, slot, patch), base);
+      const spared = [];
+      for (const { by, patch } of [...[...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability, '')).map(ability => ({ ability }))].map(patch => ({ by: slot, patch })), ...allies]) {
+        const trial = !done() && await test(replace(base.sets, by, patch), base);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
-        const solved = !further() && chaining && readable(trial) ? await solveHits(trial) : trial;
-        if (further() || chaining && !readable(trial) && await solveWithout(trial, slot)) return true;
+        // One that leaves every hit before it as it was comes before new stats for another.
+        if (further()) return true;
+        spared.push({ by, patch, trial });
+      }
+      for (const { by, patch, trial } of spared) {
+        const solved = chaining && readable(trial) ? await solveHits(trial) : trial;
+        if (further() || chaining && !readable(trial) && await solveWithout(trial, by)) return true;
         // Spared it, the turn can still go on in the wrong order.
-        if (base === best) noteTurned(slot, trial, patch);
+        if (base === best) noteTurned(by, trial, patch);
         if (solved.score.some((v, k) => v !== base.score[k]) || difference(solved).actual === d.actual) continue;
         const moved = [...before, id];
-        if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set(moved.flatMap(id => [`${id}:item`, `${id}:ability`])))) return true;
+        if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set([...before.flatMap(id => [`${id}:item`, `${id}:ability`]), ...Object.keys(patch).map(field => `${by.side}:${by.i}:${field}`)]))) return true;
       }
       return false;
     };
@@ -4062,14 +4231,35 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = item => SPARING.some(event => item[`on${event}`]);
       if (!slot || slot.pinned || !slot.items.length || !spares(dex.items.get(set.item)) || got[1] === want[1] && got[2] === want[2]) return false;
-      for (const item of dex.items.all().filter(item => item.name !== set.item && spares(item) && canHold(validator, set, item))) {
-        const trial = !done() && await test(replace(best.sets, slot, { item: item.name }), best);
+      const others = dex.items.all().filter(item => item.name !== set.item && spares(item) && canHold(validator, set, item)).map(item => replace(best.sets, slot, { item: item.name }));
+      // Before, it can have been the ability of an ally that spared it that (Flower Veil).
+      for (const by of slots.filter(x => x.s === slot.s && !x.pinned)) for (const ability of by.abilities) {
+        if (SPARING.some(event => dex.abilities.get(ability)[`onAlly${event}`])) others.push(replace(replace(best.sets, slot, { item: '' }), by, { ability }));
+      }
+      for (const sets of others) {
+        const trial = !done() && await test(sets, best);
         if (!trial || better(best.score, trial.score)) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
       }
       return false;
+    };
+    // Where no spreads fit a hit, one it met can have got more from every drain before that than it
+    // would by itself (Big Root). Showdown says for whom such an item would have changed one.
+    const solveHealed = async () => {
+      const before = [...turns.slice(0, diff.turn).map((lines, turn) => [turn, lines]), [diff.turn, turns[diff.turn].slice(0, diff.index)]];
+      for (const slot of readable(best) ? relevant.filter(x => !x.pinned && x.items.length) : []) {
+        const [turn] = before.findLast(([, lines]) => lines.some(line => line.startsWith('|-heal|') && !/\|\[from\] (?:item|ability): /.test(line) &&
+          identSide(line.split('|')[2]) === slot.side && identName(line.split('|')[2]) === slot.name)) || [];
+        for (const item of turn === undefined || done() ? [] : await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
+          const trial = !done() && await test(replace(best.sets, slot, { item }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return;
+        }
+      }
     };
     // Of a heal that gave another amount: the item that makes it so (Big Root), and with it
     // the stats that every line before needs.
@@ -4093,6 +4283,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (fitted && !further()) await solveSwapped(fitted);
       }
       return further();
+    };
+    // What a Leech Seed gives goes by the maximum of the one it is taken from, whoever gets it. Where
+    // that is too much for one of them, another can have got more than its share (Big Root).
+    const tryShared = async () => {
+      const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
+      if (!giver || !(parseInt(got[3]) > parseInt(want[3]))) return false;
+      const others = new Map(), same = (one, other) => identSide(one) === identSide(other) && identName(one) === identName(other);
+      for (const [turn, before] of [...turns.slice(0, diff.turn), lines.slice(0, diff.index)].entries()) for (const [k, line] of before.entries()) {
+        const who = k && line.startsWith('|-heal|') && drained(before[k - 1], line), [,, gets] = line.split('|');
+        if (who && same(who, giver) && !same(gets, want[2])) others.set(slots.find(x => x.side === identSide(gets) && x.name === identName(gets)), turn);
+      }
+      for (const [slot, turn] of others) {
+        if (!slot || slot.pinned || !slot.items.length || done()) continue;
+        for (const item of await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
+          const trial = !done() && await test(replace(best.sets, slot, { item }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) return true;
+        }
+      }
+      return false;
     };
     // One that flinched only in the log can have been hit by a move that needs an item
     // or an ability for that (King's Rock, Stench). The hits it was given another one
@@ -4119,7 +4331,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return made;
-        if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] });
+        // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
+        const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
+        if (further()) return made;
+        if (step) made.push(step);
       }
       return made;
     };
@@ -4198,6 +4413,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
       const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) :
         closing(diff) ? [want, got].map(p => pacedBy(p[2], diff, turns, slots)) : actors;
+      const pairs = [];
       for (const slot of new Set([...two, ...crossed])) {
         const kinds = new Map(), set = slot && best.sets[slot.s][slot.i];
         // One of its abilities can change its Speed as well (Slush Rush), and says more than an
@@ -4220,7 +4436,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:item`];
-          if (!further()) await inPlace(model, { trial, moved });
+          const placed = !further() && await inPlace(model, { trial, moved });
+          const rival = !further() && !placed && actorsOf(difference(trial)).find(x => x && x !== slot);
+          if (rival && !rival.pinned) pairs.push({ trial, moved, rival });
           // Where it went ahead before this, that was then by an ability of its own (Prankster).
           for (const ability of further() || actorsOf(difference(trial))[0] !== slot ? [] : slot.abilities.filter(x => x !== set.ability && dex.abilities.get(x).onModifyPriority)) {
             const both = !done() && await test(replace(best.sets, slot, { item, ability }), best);
@@ -4235,6 +4453,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) return true;
         }
       }
+      // Where neither alone is enough, a team made for it can have given both such an item (Trick Room).
+      for (const { trial, moved, rival } of pairs) for (const other of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
+        const both = !done() && await test(replace(trial.sets, rival, { item: other }), trial);
+        if (!both) continue;
+        if (better(both.score, next.score)) next = both;
+        const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:item`] };
+        const paced = further() || readable(both) ? step : await inPlace(model, step);
+        const fitted = !further() && paced && readable(paced.trial) && await solveHits(paced.trial);
+        if (fitted && !further()) await inPlace(model, { trial: fitted, moved: step.moved });
+        if (further()) return true;
+      }
       return false;
     };
     // One that went ahead only in the trial, and never acted this turn, was dragged
@@ -4242,13 +4471,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // move it is known by, and than the action shown here.
     const tryLater = async (model, base = best) => {
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|')), actors = actorsOf(d);
-      const slot = actors[1], { dex } = validator, last = want[1] === 'move' && dex.moves.get(want[3]);
+      const slot = actors[1], { dex } = validator;
+      // One that was asleep shows what it chose in the next line, if at all (Sleep Talk).
+      const after = turns[d.turn]?.[d.index + 1] || '', shown = want[1] === 'move' ? want[3] : after.startsWith(`|move|${want[2]}|`) && after.split('|')[3];
+      const last = shown ? dex.moves.get(shown) : want[1] === 'cant' && { exists: true, priority: 0 };
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
+      // An Encore before it acts puts another move in the place of the one it had chosen.
+      const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
       if (!last?.exists || got[1] !== 'move' || !optional.length || slot.pinned ||
-        turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
+        !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
-      const lowest = Math.min(...set.moves.map(m => place(dex.moves.get(m))));
+      // Its last move can be one that nobody uses twice in a row (Gigaton Hammer).
+      const before = [...turns.slice(0, d.turn).flat(), ...turns[d.turn].slice(0, d.index)].findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2])?.split('|') || [];
+      const spent = move => move.flags.cantusetwice && before[1] === 'move' && move.name === before[3];
+      const lowest = Math.min(...set.moves.map(m => dex.moves.get(m)).filter(move => !spent(move)).map(move => place(move)));
       const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
@@ -4267,15 +4504,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Or it had to go ahead: a Choice item that it was only guessed to hold left it nothing
     // but the move it had used before. Without that item its hits can need another one.
     const tryUnlocked = async () => {
-      const slot = actors[1], set = slot && best.sets[slot.s][slot.i];
-      if (got[1] !== 'move' || !set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
+      // Some moves are told before anyone acts (Focus Punch).
+      const move = got[1] === 'move' ? got[3] : got[1] === '-singleturn' && got[3]?.replace(/^move: /, '');
+      const slot = actors[1] || shownBy(got[2]), set = slot && best.sets[slot.s][slot.i];
+      if (!move || !set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
       const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
         .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2]);
-      if (before?.split('|')[3] !== got[3]) return false;
+      if (before?.split('|')[3] !== move) return false;
       const trial = !done() && await test(replace(best.sets, slot, { item: '' }), best);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
-      const fitted = !further() && readable(trial) && await solveHits(trial);
+      const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved: [`${slot.side}:${slot.i}:item`] };
+      // With other moves to choose from it can have been the slower one.
+      if (step && !further() && !readable(fitted)) await placed(step);
       // What it held can still have made its hits larger.
       if (!further() && fitted) await solveHolding(fitted);
       return further();
@@ -4306,13 +4547,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const evs = invest(rest, stat, Math.max(rest[stat], Math.round(training.cap * part / 4)), training.budget, now);
             const patch = { nature, evs }, next = { ...set, ...patch };
             const value = s => model.statModify(baseStats, { ...next, ivs: { [s]: next.ivs?.[s] ?? training.ivCap } }, s);
-            // The others can have been bred low for it.
-            const over = others.filter(s => value(s) >= value(stat));
+            // The others can have been bred low for it. Of two that are equal the first one is the best.
+            const tops = s => value(s) > value(stat) || value(s) === value(stat) && STAT_IDS.indexOf(s) < STAT_IDS.indexOf(stat);
+            const over = others.filter(tops);
             if (over.length && training.evs) {
               patch.ivs = next.ivs = { ...set.ivs, ...Object.fromEntries(over.map(s => [s, training.ivsOf(set, s)[0]])) };
               for (const s of over) evs[s] = 0;
             }
-            if (over.some(s => value(s) >= value(stat))) continue;
+            if (over.some(tops)) continue;
             const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap + Number(nature !== set.nature) + 2 * over.length;
             patches.set(JSON.stringify(patch), { patch, cost });
           }
@@ -4340,7 +4582,33 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (readable(paced)) made.push({ trial: paced, moved: [...step.moved, `${rival.side}:${rival.i}:item`] });
         }
       }
+      // The hits and the order it moved in can need others to change along with it.
+      if (!further()) await solveHits();
+      if (further()) return [];
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
+    };
+    // An ability that lets its holder go ahead (Prankster) can put it before one that has the same,
+    // and that one before a third. So each of the two at the next such place gets it, or loses it.
+    const ranked = async (model, { trial: base, moved }, depth = 3) => {
+      const goesAhead = ability => validator.dex.abilities.get(ability).onModifyPriority, [first, second] = actorsOf(difference(base));
+      const made = [];
+      for (const [slot, want] of [[first, true], [second, false]]) {
+        const set = slot && !slot.pinned && base.sets[slot.s][slot.i], id = slot && `${slot.side}:${slot.i}`;
+        const ability = set && Boolean(goesAhead(set.ability)) !== want && !moved.some(x => x.startsWith(`${id}:`)) && slot.abilities.find(x => Boolean(goesAhead(x)) === want);
+        const trial = ability && !done() && await test(replace(base.sets, slot, { ability }), base);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (further()) return;
+        const step = { trial, moved: [...moved, `${id}:swap`] };
+        if (readable(trial)) return step;
+        const paced = await inPlace(model, step);
+        if (further() || paced) return paced;
+        made.push(step);
+      }
+      for (const step of depth > 1 ? made : []) {
+        const kept = await ranked(model, step, depth - 1);
+        if (further() || kept) return kept;
+      }
     };
     // Another ability, or another variant of a move, can be what this line needs
     // and still undo the hits its holder was fitted to before it. Each of those
@@ -4361,7 +4629,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (readable(trial) && better(best.score, trial.score)) made.push({ trial, moved });
           noteTurned(slot, trial, patch);
           if (patch.ability && await keptAway(slot, trial)) return [];
-          const paced = patch.ability && await inPlace(model, { trial, moved });
+          const paced = patch.ability && (await inPlace(model, { trial, moved }) ||
+            !further() && validator.dex.abilities.get(patch.ability).onModifyPriority && await ranked(model, { trial, moved }));
           if (further()) return [];
           if (paced) made.push(paced);
         }
@@ -4459,7 +4728,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (better(trial.score, next.score)) next = trial;
             if (further()) return true;
             const moved = `${slot.side}:${slot.i}:item`, other = difference(trial);
-            if (readable(trial)) undone.push({ trial, moved: [moved] });
+            // The item it replaces can have kept its holder slow (Iron Ball), so that only other Speeds go with this one.
+            const step = readable(trial) ? { trial, moved: [moved] } : await placed({ trial, moved: [moved] });
+            if (further()) return true;
+            if (step) undone.push(step);
             // Another effect can end there as well, by an item of its own.
             if (other.turn === d.turn && other.index === d.index && other.actual !== actual &&
               await tryAnnouncement(trial, new Set([...changed, moved]), undone)) return true;
@@ -4785,6 +5057,42 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trial;
     };
+    // The same spreads with other rolls can be enough. What a roll does is
+    // only worked out until it is played, so an equal trial can teach the next.
+    const otherRolls = async (trial, reach) => {
+      let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
+      const refused = new Set();
+      for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
+        const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
+        const start = { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } };
+        let again = await test(trial.sets, start, 'rolls');
+        // The turn can also ask for them to be drawn anew with the rest of it.
+        if (!better(again.score, trial.score)) {
+          const anew = await test(trial.sets, start, 'prior');
+          if (better(anew.score, again.score)) again = anew;
+        }
+        for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
+        // A duration drawn in between can come out another length on the way to the next hit.
+        if (!again.built.report.complete && otherLength(difference(again)) && better(again.score, trial.score)) again = await otherDice(again);
+        if (better(trial.score, again.score)) break;
+        if (reach(again)) return { trial: again, reached: true };
+        if (better(again.score, trial.score)) refused.clear();
+        else same++;
+        trial = again;
+        d = difference(trial);
+        read = await readHits(trial, slots, turns, channel, d, halves);
+      }
+      return { trial, d, read };
+    };
+    // The others that an order ties to one of these two, with each item that changes their Speeds and by how much.
+    const besideOf = ({ fast, slow }, paces, sets) => {
+      const beside = new Map(paces.flatMap(pace => (pace.slow.slot === fast.slot ? [[pace.fast.slot, 1]] : pace.fast.slot === slow.slot ? [[pace.slow.slot, -1]] : [])));
+      return [...beside].filter(([slot]) => slot && !slot.pinned && slot !== fast.slot && slot !== slow.slot).flatMap(([slot, way]) => [...pacingItems(slot, sets[slot.s][slot.i]).values()].flatMap((item) => {
+        let by = 1;
+        try { validator.dex.items.get(item).onModifySpe?.call({ chainModify: x => { by *= [x].flat().reduce((a, b) => a / b); } }, 100, { volatiles: {} }); } catch { /* It asks for more of its holder. */ }
+        return Math.sign(by - 1) === way ? [[slot, item, by]] : [];
+      }));
+    };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
@@ -4796,6 +5104,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) next = trial;
         return further();
       };
+      // What led here can be enough by itself.
+      if (reach(start)) return top;
       try {
         // The least that mends it first, then spreads from anywhere. The Speeds only move
         // where a hit cannot be right with them as they are.
@@ -4804,26 +5114,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const [health, near, paced] of passes) {
           if (paced && !unfit && !crossed) continue;
           const known = new Map(), chains = new Map(), paces = new Map();
-          let trial = start, furthest = null;
+          let trial = start, furthest = null, worn = false;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
-            let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
-            // The same spreads with other rolls can be enough. What a roll does is
-            // only worked out until it is played, so an equal trial can teach the next.
-            const refused = new Set();
-            for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
-              const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
-              const again = await test(trial.sets, { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } }, 'prior');
-              for (const [i, face] of Object.entries(rolls.subs)) if (again.built.pins?.subs[i] !== face) refused.add(`${i} ${face}`);
-              if (better(trial.score, again.score)) break;
-              if (reach(again)) return top;
-              if (better(again.score, trial.score)) refused.clear();
-              else same++;
-              trial = again;
-              d = difference(trial);
-              read = await readHits(trial, slots, turns, channel, d, halves);
-            }
-            if (done()) return top;
+            const rolled = await otherRolls(trial, reach), { d, read } = rolled;
+            trial = rolled.trial;
+            if (rolled.reached || done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
             for (const pace of read.paces) {
               const { fast, slow, asked } = pace, was = paces.get(pace.key);
@@ -4889,6 +5185,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (amiss(other) < amiss(patches)) patches = other;
               else if (still && other.still) break;
               still = other.still;
+            }
+            // Where no Speeds put those two in the order shown, a third one that has to stay between
+            // or outside of them can hold what changes its own (Choice Scarf).
+            const crossing = paced && patches.unpaced && !worn && [...paces.values()].find(({ asked }) => asked);
+            for (const [slot, item, by] of crossing ? besideOf(crossing, [...paces.values()], trial.sets) : []) {
+              const were = new Map(paces);
+              for (const [key, pace] of paces) {
+                const [fast, slow] = [pace.fast, pace.slow].map(end => (end.slot === slot ? { ...end, by: end.by * by } : end));
+                paces.set(key, { ...pace, fast, slow });
+              }
+              const other = answer(round + 1);
+              if (!other.unpaced && other.unfit <= patches.unfit) {
+                patches = Object.assign(other.some(x => x.slot === slot) ? other.map(x => (x.slot === slot ? { slot, patch: { ...x.patch, item } } : x)) : [...other, { slot, patch: { item } }], { unfit: other.unfit });
+                worn = true;
+                break;
+              }
+              paces.clear();
+              for (const [key, pace] of were) paces.set(key, pace);
             }
             ({ unfit } = patches);
             if (!patches.length) break;
@@ -4993,8 +5307,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // as they are is worth its trial.
         const asIs = fit(read.hits);
         if (!asIs.off) {
-          const first = asIs.sets !== start.sets && await test(asIs.sets, start), played = first && await otherDice(first);
-          if (played && better(played.score, next.score)) next = played;
+          const first = asIs.sets !== start.sets && await test(asIs.sets, start);
+          const reach = trial => { if (better(trial.score, next.score)) next = trial; return further(); };
+          const drawn = first && await otherDice(first), played = drawn && !reach(drawn) && (await otherRolls(drawn, reach)).trial;
           if (played && !further() && better(played.score, start.score) && readable(played)) await solveHits(played);
           return;
         }
@@ -5059,7 +5374,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const [slot, worn] of found.length ? [] : gear) for (const { patch, own, by } of worn) {
               if (alone.has(by)) continue;
               const heavier = new Map(own.map(hit => [hit, { ...hit, top: hit.top * by.get(hit.key),
-                ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
+                ...(hit.exact && { exact: { of: hit.exact.of, room: hit.exact.room, loose: true, amounts: hit.exact.amounts && ((times, stats, rest = 1) => hit.exact.amounts(times * by.get(hit.key), stats, rest * by.get(hit.key))) } }) }]));
               const { sets, off } = fit(read.hits.map(hit => heavier.get(hit) || hit), 8000, maxima);
               if (off) alone.add(by);
               else found.push(replace(sets, slot, patch));
@@ -5107,12 +5422,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Where some spreads fit them all, the type is not what is wrong.
           if (!(most ??= await amiss(start))) return;
           const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set([goesBy(dex.moves.get(held.name))]);
-          for (const patch of typed(slot, start)) {
-            const by = goesBy(dex.moves.get(patch.moves[held.j]));
+          // Another ability of one it hit can go by the type as well (Thick Fat).
+          const struck = [...new Set(hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id).map(hit => hit.target))].filter(x => x && !x.pinned);
+          const answers = typed(slot, start).flatMap(patch => {
+            const move = dex.moves.get(patch.moves[held.j]), by = goesBy(move), sets = replace(start.sets, slot, patch);
+            return [{ by, sets }, ...struck.flatMap(other => {
+              const worn = easedBy(dex, start.sets[other.s][other.i].ability, move);
+              return other.abilities.filter(ability => easedBy(dex, ability, move) !== worn)
+                .map(ability => ({ by: `${by} ${other.side}:${other.i}:${easedBy(dex, ability, move)}`, sets: replace(sets, other, { ability }) }));
+            })];
+          });
+          for (const { by, sets } of answers) {
             if (tested.has(by)) continue;
             if (done()) return;
             tested.add(by);
-            const trial = await test(replace(start.sets, slot, patch), start, 'redraw');
+            const trial = await test(sets, start, 'redraw');
             if (!trial) continue;
             if (better(trial.score, next.score)) next = trial;
             if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial);
@@ -5125,44 +5449,57 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
     const solvePaired = async (start) => {
       if (!Number.isFinite(start.score[2])) return;
-      const lines = turns.flat(), pairs = new Map(), model = new Battle({ formatid }), found = [];
+      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [];
       for (const [i, line] of lines.entries()) {
         const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
           slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
-        if (to && by && !to.pinned && !to.max) pairs.set(`${to.side}:${to.i} ${by.side}:${by.i}`, { to, by });
+        if (to && by) givers.set(by, (givers.get(by) ?? new Set()).add(to));
       }
       try {
-        for (const { to, by } of pairs.values()) {
+        // Whoever got some of it has to fit what one maximum gives, each with its own.
+        for (const [by, getters] of givers) {
           const who = [diff.expected.split('|')[2], drained(turns[diff.turn][diff.index - 1], diff.expected)].filter(Boolean);
-          if (![to, by].some(slot => who.some(x => slot.side === identSide(x) && slot.name === identName(x)))) continue;
+          if (![by, ...getters].some(slot => who.some(x => slot.side === identSide(x) && slot.name === identName(x)))) continue;
+          if (![...getters].some(to => !to.pinned && !to.max)) continue;
           const share = [`-damage Leech Seed ${by.side} ${by.name}`, '-damage Leech Seed'].map(key => shares.get(key)).find(range => range?.[0] < range?.[1]);
           if (!share) continue;
           const part = fractionsIn(share)[0];
-          const [mine, theirs] = [to, by].map((slot) => {
-            const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set), wrong = unshownBy(formatid, set, shares, slot, turns);
-            const now = hpAt(model, species, set, set.evs.hp), all = [{ max: now, off: 0 }];
-            if (!slot.pinned && !slot.max) for (const patch of nearbyHp(formatid, set, training, Infinity)) {
-              const next = { ...set, ...patch }, max = hpAt(model, species, next, next.evs.hp);
-              all.push({ max, patch, off: Math.abs(max / now - 1) });
+          const [theirs, ...each] = [by, ...getters].map((slot) => {
+            const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set), all = [];
+            const now = hpAt(model, species, set, set.evs.hp), free = !slot.pinned && !slot.max;
+            // An item guessed for what it got before can be what is too much now.
+            const bare = slot !== by && !slot.pinned && slot.items.length && model.dex.items.get(set.item).onTryHeal ? [{ item: '' }] : [];
+            for (const lost of [{}, ...bare]) {
+              const wrong = unshownBy(formatid, { ...set, ...lost }, shares, slot, turns);
+              for (const patch of [{}, ...free ? nearbyHp(formatid, set, training, Infinity) : []]) {
+                const next = { ...set, ...patch }, max = hpAt(model, species, next, next.evs.hp), changed = { ...patch, ...lost };
+                all.push({ slot, wrong, max, patch: Object.keys(changed).length ? changed : undefined, off: Math.abs(max / now - 1) });
+              }
             }
-            return { all, wrong };
+            return all;
           });
           // Only what it gives counts of the one it is taken from: the nearest maximum with each amount.
           const gifts = new Map(), key = `${by.side} ${by.name}`;
-          for (const one of theirs.all) {
-            one.wrong = theirs.wrong(one.max);
-            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), was = gifts.get(amount);
-            if (!was || one.wrong < was.wrong || one.wrong === was.wrong && one.off < was.off) gifts.set(amount, one);
+          for (const one of theirs) {
+            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), was = gifts.get(amount), wrong = one.wrong(one.max);
+            if (!was || wrong < was.wrong || wrong === was.wrong && one.off < was.off) gifts.set(amount, { ...one, wrong });
           }
-          const all = [...gifts].flatMap(([amount, one]) => mine.all.map(own => ({ own, one, off: own.off + one.off,
-            wrong: one.wrong + mine.wrong(own.max, new Map([[key, { amount, max: one.max }]])) })));
-          const now = all.find(x => !x.own.patch && !x.one.patch) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
+          const all = [...gifts].flatMap(([amount, one]) => {
+            const given = new Map([[key, { amount, max: one.max }]]);
+            return each.reduce((some, own) => {
+              const read = own.map(x => ({ ...x, wrong: x.wrong(x.max, given) })), least = Math.min(...read.map(x => x.wrong));
+              // As they are now, or as near to that as prints the most lines.
+              const kept = [read[0], ...read.filter(x => x.wrong === least && x !== read[0]).sort((a, b) => a.off - b.off).slice(0, each.length > 1 ? 6 : Infinity)];
+              return some.flatMap(x => kept.map(y => ({ parts: [...x.parts, y], off: x.off + y.off, wrong: x.wrong + y.wrong })));
+            }, [{ parts: [one], off: one.off, wrong: one.wrong }]);
+          });
+          const now = all.find(x => x.parts.every(part => !part.patch)) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
           if (least >= now.wrong) continue;
-          for (const { own, one, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: [[to, own.patch], [by, one.patch]].filter(([, patch]) => patch) });
+          for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
         }
         for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
           if (done()) return;
-          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, alone(model, start, slot, patch)), start.sets);
+          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;
@@ -5175,6 +5512,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
+      if (!further()) await tryTurned();
+      if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
       if (!further()) await solveTyped(fitted);
       if (!further()) await solvePaired(best);
@@ -5220,10 +5559,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Two effects of two Pokemon at the end of a turn.
     const closing = d => {
       const [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
-      if (![want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) || want[2] === got[2] || !atClose(d, turns)) return false;
-      // What only the trial has is not in the wrong place.
+      return [want, got].every(p => p[1]?.startsWith('-') && /^p[12][a-d]: /.test(p[2])) && want[2] !== got[2] && atClose(d, turns) && isLater(d);
+    };
+    // What only the trial has is not in the wrong place.
+    const isLater = ({ turn, index, actual }) => {
       const effect = line => [...line.split('|', 3), tagsOf(line).from].join('|');
-      return turns[d.turn].slice(d.index + 1).some(line => effect(line) === effect(d.actual));
+      return turns[turn].slice(index + 1).some(line => effect(line) === effect(actual));
+    };
+    // Two effects of two Pokemon that came in together.
+    const arriving = d => {
+      const lines = [d.expected, d.actual].map(String), [first, second] = lines.map(holderOf), before = turns[d.turn].slice(0, d.index), came = new Set();
+      for (let k = before.findLastIndex(line => /^\|(?:switch|move)\|/.test(line)); before[k]?.startsWith('|switch|'); k--) came.add(before[k].split('|')[2]);
+      return lines.every(line => line.startsWith('|-')) && first !== second && came.has(first) && came.has(second) && isLater(d);
     };
     // Two that switch in, where nothing but the Speeds of those they relieve decides who is first.
     const relieving = d => {
@@ -5233,19 +5580,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryUntold() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
-      if (await trySparing() || await tryUnspared() || await tryHealers()) break experiments;
+      if (await trySparing() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);
       if (mistyped && !mistyped.pinned) {
-        const { dex } = validator, made = [], { moves: held } = best.sets[mistyped.s][mistyped.i];
+        const { dex } = validator, made = [], { moves: held, ivs, hpType: own } = best.sets[mistyped.s][mistyped.i];
         const hit = best.sets[Number(want[2]?.[1]) - 1]?.find(set => (set.name || set.species) === identName(want[2]));
         const { types } = dex.species.get(hit?.species), weather = weatherAt(diff, turns, dex);
         const effect = ({ type }) => dex.getImmunity(type, types) ? Math.sign(dex.getEffectiveness(type, types)) : null;
@@ -5255,8 +5602,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             { effectiveWeather: () => weather.id }, { effectiveWeather: () => weather.id, hasItem: () => false }, { ...move });
           return times;
         };
-        const shown = ({ moves }) => {
-          const j = moves.findIndex(move => !held.includes(move)), [move, before] = [moves[j], held[j]].map(name => dex.moves.get(name));
+        const shown = ({ moves, hpType }) => {
+          const j = moves?.findIndex(move => !held.includes(move)), now = own || dex.getHiddenPower({ hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31, ...ivs }).type;
+          const [move, before] = (moves ? [moves[j], held[j]] : [hpType, now].map(type => `Hidden Power ${type}`)).map(name => dex.moves.get(name));
           if (!hit) return false;
           if (weather) return effect(move) === effect(before) && Math.sign(inWeather(move) - inWeather(before)) === Math.sign(parseFloat(got[3]) - parseFloat(want[3]));
           return effect(move) === (want[1] === '-immune' ? null : { '-supereffective': 1, '-resisted': -1 }[want[1]] ?? 0);
@@ -5297,8 +5645,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         try { if (slot && !slot.pinned) returned.push(...await swaps(model, [slot])); } finally { model.destroy(); }
         if (further()) break experiments;
       }
-      // Two effects at the end of a turn, of two Pokemon: nothing but who was faster.
-      if (closing(diff)) {
+      // Two effects of two Pokemon at the end of a turn or as they come in: nothing but who was faster.
+      if (closing(diff) || arriving(diff)) {
         const model = new Battle({ formatid });
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
@@ -5317,6 +5665,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await solve();
         break experiments;
       }
+      if (!actors.length && await tryUnlocked()) break experiments;
       // They need a move nothing showed, or other Speeds, or another ability,
       // before any item is worth a trial.
       if (chaining && actors.length) {
@@ -5807,17 +6156,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const undone = [];
       if (await tryAnnouncement(best, new Set(), undone)) break experiments;
       // An item that told of itself (Life Orb) was guessed for the hits before it. Those are
-      // solved again without it, and can then ask for another one.
-      const teller = chaining && shownBy(got[2]), worn = teller && best.sets[teller.s][teller.i].item;
-      if (worn && teller.items.length && !solved.has(`${position}|${worn}`) && [cause, ['-item', '-enditem'].includes(got[1]) && `item: ${got[3]}`].includes(`item: ${worn}`)) {
-        solved.add(`${position}|${worn}`);
-        const bare = await test(replace(best.sets, teller, { item: '' }), best, 'redraw');
-        if (bare && readable(bare)) {
-          const fitted = await solveHits(bare);
-          if (!further()) await solveSwapped(fitted);
+      // solved again without it, and can then ask for another one. The same goes for an
+      // ability (Solar Power), in whose place its holder has another. Without the one, the
+      // other can tell of itself there.
+      const bared = async (from, before = '') => {
+        const { actual } = difference(from), told = String(actual).split('|'), { from: cause, of: giver } = tagsOf(String(actual));
+        // What it did to another one names its holder last (Rough Skin).
+        const does = x => x && ['ability', 'item'].some(field => cause === `${field}: ${from.sets[x.s][x.i][field]}`);
+        const teller = [shownBy(giver)].find(does) || shownBy(told[2]);
+        const said = [cause, ['-item', '-enditem'].includes(told[1]) && `item: ${told[3]}`, told[1] === '-ability' && `ability: ${told[3]}`];
+        for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
+          const { [field]: now, ability } = from.sets[teller.s][teller.i], abilities = teller.abilities.filter(other => toID(other) !== toID(ability)).map(ability => ({ ability }));
+          // One that it is known to hold can say nothing beside another ability (Sheer Force).
+          const others = field === 'item' && teller.items.length ? [{ item: '' }] : abilities;
+          const key = `${position}|${before}${now}`;
+          if (!now || !others.length || solved.has(key) || !said.includes(`${field}: ${now}`)) continue;
+          solved.add(key);
+          for (const other of others) {
+            const bare = await test(replace(from.sets, teller, other), from, 'redraw');
+            if (bare && readable(bare)) {
+              const fitted = await solveHits(bare);
+              if (!further()) await solveSwapped(fitted);
+            } else if (bare && !before && !further()) await bared(bare, `${now}|`);
+            if (further()) return true;
+          }
         }
-        if (further()) break experiments;
-      }
+        return false;
+      };
+      if (chaining && await bared(best)) break experiments;
       // What was announced may have been guessed for an earlier amount, which
       // then needs other stats.
       if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;

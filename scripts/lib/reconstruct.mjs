@@ -169,7 +169,16 @@ function planSegment(segment, dex, readAnnouncements) {
       if (hint) announced.set(i, hint.id);
     }
   }
-  const firstAction = segment.findIndex((l, i) => !announced.has(i) && /^\|(move|cant)\|/.test(l));
+  // Nor does what stops one that goes after another with Pursuit, as that one leaves.
+  const stopped = new Set();
+  let hunted = null;
+  for (const [i, line] of segment.entries()) {
+    const [, kind, who = '', what] = line.split('|');
+    if (kind === '-activate' && what === 'move: Pursuit') hunted = who.slice(0, 3);
+    else if (/^(?:switch|drag|faint)$/.test(kind) && who.slice(0, 3) === hunted) hunted = null;
+    else if (kind === 'cant' && hunted && who.slice(0, 2) !== hunted.slice(0, 2)) stopped.add(i);
+  }
+  const firstAction = segment.findIndex((l, i) => !announced.has(i) && !stopped.has(i) && /^\|(move|cant)\|/.test(l));
   const cutoff = firstAction < 0 ? segment.length : firstAction;
 
   const plan = {
@@ -205,6 +214,7 @@ function planSegment(segment, dex, readAnnouncements) {
   let reviver = null;
   let revived = null;
   let lastMove = null;
+  const instructed = new Set();
 
   for (const [i, line] of segment.entries()) {
     const parts = line.split('|');
@@ -282,10 +292,15 @@ function planSegment(segment, dex, readAnnouncements) {
       continue;
     }
 
+    // An Instruct has its target use its last move again, which that one did not choose here.
+    if (kind === '-singleturn' && parts[3] === 'move: Instruct') instructed.add(parts[2]);
+    else if ((kind === 'cant' || kind === 'move') && instructed.delete(parts[2])) continue;
+
     if (kind === 'cant') {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
-      if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
+      if (stopped.has(i)) plan.hints[side][orig] = 'pursuit';
+      else if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
         // A refusal can name the move the player tried to use. Treat
         // this only as a hint among choices offered by this request.
         plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
@@ -338,6 +353,7 @@ function planSegment(segment, dex, readAnnouncements) {
         plan.order.push(isEncored ? { side, slot, kind: 'cant' } : { side, slot, kind: 'move', moveid });
       }
       plan.actions[side][slot] = {
+        user: parts[2],
         moveid,
         zMove: powering.delete(parts[2]),
         target,
@@ -396,6 +412,30 @@ function recoverChargeTargets(plans) {
             break;
           }
         }
+      }
+    }
+  }
+}
+
+/**
+ * An Instruct repeats a move at the place its user had chosen. Where a foe had drawn
+ * that one to itself (Rage Powder), only the repeated one shows the choice.
+ */
+function recoverRepeatedTargets(plans, segments) {
+  const last = new Map();
+  for (const [t, lines] of segments.entries()) {
+    const instructed = new Set();
+    for (const line of lines) {
+      const [, kind, who, what, target] = line.split('|');
+      if (kind === '-singleturn' && what === 'move: Instruct') instructed.add(who);
+      if (['switch', 'drag', 'cant'].includes(kind)) instructed.delete(who);
+      if (['switch', 'drag'].includes(kind)) last.delete(who);
+      if (kind !== 'move') continue;
+      const action = Object.values(plans[t].actions).flat().find(x => x?.user === who && x.moveid === toID(what) && x.target === target);
+      const before = last.get(who);
+      if (!instructed.delete(who)) last.set(who, action);
+      else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') && target.slice(0, 3) !== before.target?.slice(0, 3)) {
+        Object.assign(before, { aimed: target, landsOn: t });
       }
     }
   }
@@ -1337,7 +1377,7 @@ function choiceFor(side, plan, state, notes) {
     if (moveTarget && CHOOSABLE_TARGETS.has(moveTarget)) {
       // The target shown is where the move landed. Redirection can
       // make the player's choice different, so try that slot first.
-      const loc = action.target ? targetLoc(side, action.target) : null;
+      const loc = action.target ? targetLoc(side, action.aimed || action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
       if (action.redirected && options[0] === ` ${loc > 0 ? '+' : ''}${loc}`) options.push(options.shift());
       // A fainted target can lose the letter of its position but
@@ -2630,9 +2670,18 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       const line = now?.wantHard[now.from];
       if (line?.startsWith('|move|') && tagsOf(line).from === 'move: ' + frame.preMove.name) {
         const [, , actor, name] = line.split('|');
-        const index = items.findIndex(m => m.name === name);
-        if (actor === String(battle.activePokemon) && index >= 0 && items[index] !== sampled) {
-          frame.called = { i, index, sampled: sampled.id, user: battle.activePokemon };
+        const user = battle.activePokemon;
+        // A call with the power of a crystal names the Z-Move that the one it calls becomes: a
+        // face for each power that this one can have then.
+        const powered = battle.dex.moves.get(name).isZ && new Map();
+        for (const [index, m] of powered ? items.entries() : []) {
+          const z = m.category !== 'Status' && this.actions.getActiveZMove(battle.dex.getActiveMove(m), user);
+          const key = z.name === name && [z.basePower, z.category, z.priority].join();
+          if (key && !powered.has(key)) powered.set(key, index);
+        }
+        const reps = powered ? [...powered.values()] : [items.findIndex(m => m.name === name)].filter(index => index >= 0);
+        if (actor === String(user) && reps.length && !reps.some(index => items[index] === sampled)) {
+          frame.called = { i, reps, sampled: sampled.id, user };
         }
       }
     }
@@ -2734,8 +2783,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const prev = frame;
     // Confirm that the caller used the actual selection for this user.
     if (prev?.called && prev.called.user === pokemon && prev.called.sampled === toID(moveOrMoveName)) {
-      const { i, index } = prev.called;
-      out.set(i, { reps: [index], groups: new Map(), wrong: true, shifts: true, suggestion: true });
+      const { i, reps } = prev.called;
+      out.set(i, { reps, groups: new Map(), wrong: true, shifts: true, suggestion: true });
       count('called move samples read');
       prev.called = null;
     }
@@ -3574,12 +3623,18 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     }
     const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
     state.closing = !cutEarly && k === segments.length - 1 && /^\|(?:win\||tie)/.test(battleLines(segments[k]).at(-1));
+    // One saved before it was over says no more than what it had printed by then: nothing is chosen after that.
+    const unended = !recorded && !cutEarly && k === segments.length - 1 && k > 0 && !state.closing;
     let guard = 0;
     while (!recorded && !battle.ended) {
       if (k >= 1 && battle.turn > k) break;
       if (k === 0 && battle.turn >= 1) break;
       const waiting = battle.sides.filter(s => s.requestState);
       if (!waiting.length) break;
+      if (unended) {
+        const { wantHard, gotHard } = compare(k, battle.log.slice(logAt));
+        if (gotHard.length === wantHard.length && gotHard.every((line, i) => line === wantHard[i])) break;
+      }
       if (ending) {
         const { wantHard, gotHard } = compare(k, battle.log.slice(logAt));
         if (gotHard.length === wantHard.length - 1 && gotHard.every((line, i) => line === wantHard[i])) {
@@ -4060,9 +4115,9 @@ export function switchAfter(lines, i) {
 }
 
 // A Pokemon's turn to act opens with its move, with what kept it from moving,
-// with its confusion, or with its waking up or thawing. A Z-Power, a change of forme that
+// with its confusion or the end of it, with its infatuation, or with its waking up or thawing. A Z-Power, a change of forme that
 // names no cause (Stance Change) and a Chilly Reception are told of just before the move.
-const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-prepare\|.*\|\[premajor\]$|^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
+const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-prepare\|.*\|\[premajor\]$|^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: Attract(?:\||$)|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|-formechange\|[^|]+\|[^|]+\|?$/;
 
 export function opensMoveAct(text) {
   if (!OPENS_ACT.test(text)) return false;
@@ -4077,6 +4132,16 @@ export function opensMoveAct(text) {
 
 /** Whether a line says what an item or an ability did. */
 const announces = text => /^\|-(?:item|enditem|ability)\|/.test(text) || /^(?:item|ability): /.test(tagsOf(text).from);
+
+/** Keep the line of another play of turn `t` that names who acted first there, or what one of them holds: no roll changes that. */
+function nameBehind(common, t, probe) {
+  const [d] = probe.badTurn === t ? probe.diffs : [];
+  const expected = d?.expected || '', actual = d?.actual || '', { behind } = common;
+  if (d && !(behind?.turn === t && behind.index > d.index) && (announces(actual) ? !announces(expected) :
+    opensMoveAct(expected) && opensMoveAct(actual) && expected.split('|')[2] !== actual.split('|')[2])) {
+    common.behind = { turn: t, index: d.index, actual };
+  }
+}
 
 /**
  * How well a run agreed with turn `t`, as `[lines, fields, shared]`.
@@ -4305,14 +4370,8 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   const remember = (probe) => {
     const start = probe.starts?.[t] ?? 0;
     // With an unwanted secondary rolled away, an action by another Pokemon can
-    // still be there, or what an item or ability of the trial's does. Name it:
-    // no roll changes which of them acts first, or what they hold.
-    const [d] = probe.badTurn === t ? probe.diffs : [];
-    const expected = d?.expected || '', actual = d?.actual || '', { behind } = common;
-    if (d && !(behind?.turn === t && behind.index > d.index) && (announces(actual) ? !announces(expected) :
-      opensMoveAct(expected) && opensMoveAct(actual) && expected.split('|')[2] !== actual.split('|')[2])) {
-      common.behind = { turn: t, index: d.index, actual };
-    }
+    // still be there, or what an item or ability of the trial's does.
+    nameBehind(common, t, probe);
     return {
       score: scoreOf(probe, t),
       diffs: probe.diffs,
@@ -4437,8 +4496,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   // asked first. Another one before it on that Pokemon can have left it a point more or less
   // under the same percentage, which is also all that can change what goes by a maximum.
   const beyondDice = (diff, blamed) => {
-    const { expected, actual } = { ...diff, ...diff.hit }, apart = hpApart(expected, actual), who = expected.split('|')[2];
+    const { expected, actual } = { ...diff, ...diff.hit }, apart = hpApart(expected, actual);
+    // The log can also end before what came next.
     if (!apart || goesByHp(common, t, diff.index)) return false;
+    const who = expected.split('|')[2];
     if (apart > common.directed) return blamed || Boolean(tagsOf(expected).from);
     return blamed && !tagsOf(expected).from && !(observedTurns.get(common.segments[t]) || []).slice(0, diff.index).some(line => HP_FIELD[line.split('|')[1]] && line.split('|')[2] === who);
   };
@@ -5281,6 +5342,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   const unmasked = unmaskWithSheet(lines, sheets, forced);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
   recoverChargeTargets(fullPlans);
+  recoverRepeatedTargets(fullPlans, splitTurns(unmasked.lines));
   const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
   const segments = fullSegments.slice(0, segLimit);
   const plans = fullPlans.slice(0, segLimit);
@@ -5320,6 +5382,8 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
  *                     searched. A pin on a turn that fails is dropped and searched.
  *                     `proof`, the dice and choices the proof was read under, only
  *                     says whether the first run broke it (`brokenProof`).
+ * @param settledRolls  the pins on the turn that fails were worked out for its lines:
+ *                     they stay unless the turn gets further without them.
  * @param threads      how many threads the dice search may use, this one included;
  *                     the machine's own count by default. The answer is the same
  *                     for any count.
@@ -5381,6 +5445,7 @@ async function reconstructOnce({
   variantBudget = maxVariants,
   redrawBudget = Infinity,
   directed = false,
+  settledRolls = false,
   samplePriorities = false,
   preferredChoice = null,
   maxBacktracks = 6,
@@ -5640,9 +5705,18 @@ async function reconstructOnce({
     const known = localExact?.get(t);
     const held = known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo;
     const clearFrom = held ? t + 1 : t;
+    const before = settledRolls && !held && { run, subs: { ...subs }, subTurn: { ...subTurn }, variant: variants[t] };
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = carried[k] || 0;
     run = await playTrial('after clearing a turn', clearFrom);
+    // Rolls worked out for the lines of this very turn stand unless it gets further without
+    // them. What comes after those lines is still to be drawn.
+    if (before && run.badTurn === t && scoreOf(before.run, t)[0] >= scoreOf(run, t)[0]) {
+      for (const [i, value] of Object.entries(before.subs)) if (before.subTurn[i] === t) { subs[i] = value; subTurn[i] = t; }
+      variants[t] = before.variant;
+      run = before.run;
+      count('worked out rolls kept');
+    }
   }
 
   // Backtracking throws away turns that were already right, on the chance that a
@@ -5811,6 +5885,7 @@ async function reconstructOnce({
     // searched again after a carried choice moved keeps the one it held.
     const entering = variants[t] || 0;
     const walked = [{ variant: entering, choices: choicesOn(run, t), score: scoreOf(run, t), searched: null }];
+    const told = /^\|-singleturn\|/.test(run.diffs[0]?.actual);
     variantsAt.set(t, walked);
 
     // A turn that cannot be finished is still worth what it got through, and
@@ -6001,6 +6076,8 @@ async function reconstructOnce({
       }
       walked.push({ variant: v, choices: choicesOn(probe, t), score, searched: null });
       if (probe.badTurn === null || probe.badTurn > t) { solved = true; break; }
+      // A move that is told of before anybody acts (Focus Punch) hides who would have been first with another one.
+      if (told) nameBehind(common, t, probe);
       const item = {
         v,
         score,
@@ -6583,14 +6660,18 @@ async function reconstructOnce({
     // A line that is no HP figure - a lock, a sleep or a confusion ending a
     // turn early or late - was decided by a die thrown when it began, which
     // showed nothing then. So every earlier turn is tried, latest first, for a
-    // die that brings this turn closer, and only such a die is redrawn.
-    const attacker = hiddenCulprit(segments[t], run.diffs[0]?.expected, channel);
+    // die that brings this turn closer, and only such a die is redrawn. So it is
+    // for the damage of a trap that ends here instead.
+    const [hurtLine, endLine] = [run.diffs[0]?.expected, run.diffs[0]?.actual].map(l => String(l).split('|'));
+    const outlasted = hurtLine[1] === '-damage' && endLine[1] === '-end' && hurtLine[2] === endLine[2] &&
+      hurtLine.some(part => part.startsWith('[from] ') && part.replace(/^\[from\] (move: )?/, '') === endLine[3]);
+    const attacker = !outlasted && hiddenCulprit(segments[t], run.diffs[0]?.expected, channel);
     // A short trial only goes back to turns that can have moved this HP, and by no more than those can.
     const brief = stopAtMismatch && directed && directed !== true, hurt = !brief || blameTurns(segments, t, run.diffs[0]?.expected, []).length;
     const onAttacker = attacker && (backtracks % 2 === 1 || !hurt);
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
-    const hpFigure = /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
+    const hpFigure = !outlasted && /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
     const [wanted, shown] = stopAtMismatch && hpFigure && !onAttacker ? [run.diffs[0].expected, run.diffs[0].actual].map((l) => {
       const p = String(l).split('|');
       return HP_FIELD[p[1]] && p[2] === String(line).split('|')[2] ? hpRank(String(p[HP_FIELD[p[1]]]).split(' ')[0], false)?.rank : undefined;
