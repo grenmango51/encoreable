@@ -261,6 +261,9 @@ the search can try its index in the array Showdown sampled. A locked
 continuation still needs a choice in the replay. Its release gives
 no further evidence about starting move slots. A choice refused over a
 lock, or a move only one log shows as locked, redraws how long the lock lasts.
+An entrance or hit handler can change another Pokémon’s HP. Require
+the named holder, effect and recipient, and for a hit the exact
+preceding loss on the supplied team, before reading that change.
 A public item consumption can supply an
 HP reading through Showdown's Eat callback if the holder, effect and
 single change agree and no unresolved input affects the answer.
