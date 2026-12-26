@@ -11876,7 +11876,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return real;
   };
 
-  const hitForRecoil = training && new WeakMap();
+  const hitForResponse = training && new WeakMap();
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
     // When fitting successive HP lines, ask about each participant
@@ -11906,8 +11906,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const before = target.hp;
         const start = battle.log.length;
         const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
-        if (effect.recoil && !hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
-          hitForRecoil.set(effect, hitForRecoil.has(effect) ? null : {
+        if (!hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
+          hitForResponse.set(effect, hitForResponse.has(effect) ? null : {
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
           });
         }
@@ -12013,7 +12013,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const run = () => recoil.call(this, total, move, pokemon);
       if (state.dry || state.ended || !move.recoil || move.multihit || move.spreadHit ||
           move.isZ || move.isMax || battle.activeMove !== move) return run();
-      const hit = hitForRecoil.get(move);
+      const hit = hitForResponse.get(move);
       const rec = byPokemon.get(pokemon);
       const base = battle.dex.moves.get(move.id);
       if (!rec || !hit?.rec || hit.source !== pokemon || hit.amount !== total || !base.exists ||
@@ -12216,7 +12216,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (state.dry || state.ended) return run();
         const holder = other ? effectHolder : undefined;
         if (hit && (!Number.isInteger(args[0]) || args[1] !== holder)) return run();
-        const rec = holder ? training.recipient(holder, hit ? args[0] : undefined) : byPokemon.get(args[0]);
+        // A rounded loss can supply several values to DamagingHit. Require
+        // one direct hit and replay the response for all of them, as for recoil.
+        const owner = hit && byPokemon.get(holder);
+        let loss;
+        if (hit && !(owner.exact && owner.kn.known)) {
+          const [amount, , source, move] = args;
+          loss = hitForResponse.get(move);
+          if (!loss || loss.rec !== owner || loss.source !== source || move !== battle.activeMove ||
+              move.multihit || move.spreadHit || loss.amount !== amount) return run();
+        }
+        const rec = holder ? training.recipient(holder, hit && !loss ? args[0] : undefined) : byPokemon.get(args[0]);
         if (!rec) return run();
         const p = rec.pokemon;
         if (holder) {
@@ -12246,14 +12256,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // Do not carry a private counter from one callback into the next.
         // Every dry row and hidden assignment must write the same value.
         let next;
-        const trial = counter ? () => {
+        const trial = loss ? dealt => callback.call(this, dealt, ...args.slice(1)) : counter ? () => {
           run();
           const value = handler.state[counter.key];
           next ??= value;
           if (!Number.isFinite(value) || next !== value) next = NaN;
         } : run;
-        const apply = readChange(p, trial, ask => training.residual(rec, effect, ask, afterMove, { counter, holder }), (undo, uncertain) => {
+        const read = loss ? ask => training.contact(rec, loss, args[0], ask, effect) :
+          ask => training.residual(rec, effect, ask, afterMove, { counter, holder });
+        const apply = readChange(p, trial, read, (undo, uncertain) => {
           if (holder) watchState(handler.state, undo, uncertain);
+          if (loss) {
+            for (const [mon, key] of [[p, 'lastDamage'], [holder, 'hurtThisTurn'], [holder, 'attackedBy']]) {
+              const restore = watchProp(mon, key, () => { if (calculating) uncertain(); });
+              if (restore) undo.push(restore);
+            }
+          }
           if (afterMove || hit) {
             // Even an exact loss on one target need not give the total.
             const move = args[hit ? 3 : 2];
