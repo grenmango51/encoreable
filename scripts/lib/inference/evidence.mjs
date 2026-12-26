@@ -88,11 +88,27 @@ export async function evEvidence({ knowledge, natures, covered, ...options }) {
       maskKeys: mask => Array.from(hp).filter(i => mask[i]), ev: true });
   }
   const inputs = new Map();
-  for (const [id, { known }] of knowledge) {
-    const keys = new Uint8Array(size).fill(1);
+  // The first pass has already checked some HP displays and hits.
+  // Keep the union of every input any surviving EV/IV pair supplies,
+  // separately for each nature when the first pass distinguished them.
+  const masks = new Map(), full = new Uint8Array(size).fill(1);
+  const mask = pairs => {
+    if (!pairs) return full;
+    if (!masks.has(pairs)) {
+      let support = 0n;
+      for (const [ev, ivs] of pairs.entries()) support |= BigInt((ivs ?? 0xffffffff) >>> 0) << BigInt(ev >> 2);
+      masks.set(pairs, support ? Uint8Array.from(full, (_, i) => Number((support >> BigInt(i)) & 1n)) : full);
+    }
+    return masks.get(pairs);
+  };
+  for (const [id, { known, pairs, conditional }] of knowledge) {
+    const keys = mask(pairs?.hp).slice();
     const dom = Object.fromEntries(FLAT.map(s => [s, new Uint8Array(size).fill(1, 0, 1)]));
+    const stats = Object.keys(pairs || {}).filter(s => s !== 'hp');
+    const byNature = n => Object.fromEntries(stats.map(s => [s,
+      mask(conditional?.[s]?.find(g => g.natures.includes(n))?.pairs || pairs[s])]));
     inputs.set(id, { known, keys, dom, ties: {},
-      natures: known ? null : new Map(natures.map(n => [n, { keys, dom }])) });
+      natures: known ? null : new Map(natures.map(n => [n, { keys, dom, inputs: byNature(n) }])) });
   }
   const start = eventsNow();
   const result = await evReader.evidencePass({ ...options, knowledge: inputs, cache: new Map(), simCache: new Map(),
@@ -4226,16 +4242,16 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
 /** EV formats use the same verified stream, hidden-equipment alternatives
  * and order reader. They project the simulator's distinct stored stats to
  * EV/IV pairs instead of allocating a joint Stat Point table. */
-async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden, readTraining }) {
+async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden, readTraining, beforeTurn = Infinity }) {
   verificationFlags();
   const lines = inputLog.filter(l => l.startsWith('>'));
   const pre = await replayRaw(lines);
   const view = channelView(pre, channel);
-  const prefix = verifiedPrefix(view, observed, Infinity, false);
-  if (!prefix.verifiedAll) return null;
+  const prefix = verifiedPrefix(view, observed, beforeTurn, false);
+  if (!prefix.verifiedAll && prefix.turn !== beforeTurn) return null;
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache: new Map(), simCache: new Map(),
-    record: true, exact: false, beforeTurn: Infinity, hidden, readTraining,
+    record: true, exact: false, beforeTurn, hidden, readTraining,
   });
 }
 
@@ -4993,7 +5009,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           rows = Array.from({ length: SPAN }, () => new Set());
           for (const [nature, sub] of rec.kn.natures) {
             if (ev) {
-              for (let v = 0; v < SPAN; v++) rows[0].add(rec.statFor(nature, stat, v, forme));
+              const allowed = sub.inputs[stat];
+              for (let v = 0; v < SPAN; v++) if (!allowed || allowed[v]) rows[0].add(rec.statFor(nature, stat, v, forme));
               continue;
             }
             if (!sub.keys.includes(1) || FLAT.some(s => !sub.dom[s].includes(1))) continue;
@@ -9710,15 +9727,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * above it, max HP above that so no Focus Sash can fire - and the attacker's
    * HP is read afterwards.
    */
-  const drainChange = (S, last, what) => dealtChange(S, last, what, 'drn', (d) => {
-    const V = last.victim.pokemon;
+  const feedDrain = (user, V, move, d) => {
     const undo = patchAll([{ pokemon: V, maxhp: Math.max(V.maxhp, d + 2), hp: d + 1 }]);
     try {
-      battle.spreadDamage([d], [V], S.pokemon, last.move);
+      return battle.spreadDamage([d], [V], user, move)[0];
     } finally {
       undo();
     }
-  });
+  };
+  const drainChange = (S, last, what) => dealtChange(S, last, what, 'drn',
+    d => feedDrain(S.pokemon, last.victim.pokemon, last.move, d));
 
   /**
    * What a Substitute a hit broke took: all it had left. Fresh, that is what
@@ -12078,9 +12096,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return real;
   };
 
+  const draining = training && new WeakMap();
   const hitForResponse = training && new WeakMap();
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
+    // Showdown heals inside spreadDamage once per damaged target.
+    // Remember each separate input before any of the callbacks run.
+    if (training && !state.dry && !state.ended && effect?.drain && !effect.multihit && targetArray) {
+      for (const [i, target] of targetArray.entries()) {
+        const hit = target && pendingHits.get(target);
+        if (!hit || hit.blockedBySub || hit.source !== source || hit.move !== effect || hit.real !== damage[i]) continue;
+        draining.set(target, { source, effect, before: target.hp, start: battle.log.length });
+      }
+    }
     // When fitting successive HP lines, ask about each participant
     // before applying the spread hit. Its targets can interact during
     // Damage, so these rows only suggest edits for a fresh replay.
@@ -12136,10 +12164,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // The caller supplies the simulator callback and the inputs that
     // are allowed to vary. A single coin flip is harmless only when
     // both branches yield the same answer for every assignment.
-    const readChange = (p, run, read, protect = null) => {
+    const readChange = (p, run, read, protect = null, pair = null) => {
       const undo = [];
       const start = battle.log.length;
-      const single = () => channelView(battle.log.slice(start), channel).length === 1;
+      // A different number of lines or different actors is unresolved.
+      // A different exact HP on the supplied side is a completed probe
+      // incompatible with every hidden endpoint.
+      const endpoint = () => {
+        const shown = channelView(battle.log.slice(start), channel);
+        if (!pair) return shown.length === 1 ? p.hp : null;
+        if (shown.length !== 2 || !shown[0].line.startsWith(`|-damage|${pair.giver}|`) ||
+            !shown[1].line.startsWith(`|-heal|${pair.user}|`)) return null;
+        return shown[pair.known].line === pair.lines[pair.known].line ? p.hp : -1;
+      };
       let dependent = false, chance, flipped;
       const uncertain = () => { dependent = true; };
       const ask = (max, hp, totals) => {
@@ -12161,8 +12198,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           calculating++;
           try { run(total); } finally { calculating--; }
           drew ||= flipped;
-          if (dependent || p.maxhp !== max || p.baseMaxhp !== max || !single()) return null;
-          return p.hp;
+          if (dependent || p.maxhp !== max || p.baseMaxhp !== max) return null;
+          return endpoint();
         };
         // One hidden-assignment check for all totals with the same
         // starting HP. Keep every line for the comparison, then hand
@@ -12205,7 +12242,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         rowRun = previous;
         for (const restore of undo.reverse()) restore();
       }
-      return apply && (() => single() && apply());
+      return apply && (() => endpoint() === p.hp && apply());
+    };
+
+    const watchHit = (undo, uncertain, p, holder, move) => {
+      const fields = holder ? [[p, 'lastDamage'], [holder, 'hurtThisTurn'], [holder, 'attackedBy']] : [];
+      if (move) fields.push([move, 'totalDamage'], [move, 'hitTargets']);
+      for (const [obj, key] of fields) {
+        const restore = watchProp(obj, key, () => { if (calculating) uncertain(); });
+        if (restore) undo.push(restore);
+      }
     };
 
     // The damage total is public only through the victim's displays.
@@ -12228,12 +12274,54 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return result;
     };
 
+    // Ask spreadDamage what it would hand heal for each possible loss,
+    // then run that heal at the real call site under every compatible HP.
+    // The dry loss must be exactly the one asked for, even on a knockout.
+    const readDrain = (p, target, raw) => {
+      const { effect: move, before, start } = draining.get(target);
+      draining.delete(target);
+      const rec = byPokemon.get(p), victim = byPokemon.get(target);
+      const total = before - target.hp;
+      const end = battle.log.length, last = view.findLast(e => e.at < end);
+      if (!rec || !victim || !last || last.at < start || total <= 0 || total !== p.lastDamage ||
+          move !== battle.activeMove || move.isZ || move.isMax ||
+          !sameAnswer(move.drain, battle.dex.moves.get(move.id).drain) ||
+          !battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${move.name}|`)) return;
+      const hit = { rec: victim, start: last.at, end };
+      const amountFor = d => guarded(() => {
+        const calls = [];
+        const restore = override(battle, 'heal', (value, to, from, cause) => {
+          calls.push(to === p && from === target && cause === 'drain' ? value : null);
+        });
+        try {
+          if (feedDrain(p, target, move, d) === d && calls.length === 1) return calls[0];
+        } finally { restore(); }
+      });
+      const amounts = new Map([[total, raw]]);
+      const read = ask => training.drain(rec, hit, total, (max, hp, losses) => {
+        for (const d of losses) if (!amounts.has(d)) {
+          const amount = amountFor(d);
+          if (!Number.isFinite(amount)) return null;
+          amounts.set(d, amount);
+        }
+        return ask(max, hp, losses);
+      });
+      return readChange(p, d => heal.call(battle, amounts.get(d), p, target, 'drain'), read,
+        (undo, uncertain) => watchHit(undo, uncertain, p, target, move));
+    };
+
     // At a move's ordinary heal, replay the effects on just this
     // recipient. The same move may have already healed a teammate or
     // failed on one at full HP. Let Showdown compute and apply the heal.
     const heal = battle.heal;
     battle.heal = function (amount, p, source, move) {
       const run = () => heal.apply(this, arguments);
+      if (!state.dry && !state.ended && move === 'drain' && p && draining.get(source)?.source === p) {
+        const apply = readDrain(p, source, amount);
+        const result = run();
+        apply?.();
+        return result;
+      }
       if (state.dry || state.ended || !move?.heal || move.effectType !== 'Move' || move.category !== 'Status' ||
           !byPokemon.has(p) || !source || move !== battle.activeMove ||
           !sameAnswer(move.heal, battle.dex.moves.get(move.id).heal) ||
@@ -12469,6 +12557,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               counter && (counter.turn !== battle.turn || p.statusState[counter.key] !== counter.value) ||
               Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source', counter?.key].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
+        // A residual can take HP from one slot and return it to
+        // another. Both actors must be public, with one on the
+        // supplied side. Require the exact line on that side in each
+        // trial. Its counterpart can then distinguish hidden maxima.
+        if (condition && callbackName === 'onResidual' && handler.state.sourceSlot) {
+          const user = battle.getAtSlot(handler.state.sourceSlot), other = byPokemon.get(user);
+          const known = rec.exact && rec.kn.known ? 0 : other?.exact && other.kn.known ? 1 : null;
+          const visible = training.trialView || view;
+          const i = visible.findIndex(e => e.at >= battle.log.length);
+          const [loss, gain] = visible.slice(i, i + 2), fields = loss?.line.split('|');
+          if (other && other.side !== rec.side && known != null && fields?.[1] === '-damage' && fields[2] === String(p) &&
+              fields[4] === '[from] ' + effect.name && fields[5] === '[of] ' + user &&
+              gain?.line.startsWith(`|-heal|${user}|`) && gain.line.endsWith('|[silent]')) {
+            const hidden = known ? rec : other, pair = { user, giver: p, known, lines: [loss, gain] };
+            const apply = readChange(hidden.pokemon, run,
+              ask => training.residual(hidden, effect, ask, false, { transfer: pair }),
+              (undo, uncertain) => watchState(handler.state, undo, uncertain, 'sourceSlot'), pair);
+            const out = run();
+            apply?.();
+            return out;
+          }
+        }
         // Do not carry a private counter from one callback into the next.
         // Every dry row and hidden assignment must write the same value.
         let next;
@@ -12482,20 +12592,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ask => training.residual(rec, effect, ask, afterMove, { counter, holder });
         const apply = readChange(p, trial, read, (undo, uncertain) => {
           if (holder) watchState(handler.state, undo, uncertain);
-          if (loss) {
-            for (const [mon, key] of [[p, 'lastDamage'], [holder, 'hurtThisTurn'], [holder, 'attackedBy']]) {
-              const restore = watchProp(mon, key, () => { if (calculating) uncertain(); });
-              if (restore) undo.push(restore);
-            }
-          }
-          if (afterMove || hit) {
-            // Even an exact loss on one target need not give the total.
-            const move = args[hit ? 3 : 2];
-            for (const key of ['totalDamage', 'hitTargets']) {
-              const restore = move && watchProp(move, key, () => { if (calculating) uncertain(); });
-              if (restore) undo.push(restore);
-            }
-          }
+          // Even an exact loss on one target need not give the total.
+          if (afterMove || hit) watchHit(undo, uncertain, p, loss && holder, args[hit ? 3 : 2]);
           // Only proposed teams may assume the trial's condition state.
           if (!training.trialHistory && (status || weather || condition)) {
             const count = condition && layers.get(handler.state);
