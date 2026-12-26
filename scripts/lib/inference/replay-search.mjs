@@ -144,10 +144,7 @@ function focus(diff, turns, slots, log = []) {
     if (actor) found.add(actor);
   }
   // A move that reached other targets names them only by their places.
-  if (otherHits(diff)) {
-    const [want, got] = [diff.expected, diff.actual].map(line => line.split('|[spread] ')[1].split(','));
-    for (const [place, slot] of standing(diff, turns, slots)) if (slot && want.includes(place) !== got.includes(place)) found.add(slot);
-  }
+  for (const slot of changedTargets(diff, turns, slots)) found.add(slot);
   const met = new Set();
   const read = line => {
     for (const [who, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
@@ -1490,6 +1487,12 @@ function otherLength(diff) {
 function otherHits(diff) {
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|[spread]'));
   return want[0].startsWith('|move|') && want[0] === got[0] && want.length === 2 && got.length === 2;
+}
+
+function* changedTargets(diff, turns, slots) {
+  if (!otherHits(diff)) return;
+  const [want, got] = [diff.expected, diff.actual].map(line => line.split('|[spread] ')[1].split(','));
+  for (const [place, slot] of standing(diff, turns, slots)) if (slot && want.includes(place) !== got.includes(place)) yield slot;
 }
 
 // Whether a move nobody aims, such as Stealth Rock, only names another target
@@ -5713,6 +5716,38 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (await trySparing() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || (chaining || order === 'chain') && stopped.length && await chase(stopped)) break experiments;
+      // Showdown reads the item directly to decide groundedness. Ask
+      // again with each item only where that spread move reached a
+      // different target. The same item can undo an earlier Speed order.
+      for (const slot of changedTargets(diff, turns, slots)) {
+        if (!slot.items.length) continue;
+        let items;
+        await playedAgain(best, diff.turn, b => {
+          const side = b.sides[slot.s], mon = side.pokemon.find(p => p.set === side.team[slot.i]);
+          if (!mon) return;
+          const { isGrounded } = mon;
+          mon.isGrounded = function (...args) {
+            const ask = () => isGrounded.apply(this, args), now = ask();
+            if (!items && b.turn === diff.turn && b.activeMove?.name === want[3]) {
+              if (mon.item && withEach(b, mon, [''], ask)[0] !== now) items = [''];
+              else {
+                const names = b.dex.items.all().map(item => item.name);
+                const answers = withEach(b, mon, names, ask);
+                items = names.filter((_, i) => answers[i] !== now);
+              }
+            }
+            return now;
+          };
+        });
+        for (const item of items || []) {
+          if (done()) break experiments;
+          const trial = await test(replace(best.sets, slot, { item }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && actorsOf(difference(trial)).includes(slot)) await placed({ trial, moved: [] });
+          if (further()) break experiments;
+        }
+      }
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);
       if (mistyped && !mistyped.pinned) {
         const { dex } = validator, made = [], { moves: held, ivs, hpType: own } = best.sets[mistyped.s][mistyped.i];
