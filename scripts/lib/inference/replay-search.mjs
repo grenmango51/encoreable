@@ -2939,8 +2939,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!allowChangedEnd && rawLog.length !== best.built.rawLog.length) return;
       return { sets, built: { inputLog, rawLog, pins } };
     };
-    const refitTransfer = async (sets, slot, other, pins) => {
-      const base = await editedTrial(sets, slot, pins);
+    const refitTransfer = async (sets, slot, other, pins, both = false) => {
+      const base = await editedTrial(sets, slot, pins, false, both && other);
       if (!base) return;
       const previousLog = best.built.rawLog;
       work.passes++;
@@ -6492,6 +6492,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const trial = await test(earlier.sets, { built: { ...earlier.built, pins } }, 'prior');
               if (trial && better(trial.score, next.score)) next = trial;
               if (further()) break experiments;
+            }
+          }
+          // A recovery can need a new maximum after several earlier
+          // attackers. Drop a guessed damage item and retry the rolls.
+          // Keep the nature's boost but spare a second stat read on a hit.
+          if (linked && want[1] === '-heal' && repeatedDamage(turns, diff, want[2]) && !done()) {
+            const { earlierTargets, damageReads, statReads } = await inspectStats(best, true);
+            const used = statReads.get(slot), current = best.sets[slot.s][slot.i];
+            const { plus, minus } = validator.dex.natures.get(current.nature);
+            const spare = !given.nature && used?.has(minus) && validator.dex.natures.all()
+              .find(n => n.plus === plus && !used.has(n.minus));
+            for (const [source, targets] of earlierTargets) {
+              if (source.pinned || !source.items.includes('') || ![...targets.values()].some(t => t.has(slot))) continue;
+              const events = damageReads.get(`${source.side}:${source.i}`), item = best.sets[source.s][source.i].item;
+              if (!item || !events || !effectMatchesLooked(validator.dex, 'item', item, events)) continue;
+              const bare = replace(best.sets, source, { item: '' });
+              for (const teams of spare ? [bare, replace(bare, slot, { nature: spare.name })] : [bare]) {
+                if (done() || work.passes >= 36 * budgetScale) break;
+                if (await refitTransfer(teams, source, slot, best.built.pins, true)) break experiments;
+              }
             }
           }
           if (linked && want[1] === '-damage' && best.score[2] >= -4 && !done()) {
