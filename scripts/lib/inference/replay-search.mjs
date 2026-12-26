@@ -3428,7 +3428,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // stays: one of each priority, as far as there is room.
       const kept = [...required, ...optional].filter((m, k, all) => k < required.length || !all.slice(0, k).some(x => priority(x) === priority(m))).slice(0, 3);
       const kinds = new Map();
-      for (const id of optional.length ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
+      for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
         if (!has.includes(at.join()) && !kinds.has(key) &&
           (stopped ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
