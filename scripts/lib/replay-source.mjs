@@ -1844,8 +1844,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         const mon = ms?.origin === sKey && monOf(sKey);
         // One that transformed uses the moves of another with its own crystal.
         const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
-        if (species && !ms.ambiguous) {
-          const options = zMoveOptions(formatid, species, p[3], poweredBase(dex, p[3], from));
+        const optionsFor = species => zMoveOptions(formatid, species, p[3], poweredBase(dex, p[3], from));
+        if (mon && ms.ambiguous) {
+          // A powered choice under a possible disguise suggests a request
+          // for either actor, without revealing either one's item or slot.
+          for (const candidate of [mon, monOf(ms.ambiguous)]) {
+            if (candidate) candidate.zOptions = optionsFor(candidate.species);
+          }
+        } else if (species && !ms.ambiguous) {
+          const options = optionsFor(species);
           const items = new Set(options.map(o => o.item));
           const moves = new Set(options.map(o => o.move));
           if (items.size === 1) nameItem(holding(sKey), options[0].item);

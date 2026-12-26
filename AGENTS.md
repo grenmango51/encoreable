@@ -99,7 +99,9 @@ Random battles and Gen 9 VGC are out of scope.
   closed player reading only if every entrance is settled, with the simulator's
   full move pools for all possible formes and no forced disguise. In EV formats
   a public replacement can settle the actor back to its entrance. A revealed
-  Illusion user cannot switch in for itself. A swap clears that evidence. Unresolved
+  Illusion user cannot switch in for itself. A swap clears that evidence.
+  A powered move under an unresolved disguise suggests crystals and moves
+  on either possible user without requiring them on either. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
