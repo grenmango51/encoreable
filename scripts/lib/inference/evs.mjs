@@ -1033,12 +1033,13 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     // A knockout gives a lower bound. Every starting HP at or below
     // some simulator roll fits, including rolls beyond the last HP.
     const starts = faint && [...losses.keys()];
+    const enough = faint && Math.max(...starts);
     const rolled = new Map();
     const hpAlive = supportDamage(axes, maxima, losses, (values, i) => {
       if (faint ? !knockouts : remaining <= reserved) return;
       if (faint) knockouts--;
       else remaining--;
-      let row = ask(values);
+      let row = ask(values, enough);
       if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
       if (faint) {
         const most = Math.max(...row);
