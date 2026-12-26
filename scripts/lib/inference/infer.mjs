@@ -3440,7 +3440,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const stageStartEvents = eventsNow();
     const stage2aPrior = Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
-    const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5));
+    // A replay supplied by the team search has no prior reading. Let the
+    // measured replay and the number of relevant alternatives size its work.
+    const stage2aEventCapMax = STAGE2_SCALE * (playback ? STAGE2_LEAST :
+      Math.max(1_000_000, Math.floor(stage2aPrior * 0.5)));
 
     const survivingItems = new Map();
     const survivingAbilities = new Map();
