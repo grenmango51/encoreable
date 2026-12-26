@@ -3798,10 +3798,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
     const tryUnspared = async () => {
-      const slot = (want[1] === 'cant' ? want[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(want[1])) && !tagsOf(String(diff.expected)).from &&
+      const slot = (want[1] === 'cant' ? want[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(want[1])) &&
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = item => SPARING.some(event => item[`on${event}`]);
+      const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = (item, by = '') => SPARING.some(event => item[`on${by}${event}`]);
       if (!slot || got[1] === want[1] && got[2] === want[2]) return false;
+      // An ally can silently prevent a status even when it came from
+      // a named ability. Try removing that protection on its holder.
+      for (const by of standing(diff, turns, slots).values()) {
+        if (by?.s !== slot.s || by.pinned || !by.abilities.length) continue;
+        const held = best.sets[by.s][by.i].ability;
+        if (!spares(dex.abilities.get(held), 'Ally')) continue;
+        for (const ability of by.abilities) if (ability !== held && await tryChange(by, { ability })) return true;
+      }
+      if (tagsOf(diff.expected).from) return false;
       const others = [];
       if (!slot.pinned && slot.items.length && spares(dex.items.get(set.item))) {
         for (const item of dex.items.all()) {
@@ -3809,7 +3818,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         // Before, it can have been the ability of an ally that spared it that (Flower Veil).
         for (const by of slots.filter(x => x.s === slot.s && !x.pinned)) for (const ability of by.abilities) {
-          if (SPARING.some(event => dex.abilities.get(ability)[`onAlly${event}`])) others.push(replace(replace(best.sets, slot, { item: '' }), by, { ability }));
+          if (spares(dex.abilities.get(ability), 'Ally')) others.push(replace(replace(best.sets, slot, { item: '' }), by, { ability }));
         }
       }
       // A secondary can be lost when the move is prepared or when the
