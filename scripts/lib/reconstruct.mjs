@@ -5590,12 +5590,12 @@ async function reconstructOnce({
 
   // Every variant walked on a turn: up to `variantBudget`, and when unseen
   // choices fill the low digits (`radices`), each visible target choice at
-  // `low = 0` (`h * unseen`) too, so unseen moves never starve a target.
-  const variantList = (all, unseen, cap = variantBudget) => {
+  // one low digit too, so unseen moves never starve a target.
+  const variantList = (all, unseen, cap = variantBudget, low = 0) => {
     const w = Math.min(all, cap);
     const out = [...Array(w).keys()];
     if (unseen > 1) {
-      for (let v = unseen; v < all && out.length < w + cap; v += unseen) {
+      for (let v = low; v < all && out.length < w + cap; v += unseen) {
         if (v >= w) out.push(v);
       }
     }
@@ -5973,10 +5973,16 @@ async function reconstructOnce({
       Object.assign(subTurn, enteringSubTurn);
     };
     const allVariants = run.widths?.[t] || 1;
-    let turnVariants = variantList(allVariants, common.radices[t] || 0);
+    // When the move agrees but its target was never shown, a previous
+    // trial may already have found the unseen choice that got us this
+    // far. Keep that choice when sampling the other visible targets.
+    const unseenForT = common.radices[t] || 0;
+    const mismatch = run.diffs[0];
+    const keepChoice = stopAtMismatch && unseenForT && sameMoveHead(mismatch?.expected, mismatch?.actual) &&
+      !mismatch.expected.split('|')[4];
+    let turnVariants = variantList(allVariants, unseenForT, variantBudget, keepChoice ? entering % unseenForT : 0);
     const hasHidden = (run.hidden || []).includes(t) && turnVariants.length > 1;
     const slotDigits = run.slotDigits?.[t]?.length ? run.slotDigits[t] : null;
-    const unseenForT = common.radices[t] || 0;
     const specCache = slotDigits ? new Map() : null;
     const specOf = (v) => {
       if (!slotDigits) return null;
