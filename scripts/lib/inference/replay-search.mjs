@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
@@ -4482,14 +4482,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
-      // Its last move can be one that nobody uses twice in a row (Gigaton Hammer).
-      const before = [...turns.slice(0, d.turn).flat(), ...turns[d.turn].slice(0, d.index)].findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2])?.split('|') || [];
-      const spent = move => move.flags.cantusetwice && before[1] === 'move' && move.name === before[3];
-      const lowest = Math.min(...set.moves.map(m => dex.moves.get(m)).filter(move => !spent(move)).map(move => place(move)));
+      // A nominally slower choice can be disabled. Use the priorities
+      // Showdown gave the moves available at this request.
+      const actor = `${slot.side}:${identSlot(got[2])}`;
+      const lowest = base.built.variantsTried?.hidden.find(p => p.key === actor)?.lowest;
+      if (lowest == null) return false;
       const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
-        if (place(move) < lowest && place(move) <= latest && !kinds.has(key)) kinds.set(key, move);
+        if (place(move) < lowest && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];

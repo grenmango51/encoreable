@@ -365,8 +365,8 @@ Where new Speeds for both undo an earlier hit, one of them moves alone. An item 
 ability that turns a wrong line into a wrong order is followed the same way. Where a
 choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
 the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
-had chosen a move that comes later than those it is known by, by the priority its ability
-gives them (`tryLater`), or an attack where a Sucker Punch or an Upper Hand hit it (`tryAttacks`). One that sleep,
+had chosen a move that comes later than those it is known by, by the priorities Showdown
+gave the moves still available in that request (`tryLater`), or an attack where a Sucker Punch or an Upper Hand hit it (`tryAttacks`). One that sleep,
 a flinch or its own confusion stopped can have chosen a move of any priority: one of each finds its place (`tryStopped`).
 A flinch no move explains asks for an item or an ability that causes one (`flinches`). A boost
 that goes to the best stat names it: the spread then has to make that one the best
