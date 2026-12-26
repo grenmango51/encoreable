@@ -271,14 +271,25 @@ const FAINT_FIRST = Date.UTC(2026, 9, 19);
 const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
-  const out = lines.slice(), sooner = playedBefore(lines, FAINT_FIRST);
+  // Some servers name the setter on entry damage. Read the same
+  // wording before grouping the announcements with each switch.
+  const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
   let turn = 0, began = 0;
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
     if (out[i].startsWith('|turn|')) { turn++; began = i; }
-    if (sooner && /^\|-end\|[^|]*\|move: (?:Doom Desire|Future Sight)$/.test(out[i])) {
+    const delayed = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(out[i]);
+    if (delayed && Dex.forGen(3).moves.get(delayed[2]).flags?.futuremove) {
+      // A replacement request can publish the last move before the
+      // simulator appends the delayed attack's miss to it.
+      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed[1]) {
+        const last = out.findLastIndex((line, j) => j < i && j > began && /^\|(?:move|-anim)\|/.test(line));
+        if (last >= 0 && !out[last].includes('|[miss]') && out.slice(last + 1, i).some(line => line.startsWith('|switch|'))) {
+          out[last] += '|[miss]';
+        }
+      }
       const hit = from(out, i + 1, line => /^\|-(?:supereffective|resisted|crit)\|/.test(line)), fell = /^\|-damage\|([^|]*)\|0 fnt$/.exec(out[hit])?.[1];
-      if (fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
+      if (sooner && fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
         out.splice(hit + 1, 2, out[hit + 2], out[hit + 1]);
       }
     }
@@ -806,5 +817,5 @@ function thrown(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
