@@ -2216,7 +2216,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
   let intervalMiss = false;
   const allowed = (rec, M, token, survived) => {
     const key = `show|${rec.exact ? 'x' : 's'}|${M}|${token}`;
-    const store = simCache?.__pure?.has(key) ? simCache.__pure : cache;
+    const store = trace.pure?.has(key) ? trace.pure : simCache?.__pure?.has(key) ? simCache.__pure : cache;
     if (!store.has(key)) { intervalMiss = true; return null; }
     const band = store.get(key);
     if (!band || !survived) return band;
@@ -16696,6 +16696,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         coupled: out.coupled,
         reach: out.reach,
         hpOnly: out.hpOnly,
+        pure: pureCache.__pure,
       };
     },
     finish() {

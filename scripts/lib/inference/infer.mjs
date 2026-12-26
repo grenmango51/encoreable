@@ -7813,7 +7813,7 @@ async function inferOnce({
     for (let n = 0; n < 2; n++) {
       const pass = await evidencePass({
         inputLog: finalInput, observed: lines, channel, knowledge: final,
-        cache: finalCache, record: false, joints: 'deferred', traceOnly: true, hidden,
+        cache: finalCache, simCache, record: false, joints: 'deferred', traceOnly: true, hidden,
       });
       if (!pass) break;
       result.passes++;
