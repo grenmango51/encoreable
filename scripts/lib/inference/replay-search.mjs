@@ -3861,7 +3861,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // One that missed only in the log can have been given what makes its moves sure to hit.
     const missers = async () => {
       const made = [], reached = line => line.includes('[miss]') ? [] : line.find(tag => tag.startsWith('[spread]'))?.slice(9).split(',').filter(Boolean) || [''];
-      if (want[1] !== 'move' || [2, 3].some(i => want[i] !== got[i]) || got[1] !== 'move' ||
+      // After a preparation, Showdown can mark the animation as the miss.
+      if (!['move', '-anim'].includes(want[1]) || [1, 2, 3].some(i => want[i] !== got[i]) ||
         reached(want).length >= reached(got).length) return made;
       for (const { s, i, field } of await sureOf(best, diff.turn, want[2])) {
         const slot = slots.find(x => x.s === s && x.i === i);

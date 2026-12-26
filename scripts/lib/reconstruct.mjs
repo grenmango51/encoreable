@@ -363,6 +363,7 @@ function planSegment(segment, dex, readAnnouncements) {
         moveid,
         zMove: powering.delete(parts[2]), zBase,
         target,
+        noTarget: parts[4] === 'null' && parts.includes('[notarget]'),
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
       };
@@ -1293,6 +1294,14 @@ function choiceFor(side, plan, state, notes) {
       return `switch ${to + 1}`;
     }).join(', ');
   }
+
+  // Aiming at a fainted ally prints its name. With nobody left to
+  // aim at, Showdown's automatic choice can instead print null.
+  if (side.active.length > 1 && side.active.filter(p => p && !p.fainted).length === 1 &&
+      request.active.some((slot, i) => {
+        const action = plan.actions[sideId][i];
+        return action?.noTarget && action.needsTarget && slot?.moves?.find(m => !m.disabled)?.id === action.moveid;
+      })) return 'default';
 
   return request.active.map((slot, i) => {
     const own = request.side.pokemon[i];
@@ -3338,14 +3347,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // A move a hidden disable turned into Struggle - Imprison's, in doubles - is
   // recorded as `move struggle`, which the request it answered never offered,
   // so that line would be refused on replay. The
-  // choice that was written is recorded in its place.
+  // choice that was written is recorded in its place. A default choice
+  // can likewise serialize as a move without its required target.
   const written = {};
   if (!from || prefix) {
     const recordInput = battle.inputLog.push;
     battle.inputLog.push = function (line, ...rest) {
       const m = /^>(p[1-4]) (.*)$/.exec(String(line));
       const raw = m && written[m[1]];
-      const fixed = raw && /\bmove struggle\b/.test(m[2]) && !/\bstruggle\b/.test(raw) ? `>${m[1]} ${raw}` : line;
+      const fixed = raw && (raw === 'default' || /\bmove struggle\b/.test(m[2]) && !/\bstruggle\b/.test(raw)) ? `>${m[1]} ${raw}` : line;
       return recordInput.call(this, fixed, ...rest);
     };
   }
