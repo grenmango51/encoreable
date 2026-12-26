@@ -1688,6 +1688,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         if (!/^-(?:clearnegativeboost|boost|unboost|activate|start)$/.test(kind) || keyOf(identOf(who)) !== recipient) break;
         next++;
       }
+      // Using the new item may also trigger a donation before the
+      // original transfer is told. Leave the donation in place: the
+      // ordinary reader will see it after the first item is spent.
+      const shown = /^\|-item\|([^|]+)\|([^|]+)$/.exec(unmasked[next]);
+      const donation = next + (shown && keyOf(identOf(shown[1])) === recipient ? 1 : 0);
+      if (unmasked[donation]?.startsWith('|-activate|')) {
+        const gift = gainAt(donation);
+        if (gift?.recipient === recipient && (!shown || shown[2] === gift.item)) next = donation + 1;
+      }
     }
     const line = unmasked[next] || '';
     if (pairedGain(next, line.split('|'), tagsOf(line))) next++;

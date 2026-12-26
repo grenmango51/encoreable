@@ -49,4 +49,21 @@ export default async ({ played }) => {
       assert.deepEqual(inTodaysLines(older), lines);
     }
   }
+  // The stolen item is used, then an ally donates a replacement,
+  // all before the theft is announced. The replacement can announce
+  // itself, or be another copy of the stolen item.
+  for (const [held, item] of [['', 'White Herb'], ['', 'Air Balloon'], ['', 'Leftovers'], ['White Herb', 'White Herb']]) {
+    for (const channel of [0, 1, 2]) {
+      const { observed, formatid } = played('gen9doublesou', [
+        [{ species: 'Weavile', ability: 'Pickpocket', moves: ['Agility', 'Swords Dance'], item: held },
+          { species: 'Oranguru', ability: 'Symbiosis', moves: ['Protect', 'Calm Mind'], item }],
+        [{ species: 'Sylveon', ability: 'Cute Charm', moves: ['Charm', 'Quick Attack'], item: 'White Herb' },
+          { species: 'Flareon', ability: 'Flash Fire', moves: ['Protect'] }],
+      ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1 1, move 1'], ['move 2, move 2', 'move 2 1, move 1']], channel);
+      const read = side => setsFromLog(observed, side, formatid, { standIn: true, channel }).sets;
+      const slots = held ? read('p1') : [...read('p1'), read('p2')[0]];
+      assert(slots.every(set => set.boxes.item === 'read'));
+      assert.deepEqual(slots.map(set => set.item), held ? [held, item] : ['', item, 'White Herb']);
+    }
+  }
 };
