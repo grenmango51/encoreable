@@ -9594,15 +9594,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * above it, max HP above that so no Focus Sash can fire - and the attacker's
    * HP is read afterwards.
    */
-  const drainChange = (S, last, what) => dealtChange(S, last, what, 'drn', (d) => {
-    const V = last.victim.pokemon;
+  const feedDrain = (user, V, move, d) => {
     const undo = patchAll([{ pokemon: V, maxhp: Math.max(V.maxhp, d + 2), hp: d + 1 }]);
     try {
-      battle.spreadDamage([d], [V], S.pokemon, last.move);
+      return battle.spreadDamage([d], [V], user, move)[0];
     } finally {
       undo();
     }
-  });
+  };
+  const drainChange = (S, last, what) => dealtChange(S, last, what, 'drn',
+    d => feedDrain(S.pokemon, last.victim.pokemon, last.move, d));
 
   /**
    * What a Substitute a hit broke took: all it had left. Fresh, that is what
@@ -11891,6 +11892,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return real;
   };
 
+  let draining;
   const hitForResponse = training && new WeakMap();
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
@@ -11920,7 +11922,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const apply = independent(() => trainingRows(hit), null);
         const before = target.hp;
         const start = battle.log.length;
-        const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
+        // Drain happens inside spreadDamage, before it returns the actual loss.
+        const outer = draining;
+        draining = effect?.drain && !hit.blockedBySub && { source, target, effect, before, start };
+        let result;
+        try { result = origSpread.call(this, damage, targetArray, source, effect, instafaint); }
+        finally { draining = outer; }
         if (!hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
           hitForResponse.set(effect, hitForResponse.has(effect) ? null : {
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
@@ -12021,6 +12028,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return apply && (() => single() && apply());
     };
 
+    const watchHit = (undo, uncertain, p, holder, move) => {
+      const fields = holder ? [[p, 'lastDamage'], [holder, 'hurtThisTurn'], [holder, 'attackedBy']] : [];
+      if (move) fields.push([move, 'totalDamage'], [move, 'hitTargets']);
+      for (const [obj, key] of fields) {
+        const restore = watchProp(obj, key, () => { if (calculating) uncertain(); });
+        if (restore) undo.push(restore);
+      }
+    };
+
     // The damage total is public only through the victim's displays.
     // Require one matching call, one target and the ordinary move.
     const recoil = actions.applyRecoilDamage;
@@ -12041,12 +12057,52 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return result;
     };
 
+    // Ask spreadDamage what it would hand heal for each possible loss,
+    // then run that heal at the real call site under every compatible HP.
+    // The dry loss must be exactly the one asked for, even on a knockout.
+    const readDrain = (p, target, raw) => {
+      const { effect: move, before, start } = draining;
+      const rec = byPokemon.get(p), victim = byPokemon.get(target);
+      const total = before - target.hp;
+      if (!rec || !victim || !total || total !== p.lastDamage || move !== battle.activeMove ||
+          move.multihit || move.spreadHit || move.isZ || move.isMax ||
+          !sameAnswer(move.drain, battle.dex.moves.get(move.id).drain) ||
+          !battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${move.name}|`)) return;
+      const hit = { rec: victim, start, end: battle.log.length };
+      const amountFor = d => guarded(() => {
+        const calls = [];
+        const restore = override(battle, 'heal', (value, to, from, cause) => {
+          calls.push(to === p && from === target && cause === 'drain' ? value : null);
+        });
+        try {
+          if (feedDrain(p, target, move, d) === d && calls.length === 1) return calls[0];
+        } finally { restore(); }
+      });
+      const amounts = new Map([[total, raw]]);
+      const read = ask => training.drain(rec, hit, total, (max, hp, losses) => {
+        for (const d of losses) if (!amounts.has(d)) {
+          const amount = amountFor(d);
+          if (!Number.isFinite(amount)) return null;
+          amounts.set(d, amount);
+        }
+        return ask(max, hp, losses);
+      });
+      return readChange(p, d => heal.call(battle, amounts.get(d), p, target, 'drain'), read,
+        (undo, uncertain) => watchHit(undo, uncertain, p, target, move));
+    };
+
     // At a move's ordinary heal, replay the effects on just this
     // recipient. The same move may have already healed a teammate or
     // failed on one at full HP. Let Showdown compute and apply the heal.
     const heal = battle.heal;
     battle.heal = function (amount, p, source, move) {
       const run = () => heal.apply(this, arguments);
+      if (!state.dry && !state.ended && move === 'drain' && draining && draining.source === p && draining.target === source) {
+        const apply = readDrain(p, source, amount);
+        const result = run();
+        apply?.();
+        return result;
+      }
       if (state.dry || state.ended || !move?.heal || move.effectType !== 'Move' || move.category !== 'Status' ||
           !byPokemon.has(p) || !source || move !== battle.activeMove ||
           !sameAnswer(move.heal, battle.dex.moves.get(move.id).heal) ||
@@ -12281,20 +12337,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ask => training.residual(rec, effect, ask, afterMove, { counter, holder });
         const apply = readChange(p, trial, read, (undo, uncertain) => {
           if (holder) watchState(handler.state, undo, uncertain);
-          if (loss) {
-            for (const [mon, key] of [[p, 'lastDamage'], [holder, 'hurtThisTurn'], [holder, 'attackedBy']]) {
-              const restore = watchProp(mon, key, () => { if (calculating) uncertain(); });
-              if (restore) undo.push(restore);
-            }
-          }
-          if (afterMove || hit) {
-            // Even an exact loss on one target need not give the total.
-            const move = args[hit ? 3 : 2];
-            for (const key of ['totalDamage', 'hitTargets']) {
-              const restore = move && watchProp(move, key, () => { if (calculating) uncertain(); });
-              if (restore) undo.push(restore);
-            }
-          }
+          // Even an exact loss on one target need not give the total.
+          if (afterMove || hit) watchHit(undo, uncertain, p, loss && holder, args[hit ? 3 : 2]);
           // Only proposed teams may assume the trial's condition state.
           if (!training.trialHistory && (status || weather || condition)) watchState(handler.state, undo, uncertain, counter?.key);
         });
