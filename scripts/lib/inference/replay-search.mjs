@@ -4816,6 +4816,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 rival = ask();
               }
               if (rival !== stat) continue;
+              // Keep as much of each IV as the comparison permits.
+              // The next hit can still depend on that defence.
+              for (const s of lowered) {
+                for (const iv of training.ivsOf(set, s).toReversed()) {
+                  if (iv > this.set.ivs[s]) continue;
+                  next.ivs[s] = iv;
+                  probe.storedStats[s] = b.statModify(this.species.baseStats, next, s);
+                  if (ask() === stat) break;
+                }
+              }
               if (lowered.size) patch.ivs = next.ivs;
               const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap +
                 Number(nature !== set.nature) + 2 * lowered.size;
