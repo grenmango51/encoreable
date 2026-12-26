@@ -11748,6 +11748,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
 
   const hitForRecoil = training && new WeakMap();
+  let draining;
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
     // When fitting successive HP lines, ask about each participant
@@ -11776,7 +11777,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const apply = independent(() => trainingRows(hit), null);
         const before = target.hp;
         const start = battle.log.length;
-        const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
+        const outer = draining;
+        draining = effect.drain && !hit.blockedBySub && !effect.multihit && !effect.spreadHit &&
+          { source, target, effect, before, start };
+        let result;
+        try { result = origSpread.call(this, damage, targetArray, source, effect, instafaint); }
+        finally { draining = outer; }
         if (effect.recoil && !hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
           hitForRecoil.set(effect, hitForRecoil.has(effect) ? null : {
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
@@ -11891,7 +11897,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           !battle.log[battle.lastMoveLine]?.startsWith(`|move|${pokemon}|${base.name}|`) ||
           !sameAnswer(base.recoil, move.recoil)) return run();
       const apply = readChange(pokemon, dealt => recoil.call(this, dealt, move, pokemon),
-        ask => training.recoil(rec, hit, total, ask));
+        ask => training.linkedHP(rec, hit, total, ask));
       const result = run();
       apply?.();
       return result;
@@ -11903,7 +11909,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const heal = battle.heal;
     battle.heal = function (amount, p, source, move) {
       const run = () => heal.apply(this, arguments);
-      if (state.dry || state.ended || !move?.heal || move.effectType !== 'Move' || move.category !== 'Status' ||
+      // Inside spreadDamage, the loss just printed on the known side
+      // fixes the input Showdown hands this heal. Replay the heal itself,
+      // including any hidden equipment, only for that one public total.
+      if (state.dry || state.ended) return run();
+      if (move === 'drain' && draining && draining.source === p && draining.target === source &&
+          draining.effect === battle.activeMove && draining.before - source.hp === p.lastDamage && p.lastDamage > 0) {
+        const { effect, start } = draining, target = byPokemon.get(source), user = byPokemon.get(p);
+        if (!user || !target?.exact || !target.kn.known || !sameAnswer(effect.drain, battle.dex.moves.get(effect.id).drain) ||
+            !battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${effect.name}|`)) return run();
+        const hit = { rec: target, start, end: battle.log.length, drain: true };
+        const apply = readChange(p, run, ask => training.linkedHP(user, hit, p.lastDamage, ask));
+        const result = run();
+        apply?.();
+        return result;
+      }
+      if (!move?.heal || move.effectType !== 'Move' || move.category !== 'Status' ||
           !byPokemon.has(p) || !source || move !== battle.activeMove ||
           !sameAnswer(move.heal, battle.dex.moves.get(move.id).heal) ||
           !battle.log[battle.lastMoveLine]?.startsWith(`|move|${source}|${move.name}|`)) return run();
