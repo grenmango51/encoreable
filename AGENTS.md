@@ -275,6 +275,7 @@ same stat. A repeated action in consecutive turns can suggest the same
 repair under a guessed maximum when both parties are hidden.
 When the same move on the same target prints a different animation,
 try each stat Showdown read preparing it, including the target’s.
+An earlier hit may then need investment in place of a guessed item.
 A changed stat announcement can suggest lowering a second
 investment. Even a trial hit that knocks out the recipient can
 suggest an edit for a nonlethal hit.
