@@ -5309,6 +5309,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) break experiments;
         }
       }
+      // Even if only one type fits, earlier hits can fix the user's
+      // Attack while the power of this move still varies with its IVs.
+      if (validator.dex.gen < 6 && want[1] === '-damage' && Number.isFinite(best.score[2]) && !tagsOf(diff.expected).from) {
+        const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
+        const slot = shownBy(who), set = slot && !slot.pinned && best.sets[slot.s][slot.i];
+        if (set && set.moves.some(move => move.startsWith(`${name} `) && validator.dex.moves.get(move).id === toID(name))) {
+          const own = TeamValidator.fillStats(training.settled(set).ivs, training.ivCap);
+          for (const stat of STAT_IDS) {
+            if (await tryChange(slot, { ivs: { ...own, [stat]: own[stat] ^ 2 } })) break experiments;
+          }
+        }
+      }
       const mistyped = mistypedBy(diff, turns, slots, validator.dex);
       if (mistyped && !mistyped.pinned) {
         const { dex } = validator, made = [], { moves: held, ivs, hpType: own } = best.sets[mistyped.s][mistyped.i];
