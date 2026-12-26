@@ -25,6 +25,7 @@ import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evVa
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
+import { played, readOff, runCases } from './replay-cases.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, ivsLeftOpen, legalIvs, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from './replay-teams.mjs';
 import { opensMoveAct, partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
@@ -4094,17 +4095,6 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
 // attack a heal went by, both guesses of one holder, the one a Ditto copied, both
 // holders of items that make an effect last, the order of a moveset and a happiness.
 {
-  const played = (formatid, teams, lead, choices, channel, seed = '1,2,3,4') => {
-    const packed = teams.map((team, s) => Teams.pack(checkedTeam(formatid,
-      team.map(set => ({ nature: 'Serious', evs: { hp: 252 }, item: '', ...set })), sides[s])));
-    const battle = new Battle({ formatid, seed, p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
-    battle.makeChoices(...lead);
-    for (const both of choices) battle.makeChoices(...both);
-    const observed = inTodaysLines(extractChannelMessages(battle.log.join('\n'), [channel])[channel]);
-    battle.destroy();
-    return { formatid, observed, channel, sets: packed.map(team => Teams.unpack(team)), playerNames: ['A', 'B'],
-      sampleSeed: 1, threads: 1, battleDate: null };
-  };
   const timid = { nature: 'Timid', evs: { spa: 252, spe: 252 } };
   const bench = [['Venusaur', 'Overgrow'], ['Charizard', 'Blaze'], ['Pidgeot', 'Keen Eye'], ['Arbok', 'Intimidate']]
     .map(([species, ability]) => ({ species, ability, evs: { hp: 32 }, moves: ['Protect'] }));
@@ -4263,8 +4253,6 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert(built.report.complete, `${shown} ${JSON.stringify(built.report.diffs[0])}`);
     assert(work.rebuilds <= most, `${shown} ${work.rebuilds}`);
   }
-  // Both teams hidden, read off the log.
-  const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
   const others = ['Klefki', 'Aggron', 'Skeledirge', 'Sinistcha', 'Garchomp'].map((species, i) => (
     { species, ability: ['Prankster', 'Sturdy', 'Blaze', 'Hospitality', 'Rough Skin'][i], evs: { hp: 32 }, moves: ['Protect'] }));
   // Guesses that are right but for what one line tells. A side without any is known.
@@ -5459,30 +5447,6 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     guess(sets);
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= most && work.probes <= probes, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
-  }
-  // A paralysis that stops a dance that Dancer copied leaves its holder's own move alone, and the die is read off its line.
-  {
-    const game = played('gen9ou', [
-      [{ species: 'Oricorio', ability: 'Dancer', evs: { hp: 252 }, moves: ['Calm Mind'] }],
-      [{ species: 'Dragonite', ability: 'Inner Focus', evs: { hp: 252 }, moves: ['Thunder Wave', 'Dragon Dance'] }],
-    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ...Array(4).fill(['move 1', 'move 2'])], 0, '17,122,532,1726');
-    assert.equal(game.observed.filter(line => line === '|cant|p1a: Oricorio|par|[from] ability: Dancer').length, 2);
-    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
-    assert(built.report.complete && work.rebuilds <= 20, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
-  }
-  // A move that calls another with the power of a crystal names the Z-Move that this one becomes, which
-  // is no move of its own: Komala called one that it knows, and the Metronome an attack of the power that hit.
-  for (const [species, ability, moves, called, seed] of [
-    ['Komala', 'Comatose', ['Sleep Talk', 'Body Slam'], 'Breakneck Blitz', '2,17,67,211'],
-    ['Clefable', 'Magic Guard', ['Metronome'], 'All-Out Pummeling', '11,80,346,1120'],
-  ]) {
-    const game = played('gen9nationaldex', [
-      [{ species, ability, item: 'Normalium Z', evs: { hp: 252 }, moves }],
-      [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
-    ], ['team 1', 'team 1'], [['move 1 zmove', 'move 1'], ['move 1', 'move 1']], 0, seed);
-    assert(game.observed.some(line => line.startsWith(`|move|p1a: ${species}|${called}|`) && line.includes('|[from] move: ')));
-    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
-    assert(built.report.complete && work.rebuilds <= 100, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // Safety Goggles spare a Clefairy the sandstorm only with other stats for the hits before it, which the
   // next hit refutes. Magic Guard does it with the Eviolite and all, so it comes before any new stats.
@@ -6721,11 +6685,11 @@ for (const formatid of ['gen9championsvgc2026regmd', 'gen9championsdoublesou']) 
   const { moves, boxes } = setsFromLog(charging, 'p1', formatid, { standIn: true }).sets[0];
   assert.deepEqual([moves[0], (boxes.standIns || []).includes('Focus Punch')], ['Focus Punch', false], formatid);
 }
-const played = await reconstruct({
+const cutShort = await reconstruct({
   formatid: adv, packedTeams: interruptTeams, playerNames: ['A', 'B'], observed: interruptedLog, channel: 0, threads: 1,
 });
-assert(played.report.complete, JSON.stringify(played.report.diffs));
-assert(played.inputLog.includes('>p1 move pursuit') && played.inputLog.includes('>p1 move focuspunch'));
+assert(cutShort.report.complete, JSON.stringify(cutShort.report.diffs));
+assert(cutShort.inputLog.includes('>p1 move pursuit') && cutShort.inputLog.includes('>p1 move focuspunch'));
 console.log('PASS: an interrupted switch and a queued move announced before a knockout.');
 
 // Public replays, no fixture teams, seed or choices. A fresh stream has
@@ -6898,3 +6862,5 @@ for (const [formatid, n, shown, why] of [
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
   console.log(`PASS: ${id}, ${why}.`);
 }
+// Small battles by topic, a file each.
+if (!selection) await runCases();
