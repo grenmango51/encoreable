@@ -11480,8 +11480,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     let input;
     const aggregate = new Map();
     // Every prepared branch already contains the possible losses.
-    // Keep their union by initial item too, across all other gear,
-    // starting states and stats. The empty id covers inert choices.
+    // Keep their union by initial item and stat, across all other
+    // gear and starting states. The empty id covers inert choices.
     const holder = training && !training.proposing && !fixedDamage && !changedItems.has(participant.pokemon)
       ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
     const amounts = new Map();
@@ -11526,14 +11526,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
       const item = holder >= 0 ? assign[holder][1] : null;
-      if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Set());
+      if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Map());
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
           const kept = aggregate.get(value);
           if (item !== null) {
-            const recorded = amounts.get(item) || amounts.get('');
+            const recorded = (amounts.get(item) || amounts.get('')).get(value);
             if (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...recorded) :
               [...all].some(n => !recorded.has(n))) throw new Error('VERIFY_HIDDEN changed a held item damage answer');
           }
@@ -11544,7 +11544,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
-          if (item !== null) for (const n of all) amounts.get(item).add(n);
+          if (item !== null) {
+            const values = amounts.get(item);
+            if (!values.has(value)) values.set(value, new Set(all));
+            else for (const n of all) values.get(value).add(n);
+          }
           if (!aggregate.has(value)) aggregate.set(value, all);
           else for (const n of all) aggregate.get(value).add(n);
         }

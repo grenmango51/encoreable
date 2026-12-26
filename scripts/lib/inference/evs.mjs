@@ -1228,7 +1228,7 @@ function supportDamage(axes, maxima, losses, link, ask) {
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains, links, refused) {
+function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   // Knockouts have their own allowance so a new proof never displaces
@@ -1403,15 +1403,27 @@ function damageReader(context, spaceOf, displaysFor, chains, links, refused) {
         // simulator call can exclude a class. Test the same losses as
         // the stat projection, including every compatible HP maximum.
         const { amounts, slot } = held;
-        const possible = new Set();
+        const [{ rec, stat, space, own }] = axes;
         const min = faint && Math.min(...starts);
+        // Keep one initial stat per item across the hits that read it.
+        // Which items are inert can differ between moves, so expand
+        // their common row before intersecting with an earlier one.
+        const masks = new Map();
         for (const [item, rows] of amounts) {
-          if ([...rows].some(n => faint ? n >= min : losses.has(n))) possible.add(item);
+          let mask = 0n;
+          for (const [i, value] of space.values.entries()) {
+            if (space.allowed[i] && [...rows.get(value)].some(n => faint ? n >= min : losses.has(n))) mask |= storedBit(i);
+          }
+          masks.set(item, mask);
         }
-        const lost = slot.ids.filter(id => !possible.has(amounts.has(id) ? id : ''));
-        if (lost.length && !lost.includes(toID(slot.rec.pokemon.set.item))) {
-          if (!refused.has(slot.rec.id)) refused.set(slot.rec.id, new Set());
-          for (const id of lost) refused.get(slot.rec.id).add(id);
+        const earlier = heldStats.get(space)?.possible;
+        const possible = new Map();
+        for (const id of slot.ids) {
+          const fits = (masks.get(id) ?? masks.get('') ?? 0n) & (earlier?.get(id) ?? -1n);
+          possible.set(id, fits);
+        }
+        if ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own)) {
+          heldStats.set(space, { rec, stat, own, possible });
         }
       }
       events.push({
@@ -1489,7 +1501,7 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
-  const refused = new Map();
+  const heldStats = new Map(), refused = new Map();
   // A private HP trial returns its proposals before the order pass.
   // It never reads a Speed table or projects an order.
   const speed = !context.suggest && attachSpeed(battle, {
@@ -1542,7 +1554,7 @@ function readTraining(context) {
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
-    damage: damageReader(context, spaceOf, displaysFor, chains, links, refused),
+    damage: damageReader(context, spaceOf, displaysFor, chains, links, heldStats),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: recoilReader(context, spaceOf, displaysFor, chains),
@@ -1552,7 +1564,22 @@ function readTraining(context) {
       if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
+      // An item has to explain the losses and the orders together.
+      // Let the orders see which items still fit every damage row,
+      // then project only the rows of the surviving items.
+      for (const { rec, possible } of heldStats.values()) {
+        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
+        for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
+      }
       speed.apply(rules, refused);
+      for (const [space, { rec, stat, own, possible }] of heldStats) {
+        let support = 0n;
+        for (const [id, fits] of possible) if (!refused.get(rec.id).has(id)) support |= fits;
+        if (!(support & storedBit(own)) || !space.allowed.some((yes, i) => yes && !(support & storedBit(i)))) continue;
+        const before = evSummary(rec.kn);
+        project(rec, stat, space, space.values.map((_, i) => !!(support & storedBit(i))));
+        events.push({ turn: battle.turn, what: `${rec.name}'s hits with one held item`, cuts: [cut(rec, before)] });
+      }
       links?.finish(context);
       // The sliders can represent one linked pair at a time. Keep the
       // strongest, retaining all other observations as marginals.
