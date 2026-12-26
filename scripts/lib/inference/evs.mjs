@@ -745,8 +745,8 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { knockout: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800 };
-  return (rec, effect, ask, afterMove) => {
+  const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800 };
+  return (rec, effect, ask, afterMove, counter) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
@@ -759,14 +759,19 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
-    const budget = faint ? 'knockout' : move ? (healing ? 'heal' : 'cost') :
+    const budget = faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
       condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
-    const from = move ? undefined : effect.effectType === 'Status' ? effect.id :
-      weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
-    if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
-    if (move && after.kind !== (healing ? '-heal' : '-damage')) return;
-    if (!faint && effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
+    if (tags.of || afterMove && after.kind !== '-damage') return;
+    if (effect.effectType === 'Status') {
+      // The cause can name a different status. Require the exact status
+      // on the HP display and the simulator's full line after the call.
+      if (after.kind !== '-damage' || !faint && !line.split('|')[3]?.split(' ').includes(effect.id) ||
+          (counter ? battle.dex.conditions.get(tags.from || '').effectType !== 'Status' : tags.from !== effect.id)) return;
+    } else {
+      const from = move ? undefined : weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
+      if (tags.from !== from || move && after.kind !== (healing ? '-heal' : '-damage')) return;
+    }
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
     if (own < 0) return;
@@ -806,6 +811,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
         shown: `${before.token} → ${after.token}`,
         residual: after.kind, cuts: [change],
       });
+      return true;
     };
   };
 }

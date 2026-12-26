@@ -11868,7 +11868,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         rowRun = previous;
         for (const restore of undo.reverse()) restore();
       }
-      return apply && (() => { if (single()) apply(); });
+      return apply && (() => single() && apply());
     };
 
     // The damage total is public only through the victim's displays.
@@ -11912,14 +11912,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
     // A visible announcement identifies the effect. Its source,
     // duration and counters can still be unknown.
-    const watchState = (slot, undo, uncertain) => {
+    const watchState = (slot, undo, uncertain, known) => {
       for (const key of Reflect.ownKeys(slot)) {
-        if (key === 'id' || key === 'target') continue;
+        if (key === 'id' || key === 'target' || key === known) continue;
         const restore = watchProp(slot, key, () => { if (calculating) uncertain(); });
         if (restore) undo.push(restore);
       }
     };
     const preparations = new WeakMap();
+    const counters = new WeakMap();
     const single = battle.singleEvent;
     battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
       const run = () => single.apply(this, arguments);
@@ -11934,6 +11935,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const apply = readChange(p, run, ask => training.residual(byPokemon.get(p), effect, ask, false));
         const out = run();
         apply?.();
+        return out;
+      }
+      // A publicly announced status can start with one unconditional
+      // constant write. Follow it only through consecutive verified turns.
+      if (name === 'Start' && !state.dry && !state.ended && effect?.effectType === 'Status' && slot === p?.statusState &&
+          effect.onResidual && effect.onStart) {
+        const start = battle.log.length;
+        const out = run();
+        const init = /^onStart\([^)]*\)\s*\{\s*this\.effectState\.(\w+)\s*=\s*(\d+);(?![\s\S]*effectState)/;
+        const [, key, value] = init.exec(String(effect.onStart)) || [];
+        if (key && slot[key] === Number(value) && battle.log[start]?.startsWith(`|-status|${p}|${effect.id}`)) {
+          counters.set(slot, { key, value: slot[key], turn: battle.turn });
+        }
         return out;
       }
       // Showdown calls Eat with the item's own state before clearing
@@ -12065,6 +12079,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const p = args[0];
         const rec = byPokemon.get(p);
         if (state.dry || state.ended || !rec) return run();
+        const counter = status && counters.get(handler.state);
+        if (counter) counters.delete(handler.state);
         if (weather) {
           if (handler.state !== battle.field.weatherState || handler.state.id !== effect.id) return run();
         } else if (condition) {
@@ -12078,9 +12094,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         } else if (p !== effectHolder) return run();
         else if (status) {
           if (p.status !== effect.id || handler.state !== p.statusState || p.statusState.target !== p ||
-              Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source'].includes(k))) return run();
+              counter && (counter.turn !== battle.turn || p.statusState[counter.key] !== counter.value) ||
+              Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source', counter?.key].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
-        const apply = readChange(p, run, ask => training.residual(rec, effect, ask, afterMove), (undo, uncertain) => {
+        // Do not carry a private counter from one callback into the next.
+        // Every dry row and hidden assignment must write the same value.
+        let next;
+        const trial = counter ? () => {
+          run();
+          const value = handler.state[counter.key];
+          next ??= value;
+          if (!Number.isFinite(value) || next !== value) next = NaN;
+        } : run;
+        const apply = readChange(p, trial, ask => training.residual(rec, effect, ask, afterMove, counter), (undo, uncertain) => {
           if (afterMove) {
             // The public move does not supply the exact damage it
             // inflicted. A handler that reads that hit cannot project
@@ -12091,10 +12117,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
           // Only proposed teams may assume the trial's condition state.
-          if (!training.trialHistory && (status || weather || condition)) watchState(handler.state, undo, uncertain);
+          if (!training.trialHistory && (status || weather || condition)) watchState(handler.state, undo, uncertain, counter?.key);
         });
         const out = run();
-        apply?.();
+        if (apply?.() && counter && Number.isFinite(next) && next === handler.state[counter.key]) {
+          counters.set(handler.state, { key: counter.key, value: next, turn: battle.turn + 1 });
+        }
         return out;
       };
       return handler;

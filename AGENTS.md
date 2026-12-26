@@ -267,6 +267,9 @@ lock, or a move only one log shows as locked, redraws how long the lock lasts.
 A public item consumption can supply an
 HP reading through Showdown's Eat callback if the holder, effect and
 single change agree and no unresolved input affects the answer.
+A publicly started status can carry a constant initial counter through
+consecutive HP changes when every dry callback writes the same next
+value and Showdown reproduces the full line. A gap drops the counter.
 A direct hit without a damage roll or an unknown stat read can
 constrain the recipient's maximum. Use the simulator's returned amounts
 under all relevant equipment and check both HP displays. An extra PP
