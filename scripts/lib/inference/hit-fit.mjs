@@ -951,7 +951,11 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           }
         }
       }
-      if (!next.size) return;
+      if (!next.size) {
+        if(under)console.log('ROLLSTOP', JSON.stringify({who:line.who, turn:line.turn, n, now, max, replayMax:line.max, room,
+          from:[...new Set(Array.from(states?.values()||[],state=>state.hps[k]))].slice(0,12), by:line.by, change:!!change,hit:line.hit?.move?.name, shared: !!line.shared, together:all.length, face:change?.[0]?.value, held:line.held, before:line.last?.now, reads:line.hit?.reads.map(r=>r?.stat)}));
+        return;
+      }
       if (next.size > most) return null;
       states = next;
     }
@@ -1072,6 +1076,7 @@ function dice(seed) {
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
 export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
+  const startFit = performance.now();
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -1909,6 +1914,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     else if (found) put(kept);
   }
   const unpaced = parts.filter(part => part.wrong && part.pace).length;
+  console.log('FIT',parts.length, 'hits',Math.round(performance.now()-startFit), 'ms', unfit, 'unfit',paths,'paths',scans,'scanned',ties.length,'ties',scores,'score',reused,'reused');
   count('hit fits');
   count('hit fit annealing steps', steps);
   count('hit fit constraint scores', scores);
