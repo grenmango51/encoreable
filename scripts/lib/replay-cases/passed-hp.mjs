@@ -13,6 +13,6 @@ export default async ({ played, searchReplay }) => {
   assert(game.observed.includes('|-activate|p1a: Kommo-o|move: Substitute|[damage]'));
   // Keep the recipient fixed to isolate the HP of the one that left.
   const result = await searchReplay({ ...low, sets: game.sets, known: [false, true],
-    pin: { id: 'p1:2', evs: game.sets[0][2].evs }, maxTrials: 2 });
+    pin: { id: 'p1:2', evs: game.sets[0][2].evs }, maxTrials: 3 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 };

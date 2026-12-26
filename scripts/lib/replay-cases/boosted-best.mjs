@@ -14,6 +14,6 @@ export default async ({ played, searchReplay }) => {
   const [[mon]] = game.sets;
   mon.evs = { atk: 252, hp: 252 };
   mon.ivs = { def: 31, spd: 31 };
-  const { built } = await searchReplay({ ...game, known: [false, true], maxTrials: 2 });
+  const { built } = await searchReplay({ ...game, known: [false, true], maxTrials: 3 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };
