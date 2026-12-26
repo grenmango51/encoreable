@@ -174,7 +174,7 @@ saved replay is always S4.
 | `scripts/server/` | Runs inside the Showdown server: CommonJS, copied into `runtime/config/`. `rng-command.js` is the one RNG interceptor |
 | `scripts/client/` | Browser scripts served over HTTP |
 | `scripts/fixtures/` | CommonJS. `teams.js` holds the owner's teams as export text; `catalog.js` holds the catalog's cast and hand-set battles; `benchmark.js` the battles `npm run score` grades. `score-baseline.json` is written by `npm run score -- --accept`, and `usage-spreads.json` by `npm run crawl -- --usage`, never by hand. `usage-formats.json` holds starting guesses from `npm run crawl -- --usage-formats <YYYY-MM> --formats <ids>` |
-| `extension/` | `src/` is bundled for Chrome (a new entry point goes in `ENTRIES` in `scripts/local-extension.mjs`). `team-editor.js` uses Showdown’s Teambuilder in one battle room for both players. A separate worker verifies original history, then replays branch choices and dice. Apply edits the active line in place. `workspace.js` saves inference, branches and undo history in IndexedDB. The vertical tree shows shared turns once. The + before a turn forks at that decision, keeping the source intact. The pencil renames a branch in place. `text-editor.js` is the export-text editor for formats with EVs, and the team import. Linked suggestions require a completed conditional exclusion and a replaying replacement. Replays use the same bundled usage spreads to order guesses as the scorer, including when pinning. An open-sheet pin can reuse the previous play to choose guesses, but needs a complete rebuild with the requested spread. Stat-only edits first try the evidence reader’s rolls with the other sets fixed. `src/node/` holds browser stand-ins for Node built-ins. `check/` holds Node checks named in `CHECKS` |
+| `extension/` | `src/` is bundled for Chrome (a new entry point goes in `ENTRIES` in `scripts/local-extension.mjs`). `team-editor.js` uses Showdown’s Teambuilder in one battle room for both players. A separate worker verifies original history, then replays branch choices and dice. Apply edits the active line in place. `workspace.js` saves inference, branches and undo history in IndexedDB. The vertical tree shows shared turns once. The + before a turn forks at that decision, keeping the source intact. The pencil renames a branch in place. `text-editor.js` is the export-text editor for formats with EVs, and the team import. Linked suggestions require a completed conditional exclusion and a replaying replacement. Replays use the same bundled usage spreads to order guesses as the scorer, including when pinning. An open-sheet pin can reuse the previous play to choose guesses, but needs a complete rebuild with the requested spread. Stat-only edits first try the evidence reader’s rolls with the other sets fixed. If replacing an unseen teammate shifts the dice, first try to reproduce the branch’s exact HP, then the public history. `src/node/` holds browser stand-ins for Node built-ins. `check/` holds Node checks named in `CHECKS` |
 | `recordings/local/{scripted,branched,self-play,probes}/` | Battles our server ran, with full input logs: the ground truth. `npm run replay` files new ones; probes are filed by hand |
 | `recordings/showdown/{mine,others}-{open,closed}/`, `full-sheets/` | Replays from play.pokemonshowdown.com, as the downloaded `.html` or the link's `.json`. *open*: the replay has `\|showteam\|`. *mine*: the owner played. *full-sheets*: both complete sheets are known |
 | `recordings/reconstructed/` | Input logs written by `npm run reconstruct` |
@@ -215,22 +215,19 @@ Different opening announcements can suggest an order for the leads.
 When a third lead announces first after a trial change, try moving it too.
 When two replacements change the field in succession, the second
 announcement can be missing if the trial ran that effect first.
-The additional formats retry legal teams in several orders, retaining the longest
-reproduced prefix. A blocked status can still produce an announcement. If the recording
+The search goes through up to five orders (`ORDERS`), each on from the longest
+reproduced prefix. When our team and their preview are known, or for EV
+doubles, try common sets first. Otherwise start by following edits through
+earlier hits. A blocked status can still produce an announcement. If the recording
 lacks that line, try the other outcome of the secondary draw. A rule that refuses one
 says so in a message, which shows that the draw came up.
-When an HP figure still differs, the search can pay for an
-investment from different stats and try nearby simulator maxima.
+When an HP figure still differs, the search can try nearby simulator maxima.
 When fitting a sequence of recoveries, try changing the HP IV and
 investment together for maxima neither change reaches alone. A changed
-announcement can trigger an earlier redraw, and a final start can leave
-optional hidden items empty. A failed trial with identical packed teams and
+announcement can trigger an earlier redraw. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
 earlier hit together, including a different ability on the other participant.
-When a Champions spectator sees a different knockout, the search can
-try another ability and adjust the earlier opponent's investment before
-asking for new spreads under the proposed equipment.
 A Speed edit can also require a second change to preserve a previous
 order. A forme change can separate natures tied on entry, so the
 search tries each even at the same initial Speed. At a different order the search can pair a change of
@@ -340,35 +337,17 @@ At a hit it can try an item with a different investment in a stat
 Showdown read. It can fit a new Speed investment to the earlier hits
 and try investments giving both actors the same action Speed. If an
 earlier tie disappears, later turns can reuse the old rolls at new indices.
-An extra announcement before an HP line can trigger a fresh seed for
-the next investment search. A missing announcement between actions can
+A missing announcement between actions can
 also lead to another face of an earlier draw in the simulator's trace.
 When an HP display is close the search can also revisit rolls on earlier
 hits to the same recipient, including before a switch.
 Only a fresh simulation can supply a witness.
-In Champions a stalled HP search can vary the natures and investments of
-one or two participants against their earlier hits under trial equipment.
-Earlier move targets can suggest partners to try together. A wider trial
-uses the simulator's hit links and Speed orders to adjust the investments
-of a group, choosing one spread at a time under the guessed natures.
-With few possible maxima it tries a maximum and a defence together
-before choosing spreads. A repeated hit can suggest a different nature
-and an earlier roll. A close HP display or a different actor can trigger
-a short early attempt at fitting the group. For changes involving two
-HP displays, a fit that reaches a later turn can retry that disagreement
-before leaving the group. When a trial tie leaves a
-third actor ahead, it also tries moving that actor.
-When changing an item consulted during an earlier hit, the trial can
-read past differing HP figures and refit the group's spreads under
-that item, following earlier hits to other participants. These
-provisional readings only suggest teams to replay.
+In Champions the search can vary the nature and investment of the holder of
+a wrong HP display against its earlier hits.
 It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No
-conditional ranges are kept. If a proposal advances past an earlier hit
-but stalls later, first retry from before the proposal, fitting spreads
-under the original equipment. The later disagreement still gets the
-wider search over defences and items if needed.
+conditional ranges are kept.
 Reg M-D spectators with both teams hidden and no possible disguise also
 try legal whole teams before the closed search. A player's view with one
 hidden team tries the likeliest equipment first, then a few whole teams,
@@ -377,8 +356,8 @@ teams. A complete replay seeds the same equipment and spread reading.
 Otherwise the original priority pools remain available.
 
 An edit can explain one line and undo an earlier one. The search then mends the
-earlier line from the edited team before it drops the edit. Right after the
-first order it follows such edits in a chain. A missed hit, drain or recoil
+earlier line from the edited team before it drops the edit. It follows such
+edits in a chain, which is how every start begins. A missed hit, drain or recoil
 shows by how much one stat of the attacker or the target is off, by the
 simulator's own stat formula. The two stats are the ones Showdown read for that
 hit; a transformed Pokémon's, its Speed too, are changed on the one it copied. A
@@ -432,10 +411,10 @@ Helmet left is no nearer to what recoil should have. HP that two Pokémon share 
 is printed out of both maxima, so the two lines say how many times one is the other.
 Recoil off a knockout, like a drain, is a share of the HP the target had left.
 
-Outside VGC a search that no order gets further starts over from other dice
-(`FRESH_STARTS`) before it tries more teams from where it stopped: every order goes on
-from the spreads the first hits suggested, and those hang on the dice they were tried
-with. In EV formats, if another seed stops on exactly the same pair of
+Outside VGC a search that no order gets further starts over (`FRESH_STARTS`), by turns
+from the other opening and from other dice, before it tries more teams from where it stopped:
+every order goes on from the spreads and equipment the first hits suggested, and those
+hang on where it began and on the dice. In EV formats, if another seed stops on exactly the same pair of
 lines without a comparable amount, go straight to the wider search.
 A refused choice still gets every seed.
 
@@ -528,8 +507,7 @@ hit before it.
 
 An edit can add a die early or take one away, which gives every later die
 another number: the trial moves them along and plays again. A duration drawn
-earlier that comes out another length is drawn again. Two teams that end on the
-same knockout each get their own repair. After every order of the search has run once, it goes on from the best
+earlier that comes out another length is drawn again. After every order of the search has run once, it goes on from the best
 team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
@@ -639,17 +617,20 @@ assignment can prove that line. A forced shuffle of lead effects must account fo
 entire observed opening, including duplicate lines. Only the first extra announcement
 can refute the assignment, and the guarded holder must have printed it.
 When Showdown replaces the whole move request, a disabled slot must name the effect
-that disabled the observed choice. Item Clause carries the result to teammates. What survives is split into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for through `equipment.mjs`. For the additional formats the same reads order further guesses beyond the usage prior. Over the class limit, read the groups Stage 2A covered and the empty slot
+that disabled the observed choice. Item Clause carries the result to teammates. A doubles spectator keeps long item lists together after these checks, leaving the budget for holders with at most eight possible items. For other holders, each class groups equipment that plays alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for through `equipment.mjs`. For the additional formats the same reads order further guesses beyond the usage prior. Over the class limit, read the groups Stage 2A covered and the empty slot
 as space allows. The remaining pairs stay wide, grouped by ability.
 Each class that fits is read once, cheaply (one evidence pass, its hits over the natures left open, and whether the
 swapped log replays), and never rebuilt: one that shows otherwise keeps what its read left. The
 settle after Stage 2A refutes something, and a class read again, read the same way. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
 item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
-orders, clamped to the knowledge before the split. Both stages' budgets grow with the cost
-of reading the rebuild, independent of the search for it. A reused hidden equipment row
-contributes the cost of its original simulator query to this estimate. Stage 2A budgets a
-base replay per value, each slot its share. Stage 2B budgets the classes at their average
+orders, clamped to the knowledge before the split. In singles the reading of a
+rebuilt team before any refutation sizes the checks. One pass then uses newly
+proved exclusions. In doubles the checks run before the final reading and
+the class search has at least as much work as those checks took. Stage 2A
+budgets a base replay per value, each slot its share. A reused hidden equipment
+row contributes the cost of its original simulator query to the reading's
+estimated work. Stage 2B budgets the classes at their average
 cost so far and can spend the first reading's estimated savings too. The grade counts
 only the simulator events actually dispatched.
 
@@ -864,8 +845,6 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   announce itself before its user acts or execute during a switch. Use the Dex's
   callback and that announcement to order guesses. Turn boundaries cannot be
   found by counting lines, so replay one line at a time.
-  For the additional formats, a bounded search that stalls can retry with a
-  different order of team edits. Keep the longest matching prefix across tries.
   A partial saved rebuild opens only through the last turn opening verified by a fresh replay
   of its input log on the original channel.
 - **Bundled mods:** include the generations the validator consults in `BUNDLED_MODS`.
