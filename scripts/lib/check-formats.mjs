@@ -3066,12 +3066,10 @@ if (mine()) {
     const choices = result.equipment.get(recipient.id);
     assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
     assert(choices.abilities.length > 1 && choices.abilities.some(v => toID(v) === toID(real.ability)));
-    if (move === 'Focus Blast') {
-      assert(!result.events.some(e => e.damage));
-    } else {
-      assert(result.events.some(e => e.damage));
-      assert(recipient.spreads < recipient.from);
-    }
+    // What the other one deals back is a hit of its own.
+    const read = result.events.some(e => e.damage && e.what === `${species}'s ${move} hit Snorlax`);
+    assert.equal(read, move !== 'Focus Blast');
+    if (read) assert(recipient.spreads < recipient.from);
     const fresh = await playInput(result.built.inputLog);
     assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[1]).match);
   }
