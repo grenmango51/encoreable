@@ -52,11 +52,12 @@ export async function solve({ formatid, teams, lead, choices, seed, guess, most,
   return work;
 }
 
-export async function runCases(only = []) {
+export async function runCases(only = [], mine = () => true) {
   const dir = new URL('./replay-cases/', import.meta.url);
   const topics = fs.readdirSync(dir).filter(file => file.endsWith('.mjs')).map(file => path.basename(file, '.mjs')).sort();
   for (const name of only) assert(topics.includes(name), `no such topic: ${name}`);
   for (const topic of only.length ? only : topics) {
+    if (!mine()) continue;
     const { battles = [], default: more } = await import(new URL(`${topic}.mjs`, dir)), work = [];
     try {
       for (const battle of typeof battles === 'function' ? battles(helpers) : battles) work.push((await solve(battle)).rebuilds);
