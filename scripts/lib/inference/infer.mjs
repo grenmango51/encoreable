@@ -3434,17 +3434,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     }
   } else {
-    // Outside VGC, size equipment checks from the unfiltered reading. A
-    // short witness can leave hundreds of legal items per slot. The cost of
-    // finding that witness says little about the cost of reading them.
-    const readFirst = Boolean(playback && expandedFormat(formatid));
+    // In singles, measure the unfiltered reading first. A short replay
+    // can otherwise spend most of its work on a long list of legal items.
+    // In doubles, remove proved contradictions before reading combinations
+    // of hidden equipment on the field.
+    const doubles = Dex.formats.get(formatid).gameType === 'doubles';
+    const readFirst = playback && !doubles;
     if (readFirst) await readPlayback();
     const stageStartEvents = eventsNow();
-    const stage2aPrior = readFirst ? Math.ceil(stage2Question(best, stage2Least) * 4 / 3) :
+    const stage2aPrior = readFirst ? stage2Question(best, stage2Least) :
       Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
-    // A VGC spectator can reach this point without any reading. Let the
-    // callback count size those probes up to the same ceiling as a player.
+    // A doubles replay can reach this point without any reading. Let
+    // callback counts size its probes up to the VGC player allowance.
     const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5),
       playback && !readFirst ? STAGE2_LEAST / 2 : 0);
 
@@ -3589,7 +3591,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 48;
-    const vgcSpectator = !known.some(Boolean) && !expandedFormat(formatid);
+    const doublesSpectator = doubles && !known.some(Boolean);
     let stage2bChanged = false;
     // Each class that fits gets prefix evidence and a replay check.
     // None is rebuilt.
@@ -3609,7 +3611,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
       // With neither side known, a long item list rarely fits in the class
       // budget. Keep its full union and spend the reads on small partitions.
-      if (vgcSpectator && items.length > 8) {
+      if (doublesSpectator && items.length > 8) {
         count('closed spectator item lists kept together');
         return { pid, items, abilities, trivial: true };
       }
@@ -3676,7 +3678,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // The first reading and this class search each get a share of
     // the same work. Let the class search spend the first reading's
     // savings as well as keeping its own share.
-    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    // Removing equipment first may make a doubles reading much cheaper.
+    // Keep at least the work just spent on those equipment checks.
+    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5), readFirst ? 0 : stage2aEvents);
     const stage2bMax = STAGE2_SCALE * (share + (rowSavings.get(best) || 0));
     const classRead = async (fn) => {
       const from = eventsNow();

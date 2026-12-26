@@ -2033,7 +2033,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   // both teams hidden, try common sets before fitting linked hits.
   const common = ORDERS.slice(1);
   const commonFirst = options.known.some(Boolean) && options.observed.some(l => typeof l === 'string' && l.startsWith('|poke|')) ||
-    start.training.evs && options.observed.includes('|gametype|doubles');
+    start.training.evs && Dex.formats.get(options.formatid).gameType === 'doubles';
   const orders = options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS;
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.
@@ -2067,13 +2067,17 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   // on, and those hang on where it began and on the dice. Beginning from common sets or
   // with other dice can lead past a line that no further team from the same start explains.
   const afresh = async function* () {
+    // With both teams supplied there are no other sets to start from.
+    const fixed = options.known.every(Boolean);
     for (let n = 1; n <= FRESH_STARTS && !best.built.report.complete && Date.now() < (options.deadline ?? Infinity); n++) {
       const kept = best;
       best = undefined;
-      firstSeed = (options.sampleSeed ?? 1) + (n >> 1) * FRESH_SEED;
-      searchedOnce = n > 1;
-      const next = n % 2 ? (commonFirst ? ORDERS : common) : orders;
-      options.onProgress?.(`Starting the replay over from ${next === common ? 'common sets' : 'linked edits'}.`);
+      const seedOffset = fixed ? n : n >> 1;
+      firstSeed = (options.sampleSeed ?? 1) + seedOffset * FRESH_SEED;
+      searchedOnce = seedOffset > 0;
+      const next = !fixed && n % 2 ? (commonFirst ? ORDERS : common) : orders;
+      const opening = next === orders ? 'other dice' : next === common ? 'common sets' : 'linked edits';
+      options.onProgress?.(`Starting the replay over from ${opening}.`);
       yield* advance(next);
       const [previous, current] = [kept, best].map(trial => trial.resume);
       if (!better(current.score, previous.score)) best = kept;

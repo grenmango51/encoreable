@@ -216,8 +216,9 @@ When a third lead announces first after a trial change, try moving it too.
 When two replacements change the field in succession, the second
 announcement can be missing if the trial ran that effect first.
 The search goes through up to five orders (`ORDERS`), each on from the longest
-reproduced prefix. When our team and their preview are known, try common
-sets first. Otherwise start by following edits through earlier hits. A blocked status can still produce an announcement. If the recording
+reproduced prefix. When our team and their preview are known, or for EV
+doubles, try common sets first. Otherwise start by following edits through
+earlier hits. A blocked status can still produce an announcement. If the recording
 lacks that line, try the other outcome of the secondary draw. A rule that refuses one
 says so in a message, which shows that the draw came up.
 When an HP figure still differs, the search can try nearby simulator maxima.
@@ -616,16 +617,17 @@ assignment can prove that line. A forced shuffle of lead effects must account fo
 entire observed opening, including duplicate lines. Only the first extra announcement
 can refute the assignment, and the guarded holder must have printed it.
 When Showdown replaces the whole move request, a disabled slot must name the effect
-that disabled the observed choice. Item Clause carries the result to teammates. A VGC spectator keeps long item lists together after these checks, leaving the budget for holders with at most eight possible items. What the search splits, it splits into classes of equipment that play alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for through `equipment.mjs`. For the additional formats the same reads order further guesses beyond the usage prior. Over the class limit, read the groups Stage 2A covered and the empty slot
+that disabled the observed choice. Item Clause carries the result to teammates. A doubles spectator keeps long item lists together after these checks, leaving the budget for holders with at most eight possible items. For other holders, each class groups equipment that plays alike: a value plays as the others only if its runs under each of its holder's abilities reached the replay's end doing nothing, or no run under any of them asked for one of its handlers, and each Pokémon's classes are read in turn with its teammates', the class holding the rebuild's own equipment first. A refutation holds only over the whole teams its runs play, each value on its slot's list and Item Clause passed, with every outcome of each die thrown after the candidate acted or locked a choice, and every mix of outcomes of the dice before it that the replay does not rule out (a line before the act, within the lines the rebuild shares with the replay, that no HP figure, order, hidden stat or later die explains, a move line Showdown amends in place, such as a later `[miss]`, read to where it stops amending it), forced through the interceptor's pins and read back off its trace, the teammate values read on every run the verdict stands on, a run ruled out included, tried too, until no run reads more. Every closed run records what Showdown asks the equipment for through `equipment.mjs`. For the additional formats the same reads order further guesses beyond the usage prior. Over the class limit, read the groups Stage 2A covered and the empty slot
 as space allows. The remaining pairs stay wide, grouped by ability.
 Each class that fits is read once, cheaply (one evidence pass, its hits over the natures left open, and whether the
 swapped log replays), and never rebuilt: one that shows otherwise keeps what its read left. The
 settle after Stage 2A refutes something, and a class read again, read the same way. A class of one item keeps it off its teammates' hidden lists (Item
 Clause), so its Speed orders do not union their speeds over it. A class read before a teammate's
 item was ruled out is read again on the narrower lists. Each class keeps its own knowledge and
-orders, clamped to the knowledge before the split. Outside VGC the reading of a
+orders, clamped to the knowledge before the split. In singles the reading of a
 rebuilt team before any refutation sizes the checks. One pass then uses newly
-proved exclusions. In VGC the checks run before the final reading. Stage 2A
+proved exclusions. In doubles the checks run before the final reading and
+the class search has at least as much work as those checks took. Stage 2A
 budgets a base replay per value, each slot its share. A reused hidden equipment
 row contributes the cost of its original simulator query to the reading's
 estimated work. Stage 2B budgets the classes at their average
