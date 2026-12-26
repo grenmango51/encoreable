@@ -93,10 +93,13 @@ Random battles and Gen 9 VGC are out of scope.
   empty slot, remain candidates for each possible origin until the log settles it. An
   unresolved item change carries through switches. For the additional formats, a move shown
   under an unsettled disguise is offered to both candidate sets where legal. It cannot
-  be required on both. Illusion in preview allows a complete
+  be required on both. With several possible Illusion users the search
+  tries a set covering the moves of the whole stay, leaving their
+  ownership open. Illusion in preview allows a complete
   closed player reading only if every entrance is settled, with the simulator's
   full move pools for all possible formes and no forced disguise. In EV formats
-  a public replacement can settle the actor back to its entrance. Unresolved
+  a public replacement can settle the actor back to its entrance. A revealed
+  Illusion user cannot switch in for itself. A swap clears that evidence. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
@@ -220,7 +223,9 @@ item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. When resuming a trial after team selection, a refused choice
 points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
-the optional guesses removed. A guessed move that acts too early can
+the optional guesses removed. When the refusal names another move,
+try removing a guess that let a foe disable the recorded choice.
+A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
@@ -746,7 +751,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   other observations and the recipient’s HP links. Private trials contribute nothing.
   When the sole unknown input is the recipient's stored stat, carry
   that stat with each possible current HP at each maximum, including
-  through visible recovery. A gap loses the exact HP. For counts, slider
+  through visible recovery. A gap loses the exact HP. A change of form
+  interrupts that history only for its identified actor, or for everyone
+  if the actor is unknown. For counts, slider
   edits and pins, keep the strongest of those stat links to HP on each
   Pokémon. Other links still contribute their individual stat bounds.
   Showdown's randomizer distinguishes damage from other dice of the same size.
@@ -773,7 +780,11 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   For visible HP changes from items, abilities, status, weather,
   conditions on entry or between turns and a held item after a move,
   replay the callback at every HP the previous display and the surviving
-  maxima permit. Skip post-move effects that read a
+  maxima permit. A self-targeted status move can supply its own HP
+  cost when its original Hit callback directly spends HP and prints
+  only that change. For an ordinary move heal, run Showdown’s move
+  effects on each recipient separately, even if they share one move.
+  Skip post-move effects that read a
   previous damage total or hidden hit targets. For recoil after one
   direct hit, try every damage total compatible with the earlier
   displays in Showdown's recoil callback. Keep both maxima open when
@@ -793,7 +804,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. An executed move may name a fainted ally without its position.
   Try legal targets on that side first. A Z-Move's displayed name can match multiple base moves. Check Showdown's
-  `canZMove` options and keep unobserved bases as guesses. A queued move may
+  `canZMove` options and keep unobserved bases as guesses. When a type
+  change names the base of a powered move, match its original slot even
+  if the attack changes name. A trial of another possible base puts
+  it ahead of slots offering the same attack. A queued move may
   announce itself before its user acts or execute during a switch. Use the Dex's
   callback and that announcement to order guesses. Turn boundaries cannot be
   found by counting lines, so replay one line at a time.

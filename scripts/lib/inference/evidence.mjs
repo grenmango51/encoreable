@@ -11880,6 +11880,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return result;
     };
 
+    // At a move's ordinary heal, replay the effects on just this
+    // recipient. The same move may have already healed a teammate or
+    // failed on one at full HP. Let Showdown compute and apply the heal.
+    const heal = battle.heal;
+    battle.heal = function (amount, p, source, move) {
+      const run = () => heal.apply(this, arguments);
+      if (state.dry || state.ended || !move?.heal || move.effectType !== 'Move' || move.category !== 'Status' ||
+          !byPokemon.has(p) || !source || move !== battle.activeMove ||
+          !sameAnswer(move.heal, battle.dex.moves.get(move.id).heal) ||
+          !battle.log[battle.lastMoveLine]?.startsWith(`|move|${source}|${move.name}|`)) return run();
+      const apply = readChange(p, () => {
+        const copy = cloneMove(move);
+        actions.runMoveEffects([undefined], [p], source, copy, copy);
+      }, ask => training.residual(byPokemon.get(p), move, ask, false));
+      const out = run();
+      apply?.();
+      return out;
+    };
+
     // A visible announcement identifies the effect. Its source,
     // duration and counters can still be unknown.
     const watchState = (slot, undo, uncertain) => {
@@ -11893,6 +11912,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const single = battle.singleEvent;
     battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
       const run = () => single.apply(this, arguments);
+      // Some self-targeted status moves pay their cost directly in Hit.
+      // The loss itself names no cause. Require the public move, its
+      // original callback and just one line from that callback.
+      if (name === 'Hit' && !state.dry && !state.ended && effect === move && effect?.effectType === 'Move' &&
+          p === source && byPokemon.has(p) && effect.target === 'self' && effect.category === 'Status' &&
+          /\.directDamage\(/.test(effect.onHit) && battle.dex.moves.get(effect.id).onHit === effect.onHit &&
+          battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${effect.name}|${p}`)) {
+        const apply = readChange(p, run, ask => training.residual(byPokemon.get(p), effect, ask, false));
+        const out = run();
+        apply?.();
+        return out;
+      }
       // Showdown calls Eat with the item's own state before clearing
       // the slot. Require the public consumption and the same holder
       // and item. Only a single matching HP change can supply evidence.
