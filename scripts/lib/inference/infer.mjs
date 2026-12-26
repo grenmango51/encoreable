@@ -3458,7 +3458,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       return out;
     };
-    const patchKeyOf = patches => patches.map(([cs, ci, p]) => `${cs}:${ci}:${p.item !== undefined ? toID(p.item) : ''}:${p.ability !== undefined ? toID(p.ability) : ''}`).join('|');
     const clampTo = (kn, bound) => {
       if (!kn || isEmptiedKn(kn)) return cloneOneKn(bound);
       const out = cloneOneKn(bound);
@@ -3469,20 +3468,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     // Shared caches across the single post-2A final reading and all Stage 2B
     // passes: `simCache` carries pure tables and per-hidden simMemo buckets,
-    // and `cacheByPatch` keeps one per-inputLog cache (raw log, memo, and
+    // and `cacheByLog` keeps one cache per input log (raw log, memo, and
     // per-assignment damage rows) so repeated reads on the base log or on a
-    // reread swap log never replay or recompute rows.
+    // reread swap log never replay or recompute rows. The key is the log
+    // itself: what it was patched with does not tell two logs apart.
     const simCache = new Map();
-    const cacheByPatch = new Map();
-    const cacheFor = (patchKey, inputLog) => {
-      let c = cacheByPatch.get(patchKey);
-      if (!c) {
-        c = new Map();
-        if (patchKey === '' && builtPhaseA.rawLog && builtPhaseA.inputLog === inputLog) {
-          c.set('scaffold', builtPhaseA);
-        }
-        cacheByPatch.set(patchKey, c);
-      }
+    const cacheByLog = new Map();
+    const cacheFor = (inputLog) => {
+      const key = inputLog.join('\n');
+      let c = cacheByLog.get(key);
+      if (!c) cacheByLog.set(key, c = new Map(builtPhaseA.rawLog && builtPhaseA.inputLog === inputLog ? [['scaffold', builtPhaseA]] : []));
       return c;
     };
     const disguiseCandidates = new Set();
@@ -3495,7 +3490,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
       work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
     };
-    const basePassCache = cacheFor('', builtPhaseA.inputLog);
+    const basePassCache = cacheFor(builtPhaseA.inputLog);
     const readRes = absorb(await inferSpreads({
       ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
       hypotheses: false, noRestarts: true, readings: false,
@@ -3636,13 +3631,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: only.repItem, ability: only.repAbil } : {})), s, i);
           const classHidden = prunedHiddenOf(candSets, pid, only.items.length === 1);
           const patches = diffPatches(candSets);
-          const patchKey = patchKeyOf(patches);
           const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
           const beforeSp = spreadsLeft(prunedBaseKn.get(pid));
           const oneEv = eventsNow();
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-            focusId: pid, hidden: classHidden, cache: cacheFor(patchKey, swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+            focusId: pid, hidden: classHidden, cache: cacheFor(swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
             ...QUICK_READ,
           });
           if (!res.empty && res.focusKn) {
@@ -3694,14 +3688,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: cls.repItem, ability: cls.repAbil } : {})), s, i);
         const classHidden = prunedHiddenOf(candSets, pid, cls.items.length === 1);
         const patches = diffPatches(candSets);
-        const patchKey = patchKeyOf(patches);
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
         // Fast exact check on swapped scaffold input log (0 rebuilds!).
         const preEv = eventsNow();
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: pid, hidden: classHidden, cache: cacheFor(patchKey, swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
+          focusId: pid, hidden: classHidden, cache: cacheFor(swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
           ...QUICK_READ,
         }));
         const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
@@ -3754,7 +3747,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
-            reread: { inputLog: swapLog, patchKey, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) },
+            reread: { inputLog: swapLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) },
           });
           continue;
         }
@@ -3826,7 +3819,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const rrEv = eventsNow();
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, cache: cacheFor(c.reread.patchKey, c.reread.inputLog), simCache, disguiseCandidates, deadline,
+          focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, cache: cacheFor(c.reread.inputLog), simCache, disguiseCandidates, deadline,
           eventDeadline: stage2EventDeadline, ...QUICK_READ,
         });
         count('closed classes read again on narrower hidden lists');
@@ -3868,7 +3861,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       const teamFinal = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-        focusId: null, hidden: finalHidden, cache: cacheFor('', best.built.inputLog), simCache, disguiseCandidates, deadline,
+        focusId: null, hidden: finalHidden, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline,
         eventDeadline: stage2EventDeadline, maxPasses: 1, unchangedSkipIds,
       });
       for (const [pid, tkn] of teamFinal.knowledge) {
@@ -3907,7 +3900,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
         await settleClosedFocus({
           inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: null, hidden: scout, cache: cacheFor('', best.built.inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
+          focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
         });
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
@@ -3923,7 +3916,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
             let inputLog = best.built.inputLog;
-            let patchKey = '';
             let hidden;
             if (pool) {
               const values = [...new Set([bestSets[s][i].item || '', ...pool])];
@@ -3932,14 +3924,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               const changed = cloneTeamsWithBoxes(bestSets, (cs, ci) => cs === s && ci === i ? { item } : {});
               const candSets = withItemClause(changed, s, i);
               const patches = diffPatches(candSets);
-              patchKey = patchKeyOf(patches);
               if (patches.length) inputLog = patchInputLogTeams(refBase.rawInput, formatid, patches);
               hidden = prunedHiddenOf(candSets, pid, true);
               if (abilities) hidden[pid] = { abilities };
             }
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(patchKey, inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
             });
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
