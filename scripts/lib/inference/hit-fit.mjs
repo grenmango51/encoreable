@@ -989,12 +989,13 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           }
         }
       }
-      if (!next.size) return;
+      if (!next.size) { if (under) console.log('   NO ROLLS', line.who, line.turn, line.index, 'was', last?.now, last?.max, 'to', now, line.max, 'max', max, 'shown', JSON.stringify(line.shown), change ? 'by ' + (change[0] ? Array.from({ length: ROLLS }, (_, f) => change[1](f)).flat() : change[1](0)) : 'any', 'from', [...states?.keys() || []].slice(0, 20).join()); return; }
       if (next.size > most) return null;
       states = next;
     }
     const rolls = new Map();
     let at = states && fewest(states);
+    if (under) rolls.path = at;
     if (at?.changes) for (; at; at = at.from) if (at.die) rolls.set(at.die, at.face);
     return rolls;
   };
@@ -1044,7 +1045,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     }
   };
   const settled = settle([...tied.keys()], none, alone);
-  if (!settled) return null;
+  if (!settled) { if (under) console.log('   NOT SETTLED', tied.size, left); return null; }
   for (const rolls of settled.values()) for (const [die, face] of rolls) faces.set(die, face);
   const other = [...faces].filter(([die, face]) => face !== die.value);
   return other.length ? { subs: Object.fromEntries(other.map(([die, face]) => [die.i, face])),
@@ -1128,7 +1129,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return [...kinds.values()].find(({ signs }) => STAT_IDS.every(s => signs[s] === (plus === minus ? 0 : (plus === s) - (minus === s))));
   };
   // Four EVs do as much for a stat as one IV, so a lower IV counts as less than nothing invested.
-  // The type of a Hidden Power goes by the IVs, which then stay.
+  // The type of a Hidden Power goes by whether each of them is odd (through Gen 6), which then stays.
   const under = training.evs ? step * training.ivCap : 0, spent = evs => STAT_IDS.reduce((sum, s) => sum + Math.max(0, evs[s]), -training.budget);
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
@@ -1141,7 +1142,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const ivAt = ({ set, legal }, s, v) => {
     const iv = training.ivCap + Math.min(0, v) / step;
     if (!training.ivsOf) return iv;
-    if (!legal.has(s)) legal.set(s, training.ivsOf(set, s));
+    if (!legal.has(s)) {
+      const typed = model.gen < 7 && set.moves?.some(move => model.dex.moves.get(move).id.startsWith('hiddenpower')), own = set.ivs?.[s] ?? training.ivCap;
+      legal.set(s, training.ivsOf(set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
+    }
     return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
   };
   const states = new Map(), linked = [];
@@ -1149,8 +1153,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!slot || slot.pinned) return null;
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
-      const least = given.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id)) ? 0 : -under, set = least ? given : raised(given);
-      const invested = (s, ev) => { const less = least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
+      const least = -under, set = raised(given);
+      // The highest that the type allows takes nothing off.
+      const invested = (s, ev) => {
+        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== training.ivsOf?.(set, s).at(-1) ? training.ivCap - iv : 0;
+        return less ? ev - ev % step - less * step : ev;
+      };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
       if (held) {
         evs.hp = invested('hp', maxima.get(slot));
@@ -1889,6 +1897,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   all.forEach((state, i) => Object.assign(state, kept[i]));
   parts.forEach(off);
+  if (true) {
+    const about = part => { const { hit, ends } = part, x = hit.exact?.amounts && windowOf(part); return `${hit.key} ${hit.target?.name} <- ${ends.map(e => `${e.state.slot.name}.${e.stat}=${Math.round(Math.exp(e.table(e.state.evs, e.state.nature)))}${e.sign < 0 ? '-' : '+'}`).join()} ${x ? `needs ${x.room} has ${[...amountsAt(part)].join()}` : `takes ${hit.takes.map(x => x.toFixed(3))} has ${(hit.top * hit.low / hit.max).toFixed(3)},${(hit.top / hit.max).toFixed(3)}`} ${hit.floor > 0 ? 'floor ' + hit.floor.toFixed(3) : ''}${hit.ceiling < Infinity ? 'ceil ' + hit.ceiling.toFixed(3) : ''}`; };
+    console.log('   FIT health', health, 'near', near, 'paced', Boolean(paces), 'steps', steps, 'parts', parts.length, 'cost', best.toFixed(3), 'wrong', parts.filter(p => p.wrong && p.hit).map(about).join(' ; '), '| splits', linked.map(c => { const k = splits(c); return k ? `${c.state?.slot.name} ${k}/${c.lines.length} [${[...new Set(c.split)].filter(x => x.hit).map(about).join(' ; ')}]` : ''; }).filter(Boolean).join(' ; '), '| unprinted', unprinted().map(s => s.slot.name + ' ' + s.evs.hp).join(), '| paces', parts.filter(p => p.wrong && p.pace).length);
+  }
   const amiss = () => parts.filter(part => part.wrong && !part.pace).length + linked.reduce((sum, chain) => sum + splits(chain), 0) + ties.filter(apartBy).length +
     unprinted().length + all.filter(state => torn(state)).length;
   // What puts one right can put another wrong: a larger maximum asks for a harder hit before it, and
