@@ -2226,6 +2226,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   return { sets, assumed, boxes, gaps, party };
 }
 
+// A move only one of the two species can learn can settle a disguise
+// even when it switched out before a replacement line. Grade the moves
+// of that whole stay under the proved name. Keep the original positions
+// for the swap-aware replacement check below.
+export function chosenMoveLines(lines, formatid) {
+  if (lines.some(l => l.startsWith('|swap|'))) return lines;
+  const sheets = illusionSheetsFromLog(lines, formatid, null, true);
+  return Object.keys(sheets).length ? unmaskIllusion(lines, sheets).lines : lines;
+}
+
 /**
  * Chosen moves the replay shows and the real set has, but neither reading kept.
  * A replacement settles Illusion, Ally Switch moves the pending observations,
