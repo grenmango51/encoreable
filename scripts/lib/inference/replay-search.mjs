@@ -2372,6 +2372,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (training.evs) team[i] = withBoxes(team[i], { evs: { ...evs, hp: 1 } });
       else if (nature === 'Serious') team[i] = withBoxes(team[i], { nature: 'Hardy' });
     }
+    // A fitted spread can lose the EV that told the validator the lower
+    // level was intentional. Restore it only on a refused trial spread.
+    if (training.evs && patch.evs && !slot.pinned && was.level < validator.ruleTable.maxLevel &&
+        !legalSet(validator, team[i])) {
+      const stat = STAT_IDS.find(s => evs[s] < training.cap && !(evs[s] % 4));
+      if (stat) team[i] = withBoxes(team[i], { evs: { ...evs, [stat]: evs[stat] + 1 } });
+    }
     if (patch.item && clause) {
       for (const [j, other] of team.entries()) {
         if (j === i || other.boxes?.item !== 'assumed' || toID(other.item) !== toID(patch.item)) continue;
