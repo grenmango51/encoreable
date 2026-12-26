@@ -31,7 +31,7 @@ that prints no line of its own where what a set shows breaks it. It follows the 
 the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in
 `scripts/lib/older-logs.mjs` does what needs the lines around one: it puts back what an effect announces today, and
 brings what older versions printed at another time (an ability change, a stat item, the cost of Steel Beam, much of Gen 3)
-to the place it has today. A log of today passes through unchanged, and a rule needs a battle of the pinned Showdown as its test. Until November 2023 a published log stated the HP of both sides exactly: `channelOf` reads it as the omniscient view, and the printed maxima hold. From 26 April to 1 May 2026 every format rounded HP down as the Champions formats do, which the format's name then says (`hproundeddownmod`, a rule of ours for how the simulator prints). Gen 3 games from before May 2021 went through the end of a turn effect by effect instead of Pokémon by Pokémon, and Champions games from before 2 December 2026 ran on other numbers: no Showdown we have plays either, so the history leaves them out. Compare such a name with `baseFormat`. The replay entry
+to the place it has today. A log of today passes through unchanged, and a rule needs a battle of the pinned Showdown as its test. Until November 2023 a published log stated the HP of both sides exactly: `channelOf` reads it as the omniscient view, and the printed maxima hold. From 26 April to 1 May 2026 every format rounded HP down as the Champions formats do, which the format's name then says (`hproundeddownmod`, a rule of ours for how the simulator prints). Before 1 October 2026 Safeguard could block a status on contact silently. The printing rule `silentguardmod` preserves that ambiguity. Gen 3 games from before May 2021 went through the end of a turn effect by effect instead of Pokémon by Pokémon, and Champions games from before 2 December 2026 ran on other numbers: no Showdown we have plays either, so the history leaves them out. Compare such a name with `baseFormat`. The replay entry
 points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
@@ -278,6 +278,9 @@ For an exact hit on a supplied team, try the opposing attacker's
 investment with one compatible roll for each earlier hit on the
 same stat. A repeated action in consecutive turns can suggest the same
 repair under a guessed maximum when both parties are hidden.
+When the same move on the same target prints a different animation,
+try each stat Showdown read preparing it, including the target’s.
+An earlier hit may then need investment in place of a guessed item.
 A changed stat announcement can suggest lowering a second
 investment. Even a trial hit that knocks out the recipient can
 suggest an edit for a nonlethal hit.
@@ -782,8 +785,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   replay the callback at every HP the previous display and the surviving
   maxima permit. A knockout requires the callback to leave zero HP.
   A self-targeted status move can supply its own HP
-  cost when its original Hit callback directly spends HP and prints
-  only that change. For an ordinary move heal, run Showdown’s move
+  cost or recovery, including one that depends on the weather, when
+  its original Hit callback prints only that change and reads no
+  volatile. For an ordinary move heal, run Showdown’s move
   effects on each recipient separately, even if they share one move.
   Skip post-move effects that read a
   previous damage total or hidden hit targets. For recoil after one

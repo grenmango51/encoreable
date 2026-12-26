@@ -751,6 +751,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
     if (move && suggest) return;
+    const healing = move && (effect.heal || /\.heal\(/.test(effect.onHit));
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp) return;
@@ -758,13 +759,13 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
-    const budget = faint ? 'knockout' : move ? (effect.heal ? 'heal' : 'cost') :
+    const budget = faint ? 'knockout' : move ? (healing ? 'heal' : 'cost') :
       condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
     const from = move ? undefined : effect.effectType === 'Status' ? effect.id :
       weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
     if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
-    if (move && after.kind !== (effect.heal ? '-heal' : '-damage')) return;
+    if (move && after.kind !== (healing ? '-heal' : '-damage')) return;
     if (!faint && effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
@@ -801,7 +802,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       if (!path.apply()) return;
       const change = cut(rec, prior);
       if (change.initialStats || change.narrowed.length) events.push({
-        turn: battle.turn, what: move && effect.heal ? `${effect.name} healed ${rec.name}` : `${rec.name}'s ${effect.name}`,
+        turn: battle.turn, what: healing ? `${effect.name} healed ${rec.name}` : `${rec.name}'s ${effect.name}`,
         shown: `${before.token} → ${after.token}`,
         residual: after.kind, cuts: [change],
       });

@@ -39,7 +39,7 @@ import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
-import { printHpAsBefore } from './rounded-hp.mjs';
+import { printAsBefore } from './historical-printing.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -3096,7 +3096,7 @@ function restoreSnapshot(snap, subs) {
       })),
     };
     battle = Battle.fromJSON(state);
-    printHpAsBefore(battle);
+    printAsBefore(battle);
   } catch {
     return null;
   }
