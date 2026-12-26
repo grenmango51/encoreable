@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { DELAYED_ENERGY, ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_FLASH, SILENT_GUARD, flashWasSilent, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -221,7 +221,10 @@ const clawed = (dex, rules, lines, formatid) => dex.gen === 3 && rules.isBanned(
  * such exceptions in the format's name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines, id = '') {
-  if (!expandedFormat(formatid)) return formatid;
+  const flash = formatid.startsWith('gen9champions') && flashWasSilent(lines, Date.parse(battleDateOf(lines))) &&
+    lines.some(line => line.startsWith('|poke|') &&
+      Object.values(Dex.forFormat(formatid).species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Flash Fire'));
+  if (!expandedFormat(formatid)) return flash ? `${formatid}@@@${toID(SILENT_FLASH)}` : formatid;
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   // A tournament can have a preview where the format has none. It says how many of them can come along.
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
@@ -229,6 +232,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
   const lifted = [
     ...clausesThen(dex, rules, lines),
+    ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),

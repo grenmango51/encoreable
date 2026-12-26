@@ -79,6 +79,26 @@ Dex.data.Rulesets[toID(SILENT_GUARD)] = {
   onBegin() { silentGuard(this); },
 };
 
+// Before Showdown 412331b93 on 2 December the Champions condition
+// inherited no start announcement. Suppress only that line: a later
+// immunity still prints, and silence by itself identifies no ability.
+export const SILENT_FLASH = 'Silent Flash Fire Mod';
+export function flashWasSilent(lines, date) {
+  return date >= Date.UTC(2026, 11, 2) && date < Date.UTC(2026, 11, 3, 5) &&
+    !lines.some(l => /^\|-start\|[^|]*\|ability: Flash Fire$/.test(l));
+}
+function silentFlash(battle) {
+  const { add } = battle;
+  battle.add = function (...parts) {
+    if (parts[0] === '-start' && parts[2] === 'ability: Flash Fire') return;
+    return add.apply(this, parts);
+  };
+}
+Dex.data.Rulesets[toID(SILENT_FLASH)] = {
+  effectType: 'Rule', name: SILENT_FLASH, desc: 'Omits the start announcement of Flash Fire',
+  onBegin() { silentFlash(this); },
+};
+
 export const DELAYED_ENERGY = 'Delayed Energy Mod';
 function delayEnergy(battle) {
   const { fieldEvent } = battle;
@@ -98,6 +118,7 @@ Dex.data.Rulesets[toID(DELAYED_ENERGY)] = {
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
+  if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
   if (battle.ruleTable.has(toID(SHARE_FIRST))) shareFirst(battle);
