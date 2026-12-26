@@ -23,5 +23,12 @@ export default async ({ played }) => {
     assert(acceptsEVs(kn, set.evs, set.nature, set.ivs));
     assert(!acceptsEVs(kn, set.evs, set.nature, { ...set.ivs, spd: 30 }));
   }
-  assert(evSets(kn) > 0);
+  // The combinations matter too. No individual Attack, Defence
+  // or HP IV was fixed. Count each compatible class once.
+  const set = game.sets[0][0];
+  const broad = { ...kn, ivClasses: undefined };
+  assert(acceptsEVs(broad, set.evs, set.nature, {}));
+  assert(!acceptsEVs(kn, set.evs, set.nature, {}));
+  const fraction = evSets(kn) / evSets(broad);
+  assert(fraction > 0 && fraction < 0.25);
 };
