@@ -154,10 +154,12 @@ function focus(diff, turns, slots, log = []) {
     }
   };
   // A move that only failed in the trial is followed by whose ability or item
-  // stopped it.
-  if (/^\|move\|.*\|\[still\]/.test(diff.actual || '') && !/\|\[still\]/.test(diff.expected || '')) {
+  // stopped it. So is one that was sent back there (Magic Bounce), whose targets
+  // are then told on that second move.
+  const [wanted, gotten] = [diff.expected, diff.actual].map(line => String(line || ''));
+  if (gotten.startsWith('|move|') && (/\|\[still\]/.test(gotten) && !/\|\[still\]/.test(wanted) || wanted.startsWith(`${gotten}|[spread]`))) {
     const why = log[log.indexOf(diff.actual, log.lastIndexOf(`|turn|${diff.turn}`)) + 1];
-    if (/\|(ability|item): /.test(why || '')) read(why);
+    if (/[| ](ability|item): /.test(why || '')) read(why);
   }
   read(diff.expected);
   read(diff.actual);
@@ -3203,7 +3205,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // The stats of this Pokemon no hit shown before this line can have used.
+    // The stats of this Pokemon that nothing shown before this line can have used.
     const unread = (slot, d) => {
       const free = new Set(['atk', 'def', 'spa', 'spd']);
       const its = who => identSide(who) === slot.side && identName(who) === slot.name;
@@ -3212,6 +3214,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, kind, who, name] = line.split('|');
         if (kind === 'move') [by, move] = [who, validator.dex.moves.get(name)];
         if (kind === '-damage' && tagsOf(line).from === 'confusion' && its(who)) for (const s of ['atk', 'def']) free.delete(s);
+        // It was shown to be its best one (Protosynthesis).
+        if (kind === '-start' && its(who)) free.delete(/^(?:protosynthesis|quarkdrive)(\w+)/.exec(name)?.[1]);
         // What a Substitute costs is no hit.
         if (kind !== '-damage' || !move || move.category === 'Status' || tagsOf(line).from) continue;
         const physical = move.category === 'Physical';
