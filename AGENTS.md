@@ -98,7 +98,8 @@ Random battles and Gen 9 VGC are out of scope.
   ownership open. Illusion in preview allows a complete
   closed player reading only if every entrance is settled, with the simulator's
   full move pools for all possible formes and no forced disguise. In EV formats
-  a public replacement can settle the actor back to its entrance. Unresolved
+  a public replacement can settle the actor back to its entrance. A revealed
+  Illusion user cannot switch in for itself. A swap clears that evidence. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
@@ -222,7 +223,9 @@ item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. When resuming a trial after team selection, a refused choice
 points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
-the optional guesses removed. A guessed move that acts too early can
+the optional guesses removed. When the refusal names another move,
+try removing a guess that let a foe disable the recorded choice.
+A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
