@@ -3469,10 +3469,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A choice replaced before execution is invisible too. The
       // observed move need not have the priority of the chosen one.
       const actions = trialPlan.plain?.plans[d.turn]?.actions;
-      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && !l[4] ||
-        i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion' ||
-        l[1] === 'move' && actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]));
-      const slot = actors[stopped];
+      // Both choices can be hidden. The one shown second may
+      // need a later move even when the first set is known.
+      for (const [i, l] of lines.entries()) {
+        const hidden = l[1] === 'cant' && !l[4] ||
+          i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion' ||
+          l[1] === 'move' && actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]);
+        if (hidden && await tryPriority(base, actors[i], i)) return true;
+      }
+      return false;
+    };
+    const tryPriority = async (base, slot, later) => {
       if (!slot || slot.pinned) return false;
       const set = base.sets[slot.s][slot.i];
       const optional = set.boxes?.standIns || [];
@@ -3488,7 +3495,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
         if (!has.includes(at.join()) && !kinds.has(key) &&
-          (stopped ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
+          (later ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
       const locked = slot.items.length && validator.dex.items.get(set.item).isChoice;
       for (const move of kinds.values()) {
