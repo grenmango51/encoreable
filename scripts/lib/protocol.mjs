@@ -288,11 +288,7 @@ export function unmaskIllusion(lines, sheets = null, forced = null) {
     if (!shown || shown.name === name) continue;
     const listed = disguises[slot.slice(0, 2)];
     if (listed && !listed.includes(shown.name)) listed.push(shown.name);
-    const from = `${slot}: ${shown.name}`;
-    const to = `${slot}: ${name}`;
-    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`(^|[| ])${escaped}(?=\\||$)`, 'g');
-    for (let j = shown.at; j < i; j++) out[j] = String(out[j]).replace(pattern, `$1${to}`);
+    rename(out, slot, shown.name, name, shown.at, i);
     const head = String(out[shown.at]).split('|');
     head[3] = parts[3];
     out[shown.at] = head.join('|');
@@ -441,7 +437,7 @@ export function unsettledStays(lines, sheets) {
 function rename(out, slot, who, as, from, to) {
   const escaped = `${slot}: ${who}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`(^|[| ])${escaped}(?=\\||$)`, 'g');
-  for (let j = from; j < to; j++) out[j] = String(out[j]).replace(pattern, `$1${slot}: ${as}`);
+  for (let j = from; j < to; j++) out[j] = String(out[j]).replace(pattern, (_, prefix) => `${prefix}${slot}: ${as}`);
 }
 
 /**

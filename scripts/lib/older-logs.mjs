@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { dancedAlong, inTodaysWords } from './protocol.mjs';
 
-const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex, Pokemon } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played. A server can run an older version than
@@ -363,7 +363,7 @@ function gen3(lines) {
       const at = own.findIndex(line => WEATHER.test(line)), ability = /\[from\] ability: ([^|]*)/.exec(own[at])?.[1];
       const first = ability && entered.slice(0, k).find(([line, own]) => !own.some(line => line.includes('|0 fnt|')) &&
         Object.values(Dex.forGen(3).species.get(line.split('|')[3].split(',')[0]).abilities).every(name => name === ability));
-      if (first) first[1].push(own.splice(at, 1)[0].replace(/\|\[of\] .*$/, `|[of] ${first[0].split('|')[2]}`));
+      if (first) first[1].push(own.splice(at, 1)[0].replace(/\|\[of\] .*$/, () => `|[of] ${first[0].split('|')[2]}`));
     }
     // Until then a White Herb undid what a Baton Pass brought before the ability of the one that got it.
     const herb = sooner ? rest.findIndex((line, k) => /^\|-enditem\|[^|]*\|White Herb$/.test(line) && rest[k + 1]?.startsWith('|-clearnegativeboost|') && entered.some(([way]) => way.split('|')[2] === line.split('|')[2])) : -1;
@@ -556,7 +556,7 @@ function masked(lines) {
     const who = left && /^\|replace\|([^|]*)\|/.exec(line)?.[1];
     if (who?.slice(0, 3) === left?.slice(0, 3) && who) { seen = who; return []; }
     if (!seen) return [line];
-    return line === `|-end|${seen}|Illusion` ? [] : [line.replaceAll(`|${seen}`, `|${left}`)];
+    return line === `|-end|${seen}|Illusion` ? [] : [line.replaceAll(`|${seen}`, () => `|${left}`)];
   });
 }
 
@@ -752,11 +752,22 @@ const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
 // meant for. Today it says that the Ghost is immune. One in disguise does not look like a Ghost:
 // it is one where neither a Substitute nor an earlier hold explains that the move failed.
 const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|\[still\]$/;
+// The old type chart also stopped a hit from adding the volatile at
+// all. A direct hit that adds it without checking trapping immunity
+// now announces it even though the recipient can still switch.
+let trappingHits;
 function unheld(lines) {
-  if (!playedBefore(lines, HELD_ALONE) || !lines.some((line, i) => ONLY_TRAPS.test(line) && lines[i + 1]?.startsWith('|-fail|'))) return lines;
+  if (!playedBefore(lines, HELD_ALONE)) return lines;
+  trappingHits ??= new Set(Dex.moves.all().filter(m => m.category !== 'Status' &&
+    /addVolatile\(['"]trapped['"]/.test(m.onHit) && !/runTrappingImmunity/.test(m.onHit)).map(m => m.name));
+  if (!lines.some(line => line.startsWith('|move|') && (ONLY_TRAPS.test(line) || trappingHits.has(line.split('|')[3])))) return lines;
   const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)), field = new Map(), out = [...lines];
   if (!(gen >= 6)) return lines;
   const typesOf = name => Dex.species.get(name).types;
+  const canTrap = foe => Pokemon.prototype.runTrappingImmunity.call({
+    battle: { gen }, hasType: type => (foe.tera ? [foe.tera] : foe.types).includes(type),
+  });
+  const after = new Map();
   for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', to = ''] = line.split('|'), at = who.slice(0, 3), was = field.get(at);
     if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) {
@@ -771,13 +782,24 @@ function unheld(lines) {
     else if (was && kind === '-transform') was.types = field.get(what.slice(0, 3))?.types || was.types;
     else if (was && kind === '-start' && what === 'typechange') was.types = to.split('/');
     else if (was && kind === '-start' && what === 'typeadd') was.types = [...was.types, to];
+    if (kind === 'move' && trappingHits.has(what) && !line.includes('|[spread]')) {
+      const foe = field.get(to.slice(0, 3));
+      if (!foe || foe.who !== to || foe.held || foe.behind || canTrap(foe)) continue;
+      const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l));
+      const trap = `|-activate|${to}|trapped`;
+      if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
+          !lines[hit + 1]?.startsWith('|replace|')) {
+        after.set(hit, trap);
+        foe.held = true;
+      }
+    }
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
     if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
-    if ((foes[0].held || foes[0].behind) && !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
-    out[i] = line.replace('||[still]', `|${foes[0].who}`);
+    if ((foes[0].held || foes[0].behind) && canTrap(foes[0])) continue;
+    out[i] = line.replace('||[still]', () => `|${foes[0].who}`);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }
-  return out;
+  return after.size ? out.flatMap((l, i) => after.has(i) ? [l, after.get(i)] : [l]) : out;
 }
 
 // The Magic Coat of Gen 3 and 4 used to go up without a word.
@@ -847,6 +869,26 @@ function stirred(lines) {
   });
 }
 
+// Before 1 October 2024 (00f3bdc3d), copying the same lasting effect
+// again did not restart it. Reuse its announcement only while neither
+// participant nor their effects have changed.
+function copiedAgain(lines) {
+  if (!playedBefore(lines, Date.UTC(2024, 9, 1, 13, 2, 22)) || !lines.some(l => l.startsWith('|-copyboost|'))) return lines;
+  let copy;
+  return lines.flatMap((line, i) => {
+    if (/^\|(?:switch|drag|replace|swap|faint|-transform|-start|-end|-clearallboost)\|/.test(line)) copy = null;
+    if (!line.startsWith('|-copyboost|')) return [line];
+    const prior = lines[i - 1];
+    if (line === copy?.line && prior === copy.move) return [copy.start, line];
+    const [, , who, , from = ''] = line.split('|'), effect = prior?.split('|')[3], move = lines[i - 2];
+    copy = null;
+    if (move?.startsWith(`|move|${who}|`) && from === `[from] move: ${move.split('|')[3]}` &&
+        effect?.startsWith('move: ') && prior === `|-start|${who}|${effect}|[silent]` &&
+        !Dex.moves.get(effect.slice(6)).condition?.duration) copy = { line, move, start: prior };
+    return [line];
+  });
+}
+
 // Someone else can take over for a player, or a player go by another name, and the lines
 // after it name that one. The side stays under its first name here.
 function tookOver(lines) {
@@ -856,7 +898,7 @@ function tookOver(lines) {
     if (kind === 'player' && name) { if (!first.has(side)) first.set(side, name); now.set(side, name); }
     if (kind === 'win') return `|win|${first.get([...now].find(([, called]) => called === side)?.[0]) ?? side}`;
     const of = /^\|-side(?:start|end)\|(p[1-4]): ([^|]*)/.exec(line);
-    return of && of[2] === now.get(of[1]) ? line.replace(`${of[1]}: ${of[2]}`, `${of[1]}: ${first.get(of[1])}`) : line;
+    return of && of[2] === now.get(of[1]) ? line.replace(`${of[1]}: ${of[2]}`, () => `${of[1]}: ${first.get(of[1])}`) : line;
   });
 }
 
@@ -939,5 +981,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
