@@ -438,12 +438,12 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
 }
 
 /**
- * The fewest switch-ins read as the Illusion user that leave everybody with the HP
- * they were last shown on. Nothing changes HP on the bench unseen, so a Pokemon
- * that comes back with other HP was not the same one. None where the names shown
+ * The readings of the fewest switch-ins as the Illusion user that leave everybody with
+ * the HP they were last shown on. Nothing changes HP on the bench unseen, so a Pokemon
+ * that comes back with other HP was not the same one. The names shown alone where they
  * already fit, or where no few of them do.
  */
-function steadyReading(open, unmaskedFor) {
+function steadyReadings(open, unmaskedFor) {
   const breakOf = (lines) => {
     const last = new Map();
     for (const [at, line] of lines.entries()) {
@@ -455,17 +455,17 @@ function steadyReading(open, unmaskedFor) {
     }
     return null;
   };
-  const queue = [[]];
-  for (let n = 0; n < queue.length && n < 64; n++) {
+  const queue = [[]], steady = [];
+  for (let n = 0; n < queue.length && n < 64 && !(steady.length && queue[n].length > steady[0].length); n++) {
     const forced = queue[n], off = breakOf(unmaskedFor(forced));
-    if (!off) return forced;
+    if (!off) { steady.push(forced); continue; }
     for (const { at } of open.filter(stay => stay.at <= off.at && !forced.includes(stay.at) &&
       `${stay.side}: ${stay.name}` === off.who).sort((a, b) => b.at - a.at)) {
       const next = [...forced, at].sort((a, b) => a - b);
       if (!queue.some(other => String(other) === String(next))) queue.push(next);
     }
   }
-  return [];
+  return steady.length ? steady : [[]];
 }
 
 /**
@@ -508,18 +508,29 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1];
   };
   const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
+  const steady = steadyReadings(open, forced => linesForForced(sets, known, lines, formatid, forced));
+  // What entering costs is a share of its own HP that only who came in decides.
+  const costOfEntering = ({ at }, said) => {
+    let k = at + 1;
+    while (lines[k]?.startsWith('|-') && lines[k] !== said[0]) k++;
+    const [a, b] = said.map(line => line.split('|')[3].split(' ')[0].split('/')).map(([hp, max]) => max ? hp / max : 0);
+    return lines[k] === said[0] && Math.abs(a - b) > 0.02;
+  };
   // The readings a stop asks for. While its search can go on, only those of a
-  // switch-in the stop names, and not over how much HP a hit or a heal left.
+  // switch-in the stop names, and not over how much HP a hit or a heal left. The
+  // HP shown can fit one switch-in or another as the Illusion user: the others first.
   const suspects = ({ forced, trial }, more = trial.more) => {
     const { turn, expected, actual } = trial.built.report.diffs[0];
     const said = [expected, actual].map(String);
     const identity = !said.every(line => /^\|-(damage|heal|sethp)\|/.test(line));
     const named = ({ slot, name }) => said.some(line => line.includes(`${slot}: ${name}`));
-    return open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn && (!more || identity && named(stay)))
-      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at)
-      .map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(next => !tried.has(String(next)));
+    const asked = open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn &&
+      (!more || named(stay) && (identity || costOfEntering(stay, said))))
+      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at);
+    return [...asked.flatMap(({ at }) => steady.filter(other => other.includes(at))),
+      ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b))].filter(next => !tried.has(String(next)));
   };
-  await read(steadyReading(open, forced => linesForForced(sets, known, lines, formatid, forced)));
+  await read(steady[0]);
   if (!readings.length) await read([]);
   if (!readings.length) return null;
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
