@@ -5296,7 +5296,8 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       const probe = await ask.get({ ...subs, [draw.i]: v });
       probes++;
       if (scoreOf(probe, t)[0] !== Infinity) continue;
-      const found = (run.steer?.get(draw.i)?.groups.get(v) || [v]).map(value => ({ i: draw.i, value, subHps: probe.subHps }));
+      const faces = run.steer?.get(draw.i)?.groups.get(v) || [v];
+      const found = faces.map(value => ({ i: draw.i, value, faces, subHps: probe.subHps }));
       options.push(...found);
       // Most of a turn's dice have nothing to do with the Pokemon that is stuck.
       // Only the ones that actually move its HP are worth spending a backtrack
@@ -5328,11 +5329,38 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       }));
     const subKey = sameSub ? `${expSub[2]}:${expSub[3]}` : null;
     const wasSub = subKey ? run.subHps?.[subKey] : undefined;
+    // The local probe already stood for all faces in its group. Follow
+    // it to the later failure once too, but charge, rank and sample every
+    // face. A different earlier pin or a new choice layout can change
+    // which die this is. Start over for each hidden choice at the failure.
+    const scoresWith = extra => {
+      let last;
+      return async ({ i, value, faces }) => {
+        const reuse = last?.faces === faces;
+        if (reuse && !common.turnPlays.verify) {
+          common.tally.plays++;
+          count('redraw scores reused');
+          return last.score;
+        }
+        const share = common.turnPlays && common.tally.limit == null && faces.length > 1 &&
+          !Object.keys(extra || {}).some(k => Number(k) < i && extra[k] !== subs[k]);
+        const layouts = share && Object.keys(common.radices).length;
+        const score = scoreOf(await runTo(common, { ...subs, ...extra, [i]: value }, failing), failing);
+        if (reuse) {
+          if (score[0] !== last.score[0] || score[1] !== last.score[1]) {
+            throw new ProbeVerificationError(`VERIFY_PROBES changed redraw from turn ${t} to ${failing} on die ${i}`);
+          }
+          count('redraw scores verified');
+        }
+        last = share && layouts === Object.keys(common.radices).length ? { faces, score } : null;
+        return score;
+      };
+    };
+    const afterChoice = scoresWith(tried);
     const subBetter = [];
     for (const option of options) {
       if (!spend(failing - t + 1)) break;
-      const afterRun = await runTo(common, { ...subs, ...tried, [option.i]: option.value }, failing);
-      const after = scoreOf(afterRun, failing);
+      const after = await afterChoice(option);
       if (after[0] > before[0] || (after[0] === before[0] && after[1] > before[1])) {
         moving.push(option);
       } else if (wasSub !== undefined && option.subHps?.[subKey] !== undefined && after[0] === before[0] && after[1] === before[1]) {
@@ -5356,10 +5384,11 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       if (!spend(1)) break;
       common.variants[failing] = alt;
       const was = scoreOf(await runTo(common, subs, failing), failing);
+      const afterAlt = scoresWith(null);
       for (const option of options) {
         if (probes >= budget || !spend(failing - t + 1)) { common.limits.add('redrawProbes'); break; }
         probes++;
-        const after = scoreOf(await runTo(common, { ...subs, [option.i]: option.value }, failing), failing);
+        const after = await afterAlt(option);
         if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(option);
       }
     }
