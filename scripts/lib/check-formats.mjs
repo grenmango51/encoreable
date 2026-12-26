@@ -901,7 +901,10 @@ if (mine()) {
     allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first))), allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first), sped, sung(second, first))),
     // Whatever a Ninjask had chosen before the Encore would have come first. A Gengar can have chosen a Focus Punch.
     ...['Ninjask', 'Gengar'].map(other => allowed(met(['Torkoal', other], acts([first, 'Encore'], [second, 'Protect']).toSpliced(1, 0, '|-start|p2a: B|Encore')))),
-  ], [false, false, false, false, false, false, true, false, false, false, true, true, true, true, false, true, false, false, true, true, false]);
+    // One that fell before it could act had chosen one of its moves: once all four are known, that has a place too.
+    ...[['Surf', 'Recover', 'Psychic', 'Ice Beam'], ['Surf', 'Recover', 'Psychic'], ['Surf', 'Recover', 'Psychic', 'Focus Punch']].map(moves =>
+      allowed(met(['Torkoal', 'Starmie'], ...moves.map(move => acts([second, move])), [`|move|${first}|Toxic|`, `|faint|${second}`]))),
+  ], [false, false, false, false, false, false, true, false, false, false, true, true, true, true, false, true, false, false, true, true, false, true, false, false]);
   console.log('PASS: an order that no usual Speeds give tells of a Quick Claw where one was allowed.');
 }
 

@@ -14,7 +14,8 @@ const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3,
  * True where no such Speeds allow the orders in `lines`, a singles battle of a generation
  * that settles the order of a turn before it begins. An order counts when it goes by
  * Speed alone: two moves of one priority, two switches, and two lines that one
- * weather or effects of one place at the end of a turn wrote. `slowest` is the least
+ * weather or effects of one place at the end of a turn wrote, or a move and the knock-out
+ * of one that could only have chosen a move of that priority or a higher one. `slowest` is the least
  * priority a species can choose: one that an Encore made use another move had not chosen it.
  */
 export function outOfOrder(dex, lines, slowest = () => -Infinity) {
@@ -25,7 +26,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
   const enter = (side, who, details) => {
     const [name, ...rest] = details.split(', '), species = dex.species.get(name), level = Number(rest.find(x => /^L\d+$/.test(x))?.slice(1) || 100);
     const key = `${side}|${who}|${name}`;
-    if (!mons.has(key)) mons.set(key, { low: statOf(species, level, LEAST), high: statOf(species, level, MOST), species, status: '' });
+    if (!mons.has(key)) mons.set(key, { low: statOf(species, level, LEAST), high: statOf(species, level, MOST), species, status: '', moves: new Set() });
     active[side] = { mon: mons.get(key), stage: 0 };
   };
   // What multiplies its Speed now, at the least and at the most: an ability that goes by the
@@ -65,6 +66,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       last = null;
       if (from && from !== 'lockedmove') continue;
       const move = dex.moves.get(what);
+      if (move.exists && move.id !== 'struggle') one?.mon.moves.add(move.id);
       // Pursuit at one that leaves comes before the turn's own order.
       if (move.id === 'pursuit') turn.off = true;
       turn.acts.push({ side, priority: move.exists ? move.priority : null });
@@ -75,6 +77,10 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       turn.off = true;
     } else if (kind === 'faint') {
       fallen[side] = one && { ...pace(active[side], { bare: true }) };
+      // One knocked out before it acted, all four of whose moves are known, had chosen one of those.
+      const [first] = turn.acts, known = one && !one.changed && one.mon.moves.size > 3 ? [...one.mon.moves] : ['mimic'];
+      if (first && turn.acts.length === 1 && first.side !== side && !turn.off && turn.encored !== side && first.priority !== null && !known.includes('mimic') &&
+        known.every(id => dex.moves.get(id).priority >= first.priority)) before(turn.before?.[first.side], turn.before?.[side]);
       if (!fallen[side]?.mon) delete fallen[side];
       last = null;
     } else if (kind === '-boost' || kind === '-unboost') {
