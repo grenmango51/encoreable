@@ -561,7 +561,7 @@ function inputSpace(battle, rec, stat) {
     }
     count('EV stat inputs', byInput.length);
     count('EV stat pairs', byPair.length);
-    sets.push({ natures, byPair });
+    sets.push({ natures, byPair, byInput });
   }
   return { values: [...values.keys()], sets, species };
 }
@@ -1561,11 +1561,9 @@ function readTraining(context) {
               support: support.map(bits => bits.toString(16)),
             };
           } else {
-            const inputs = byPair => sequence(EV_INPUTS).map(v =>
-              byPair[4 * Math.max(0, v - kn.ivCap) * width + Math.min(kn.ivCap, v)]);
-            const maxima = inputs(maximum.sets[0].byPair);
-            const groups = axis.space.sets.map(({ natures, byPair }) => {
-              const bits = inputs(byPair).map(storedBit);
+            const maxima = maximum.sets[0].byInput;
+            const groups = axis.space.sets.map(({ natures, byInput }) => {
+              const bits = byInput.map(storedBit);
               return { natures, support: maxima.map(h => bits.reduce((m, b, j) =>
                 support[h] & b ? m | storedBit(j) : m, 0n).toString(16)) };
             });
