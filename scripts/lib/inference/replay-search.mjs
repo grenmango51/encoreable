@@ -5367,10 +5367,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return { trial, d, read };
     };
-    // The others that an order ties to one of these two, with each item that changes their Speeds and by how much.
+    // The actors linked by an order, with each item that changes their Speeds and by how much.
     const besideOf = ({ fast, slow }, paces, sets) => {
       const beside = new Map(paces.flatMap(pace => (pace.slow.slot === fast.slot ? [[pace.fast.slot, 1]] : pace.fast.slot === slow.slot ? [[pace.slow.slot, -1]] : [])));
-      return [...beside].filter(([slot]) => slot && !slot.pinned && slot !== fast.slot && slot !== slow.slot).flatMap(([slot, way]) => [...pacingItems(slot, sets[slot.s][slot.i]).values()].flatMap((item) => {
+      // Also try the two themselves here. Changing the item before
+      // fitting the other Speeds can stop on an earlier turn and
+      // leave all the later hits out of that fit.
+      beside.set(fast.slot, 1);
+      beside.set(slow.slot, -1);
+      return [...beside].filter(([slot]) => slot && !slot.pinned).flatMap(([slot, way]) => [...pacingItems(slot, sets[slot.s][slot.i]).values()].flatMap((item) => {
         let by = 1;
         try { validator.dex.items.get(item).onModifySpe?.call({ chainModify: x => { by *= [x].flat().reduce((a, b) => a / b); } }, 100, { volatiles: {} }); } catch { /* It asks for more of its holder. */ }
         return Math.sign(by - 1) === way ? [[slot, item, by]] : [];
@@ -5491,8 +5496,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               else if (still && other.still) break;
               still = other.still;
             }
-            // Where no Speeds put those two in the order shown, a third one that has to stay between
-            // or outside of them can hold what changes its own (Choice Scarf).
+            // Where no Speeds put the actions in order, try another item with all the hits still in hand.
             const crossing = paced && patches.unpaced && !worn && [...paces.values()].find(({ asked }) => asked);
             for (const [slot, item, by] of crossing ? besideOf(crossing, [...paces.values()], trial.sets) : []) {
               const were = new Map(paces);
