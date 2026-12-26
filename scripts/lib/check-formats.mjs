@@ -3038,7 +3038,8 @@ console.log('PASS: two hits on a supplied team keep the earlier stat announcemen
 
 // The recipient's item could change preparation, the calculation or
 // the Damage event. Keep the union under every eligible assignment.
-// Another uncertain draw before the calculation sets the hit aside.
+// An unresolved preparation sets aside that hit, leaving the
+// independent hit in the other direction available.
 if (mine()) {
   for (const [formatid, species, move, seed, hp, item] of [
     [adv, 'Alakazam', 'Psychic', 4, 0, 'Focus Band'],
@@ -3064,12 +3065,14 @@ if (mine()) {
     const real = teams[1][0], recipient = result.pokemon.find(p => p.id === 'p2:0');
     assert(recipient.contains(fullEvs(real.evs), real.nature, real.ivs));
     const choices = result.equipment.get(recipient.id);
-    assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
+    if (species === 'Espeon') assert.deepEqual(choices.items, [item]);
+    else assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
     assert(choices.abilities.length > 1 && choices.abilities.some(v => toID(v) === toID(real.ability)));
+    const hits = result.events.filter(e => e.damage);
     if (move === 'Focus Blast') {
-      assert(!result.events.some(e => e.damage));
+      assert.deepEqual(hits.map(e => e.what), ["Snorlax's Body Slam hit Gardevoir"]);
     } else {
-      assert(result.events.some(e => e.damage));
+      assert(hits.some(e => e.what.startsWith(species)));
       assert(recipient.spreads < recipient.from);
     }
     const fresh = await playInput(result.built.inputLog);
