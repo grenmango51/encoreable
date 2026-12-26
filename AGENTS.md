@@ -771,7 +771,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   replay the callback at every HP the previous display and the surviving
   maxima permit. A self-targeted status move can supply its own HP
   cost when its original Hit callback directly spends HP and prints
-  only that change. Skip post-move effects that read a
+  only that change. For an ordinary move heal, run Showdown’s move
+  effects on each recipient separately, even if they share one move.
+  Skip post-move effects that read a
   previous damage total or hidden hit targets. For recoil after one
   direct hit, try every damage total compatible with the earlier
   displays in Showdown's recoil callback. Keep both maxima open when
