@@ -1113,13 +1113,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const under = training.evs ? step * training.ivCap : 0, spent = evs => STAT_IDS.reduce((sum, s) => sum + Math.max(0, evs[s]), -training.budget);
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
-  const typeOf = ivs => {
-    const { type, power } = model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs });
-    return `${type} ${power}`;
-  };
+  const moveOf = ivs => model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs });
   const raised = set => STAT_IDS.reduce((set, s) => {
     const iv = set.ivs?.[s] ?? training.ivCap, top = under && training.ivsOf?.(set, s).at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
-    return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
+    return top > iv && ev >= 0 && moveOf(ivs).type === moveOf(set.ivs).type ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
   }, set);
   // An event leaves only some of them to choose from. On a typed set
   // count down from its own IV, asking Showdown which other values
@@ -1131,7 +1128,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (typed && v >= 0) return top;
     if (!legal.has(s)) {
       const all = training.ivsOf(set, s);
-      legal.set(s, typed ? [top, ...all.filter(x => x < top && typeOf({ ...set.ivs, [s]: x }) === typed)] : all);
+      legal.set(s, typed ? [top, ...all.filter(x => {
+        if (x >= top) return false;
+        const { type, power } = moveOf({ ...set.ivs, [s]: x });
+        return type === typed.type && power === typed.power;
+      })] : all);
     }
     return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
   };
@@ -1141,7 +1142,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
       const locked = given.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id));
-      const set = locked ? raised(given) : given, typed = locked && typeOf(set.ivs);
+      const set = locked ? raised(given) : given, typed = locked && moveOf(set.ivs);
       const least = typed && !training.ivsOf ? 0 : -under;
       const invested = (s, ev) => { const less = !typed && least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
