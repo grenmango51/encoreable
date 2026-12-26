@@ -5306,6 +5306,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   // What each run looked up: per Pokemon, the handler names asked of it.
   let lookups = null;
+  let checkingTypes = null, finding = null;
   // The same, in the real battle, while a move is used up to its first damage
   // calculation (`useMove`): what readied the move - its type, its flags, its
   // hits - which a hit's dry rows, starting from the readied move, never ask.
@@ -5346,6 +5347,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     resolveCallback = (p, effect, name) => rawGetCallback.call(battle, p, effect, name);
     const getCallback = dispatch(rawGetCallback);
     const askedOf = (target, callbackName) => {
+      if (checkingTypes && callbackName !== finding) checkingTypes.get(callbackName)?.add(null);
       if (priorAttacks && !state.dry && (callbackName === 'onTryMove' || callbackName === 'onSourceTryPrimaryHit' ||
           callbackName === 'onModifyDamage' || callbackName === 'onSourceAccuracy') &&
           target && typeof target === 'object') priorAttacks.add(target);
@@ -5366,6 +5368,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (into && target && typeof target === 'object' && (effect?.effectType === 'Item' || effect?.effectType === 'Ability')) {
         let names = into.get(target);
         if (!names) into.set(target, names = new Set());
+        checkingTypes?.get(`on${eventid}`)?.add(null);
         names.add(`on${eventid}`);
       }
       return singleEvent.call(this, eventid, effect, effectState, target, ...rest);
@@ -5544,6 +5547,40 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     };
   }
+  // A listener can be inert even when consulted. Its entire callback is
+  // inside one test on the move's type. Only use this when no other
+  // listener could have changed the move or the event order. Record
+  // every invocation across the stored-stat rows of this assignment.
+  const typeGuard = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+  function isolatedTypes(fn) {
+    const run = battle.runEvent, find = battle.findEventHandlers;
+    const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()]]);
+    checkingTypes = types;
+    const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect) {
+      const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' : null;
+      if (!name || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
+        return run.apply(this, arguments);
+      }
+      types.get(name).add(move.type);
+      finding = name;
+      try { return run.apply(this, arguments); }
+      finally { finding = null; }
+    });
+    const restoreFind = override(battle, 'findEventHandlers', function (...args) {
+      const handlers = find.apply(this, args);
+      if (finding) {
+        if (handlers.length || args[1] !== (finding === 'onBasePower' ? 'BasePower' : 'ModifyDamage')) types.get(finding).add(null);
+        finding = null;
+      }
+      return handlers;
+    });
+    try { return { ...recording(fn), types }; }
+    finally {
+      checkingTypes = null;
+      restoreFind();
+      restoreRun();
+    }
+  }
   const recording = (fn) => {
     const saved = lookups;
     const mine = new Map();
@@ -5637,7 +5674,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   // 0: never asked in the run; 1: asked, and asked again dry it answers as it
   // would have; 2: asked, and it would have answered from a state it builds up.
-  const bearing = (slot, id, looked, mode = false) => {
+  const bearing = (slot, id, looked, mode = false, types) => {
     const forPrepared = mode?.unannounced ? false : mode;
     const names = looked.get(slot.rec.pokemon);
     if (!names || !id) return 0;
@@ -5649,6 +5686,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // or a constant it uses as the answer (Stall's fractional priority).
       const fn = resolveCallback(slot.rec.pokemon, info.effect, name);
       if (fn !== undefined && fn !== null) {
+        const seen = types?.get(name);
+        if (slot.kind === 'item' && !info.conds.length && seen?.size && !seen.has(null)) {
+          const guard = typeGuard.exec(String(fn));
+          if (guard && !seen.has(guard[2])) continue;
+        }
         if (forPrepared && name === 'onModifyMove' && isPureLockModifyMove(fn)) {
           // Only locks a choice volatile without touching `move`; its stat
           // modifiers are read directly during `getDamage`.
@@ -5835,12 +5877,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const sig = combo.join('|');
           if (seen.has(sig)) continue;
           seen.add(sig);
-          const { looked } = recording(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
+          const record = forPrepared?.canFit && training && slots.some((s, i) => s.kind === 'item' && !combo[i])
+            ? isolatedTypes : recording;
+          const { looked, types } = record(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
+          // A whole product of power items and active abilities can
+          // consume the allowance of every later attacker. Keep its
+          // full price in the admission check.
+          if (types && slots.some(sl => sl.kind === 'ability' &&
+            sl.ids.some(id => bearing(sl, id, looked, forPrepared)))) types.delete('onBasePower');
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
-              const b = bearing(slots[k], id, looked, forPrepared);
+              const b = bearing(slots[k], id, looked, forPrepared, types);
               if (b === 2) {
                 // A later reading can try items with their real state from
                 // the start. Only a hint for partitioning: the original
@@ -11829,6 +11878,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // draw or an unmodelled stat makes the entire reading unusable.
   function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget) {
     const exhausted = () => {
+      // A later table can still fit. Keep the shared reader's
+      // independent HP links after an incomplete batch, too.
+      budget.skipped = true;
       count('EV preparations over the probe budget');
       throw UNRESOLVED_DRY;
     };
