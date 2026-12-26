@@ -1972,6 +1972,7 @@ function transferPath(context, id, actual, wanted, history, spaceOf, displaysFor
       }
       path.remember();
       lastPath = path.proposal();
+      console.error("Chain",at,goal.token,axis?.stat||"-", transfers?.length, lastPath.support.size, [...lastPath.support.keys()].slice(0,8).join(","), [...lastPath.support.keys()].slice(-3).join(","));
     }
     before = { at, held, token: goal.token };
   }
@@ -1992,6 +1993,7 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
     }
   }
   let match, linked, guess;
+  console.error("Reading",diff.turn,diff.expected,slot.name,!!previousLog,set.nature,JSON.stringify(set.evs),set.ivs?.hp);
   const read = context => {
     if (previousLog) {
       const start = previousLog.indexOf(`|turn|${diff.turn}`);
@@ -2095,5 +2097,6 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
       delete edit.k;
     }
   }
+  console.error("Options",best.size,JSON.stringify([...best.values()].slice(0,3)));
   return [...best.values()].sort((a, b) => a.distance - b.distance);
 }
