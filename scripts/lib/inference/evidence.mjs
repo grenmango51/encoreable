@@ -5223,6 +5223,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // state it builds up as the battle goes, or that adds a condition with such
   // a handler, cannot be asked dry: its state here would be a fresh one.
   const hiddenSlots = [];
+  // An entry creates a new itemState even when the item never changed.
+  // Stop attributing an order to the initial item after any real write.
+  const changedItems = new WeakSet();
   for (const rec of recs) {
     const h = hidden?.[rec.id];
     if (!h) continue;
@@ -5356,7 +5359,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (!dispatching && !ownReads && lookupsNow() && !readHere(get)) asked(this, `#${kind}:*`);
               return cur;
             },
-            set(v) { cur = v; },
+            set(v) {
+              if (kind === 'item' && !state.dry && !ownReads && !hiddenSafe) changedItems.add(p);
+              cur = v;
+            },
           });
         }
         p.ignoringItem = dispatch(p.ignoringItem);
@@ -5923,7 +5929,32 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
+  // Keep the simulator's existing alternatives grouped by held item.
+  // The empty id covers every item the question never looked up.
+  // A change of item state breaks the link between two readings.
+  const heldRows = (alts, rows, id) => {
+    if (!readTraining || battle.gen <= 3) return; // the silent priority draw can change on each turn
+    const k = alts[0].findIndex(([slot]) => slot.kind === 'item' && slot.rec.id === id);
+    if (k < 0) return;
+    const [slot] = alts[0][k];
+    const p = slot.rec.pokemon;
+    if (changedItems.has(p)) return;
+    const groups = new Map();
+    for (const [j, alt] of alts.entries()) {
+      const item = alt[k][1];
+      if (!groups.has(item)) groups.set(item, []);
+      groups.get(item).push(rows[j]);
+    }
+    return { state: p.itemState, groups, ids: slot.ids, actual: p.item };
+  };
   const hiddenForSpeed = !hiddenSlots.length ? null : {
+    // An HP-dependent priority cannot be tied to a hidden holder's
+    // item on the strength of the rebuild's current HP alone.
+    watchHP(p, fn, uncertain) {
+      const undo = ['hp', 'maxhp', 'baseMaxhp'].map(key =>
+        watchProp(p, key, () => { if (!livenessDepth) uncertain(); }));
+      try { return fn(); } finally { for (const restore of undo) restore?.(); }
+    },
     // Whether an item or ability the log never showed is on `p` right now.
     live: p => liveSlots().some(slot => slot.rec.pokemon === p),
     // The speeds `compute` gives under each, as the highest and the lowest at
@@ -5951,7 +5982,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         const hi = fold(v => Math.max(...v));
         const lo = fold(v => Math.min(...v));
-        return hi && lo ? { ...base, hi, lo } : null;
+        return hi && lo ? { ...base, hi, lo, held: heldRows(alts, each, base.owner) } : null;
       } finally {
         hiddenSafe--;
       }
@@ -5964,7 +5995,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try {
         if (alts === false) return null;
         if (alts === null) return [fn()];
-        return alts.map(alt => withHidden(alt, fn));
+        const rows = alts.map(alt => withHidden(alt, fn));
+        if (mode?.unannounced && readTraining) mode.held = heldRows(alts, rows, byPokemon.get(mode.unannounced)?.id);
+        return rows;
       } finally {
         hiddenSafe--;
       }
@@ -11549,14 +11582,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
+    // Every prepared branch already contains the possible losses.
+    // Keep their union by initial item and stat, across all other
+    // gear and starting states. The empty id covers inert choices.
+    const holder = training && !training.proposing && !fixedDamage && !changedItems.has(participant.pokemon)
+      ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
+    const amounts = new Map();
     // With an exact recipient there is only one printed loss to meet.
     // Once some assignment covers it, another can add no support to
     // this stat value. A knockout can cover every possible start too.
     const loss = !knockout && reader.exactLoss?.(target);
-    const covered = value => {
-      const row = aggregate.get(value);
-      return row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
-    };
+    // When keeping the item too, only an assignment with that
+    // same item can cover its row.
+    const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     // Each new assignment needs at least one branch. Without a loss
@@ -11571,7 +11609,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       budget.skipped = true;
       return false;
     };
-    const table = (_, inputs, ask) => {
+    const table = previous => (_, inputs, ask) => {
       if (fixedDamage) {
         if (inputs.length) throw UNRESOLVED_DRY;
         return new Map([[null, ask([])]]);
@@ -11582,7 +11620,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const rows = new Map();
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
-        if (!verifying && covered(value)) continue;
+        if (!verifying && covered(previous?.get(value))) continue;
         if (!verifying) {
           if (!budget.rows) {
             count('EV preparations over the row budget');
@@ -11609,7 +11647,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         budget.branches--;
         if (seen) for (const [j, [, id]] of assign.entries()) seen[j].add(id);
       }
-      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table, reader);
+      const item = holder >= 0 ? assign[holder][1] : null;
+      if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Map());
+      const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
+      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous), reader);
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
@@ -11621,7 +11662,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
           const kept = aggregate.get(value);
-          if (covered(value)) continue;
+          if (covered(previous.get(value))) continue;
+          if (item !== null) {
+            const recorded = previous.get(value);
+            if (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...recorded) :
+              [...all].some(n => !recorded.has(n))) throw new Error('VERIFY_HIDDEN changed a held item damage answer');
+          }
           // A knockout only asks whether some amount reaches the
           // displayed HP. Verify that predicate with complete rows.
           if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
@@ -11629,6 +11675,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
+          if (item !== null) {
+            const values = amounts.get(item);
+            if (!values.has(value)) values.set(value, new Set(all));
+            else for (const n of all) values.get(value).add(n);
+          }
           if (!aggregate.has(value)) aggregate.set(value, all);
           else for (const n of all) aggregate.get(value).add(n);
         }
@@ -11672,7 +11723,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return reader.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    }, budget.skipped);
+    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, budget.skipped);
   }
 
   // Keep the original amount as well as every returned amount across
