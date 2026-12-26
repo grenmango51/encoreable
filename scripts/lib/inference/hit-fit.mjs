@@ -1345,8 +1345,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   const apartBy = ({ parts, chains, count }) => {
     if (count) return count();
-    const [one, other] = chains.map((chain, i) => chain.rolls?.get(parts[i]) || []);
-    return one.length && other.length && !one.some(roll => other.includes(roll)) ? 1 : 0;
+    const one = chains[0].rolls?.get(parts[0]), other = chains[1].rolls?.get(parts[1]);
+    return one && other && !(one & other) ? 1 : 0;
   };
   // The backward pass only needs to reach the earliest shared roll.
   for (const chain of linked) if (chain.ties.length) {
@@ -1362,15 +1362,32 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const { part, gain, portion } = chain.lines[i], [hps, after] = [reached[i - 1], live || reached[i]];
       live = null;
       if (!after?.goes || !hps) continue;
-      const by = part && byRoll(windowOf(part));
-      const leads = (was, amount) => { const hp = gain ? was + amount : was - amount; return after.includes(hp) || gain && hp > whole && after.includes(whole); };
-      if (part && chain.tied.has(part)) {
-        rolls.set(part, by.flatMap((amounts, roll) => (hps.some(was => amounts.some(amount => leads(was, amount))) ? [roll] : [])));
-      }
-      if (i === chain.firstTie) break;
       const span = chain.wholes.get(whole)[i].by;
-      live = hps.filter(was => (portion ? after.includes(was + portion(was)) : part ? by.some(amounts => amounts.some(amount => leads(was, amount))) :
-        !span || after.some(hp => hp - was >= span[0] && hp - was <= span.at(-1) || span.at(-1) > 0 && hp === whole && was + span.at(-1) >= whole)));
+      if (part && !portion) {
+        // For each HP going in, the rolls that can leave a live HP.
+        // The same scan supplies the mask of the 16 rolls for the
+        // other participant and the HP the preceding line can reach.
+        const by = byRoll(windowOf(part)), tied = chain.tied.has(part);
+        let mask = 0;
+        live = hps.filter(was => {
+          let any = false;
+          for (let roll = 0; roll < by.length; roll++) {
+            for (const amount of by[roll]) {
+              const hp = gain ? Math.min(whole, was + amount) : was - amount;
+              if (!after.includes(hp)) continue;
+              if (!tied) return true;
+              mask |= 1 << roll;
+              any = true;
+              break;
+            }
+          }
+          return any;
+        });
+        if (tied) rolls.set(part, mask);
+      } else {
+        live = hps.filter(was => portion ? after.includes(was + portion(was)) :
+          !span || after.some(hp => hp - was >= span[0] && hp - was <= span.at(-1) || span.at(-1) > 0 && hp === whole && was + span.at(-1) >= whole));
+      }
       live.goes = hps.goes;
     }
     return rolls;
