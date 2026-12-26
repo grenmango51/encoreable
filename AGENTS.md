@@ -739,7 +739,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   to later hits without spending what their full products would have had.
   When the sole unknown input is the recipient's stored stat, carry
   that stat with each possible current HP at each maximum, including
-  through visible recovery. A gap loses the exact HP. For counts, slider
+  through visible recovery. A gap loses the exact HP. A change of form
+  interrupts that history only for its identified actor, or for everyone
+  if the actor is unknown. For counts, slider
   edits and pins, keep the strongest of those stat links to HP on each
   Pokémon. Other links still contribute their individual stat bounds.
   Showdown's randomizer distinguishes damage from other dice of the same size.
