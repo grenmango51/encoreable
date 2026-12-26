@@ -360,7 +360,7 @@ export function unsettledStays(lines, sheets) {
       if (!who || who[2] !== side) continue;
       if (q[1] === 'faint') active.delete(who[1]);
       else if (q[1] === 'swap') active.clear();
-      else if (['switch', 'drag', 'replace'].includes(q[1])) active.set(who[1], who[3]);
+      else if (['switch', 'drag', 'replace'].includes(q[1])) active.set(who[1], { name: who[3], revealed: q[1] === 'replace' });
     }
     return active;
   };
@@ -384,7 +384,9 @@ export function unsettledStays(lines, sheets) {
     const shownCould = n => (shown.hpSpan ? n >= shown.hpSpan[0] && n <= shown.hpSpan[1] : n === shown.maxhp);
     const active = activeAt(stay.at, side);
     let settled = !!(sheets[side].exact && hp && shownCould(Number(hp[1])) && !zoroarkCould(Number(hp[1])))
-      || [...active.entries()].some(([s, n]) => s !== slot && n === zoroark.name)
+      // A publicly unmasked user cannot come in for itself. Do not rely
+      // on a guessed identity in this slot. A swap clears the assignment.
+      || [...active.entries()].some(([s, actor]) => actor.name === zoroark.name && (s !== slot || actor.revealed))
       || (!revived && seen.slice(0, stay.at).some(line => line.startsWith('|faint|') && zoroarkIs(line)));
     let mover = null;
     let suppressed = hasGas;
