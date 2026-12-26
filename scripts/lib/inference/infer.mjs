@@ -3434,13 +3434,21 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     }
   } else {
-    // Stage 2A FIRST: Sound simulator-proved equipment refutation before the
-    // final reading, so the final reading runs once on the pruned hidden sets
-    // and carries its caches directly into Stage 2B.
+    // In singles, measure the unfiltered reading first. A short replay
+    // can otherwise spend most of its work on a long list of legal items.
+    // In doubles, remove proved contradictions before reading combinations
+    // of hidden equipment on the field.
+    const doubles = Dex.formats.get(formatid).gameType === 'doubles';
+    const readFirst = playback && !doubles;
+    if (readFirst) await readPlayback();
     const stageStartEvents = eventsNow();
-    const stage2aPrior = Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
+    const stage2aPrior = readFirst ? stage2Question(best, stage2Least) :
+      Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
-    const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5));
+    // A doubles replay can reach this point without any reading. Let
+    // callback counts size its probes up to the VGC player allowance.
+    const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5),
+      playback && !readFirst ? STAGE2_LEAST / 2 : 0);
 
     const survivingItems = new Map();
     const survivingAbilities = new Map();
@@ -3516,7 +3524,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       return isEmptiedKn(out) ? cloneOneKn(bound) : out;
     };
 
-    // Shared caches across the single post-2A final reading and all Stage 2B
+    // Shared caches across readings of the same input log. In the Stage 2B
     // passes: `simCache` carries pure tables and per-hidden simMemo buckets,
     // and `cacheByLog` keeps one cache per input log (raw log, memo, and
     // per-assignment damage rows) so repeated reads on the base log or on a
@@ -3533,41 +3541,57 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const disguiseCandidates = new Set();
     const prunedBaseHidden = prunedHiddenOf(bestSets);
 
-    // One final reading on the Stage-2A-pruned hidden lists.
-    const climbEvents = playback ? 0 : (best?.work?.events || 0);
-    const climbChecks = playback ? [] : (best?.checks || []);
-    const finalPlayback = playback || {
-      built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
-      work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
-    };
-    const basePassCache = cacheFor(builtPhaseA.inputLog);
-    const readRes = absorb(await inferSpreads({
-      ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
-      hypotheses: false, noRestarts: true, readings: false,
-      finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false,
-      simCache, finalCache: basePassCache,
-    }));
-    if (!playback) {
-      readRes.work.events = (readRes.work.events || 0) + climbEvents;
-      if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
+    if (!readFirst) {
+      // One final reading on the Stage-2A-pruned hidden lists.
+      const climbEvents = playback ? 0 : (best?.work?.events || 0);
+      const climbChecks = playback ? [] : (best?.checks || []);
+      const finalPlayback = playback || {
+        built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
+        work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
+      };
+      const basePassCache = cacheFor(builtPhaseA.inputLog);
+      const readRes = absorb(await inferSpreads({
+        ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
+        hypotheses: false, noRestarts: true, readings: false,
+        finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false,
+        simCache, finalCache: basePassCache,
+      }));
+      if (!playback) {
+        readRes.work.events = (readRes.work.events || 0) + climbEvents;
+        if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
+      }
+      best = readRes;
     }
-    best = readRes;
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
-    const priorEvents = stage2Question(best, stage2Least);
+    const priorEvents = readFirst ? stage2aPrior : stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
-    // Stage 2B's budget starts after Stage 2A and the pruned final reading.
+    // Stage 2B starts after the equipment checks and the final reading.
     const stage2bStart = eventsNow();
     let stage2EventDeadline = stage2bStart + stage2bEventCap;
     const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
 
     let prunedBaseKn = cloneKnowledge(best.knowledge);
+    if (readFirst && refutedCount && withinStage2()) {
+      // The final reading already ran. A single pass can now use any
+      // exclusions proved since then, retaining every earlier bound.
+      const settled = await settleClosedFocus({
+        inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+        focusId: null, hidden: prunedBaseHidden, cache: cacheFor(best.built.inputLog), simCache,
+        disguiseCandidates, deadline, eventDeadline: stage2EventDeadline, ...QUICK_READ,
+      });
+      for (const [id, kn] of prunedBaseKn) {
+        if (!kn.known) prunedBaseKn.set(id, clampTo(settled.knowledge.get(id), kn));
+      }
+      if (settled.orders?.length) best.orders = settled.orders;
+    }
     const prunedBaseHiddenSig = JSON.stringify(prunedBaseHidden);
     const preStage2BSpreads = new Map([...prunedBaseKn].filter(([, k]) => !k.known).map(([id, k]) => [id, spreadsLeft(k)]));
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 48;
+    const doublesSpectator = doubles && !known.some(Boolean);
     let stage2bChanged = false;
     // Each class that fits gets prefix evidence and a replay check.
     // None is rebuilt.
@@ -3585,6 +3609,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const inertA = provedInertAbilities.get(pid) || new Set();
       const rPairs = refutedPairs.get(pid) || new Set();
 
+      // With neither side known, a long item list rarely fits in the class
+      // budget. Keep its full union and spend the reads on small partitions.
+      if (doublesSpectator && items.length > 8) {
+        count('closed spectator item lists kept together');
+        return { pid, items, abilities, trivial: true };
+      }
       if (items.length <= 1 && abilities.length <= 1) return { pid, items, abilities, trivial: true };
 
       // Collapse ONLY equipment proved inert on the full replay into one inert class;
@@ -3648,7 +3678,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // The first reading and this class search each get a share of
     // the same work. Let the class search spend the first reading's
     // savings as well as keeping its own share.
-    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    // Removing equipment first may make a doubles reading much cheaper.
+    // Keep at least the work just spent on those equipment checks.
+    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5), readFirst ? 0 : stage2aEvents);
     const stage2bMax = STAGE2_SCALE * (share + (rowSavings.get(best) || 0));
     const classRead = async (fn) => {
       const from = eventsNow();
