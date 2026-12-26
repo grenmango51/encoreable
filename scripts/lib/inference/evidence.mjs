@@ -8105,6 +8105,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // lands. Trust the hit only after replaying the other outcome
       // under this assignment and seeing a miss with no further draw.
       let chances = 0, chanceAt;
+      const missed = () => test?.flip && draw === chanceAt + 1 &&
+        battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'));
       if (test) {
         const chance = battle.prng.randomChance;
         undo.push(override(battle.prng, 'randomChance', function (n, d) {
@@ -8157,7 +8159,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const frames = new Error().stack?.split('\n');
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
-                  || (training && frames?.[2]?.includes('Pokemon.removeVolatile'));
+                  || (training && frames?.[2]?.includes('Pokemon.removeVolatile'))
+                  // useItem's one HP read asks only whether the user stands.
+                  || (p === source && value > 0 && p.isActive && frames?.[2]?.includes('Pokemon.useItem'))
+                  // The opposite chance missed. Its return from the move
+                  // inspects HP after the miss, outside the hit we read.
+                  || (p === source && missed() && frames?.[2]?.includes('BattleActions.useMoveInner'));
                 if (reading !== 'preparation' || key !== 'hp' || !living) throw UNRESOLVED_DRY;
               }
               return value;
@@ -8223,7 +8230,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!source.volatiles[start.effect.id] || draw || battle.log.length !== prep.logAt) throw UNRESOLVED_DRY;
         }
         prep.run();
-        if (test?.flip && draw === chanceAt + 1 && battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'))) return;
+        if (missed()) return;
         throw UNRESOLVED_DRY;
       } catch (error) {
         if (error !== end) throw error;
