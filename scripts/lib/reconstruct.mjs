@@ -38,7 +38,7 @@ import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
-import { broughtForward, hpAt, trainingFor } from './replay-teams.mjs';
+import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { printHpAsBefore } from './rounded-hp.mjs';
 
 const require = createRequire(import.meta.url);
@@ -343,7 +343,8 @@ function planSegment(segment, dex, readAnnouncements) {
       // exception: a locked Pokemon still gets a request offering exactly one
       // move (sim/pokemon.ts:1084), so it does need a choice line, even if
       // Encore landed on it earlier in the turn.
-      if (from && from !== 'lockedmove' && !broughtForward(from)) continue;
+      const zBase = powering.has(parts[2]) && poweredBase(dex, parts[3], from);
+      if (from && from !== 'lockedmove' && !broughtForward(from) && !zBase) continue;
       const side = identSide(parts[2]);
       const slot = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
       const moveid = toID(parts[3]);
@@ -355,7 +356,7 @@ function planSegment(segment, dex, readAnnouncements) {
       plan.actions[side][slot] = {
         user: parts[2],
         moveid,
-        zMove: powering.delete(parts[2]),
+        zMove: powering.delete(parts[2]), zBase,
         target,
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
@@ -1383,7 +1384,9 @@ function choiceFor(side, plan, state, notes) {
     const offered = action.zMove ? slot.canZMove || [] : slot.moves;
     const matches = [];
     for (const [j, m] of offered.entries()) {
-      if (m && (action.zMove ? toID(m.move) : m.id) === action.moveid) matches.push(j);
+      if (!m) continue;
+      if (action.zBase ? slot.moves[j]?.id === action.zBase :
+          (action.zMove ? toID(m.move) : m.id) === action.moveid) matches.push(j);
     }
     const at = matches.length > 1 ? matches[state.nextVariantDigit(matches.length, false)] : matches[0] ?? -1;
     // Imprison disables a foe's moves without telling its player: the request

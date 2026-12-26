@@ -797,7 +797,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. An executed move may name a fainted ally without its position.
   Try legal targets on that side first. A Z-Move's displayed name can match multiple base moves. Check Showdown's
-  `canZMove` options and keep unobserved bases as guesses. A queued move may
+  `canZMove` options and keep unobserved bases as guesses. When a type
+  change names the base of a powered move, match its original slot even
+  if the attack changes name. A trial of another possible base puts
+  it ahead of slots offering the same attack. A queued move may
   announce itself before its user acts or execute during a switch. Use the Dex's
   callback and that announcement to order guesses. Turn boundaries cannot be
   found by counting lines, so replay one line at a time.

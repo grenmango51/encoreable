@@ -228,10 +228,11 @@ function withBoxes(set, patch) {
   const next = { ...set, ...patch };
   if (set.boxes) {
     const boxes = patch.moves ? { ...set.boxes, standIns: patch.moves.filter((m, j) => {
-      // When dropping fillers, an ambiguous but observed move can shift
-      // into a slot that used to hold a filler. Keep its original status.
-      if (patch.moves.length < set.moves.length || patch.moves.every(m => set.moves.includes(m))) return !set.moves.includes(m) || set.boxes.standIns?.includes(m);
-      return set.boxes.standIns?.includes(set.moves[j]);
+      // A move still on the set keeps its status when slots shift. A single
+      // replacement takes the status of the move it displaced.
+      if (set.moves.includes(m)) return set.boxes.standIns?.includes(m);
+      const gone = set.moves.filter(old => !patch.moves.includes(old));
+      return patch.moves.length < set.moves.length || set.boxes.standIns?.includes(gone.length === 1 ? gone[0] : set.moves[j]);
     }) } : set.boxes;
     Object.defineProperty(next, 'boxes', { value: boxes });
   }
@@ -254,8 +255,12 @@ function* alternateBases(set) {
   const j = set.moves.findIndex(m => standIns.includes(m) && bases.includes(m));
   const at = j >= 0 ? j : set.moves.findIndex(m => standIns.includes(m));
   if (at < 0) return;
+  // A short trial can stop after the first matching slot misses an HP
+  // display. Put the candidate ahead of earlier moves with the same offer.
+  const rest = set.moves.toSpliced(at, 1);
+  const first = rest.findIndex(m => bases.includes(m));
   for (const move of bases) {
-    if (!set.moves.includes(move)) yield { moves: set.moves.with(at, move) };
+    if (!set.moves.includes(move)) yield { moves: rest.toSpliced(first < 0 ? at : Math.min(first, at), 0, move) };
   }
 }
 
