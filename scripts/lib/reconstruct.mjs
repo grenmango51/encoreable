@@ -39,7 +39,7 @@ import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
-import { printHpAsBefore } from './rounded-hp.mjs';
+import { printAsBefore } from './historical-printing.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -70,7 +70,7 @@ export const SOFT_PRETURN = new Set(['tier', 'rated', 'rule', 'showteam', 'teamp
 
 export const identName = ident => String(ident || '').split(': ').slice(1).join(': ');
 export const identSide = ident => String(ident || '').slice(0, 2);
-const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
+export const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
 
 export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.abilities.get(ability).onBeforeSwitchIn || ''));
 export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
@@ -1377,7 +1377,8 @@ function choiceFor(side, plan, state, notes) {
       }
       if (!options.length) return 'pass';
       const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
-      state.invisiblePrios.push({ key: ownKey, prio: picked.prio, miss: picked.miss });
+      state.invisiblePrios.push({ key: ownKey, prio: picked.prio, miss: picked.miss,
+        lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
     }
 
@@ -3096,7 +3097,7 @@ function restoreSnapshot(snap, subs) {
       })),
     };
     battle = Battle.fromJSON(state);
-    printHpAsBefore(battle);
+    printAsBefore(battle);
   } catch {
     return null;
   }
@@ -4226,11 +4227,22 @@ const sameMoveHead = (a, b) => {
   return pa[1] === 'move' && pb[1] === 'move' && pa[2] === pb[2] && pa[3] === pb[3];
 };
 
+// A delayed attack can append [miss] to the last move even after
+// another request. A switch does not give Showdown a new move line.
+function lastEdit(got, want, at) {
+  const miss = got[at] + '|[miss]' === want[at] || want[at] + '|[miss]' === got[at];
+  for (let j = at + 1; j < got.length; j++) {
+    const kind = got[j].split('|')[1];
+    if (miss ? kind === 'move' || kind === '-anim' : ACTION_START.has(kind)) return j;
+  }
+  return Infinity;
+}
+
 /**
  * Which of turn `t`'s draws could change the line the turn disagrees on. A die
  * thrown after that line was written cannot - with one exception: a move line
  * is amended after the fact (`[miss]`, `[still]`, a retarget - `attrLastMove`,
- * `retargetLastMove`), so a move line stays open until the next action starts.
+ * `retargetLastMove`), so a move line can stay open across later actions.
  */
 function canReach(common, run, t, { strictMove = false } = {}) {
   const diff = run.diffs[0];
@@ -4239,10 +4251,7 @@ function canReach(common, run, t, { strictMove = false } = {}) {
   let limit = diff.index;
   const line = gotHard[limit] || '';
   if (line.startsWith('|-anim|') || (line.startsWith('|move|') && (!strictMove || sameMoveHead(line, wantHard[limit])))) {
-    limit = Infinity;
-    for (let j = diff.index + 1; j < gotHard.length; j++) {
-      if (ACTION_START.has(gotHard[j].split('|')[1])) { limit = j; break; }
-    }
+    limit = lastEdit(gotHard, wantHard, diff.index);
   }
   if (limit === Infinity) return () => true;
   const reachOf = new Map();
@@ -4321,11 +4330,7 @@ function turnFailLogAt(common, t, start, lines, idx, extendMove = true, refused 
   const { wantHard, gotHard } = compareTurn(common, t, lines);
   const line = gotHard[idx] || '';
   if (extendMove && (line.startsWith('|-anim|') || (line.startsWith('|move|') && sameMoveHead(line, wantHard[idx])))) {
-    let next = Infinity;
-    for (let j = idx + 1; j < gotHard.length && next === Infinity; j++) {
-      if (ACTION_START.has(gotHard[j].split('|')[1])) next = j;
-    }
-    idx = next;
+    idx = lastEdit(gotHard, wantHard, idx);
   }
   if (idx >= gotHard.length) return end;
   let lo = start;
@@ -6858,7 +6863,8 @@ async function reconstructOnce({
     layouts: Object.fromEntries(variants.flatMap((v, t) => (v ? [[t, common.radices[t] || 0]] : []))),
     dice: run.trace.map(({ i, from, to, value, mark, chance, at }) => ({ i, from, to, value, mark, chance, at })),
     choices: run.choices.map(({ turn, side, choice, at }) => ({ turn, side, choice, at })),
-    variantsTried: complete ? null : { turn: run.diffs[0]?.turn ?? null, variants: variantsAt.get(run.diffs[0]?.turn) || [] },
+    variantsTried: complete ? null : { turn: last?.turn ?? null, variants: variantsAt.get(last?.turn) || [],
+      hidden: run.invisiblePrios?.[last?.turn] || [] },
     brokenProof: broken,
     ahead: readOn,
     partyReads: run.party,

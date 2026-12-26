@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
-import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST } from './rounded-hp.mjs';
+import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -179,7 +179,7 @@ function clausesThen(dex, rules, lines) {
   return [...gone.filter(id => !parts.has(id) && !back.some(rule => rule.startsWith(`${id}=`))).map(id => `!${id}`), ...back];
 }
 
-// When Showdown rounded down the HP it printed (rounded-hp.mjs): from and until, on its main server and the tournament one. Others never did.
+// When Showdown rounded down the HP it printed (historical-printing.mjs): from and until, on its main server and the tournament one. Others never did.
 const ROUNDED = { '': [Date.UTC(2026, 3, 25, 22, 40), Date.UTC(2026, 4, 1, 18, 33)], smogtours: [Date.UTC(2026, 3, 27, 14), Date.UTC(2026, 4, 4, 12)] };
 // What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth
 // or a sixth: 93%, 87% and 83% are rounded down, 95%, 88% and 84% up, and 94% can be either.
@@ -230,6 +230,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const lifted = [
     ...clausesThen(dex, rules, lines),
     ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
+    ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),

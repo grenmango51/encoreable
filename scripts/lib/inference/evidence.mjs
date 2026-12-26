@@ -11429,18 +11429,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A fixed hit asks one amount per assignment. Allow a second
   // preparation for the possible opening condition of a held item.
   const forFixed = preparationBudget(MAX_HIDDEN_COMBOS * 2);
-  function storedAlternatives(hit) {
+  const forKnockout = preparationBudget();
+  function storedAlternatives(hit, knockout) {
     const prep = prepLooked;
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
     const fixedDamage = !!hit.move.damage;
     if (fixedDamage && target.kn.known) return;
-    const budget = fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
+    const budget = knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
     if (!budget.rows || !budget.branches) return;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
-    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target);
+    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target, knockout);
     if (!starts?.length) return;
+    const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
     const seen = verifyHidden() && prep.slots.map(() => new Set());
@@ -11460,7 +11462,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!budget.rows) throw UNRESOLVED_DRY;
           budget.rows--;
         }
-        const row = ask([value]);
+        const row = ask([value], verifying ? undefined : enough);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
         rows.set(value, row);
       }
@@ -11478,13 +11480,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table);
       if (!rows) throw UNRESOLVED_DRY;
+      // We retain raw hits as well as Damage outcomes. A raw roll
+      // already covering every start needs no extra support.
+      const probe = row => verifying || !knockout || !row.some(n => n >= enough);
       const changed = hasEvent ? watchEvent(() =>
-        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].flat()), verifying, budget)) : null;
+        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
-          if ([...all].some(n => !aggregate.get(value)?.has(n))) {
+          const kept = aggregate.get(value);
+          // A knockout only asks whether some amount reaches the
+          // displayed HP. Verify that predicate with complete rows.
+          if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
+            [...all].some(n => !kept.has(n)))) {
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
@@ -11609,10 +11618,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
-        // A knockout only uses the ordinary rows, leaving the full
-        // preparation and Damage event budget for surviving targets.
-        if (knockout) return;
-        return storedAlternatives(hit);
+        return storedAlternatives(hit, knockout);
       }
     } else if (!collect && !training.outgoing && handlers().length) return;
     const undo = [];
@@ -11992,7 +11998,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         rowRun = previous;
         for (const restore of undo.reverse()) restore();
       }
-      return apply && (() => { if (single()) apply(); });
+      return apply && (() => single() && apply());
     };
 
     // The damage total is public only through the victim's displays.
@@ -12036,27 +12042,42 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
     // A visible announcement identifies the effect. Its source,
     // duration and counters can still be unknown.
-    const watchState = (slot, undo, uncertain) => {
+    const watchState = (slot, undo, uncertain, known) => {
       for (const key of Reflect.ownKeys(slot)) {
-        if (key === 'id' || key === 'target') continue;
+        if (key === 'id' || key === 'target' || key === known) continue;
         const restore = watchProp(slot, key, () => { if (calculating) uncertain(); });
         if (restore) undo.push(restore);
       }
     };
     const preparations = new WeakMap();
+    const counters = new WeakMap();
     const single = battle.singleEvent;
     battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
       const run = () => single.apply(this, arguments);
-      // Some self-targeted status moves pay their cost directly in Hit.
-      // The loss itself names no cause. Require the public move, its
+      // A self-targeted Hit can spend HP or heal, including by weather.
+      // The HP line names no cause. Require the public move, its
       // original callback and just one line from that callback.
       if (name === 'Hit' && !state.dry && !state.ended && effect === move && effect?.effectType === 'Move' &&
           p === source && byPokemon.has(p) && effect.target === 'self' && effect.category === 'Status' &&
-          /\.directDamage\(/.test(effect.onHit) && battle.dex.moves.get(effect.id).onHit === effect.onHit &&
+          /\.(directDamage|heal)\(/.test(effect.onHit) && !/\.volatiles\b/.test(effect.onHit) &&
+          battle.dex.moves.get(effect.id).onHit === effect.onHit &&
           battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${effect.name}|${p}`)) {
         const apply = readChange(p, run, ask => training.residual(byPokemon.get(p), effect, ask, false));
         const out = run();
         apply?.();
+        return out;
+      }
+      // A publicly announced status can start with one unconditional
+      // constant write. Follow it only through consecutive verified turns.
+      if (name === 'Start' && !state.dry && !state.ended && effect?.effectType === 'Status' && slot === p?.statusState &&
+          effect.onResidual && effect.onStart) {
+        const start = battle.log.length;
+        const out = run();
+        const init = /^onStart\([^)]*\)\s*\{\s*this\.effectState\.(\w+)\s*=\s*(\d+);(?![\s\S]*effectState)/;
+        const [, key, value] = init.exec(String(effect.onStart)) || [];
+        if (key && slot[key] === Number(value) && battle.log[start]?.startsWith(`|-status|${p}|${effect.id}`)) {
+          counters.set(slot, { key, value: slot[key], turn: battle.turn });
+        }
         return out;
       }
       // Showdown calls Eat with the item's own state before clearing
@@ -12188,6 +12209,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const p = args[0];
         const rec = byPokemon.get(p);
         if (state.dry || state.ended || !rec) return run();
+        const counter = status && counters.get(handler.state);
+        if (counter) counters.delete(handler.state);
         if (weather) {
           if (handler.state !== battle.field.weatherState || handler.state.id !== effect.id) return run();
         } else if (condition) {
@@ -12201,9 +12224,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         } else if (p !== effectHolder) return run();
         else if (status) {
           if (p.status !== effect.id || handler.state !== p.statusState || p.statusState.target !== p ||
-              Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source'].includes(k))) return run();
+              counter && (counter.turn !== battle.turn || p.statusState[counter.key] !== counter.value) ||
+              Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source', counter?.key].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
-        const apply = readChange(p, run, ask => training.residual(rec, effect, ask, afterMove), (undo, uncertain) => {
+        // Do not carry a private counter from one callback into the next.
+        // Every dry row and hidden assignment must write the same value.
+        let next;
+        const trial = counter ? () => {
+          run();
+          const value = handler.state[counter.key];
+          next ??= value;
+          if (!Number.isFinite(value) || next !== value) next = NaN;
+        } : run;
+        const apply = readChange(p, trial, ask => training.residual(rec, effect, ask, afterMove, counter), (undo, uncertain) => {
           if (afterMove) {
             // The public move does not supply the exact damage it
             // inflicted. A handler that reads that hit cannot project
@@ -12214,10 +12247,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
           // Only proposed teams may assume the trial's condition state.
-          if (!training.trialHistory && (status || weather || condition)) watchState(handler.state, undo, uncertain);
+          if (!training.trialHistory && (status || weather || condition)) watchState(handler.state, undo, uncertain, counter?.key);
         });
         const out = run();
-        apply?.();
+        if (apply?.() && counter && Number.isFinite(next) && next === handler.state[counter.key]) {
+          counters.set(handler.state, { key: counter.key, value: next, turn: battle.turn + 1 });
+        }
         return out;
       };
       return handler;
