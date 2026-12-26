@@ -431,6 +431,8 @@ one gets no further; the smallest changes are tried before spreads from anywhere
 and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
 that leave every Pokémon with a whole number of HP that prints all its lines. A roll that also sets a drain or a recoil has
 to suit both Pokémon, and one a play refused is not asked for again.
+When the last hit took what HP was left, the search can change the
+earlier rolls of both Pokémon together to match the share it gave.
 The Speeds stay as they are at first. Where a hit still does not fit, its points can come out of Speed, or go into it, as far as
 every pair that only Speed put in order stays in that order. Where no spreads fit every hit, another item can be missing in the
 hands of a Pokémon that has no part in the missed line: Showdown says how many times larger each item it consulted makes each
