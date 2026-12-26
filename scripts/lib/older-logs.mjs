@@ -756,7 +756,21 @@ function fallenFirst(lines) {
   return out;
 }
 
+// An Ally Switch without an ally says which move failed since 20 February 2024.
+const NAMES_ITSELF = Date.UTC(2024, 1, 20);
+function switchedAlone(lines) {
+  if (!playedBefore(lines, NAMES_ITSELF)) return lines;
+  const fallen = new Set();
+  return lines.map((line, i) => {
+    const [, kind, who = ''] = line.split('|'), slot = who.slice(0, 3);
+    if (kind === 'faint') fallen.add(slot);
+    if (kind === 'switch' || kind === 'drag') fallen.delete(slot);
+    const ally = slot.slice(0, 2) + (slot[2] === 'a' ? 'b' : 'a');
+    return kind === '-fail' && fallen.has(ally) && line === `|-fail|${who}` && lines[i - 1] === `|move|${who}|Ally Switch||[still]` ? `${line}|move: Ally Switch` : line;
+  });
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

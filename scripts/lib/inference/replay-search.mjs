@@ -4197,25 +4197,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
       if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
         !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
-      const set = base.sets[slot.s][slot.i], spares = ability => [...SPARING, ...hurt ? ['Damage'] : []].some(event => validator.dex.abilities.get(ability)[`on${event}`]);
+      const set = base.sets[slot.s][slot.i], events = [...SPARING, ...hurt ? ['Damage'] : []];
+      const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
+      // An ability can spare an ally the same (Flower Veil).
+      const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
       const items = slot.items.length ? [...await askedByName(base, slot), ...hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
       const spared = [];
-      for (const patch of [...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability)).map(ability => ({ ability }))]) {
-        const trial = !done() && await test(replace(base.sets, slot, patch), base);
+      for (const { by, patch } of [...[...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability, '')).map(ability => ({ ability }))].map(patch => ({ by: slot, patch })), ...allies]) {
+        const trial = !done() && await test(replace(base.sets, by, patch), base);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         // One that leaves every hit before it as it was comes before new stats for another.
         if (further()) return true;
-        spared.push({ patch, trial });
+        spared.push({ by, patch, trial });
       }
-      for (const { patch, trial } of spared) {
+      for (const { by, patch, trial } of spared) {
         const solved = chaining && readable(trial) ? await solveHits(trial) : trial;
-        if (further() || chaining && !readable(trial) && await solveWithout(trial, slot)) return true;
+        if (further() || chaining && !readable(trial) && await solveWithout(trial, by)) return true;
         // Spared it, the turn can still go on in the wrong order.
-        if (base === best) noteTurned(slot, trial, patch);
+        if (base === best) noteTurned(by, trial, patch);
         if (solved.score.some((v, k) => v !== base.score[k]) || difference(solved).actual === d.actual) continue;
         const moved = [...before, id];
-        if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set([...before.flatMap(id => [`${id}:item`, `${id}:ability`]), ...Object.keys(patch).map(field => `${id}:${field}`)]))) return true;
+        if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set([...before.flatMap(id => [`${id}:item`, `${id}:ability`]), ...Object.keys(patch).map(field => `${by.side}:${by.i}:${field}`)]))) return true;
       }
       return false;
     };
@@ -4226,8 +4229,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = item => SPARING.some(event => item[`on${event}`]);
       if (!slot || slot.pinned || !slot.items.length || !spares(dex.items.get(set.item)) || got[1] === want[1] && got[2] === want[2]) return false;
-      for (const item of dex.items.all().filter(item => item.name !== set.item && spares(item) && canHold(validator, set, item))) {
-        const trial = !done() && await test(replace(best.sets, slot, { item: item.name }), best);
+      const others = dex.items.all().filter(item => item.name !== set.item && spares(item) && canHold(validator, set, item)).map(item => replace(best.sets, slot, { item: item.name }));
+      // Before, it can have been the ability of an ally that spared it that (Flower Veil).
+      for (const by of slots.filter(x => x.s === slot.s && !x.pinned)) for (const ability of by.abilities) {
+        if (SPARING.some(event => dex.abilities.get(ability)[`onAlly${event}`])) others.push(replace(replace(best.sets, slot, { item: '' }), by, { ability }));
+      }
+      for (const sets of others) {
+        const trial = !done() && await test(sets, best);
         if (!trial || better(best.score, trial.score)) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);

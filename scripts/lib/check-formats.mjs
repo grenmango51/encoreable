@@ -802,6 +802,11 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // Its confusion comes between the ability and the move.
   const dizzy = [dance[0], '|-end|p2a: O|confusion', '|move|p2a: O|Revelation Dance||[still]', '|-fail|p2a: O'], spun = dizzy.with(2, `${dizzy[2]}|[from] ability: Dancer`);
   assert.deepEqual([dizzy, spun].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [spun, spun, spun, spun]);
+  // An Ally Switch beside one that has fallen names itself since 20 February 2024.
+  const alone = (day, fell, said) => [`|t:|${Date.parse(day) / 1000}`, '|faint|p2b: U', ...fell, '|move|p2a: C|Ally Switch||[still]', `|-fail|p2a: C${said}`];
+  for (const [day, fell, now] of [['2023-12-18', [], '|move: Ally Switch'], ['2023-12-18', ['|switch|p2b: V|Clodsire, F|100/100'], ''], ['2024-03-01', [], '']]) {
+    assert.deepEqual(inTodaysLines(alone(day, fell, '')), alone(day, fell, now));
+  }
   // A preview said who holds an item.
   assert.deepEqual(inTodaysLines(['|poke|p1|Cacturne, M|item', '|poke|p1|Jirachi|']), ['|poke|p1|Cacturne, M|', '|poke|p1|Jirachi|']);
   // Nor is one that a Taunt kept it from.
@@ -5139,6 +5144,14 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
           { species: 'Great Tusk', ability: 'Protosynthesis', item: 'Booster Energy', nature: 'Jolly', evs: { hp: 4, spe: 252 }, moves: ['Bulk Up'] }],
       ],
       guess: ([[garchomp], [breloom]]) => { garchomp.item = breloom.item = ''; } },
+    // Nothing the Sinistcha holds spares it the first drop and not the second: beside it stood a Flower Veil.
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 123'], choices: [['move 1 1, move 1', 'move 1, move 1'], ['move 1 1, move 1', 'move 1, switch 3']], most: 25,
+      teams: [
+        [{ species: 'Forretress', ability: 'Sturdy', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Lunge'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+        [{ species: 'Sinistcha', ability: 'Hospitality', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }, { species: 'Comfey', ability: 'Flower Veil', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Calm Mind'] },
+          { species: 'Clodsire', ability: 'Unaware', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Recover'] }],
+      ],
+      guess: ([, [sinistcha, comfey]]) => { sinistcha.item = ''; comfey.ability = 'Triage'; } },
     // Without the recoil that a Rock Head spares it, the Life Orb shows: another item made its hit a knockout.
     { formatid: 'gen9nationaldex', lead: ['team 1', 'team 12'], choices: [['move 1', 'move 1'], ['', 'switch 2'], ['move 1', 'move 1']], most: 20,
       teams: [
