@@ -195,6 +195,7 @@ export function attachSpeed(battle, {
     }
     if (rec.kn.natures && !rec.kn.nature && (rec.unmapped.has('spe') || rec.deps.spe)) {
       rec.needsNaturePass = true;
+      hidden?.equipSafety?.needsNatureFallback.add(rec.id);
     }
     const dep = depOf(rec, 'spe');
     if (dep && !dep.owner && !dep.deps) return { owner: rec.id, table: new Float64Array(SPAN).fill(real), ownSpeed: real };
@@ -811,7 +812,8 @@ export function attachSpeed(battle, {
     }
     // Which orders the speeds allow is read off one table each: a speed an
     // unshown item or ability could have moved is not one table.
-    if ([...speeds.values()].some(f => f.hi)) {
+    if ([...speeds.values()].some(f => f.hi || f.blocked)) {
+      if (hidden?.equipSafety) for (const r of involved) if (!r.kn.known) hidden.equipSafety.fallback(r.id, '*');
       note(`${name}'s order`, 'an item or ability the log never showed could have moved a speed in it, so it was not used');
       return;
     }
@@ -935,12 +937,16 @@ export function attachSpeed(battle, {
       list.splice(0, list.length, ...kept);
     }
     if (runs.includes('hidden')) {
+      if (hidden?.equipSafety) for (const r of involved) if (!r.kn.known) hidden.equipSafety.fallback(r.id, '*');
       note(`${name}'s order`, 'an item or ability the log never showed bears on it, so it was not used');
       return;
     }
     const baseRun = runs[sortedAt];
     if (baseRun && runs.every(r => r && r.length === baseRun.length && r.every((l, k) => l === baseRun[k]))) return;
-    for (const r of involved) if (r.unpinned) r.needsNaturePass = true;
+    for (const r of involved) if (r.unpinned) {
+      r.needsNaturePass = true;
+      hidden?.equipSafety?.needsNatureFallback.add(r.id);
+    }
     handlerSorts.push({ frame, pairs, entries, sortedAt, runs, speeds, turn: battle.turn, name });
   }
 
@@ -981,8 +987,11 @@ export function attachSpeed(battle, {
    * handed one the other's.
    */
   const ruleOf = (X, Y, speeds, turn, what, strict = false) => {
-    const fx = speeds.get(X)?.hi || speeds.get(X);
-    const fy = speeds.get(Y)?.lo || speeds.get(Y);
+    const sx = speeds.get(X);
+    const sy = speeds.get(Y);
+    if (!sx || !sy || sx.blocked || sy.blocked) return null;
+    const fx = sx.hi || sx;
+    const fy = sy.lo || sy;
     if (!fx || !fy) return null;
     const rule = {
       fast: byId.get(fx.owner),
@@ -1002,7 +1011,33 @@ export function attachSpeed(battle, {
 
   let scaffoldOrders = [];
   let cutoffSpeeds = [];
+  let equipOrders = [];
   function speedRules() {
+    equipOrders = [];
+    const pushEquipOrder = (X, Y, speeds, turn, what, strict = false) => {
+      if (!hidden?.equipSafety) return;
+      const sx = speeds.get(X);
+      const sy = speeds.get(Y);
+      if (!sx || !sy) return;
+      const fx = sx.hi || sx;
+      const fy = sy.lo || sy;
+      if (!fx || !fy) return;
+      equipOrders.push({
+        fast: fx.owner,
+        slow: fy.owner,
+        actors: [X.id, Y.id],
+        strict: !!strict,
+        turn,
+        what,
+        tf: fx.table,
+        ts: fy.table,
+        tfByNature: fx.tables || null,
+        tsByNature: fy.tables || null,
+        fastByAlt: sx.byAlt || null,
+        slowByAlt: sy.byAlt || null,
+        blocked: !!(sx.blocked || sy.blocked),
+      });
+    };
     const upTo = Math.min(prefix.cutoffAt, battle.log.length);
     const firstAt = (at) => {
       let lo = 0;
@@ -1346,11 +1381,29 @@ export function attachSpeed(battle, {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
       const pu = prioritiesIn(u, S);
       const pv = prioritiesIn(v, S);
-      if (!pu.length || !pv.length || Math.max(...pu) !== Math.min(...pv)) return;
       const X = byPokemon.get(u.pokemon);
       const Y = byPokemon.get(v.pokemon);
-      const rule = X && Y && X !== Y ? ruleOf(X, Y, S.speeds, S.turn, `${label(X)} ${verbOf(u.action)} before ${label(Y)}`) : null;
-      if (rule) rules.push(rule);
+      if (!pu.length || !pv.length || Math.max(...pu) !== Math.min(...pv)) {
+        // An unshown item or ability (Prankster, Gale Wings, Lagging Tail,
+        // Quick Claw, or Choice lock on an unshown move) can widen a move's
+        // priority set in the union pass; fixing that slot in Stage 2B can
+        // narrow it back to a single priority, so exclude it from inline.
+        if (hidden?.equipSafety && X && Y && X !== Y) {
+          if (u.action?.choice === 'move' && !X.kn.known && (!u.moves || new Set(pu).size !== 1)) {
+            hidden.equipSafety.fallback(X.id, '*');
+          }
+          if (v.action?.choice === 'move' && !Y.kn.known && (!v.moves || new Set(pv).size !== 1)) {
+            hidden.equipSafety.fallback(Y.id, '*');
+          }
+        }
+        return;
+      }
+      if (X && Y && X !== Y) {
+        const what = `${label(X)} ${verbOf(u.action)} before ${label(Y)}`;
+        const rule = ruleOf(X, Y, S.speeds, S.turn, what);
+        if (rule) rules.push(rule);
+        pushEquipOrder(X, Y, S.speeds, S.turn, what);
+      }
     };
     const rules = [];
     for (const pair of pairs) if (!pair.atCutoff) pushPairRule(pair);
@@ -1382,8 +1435,10 @@ export function attachSpeed(battle, {
       if (!x.rec || !y.rec || x.rec === y.rec || x.order !== y.order || x.priority !== y.priority) return;
       const name = it => (entry.kind === 'eachEvent' ? entry.eventid : it.effect?.name || entry.eventid);
       const strict = !!entry.strict?.(x, y);
-      const rule = ruleOf(x.rec, y.rec, entry.speeds, entry.turn, `${label(x.rec)}'s ${name(x)} came before ${label(y.rec)}'s ${name(y)}`, strict);
+      const what = `${label(x.rec)}'s ${name(x)} came before ${label(y.rec)}'s ${name(y)}`;
+      const rule = ruleOf(x.rec, y.rec, entry.speeds, entry.turn, what, strict);
       if (rule) rules.push(rule);
+      pushEquipOrder(x.rec, y.rec, entry.speeds, entry.turn, what, strict);
     };
     for (const entry of eventSorts) {
       if (!entry.items) continue;
@@ -1469,9 +1524,11 @@ export function attachSpeed(battle, {
         if (surviving.every(e => before(X, Y, e))) {
           const rule = ruleOf(X, Y, read.speeds, read.turn, what(X, Y));
           if (rule) rules.push(rule);
+          pushEquipOrder(X, Y, read.speeds, read.turn, what(X, Y));
         } else if (surviving.every(e => before(Y, X, e))) {
           const rule = ruleOf(Y, X, read.speeds, read.turn, what(Y, X));
           if (rule) rules.push(rule);
+          pushEquipOrder(Y, X, read.speeds, read.turn, what(Y, X));
         }
       }
     }
@@ -1764,5 +1821,5 @@ export function attachSpeed(battle, {
     }
   }
 
-  return { rules: speedRules, apply: applySpeed, scaffold: () => scaffoldOrders, cutoff: () => cutoffSpeeds };
+  return { rules: speedRules, apply: applySpeed, scaffold: () => scaffoldOrders, cutoff: () => cutoffSpeeds, equipOrders: () => equipOrders };
 }

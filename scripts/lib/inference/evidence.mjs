@@ -5317,7 +5317,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // `isGrounded`, `getItem()` in a move) could tell any two apart: `#item:*`.
     // A handler can also be consulted outside useMove. Either kind of
     // earlier attack rules out a proof based on fresh item conditions.
-    const priorAttacks = readTraining && new WeakSet();
+    const priorAttacks = new WeakSet();
     let dispatching = 0;
     let checkingIgnore = false;
     // A read made by this program's own code (a snapshot, a slot's id) is
@@ -5635,7 +5635,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // modifiers are read directly during `getDamage`.
         } else {
           if (typeof fn === 'function' && STATEFUL.test(String(fn)) &&
-              !(training && forPrepared && name === 'onDamage' && SETS_FLAG.test(String(fn)))) return 2;
+              !((training || ev) && forPrepared && name === 'onDamage' && SETS_FLAG.test(String(fn)))) return 2;
           b = 1;
         }
       }
@@ -5681,62 +5681,70 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       rowRun = run;
     }
   };
-  // Whether the hit, under some assignment of unshown items and abilities,
+  // Whether the hit, under each assignment of unshown items and abilities,
   // reads a stat its shape does not vary, or any HP its shape holds (Swarm, a
   // pinch Berry): the shape held it because it moved nothing at the rebuild's
   // own Stat Points, and rows read at its HP could miss what another dealt.
-  const readsMore = (hit, alts, goingIn) => {
+  const readsMoreInfo = (hit, alts, goingIn) => {
     const { source, target, ord } = hit;
-    const obs = memo(`rmore|${ord}`, () => {
-      let hpTarget = false;
-      let hpSource = false;
-      const seenStats = new Set();
-      const stats = [];
+    const perAlt = memo(`rmore|${ord}`, () => {
       const watchTarget = target;
       const watchSource = source;
-      const reading = () => {
-        const undo = [];
-        for (const p of new Set([source, target])) {
-          for (const m of ['calculateStat', 'getStat']) {
-            const orig = p[m];
-            p[m] = function (stat, ...rest) {
-              const who = p === source ? 'source' : 'target';
-              const key = roomStat(toID(stat));
-              const sig = `${who}|${key}`;
-              if (!seenStats.has(sig)) { seenStats.add(sig); stats.push([who, key]); }
-              return orig.call(this, stat, ...rest);
-            };
-            undo.push(() => { p[m] = orig; });
-          }
-        }
-        for (const p of new Set([watchTarget, watchSource])) {
-          for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
-            const u = watchProp(p, prop, () => {
-              if (!calculating || livenessDepth) return;
-              if (p === watchTarget) hpTarget = true;
-              if (p === watchSource) hpSource = true;
-            });
-            if (u) undo.push(u);
-          }
-        }
-        try { dryRow(hit, goingIn, new Map()); } finally { for (const u of undo.reverse()) u(); }
-      };
+      const out = [];
       hiddenSafe++;
       try {
-        for (const alt of alts) withHidden(alt, reading);
+        for (const alt of alts) {
+          let hpTarget = false;
+          let hpSource = false;
+          const seenStats = new Set();
+          const stats = [];
+          const reading = () => {
+            const undo = [];
+            for (const p of new Set([source, target])) {
+              for (const m of ['calculateStat', 'getStat']) {
+                const orig = p[m];
+                p[m] = function (stat, ...rest) {
+                  const who = p === source ? 'source' : 'target';
+                  const key = roomStat(toID(stat));
+                  const sig = `${who}|${key}`;
+                  if (!seenStats.has(sig)) { seenStats.add(sig); stats.push([who, key]); }
+                  return orig.call(this, stat, ...rest);
+                };
+                undo.push(() => { p[m] = orig; });
+              }
+            }
+            for (const p of new Set([watchTarget, watchSource])) {
+              for (const prop of ['hp', 'maxhp', 'baseMaxhp']) {
+                const u = watchProp(p, prop, () => {
+                  if (!calculating || livenessDepth) return;
+                  if (p === watchTarget) hpTarget = true;
+                  if (p === watchSource) hpSource = true;
+                });
+                if (u) undo.push(u);
+              }
+            }
+            try { dryRow(hit, goingIn, new Map()); } finally { for (const u of undo.reverse()) u(); }
+          };
+          withHidden(alt, reading);
+          out.push({ hpTarget, hpSource, stats });
+        }
       } finally {
         hiddenSafe--;
       }
-      return { hpTarget, hpSource, stats };
+      return out;
     });
-    if ((!hit.targetHp && obs.hpTarget) || (!hit.sourceHp && obs.hpSource)) return true;
-    for (const [who, key] of obs.stats) {
-      if (hit.readers.some(r => r.who === who && r.key === key)) continue;
-      const dep = depOf(byPokemon.get(who === 'source' ? source : target), key);
-      if (!dep || depVars(dep).length) return true;
-    }
-    return false;
+    const byAlt = perAlt.map((obs) => {
+      if ((!hit.targetHp && obs.hpTarget) || (!hit.sourceHp && obs.hpSource)) return true;
+      for (const [who, key] of obs.stats) {
+        if (hit.readers.some(r => r.who === who && r.key === key)) continue;
+        const dep = depOf(byPokemon.get(who === 'source' ? source : target), key);
+        if (!dep || depVars(dep).length) return true;
+      }
+      return false;
+    });
+    return { any: byAlt.some(Boolean), byAlt };
   };
+  const readsMore = (hit, alts, goingIn) => readsMoreInfo(hit, alts, goingIn).any;
   // Two answers of a dry question alike: plain values and arrays, maps, sets
   // and objects of them by content; anything of the battle's own (a Pokemon,
   // a side, an effect) only as the same object.
@@ -5776,22 +5784,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return true;
   };
-  // The assignments of hidden items and abilities `run` is to be read under,
-  // each `[[slot, id], ...]`: null where none on the field bears on it, false
-  // where one bears on it in a way a dry run cannot ask, or in more ways than
-  // are worth asking. `run` is a dry run at the rebuild's own Stat Points.
-  // An id of '' stands for every item or ability the run never asked: no item,
-  // or no ability. Each assignment is run once and what it looked up read off:
-  // an item or ability that one asked bears on that assignment's way through.
-  function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
-    if (!slots.length) return null;
+  // Partition every live hidden slot's candidates at `run` directly from the
+  // simulator's own callback lookups: `rel` (pure stateless bearing === 1),
+  // `stateful` (bearing === 2, cannot be asked dry from a fresh state), and
+  // `hasInert` (any value never asked, represented by ''). Separating `stateful`
+  // keeps one stateful item from hiding the stateless partition of the rest;
+  // `complete` is true only when no slot had a stateful candidate or overflow.
+  function partitionHiddenAt(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false, stopOnStateful = false) {
+    if (!slots.length) return { slots, rel: [], stateful: [], hasInert: [], overflow: false, alts: null, complete: true };
     const rel = slots.map(() => new Set());
+    const stateful = slots.map(() => new Set());
     const seen = new Set();
+    let overflow = false;
     hiddenSafe++;
     try {
-      for (;;) {
+      outer: for (;;) {
         const combos = product(slots.map((_, k) => ['', ...rel[k]]));
-        if (!combos) return false;
+        if (!combos) { overflow = true; break; }
         let grew = false;
         for (const combo of combos) {
           if (!itemClauseOk(slots, combo)) continue;
@@ -5802,20 +5811,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
-              if (!id || rel[k].has(id)) continue;
+              if (!id || rel[k].has(id) || stateful[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared);
               if (b === 2) {
-                // A later reading can try items with their real state from
-                // the start. Only a hint for partitioning: the original
-                // question still has no answer.
+                stateful[k].add(id);
                 const slot = slots[k];
                 const separate = slot.kind === 'item' && hidden?.[slot.rec.id]?.statefulItems;
                 if (separate) for (const other of slot.ids) {
                   if (bearing(slot, other, looked, forPrepared) === 2) separate.add(other);
                 }
-                return false;
+                if (stopOnStateful) break outer;
+              } else if (b === 1) {
+                rel[k].add(id);
+                grew = true;
               }
-              if (b === 1) { rel[k].add(id); grew = true; }
             }
           }
         }
@@ -5824,12 +5833,36 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } finally {
       hiddenSafe--;
     }
-    if (rel.every(r => !r.size)) return null;
-    const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id)) ? [''] : []), ...rel[k]]);
-    const combos = product(choices);
-    if (!combos) return false;
-    const legal = combos.filter(combo => itemClauseOk(slots, combo));
-    return legal.length ? legal.map(combo => slots.map((sl, k) => [sl, combo[k]])) : false;
+    const hasInert = slots.map((sl, k) => sl.ids.some(id => !rel[k].has(id) && !stateful[k].has(id)));
+    const anyStateful = stateful.some(s => s.size > 0);
+    const anyRel = rel.some(r => r.size > 0);
+    let alts = null;
+    if (!overflow && (!anyStateful || !stopOnStateful) && (anyRel || anyStateful)) {
+      const choices = slots.map((_, k) => [...(hasInert[k] ? [''] : []), ...rel[k]]);
+      if (choices.every(c => c.length > 0)) {
+        const combos = product(choices);
+        if (!combos) overflow = true;
+        else {
+          const legal = combos.filter(combo => itemClauseOk(slots, combo));
+          if (legal.length) alts = legal.map(combo => slots.map((sl, k) => [sl, combo[k]]));
+        }
+      }
+    }
+    const complete = !overflow && !anyStateful && (!anyRel || !!alts);
+    return { slots, rel, stateful, hasInert, overflow, alts, complete };
+  }
+  // The assignments of hidden items and abilities `run` is to be read under,
+  // each `[[slot, id], ...]`: null where none on the field bears on it, false
+  // where one bears on it in a way a dry run cannot ask, or in more ways than
+  // are worth asking. `run` is a dry run at the rebuild's own Stat Points.
+  // An id of '' stands for every item or ability the run never asked: no item,
+  // or no ability. Each assignment is run once and what it looked up read off:
+  // an item or ability that one asked bears on that assignment's way through.
+  function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
+    const part = partitionHiddenAt(run, slots, ask, forPrepared, true);
+    if (!part.complete) return false;
+    if (part.rel.every(r => !r.size)) return null;
+    return part.alts || false;
   }
   // The proof can use this dry answer if every supported assignment gives
   // the same answer and lines. A stateful effect or an exhausted enumeration
@@ -7153,7 +7186,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const prepWatchMask = hiddenMaskOf(hiddenSlots) & ~prepCovered;
       const shared = !hit.alts && prepared && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
         !hiddenTaint && !hit.onReal && alternativeRows(rawCache, JSON.stringify([
-          ord, S.id, T.id, move.id, crit, null, canonAssign(prepared.assign),
+          ord, S.id, T.id, move.id, crit, null, canonAssign(prepared.assign), prepared.start || null,
         ]));
       const alternativeRow = (patches, run) => {
         if (!shared?.rows || hiddenTaint || checkingHidden) return run(false);
@@ -8238,7 +8271,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const frames = new Error().stack?.split('\n');
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
-                  || (training && frames?.[2]?.includes('Pokemon.removeVolatile'));
+                  || ((training || ev) && frames?.[2]?.includes('Pokemon.removeVolatile'));
                 if (reading !== 'preparation' || key !== 'hp' || !living) throw UNRESOLVED_DRY;
               }
               return value;
@@ -8294,7 +8327,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start });
         throw end;
       }));
       try {
@@ -8320,10 +8353,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
     const shown = provenLines(ctx.lines, ctx.dice);
-    const replay = preparedReplay(original, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent }) => {
+    const fixedCrit = ev && T.kn.known && !original.suppress && original.draws.length === 2
+      && original.draws[0].chance && original.draws[0].chanceNum === 1 && original.draws[1].i === original.rollAt;
+    const firstMove = T.kn.known && prep.firstMove === source ? source : null;
+    const replay = preparedReplay({ ...original, fixedCrit }, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start }) => {
       const items = snapItems([target]);
       const altCtx = { ...ctx, effect, items, shown };
-      const prepared = { assign, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}`, assignments };
+      const prepared = { assign, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}${start ? `:${start.effect.id}` : ''}`, assignments, start: start?.effect?.id || null };
       if (hasEvent) {
         const events = new Map();
         altCtx.watchEvent = watchEvent;
@@ -8355,10 +8391,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!replay) return null;
     hiddenSafe++;
     try {
+      const prepAsk = (assign) => {
+        replay(assign, false, 1);
+        if (firstMove) for (const [slot, id] of assign) {
+          const start = freshVolatile(slot, id, firstMove);
+          if (start?.event) replay(assign, false, 1, start);
+        }
+      };
+      const maxPrepAlts = 8;
       const rawPrepAlts = memo(`prepalts|${original.ord}`, () => {
         try {
-          const found = hiddenAlternatives(null, prep.slots, assign => replay(assign, false, 1), true);
-          if (found === false || found?.length > 8) return false;
+          const found = hiddenAlternatives(null, prep.slots, prepAsk, { fixedCrit, first: firstMove });
+          if (found === false || found?.length > maxPrepAlts) return false;
           return !found ? found : found.map(alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]));
         } catch (error) {
           if (error === UNRESOLVED_DRY) return UNRESOLVED_DRY;
@@ -8370,10 +8414,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const prepByKey = rawPrepAlts ? new Map(prep.slots.map(slot => [`${slot.rec.id}|${slot.kind}`, slot])) : null;
       const alternatives = !rawPrepAlts ? rawPrepAlts : rawPrepAlts.map(alt => alt.map(([pid, kind, id]) => [prepByKey.get(`${pid}|${kind}`), id]));
       const assignments = alternatives || [[]];
-      const branches = assignments.map(assign => replay(assign, true, assignments.length));
+      const runs = [];
+      const baseBranchIdx = [];
+      for (const assign of assignments) {
+        baseBranchIdx.push(runs.length);
+        runs.push({ assign, start: null });
+        if (firstMove) for (const [slot, id] of assign) {
+          const start = freshVolatile(slot, id, firstMove);
+          if (start?.event) runs.push({ assign, start });
+        }
+      }
+      const branches = runs.map(({ assign, start }) => replay(assign, true, runs.length, start));
       const sameStat = (a, b) => a === b || (a && b && a.attack === b.attack && a.dep.owner === b.dep.owner
         && a.dep.stat === b.dep.stat && a.dep.forme === b.dep.forme);
       if (verifyHidden()) {
+        checkingHidden++;
+        try {
         // With nothing found bearing on it, the one replay stands for no
         // item or ability on every slot: check each alternative against it.
         const checked = alternatives || [prep.slots.map(slot => [slot, ''])];
@@ -8388,11 +8444,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               reference[j] = [slot, alternative];
               let change;
               try {
-                change = replay(reference, true, assignments.length).change;
+                change = replay(reference, true, runs.length).change;
               } catch (error) {
                 if (error !== UNRESOLVED_DRY) throw error;
               }
-              const expected = branches[i].change;
+              const expected = branches[baseBranchIdx[i]].change;
               if (!change || change.dim !== expected.dim || !sameAnswer(change.via, expected.via)
                 || !sameAnswer(change.sourceStates, expected.sourceStates) || !sameAnswer(change.sourceMembers, expected.sourceMembers)
                 || !sameAnswer(change.table, expected.table) || !sameAnswer(change.lethal, expected.lethal)
@@ -8402,6 +8458,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               }
             }
           }
+        }
+        } finally {
+          checkingHidden--;
         }
       }
       const changes = branches.map(b => b.change);
@@ -11886,6 +11945,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hit.realRoll = hit.rollAt !== null ? (thrown.find(d => d.i === hit.rollAt)?.value ?? null) : null;
       }
       if (prepLooked?.start && !blockedBySub) hit.prepAt = prepLooked;
+      hit.suppress = suppress;
       // A hit a Substitute takes moves no HP; the line after it says whether it
       // broke. Each supported hit on the same Substitute updates the remainders
       // it could still hold while nothing unhooked changed its HP.
