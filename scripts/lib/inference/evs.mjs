@@ -579,9 +579,20 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   };
 }
 
+// A change of form belongs to its actor. It says nothing about another
+// Pokémon's HP. A shared HP write or a replacement can affect both names.
+function breaksHealth(line, rec, byIdent) {
+  const change = /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.exec(line);
+  if (!change) return false;
+  if (change[1] === '-sethp' || change[1] === 'replace') return true;
+  const who = line.split('|')[2];
+  const actor = byIdent.get(`${identSide(who)}:${identName(who)}`);
+  return !actor || actor === rec;
+}
+
 // Work from two printed displays of the same Pokémon. Stop at
 // changes that can replace the holder or its maximum.
-function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, faint = false) {
+function healthChange({ battle, view, hpLine, byIdent }, rec, start = battle.log.length, faint = false) {
   const i = view.findIndex(e => e.at >= start);
   if (i < 1) return;
   const { line, at } = view[i];
@@ -590,7 +601,7 @@ function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, 
       !after.token.includes('/') && !(faint && after.token === '0')) return;
   for (let j = i - 1; j >= 0; j--) {
     const e = view[j];
-    if (/^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(e.line)) return;
+    if (breaksHealth(e.line, rec, byIdent)) return;
     const before = hpLine(e.line);
     if (before?.side !== rec.side || before.name !== rec.name) continue;
     if (before.token.includes('/')) return { line, at, before, previous: e.at, after, tags: tagsOf(line) };
@@ -977,7 +988,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     const expected = battle.log.length;
     let previous, previousAt, current, lineAt;
     for (const { line, at } of view) {
-      if (at < expected && /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(line)) {
+      if (at < expected && breaksHealth(line, target, context.byIdent)) {
         // A shared HP change breaks the path for the proof. Only a
         // private proposal may start from the simulator's resulting HP.
         if (!context.suggest || !line.startsWith('|-sethp|')) {

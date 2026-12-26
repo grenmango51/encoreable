@@ -93,7 +93,9 @@ Random battles and Gen 9 VGC are out of scope.
   empty slot, remain candidates for each possible origin until the log settles it. An
   unresolved item change carries through switches. For the additional formats, a move shown
   under an unsettled disguise is offered to both candidate sets where legal. It cannot
-  be required on both. Illusion in preview allows a complete
+  be required on both. With several possible Illusion users the search
+  tries a set covering the moves of the whole stay, leaving their
+  ownership open. Illusion in preview allows a complete
   closed player reading only if every entrance is settled, with the simulator's
   full move pools for all possible formes and no forced disguise. In EV formats
   a public replacement can settle the actor back to its entrance. Unresolved
@@ -742,7 +744,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   to later hits without spending what their full products would have had.
   When the sole unknown input is the recipient's stored stat, carry
   that stat with each possible current HP at each maximum, including
-  through visible recovery. A gap loses the exact HP. For counts, slider
+  through visible recovery. A gap loses the exact HP. A change of form
+  interrupts that history only for its identified actor, or for everyone
+  if the actor is unknown. For counts, slider
   edits and pins, keep the strongest of those stat links to HP on each
   Pokémon. Other links still contribute their individual stat bounds.
   Showdown's randomizer distinguishes damage from other dice of the same size.

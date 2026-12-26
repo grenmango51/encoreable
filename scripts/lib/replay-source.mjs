@@ -1686,20 +1686,25 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (!movesets.has(key)) movesets.set(key, { origin: key });
     return movesets.get(key);
   };
+  // With several possible disguisers the single-user sheet cannot settle the
+  // entrance. Offer the move to all of them. Only the replay can pick one.
+  const disguisers = expandedFormat(formatid) ? mons.filter(m => canHave(m, 'Illusion')) : [];
+  const pools = disguisers.length > 1 && new Map(disguisers.map(mon =>
+    [mon, replayMovePool(dex, formatid, dex.species.get(mon.species).id)]));
   const addMove = (ms, name, assumed = false) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
     if (ms.acquired?.has(move.id)) return;
-    if (ms.ambiguous || assumed) {
-      for (const key of [ms.origin, ms.ambiguous].filter(Boolean)) {
-        const mon = monOf(key);
-        if (mon && !mon.moves.includes(move.name) && !mon.assumedMoves.includes(move.name)) {
-          mon.assumedMoves.push(move.name);
+    const mon = monOf(ms.origin);
+    const others = pools && mon && disguisers.filter(other => other !== mon && pools.get(other).has(move.id));
+    if (ms.ambiguous || assumed || others?.length) {
+      for (const candidate of [mon, monOf(ms.ambiguous), ...others || []]) {
+        if (candidate && !candidate.moves.includes(move.name) && !candidate.assumedMoves.includes(move.name)) {
+          candidate.assumedMoves.push(move.name);
         }
       }
       return;
     }
-    const mon = monOf(ms.origin);
     if (mon && !mon.moves.includes(move.name)) mon.moves.push(move.name);
   };
   const isMega = (details) => {
