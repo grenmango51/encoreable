@@ -29,6 +29,7 @@ export default async ({ played }) => {
   assert.equal(counts['hit fits'], 1);
   assert.equal(counts['hit fit annealing steps'], 256);
   assert(counts['hit fit constraint scores'] > 0);
+  assert(counts['hit fit constraint scores reused'] > 0);
   assert(counts['hit fit roll queries'] > counts['hit fit roll cache misses']);
   assert(counts['hit fit HP path queries'] > counts['hit fit HP chains scanned']);
 };

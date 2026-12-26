@@ -406,6 +406,8 @@ comes closer. A heal that goes by another Pokémon's stat (Strength Sap) moves t
 The census counts spread fitting separately from simulator events. It reports
 annealing steps, constraint scores, roll and HP path queries, and how often
 the final chase reduces the number of constraints left wrong.
+For a single edit the score of a constraint whose stat inputs stay
+the same can be reused. `ENCOREABLE_VERIFY_FITS` scores it again.
 Where the first few steps of a chain do not mend a hit, and before any of them once
 every order has run out, the search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
 each hit. Damage goes by the first over the second, so spreads under which every

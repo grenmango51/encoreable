@@ -1172,7 +1172,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0, fewest: 0, still: true });
   // Most fitting work dispatches no simulator event. Accumulate in the
   // tight loops and write to the census only once per fit.
-  let scores = 0, rollQueries = 0, rollMisses = 0, paths = 0, scans = 0, chaseTrials = 0;
+  let scores = 0, reused = 0, rollQueries = 0, rollMisses = 0, paths = 0, scans = 0, chaseTrials = 0;
+  const verify = globalThis.process?.env?.ENCOREABLE_VERIFY_FITS;
   // What another item would have made of a hit. A drain or a recoil goes by the hit before it.
   for (const part of parts) {
     const key = part.hit?.exact?.of || part.hit?.key;
@@ -1640,18 +1641,35 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   // Another maximum moves every hit on a Pokemon. Its defences go as far the other way, so
   // that those hits stay about as they are.
-  const levelled = (state, to) => {
-    const { evs, nature, least, first } = state, next = { ...evs, hp: bounded(to, least) }, ends = new Map(state.hits.flatMap(part => part.ends).filter(end => end.state === state).map(end => [end.stat, end]));
+  for (const state of all) {
+    state.ends = new Map();
+    for (const part of state.hits) for (const end of part.ends) if (end.state === state) state.ends.set(end.stat, end);
+    state.donors = [...donors].sort((a, b) => state.ends.has(a) - state.ends.has(b));
+  }
+  const levelled = (state, to, { ends, donors: order } = state) => {
+    const { evs, nature, least, first } = state, next = { ...evs, hp: bounded(to, least) };
     const { table } = ends.get('hp') || {}, by = table && table(next, nature) - table(evs, nature);
     if (by) for (const stat of ['def', 'spd']) if (ends.has(stat)) next[stat] = nearest(state, ends.get(stat), -by);
     let excess = spent(next);
-    for (const s of [...donors].sort((a, b) => ends.has(a) - ends.has(b))) {
+    for (const s of order) {
       if (excess <= 0 || s === 'hp') continue;
       const take = Math.min(Math.max(0, next[s]), Math.ceil(excess / step) * step);
       next[s] -= take;
       excess -= take;
     }
     return excess > 0 || lowered(next) > Math.max(MOST_LOWERED, lowered(first)) ? null : next;
+  };
+  // The accepted score still holds if a single edit leaves every
+  // table input unchanged. Gear and dependent rolls can read more.
+  // The wrong flags are refreshed in full before anyone reads them.
+  const edited = (part, state, was) => {
+    if (part.of || part.worn?.length) return off(part);
+    for (const { state: owner, stat } of part.ends) {
+      if (owner === state && (was.evs[stat] !== state.evs[stat] || was.nature.signs[stat] !== state.nature.signs[stat])) return off(part);
+    }
+    if (verify && !Object.is(part.cost, off(part))) throw new Error('VERIFY_FITS changed a constraint score');
+    reused++;
+    return part.cost;
   };
   // Changes these together, unless it costs more than this heat allows.
   const change = (changes, heat) => {
@@ -1672,7 +1690,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const tie of tied) least -= 0.03 * tie.wrong;
     for (const part of hits) {
       if (more + least > most) break;
-      more += part.next = off(part);
+      more += part.next = one ? edited(part, changes[0][0], was[0]) : off(part);
     }
     for (const chain of chains) {
       if (more + least > most) break;
@@ -1802,6 +1820,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // that for another target of the same attacker. So whatever is wrong is put right by the change that
   // costs the others the least, and what has changed then stays for a while.
   const chase = () => {
+    // The chase varies HP alone, paying from the ordinary donor order.
+    const alone = { ends: new Map(), donors };
     const around = state => {
       const tied = ties.length ? new Set([...state.chains].flatMap(chain => chain.ties)) : [];
       let sum = cost(state);
@@ -1825,7 +1845,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       for (const kind of new Set([nature, pick(state.natures), pick(state.natures)])) for (const gear of new Set([worn, Math.floor(random() * state.gear.length)])) {
         for (const v of values) {
           if (v === evs[stat] && (stat === 'hp' || kind === nature && gear === worn)) continue;
-          const other = stat === 'hp' && random() < 0.5 ? levelled({ ...state, nature: kind }, v) : paid(state, stat, v);
+          const other = stat === 'hp' && random() < 0.5 ? levelled(state, v, alone) : paid(state, stat, v);
           if (!other) continue;
           chaseTrials++;
           Object.assign(state, { evs: other, nature: kind, worn: gear });
@@ -1859,6 +1879,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   count('hit fits');
   count('hit fit annealing steps', steps);
   count('hit fit constraint scores', scores);
+  count('hit fit constraint scores reused', reused);
   count('hit fit roll queries', rollQueries);
   count('hit fit roll cache misses', rollMisses);
   count('hit fit HP path queries', paths);
