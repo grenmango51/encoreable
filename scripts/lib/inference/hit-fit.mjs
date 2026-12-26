@@ -288,7 +288,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.heal = function (amount, ...args) {
           // Some are a stat the move has just read (Strength Sap).
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === amount ? read : null, raised: raised?.made === amount ? raised : null, dealt: portion?.dealt });
+          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === (raised?.made === amount ? raised.value : amount) ? read : null, raised: raised?.made === amount ? raised : null, dealt: portion?.dealt });
           raised = null;
           return heal.call(this, amount, ...args);
         };
@@ -559,13 +559,22 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
       }
     }
-    // A heal by a stat says how that one compares with the maximum.
-    for (const { turn, index, last, own, who, max, line, healed: { by, amount } = {} } of lines) {
+    // A heal by a stat says how that one compares with the maximum, and gives just as much whatever
+    // HP it meets. Of one whose set is known it is a number that nothing changes.
+    for (const line of lines) {
+      const { turn, index, last, own, who, max, healed: { by, amount, raised } = {} } = line;
       const was = by && last && behind(last.own), is = by && behind(own), slot = by && (by.of.transformed && copied.get(by.of) || owners.get(by.of));
-      if (!was || !is || !slot) continue;
-      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
-        raises: { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name }, top: amount, low: 1,
-        takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max] });
+      if (!was || !is) continue;
+      const raises = slot && { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name };
+      const full = FULL.test(tokenOf(line.line)), gives = raises && becomes(raises.value, by.value);
+      const amountAt = value => { const whole = gives ? gives(value) : by.value; return raised ? raised.apply(whole) : whole; };
+      if (!raises || gives) line.gains = { read: raises, amountAt };
+      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true, raises, top: amount, low: 1,
+        takes: [is[0] - was[1] - 1 / max, full ? Infinity : is[1] - was[0] + 1 / max],
+        ...(line.gains && { exact: { room: whole => {
+          const [before, after] = [wholes(last, whole), wholes(line, whole)];
+          return before && after && [after[0] - before[1], full ? Infinity : after[1] - before[0]];
+        }, amounts: (times, stats, rest = 1) => [[Math.floor(amountAt(stats?.[0] ?? raises?.value) * rest + 1e-6)]] } }) });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
     for (const hit of hits) {
@@ -1047,6 +1056,7 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
   const change = line => {
     const { back, stay, step } = line, hit = !back && line.hit, shared = back || line.shared, part = back?.step || line.part;
     if (hit?.asked?.size) return line.portion && [null, (face, hp) => line.portion(hp)];
+    if (line.gains) return [null, () => line.gains.amountAt(now(line.gains.read))];
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
     if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => at(face).flatMap(x => part(x))] : undefined;
