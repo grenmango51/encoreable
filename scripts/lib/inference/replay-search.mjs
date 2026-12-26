@@ -4614,6 +4614,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const placed = !further() && await inPlace(model, { trial, moved });
           const rival = !further() && !placed && actorsOf(difference(trial)).find(x => x && x !== slot);
           if (rival && !rival.pinned) pairs.push({ trial, moved, rival });
+          // The other one can still be ahead by an ability that it was only guessed to have (Prankster).
+          const behind = rival && !rival.pinned && dex.abilities.get(trial.sets[rival.s][rival.i].ability).onModifyPriority && await ranked(model, { trial, moved }, 1);
+          if (behind && !further() && readable(behind.trial)) await solveHits(behind.trial);
+          if (further()) return true;
           // Where it went ahead before this, that was then by an ability of its own (Prankster).
           for (const ability of further() || actorsOf(difference(trial))[0] !== slot ? [] : slot.abilities.filter(x => x !== set.ability && dex.abilities.get(x).onModifyPriority)) {
             const both = !done() && await test(replace(best.sets, slot, { item, ability }), best);
