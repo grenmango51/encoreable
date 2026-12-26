@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
-import { battleLines, unmaskIllusion } from '../protocol.mjs';
+import { announcedMove, battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
@@ -3367,8 +3367,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
-        const entry = arriving(d);
-        const lines = entry || [d.expected, d.actual].map(String), who = lines.map(holderOf);
+        const entry = arriving(d), early = preparing(d);
+        const lines = entry || early || [d.expected, d.actual].map(String), who = lines.map(holderOf);
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
@@ -3399,7 +3399,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!actors.every(Boolean) || !actors.some(actor => actor.slot)) return reached;
         // A replacement goes by the Speed left to the one that fainted.
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') :
-          !!entry || !evolving && lines.every(line => line.startsWith('|-'));
+          !!entry || !early && !evolving && lines.every(line => line.startsWith('|-'));
         const closing = !switching && over && atClose(d, turns);
         const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing }, actors);
         if (!paced) return reached;
@@ -5915,6 +5915,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const effect = line => [...line.split('|', 3), tagsOf(line).from].join('|');
       return turns[turn].slice(index + 1).some(line => effect(line) === effect(actual));
     };
+    // A hidden choice can skip the second preparation and match
+    // one more line than the right choices made in the wrong order.
+    // Try the order of the two announcements before anybody acts.
+    const preparing = d => {
+      const told = line => line?.startsWith('|-singleturn|') && announcedMove(validator.dex, line.split('|'));
+      if (!told(d.expected)) return;
+      if (told(d.actual) && holderOf(d.actual) !== holderOf(d.expected)) return [d.expected, d.actual];
+      const first = turns[d.turn]?.[d.index - 1];
+      if (told(first) && holderOf(first) !== holderOf(d.expected)) return [first, d.expected];
+    };
     // Two effects of two Pokemon that came in together.
     const arriving = d => {
       if (!String(d.expected).startsWith('|-')) return;
@@ -6045,7 +6055,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) break experiments;
       }
       // Two effects of two Pokemon at the end of a turn or as they come in: nothing but who was faster.
-      if (closing(diff) || arriving(diff)) {
+      if (closing(diff) || arriving(diff) || preparing(diff)) {
         const model = new Battle({ formatid });
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
