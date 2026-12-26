@@ -3,6 +3,7 @@
 import { createRequire } from 'module';
 import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { SPAN } from './inference/knowledge.mjs';
+import { unmaskIllusion } from './protocol.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -288,7 +289,7 @@ function rejectedPreview(validator, set, lines, side) {
       toID(item) === toID(set.item);
   });
   const related = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !/Gmax$/.test(sp.forme) &&
-    (sp.isMega || sp.isPrimal || sp.requiredItems || [sp.changesFrom, sp.battleOnly].flat().includes(species.name)));
+    (sp.isMega || sp.isPrimal || sp.requiredItems && species.name === species.baseSpecies || [sp.changesFrom, sp.battleOnly].flat().includes(species.name)));
   let first;
   for (const form of formesShownAs(dex, species.name)) {
     for (const ability of Object.values(form.abilities)) {
@@ -312,7 +313,7 @@ function rejectedChoice(validator, set, lines, side) {
   if (!set.boxes.shownMoves?.length) return;
   // One that transformed into it shows its moves as well.
   const itself = ident => ident?.startsWith(side) && ident.endsWith(': ' + set.name), copies = new Set();
-  for (const line of lines) {
+  for (const line of unmaskIllusion(lines).lines) {
     const [, kind, ident = '', called = ''] = line.split('|'), name = called.replace(/^Z-/, '');
     if (['switch', 'drag'].includes(kind)) copies.delete(ident.slice(0, 3));
     if (kind === '-transform' && itself(name)) copies.add(ident.slice(0, 3));

@@ -459,6 +459,12 @@ assert.equal(formatGuesses(ou.format.id, '2026-12-19')?.format, ou.format.id);
   assert.throws(() => read([preview]), e => e.conflict?.line === preview && /banned/.test(e.conflict.reason));
   // A move it could not have shows only that the moves were not checked, and no ban.
   assert.throws(() => read([...lead, '|move|p1a: J|Behemoth Bash|p2a: T']), e => e.conflict?.rule === '!obtainablemoves' && !e.conflict.line);
+  // A forme that the preview names is judged by itself, whatever the other formes are.
+  const mask = '|poke|p1|Ogerpon-Hearthflame, F|', then = (formatid, lines) => setsFromLog(lines, 'p1', formatid, { standIn: true });
+  assert.throws(() => then('gen9nationaldex', [mask, '|switch|p1a: O|Ogerpon-Hearthflame, F|100/100', '|move|p1a: O|Ivy Cudgel|p2a: T']), e => e.conflict?.species === 'Ogerpon-Hearthflame' && e.conflict.line === mask);
+  // A banned move chosen in a disguise that broke later is that of the one behind it.
+  assert.throws(() => then('gen9ou', ['|poke|p1|Zoroark-Hisui, F|', '|poke|p1|Clodsire, F|', '|switch|p1a: Clodsire|Clodsire, F|100/100', '|move|p1a: Clodsire|Tera Blast|p2a: T',
+    '|replace|p1a: Zoroark|Zoroark-Hisui, F', '|-end|p1a: Zoroark|Illusion', '|-damage|p1a: Zoroark|50/100']), e => e.conflict?.move === 'Tera Blast');
 }
 console.log('PASS: historical bans require a rejected preview or a recorded evolution.');
 
@@ -4862,6 +4868,19 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     // Those that changed sides are still their users' own.
     const ace = { species: 'Cinderace', ability: 'Blaze', moves: ['Court Change', 'Bulk Up'] };
     assert.deepEqual(held([hatterene(''), ace], [hatterene('Light Clay')], [['move 1', 'move 2'], ['switch 2', 'move 1'], ['move 1', 'move 2'], ...Array(7).fill(['move 2', 'move 2'])]), [[false, false], ['Light Clay']]);
+  }
+  // A replay can be saved before its battle is over: at the start of a turn, or where one is to be replaced. Others can have left since.
+  {
+    const game = played('gen9ou', [
+      [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Adamant', evs: { atk: 252, spe: 252 }, moves: ['Earthquake', 'Swords Dance'] }],
+      [{ species: 'Pawmot', ability: 'Iron Fist', evs: { spa: 4 }, moves: ['Bulk Up'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+    ], ['team 1', 'team 12'], [['move 2', 'move 1'], ['move 1', 'move 1']], 0);
+    const ends = [game.observed.indexOf('|turn|2') + 1, game.observed.length];
+    assert(game.observed.at(-1) !== '|turn|3' && game.observed.includes('|faint|p2a: Pawmot'), game.observed.slice(-4).join('\n'));
+    for (const end of ends) {
+      const built = await reconstruct({ ...game, observed: [...game.observed.slice(0, end), '|l|C', ''], packedTeams: game.sets.map(team => Teams.pack(team)) });
+      assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+    }
   }
   // A trap that takes more or holds longer than it does by itself says what the one that set it held.
   {

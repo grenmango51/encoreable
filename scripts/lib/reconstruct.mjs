@@ -3614,12 +3614,18 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     }
     const ending = !recorded && !cutEarly && k === segments.length - 1 ? forcedEnding(segments[k], battle.sides) : null;
     state.closing = !cutEarly && k === segments.length - 1 && /^\|(?:win\||tie)/.test(battleLines(segments[k]).at(-1));
+    // One saved before it was over says no more than what it had printed by then: nothing is chosen after that.
+    const unended = !recorded && !cutEarly && k === segments.length - 1 && k > 0 && !state.closing;
     let guard = 0;
     while (!recorded && !battle.ended) {
       if (k >= 1 && battle.turn > k) break;
       if (k === 0 && battle.turn >= 1) break;
       const waiting = battle.sides.filter(s => s.requestState);
       if (!waiting.length) break;
+      if (unended) {
+        const { wantHard, gotHard } = compare(k, battle.log.slice(logAt));
+        if (gotHard.length === wantHard.length && gotHard.every((line, i) => line === wantHard[i])) break;
+      }
       if (ending) {
         const { wantHard, gotHard } = compare(k, battle.log.slice(logAt));
         if (gotHard.length === wantHard.length - 1 && gotHard.every((line, i) => line === wantHard[i])) {
@@ -4481,8 +4487,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
   // asked first. Another one before it on that Pokemon can have left it a point more or less
   // under the same percentage, which is also all that can change what goes by a maximum.
   const beyondDice = (diff, blamed) => {
-    const { expected, actual } = { ...diff, ...diff.hit }, apart = hpApart(expected, actual), who = expected.split('|')[2];
+    const { expected, actual } = { ...diff, ...diff.hit }, apart = hpApart(expected, actual);
+    // The log can also end before what came next.
     if (!apart || goesByHp(common, t, diff.index)) return false;
+    const who = expected.split('|')[2];
     if (apart > common.directed) return blamed || Boolean(tagsOf(expected).from);
     return blamed && !tagsOf(expected).from && !(observedTurns.get(common.segments[t]) || []).slice(0, diff.index).some(line => HP_FIELD[line.split('|')[1]] && line.split('|')[2] === who);
   };
