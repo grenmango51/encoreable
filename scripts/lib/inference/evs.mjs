@@ -622,6 +622,55 @@ export function healthDisplays(mon, exact, max) {
   } finally { Object.assign(mon, saved); }
 }
 
+// In Gen 3 the validator requires the IV-derived type. The attack's
+// printed effectiveness can constrain it even when its power, category,
+// item and the damage roll are all unknown. Read only direct hits on
+// unchanged types and keep every type with the same Dex answer.
+function readTypes({ battle, view, byIdent, events }) {
+  const { dex } = battle;
+  if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') ||
+    view.some(({ line }) => /^\|(?:-transform|detailschange|-formechange|replace)\||\|-start\|[^|]*\|type(?:add|change)\b/.test(line))) return;
+  const possibilities = new Map();
+  let turn = 0;
+  for (const [i, { line }] of view.entries()) {
+    const [, kind, who, name, target, from] = line.split('|');
+    if (kind === 'turn') turn = Number(who);
+    if (kind !== 'move' || from || !target) continue;
+    const move = dex.moves.get(name);
+    if (!/\.hpType\b/.test(String(move.onModifyMove))) continue;
+    const named = id => byIdent.get(`${identSide(id)}:${identName(id)}`);
+    const user = named(who), foe = named(target);
+    if (!user || user.kn.known || !foe || user === foe) continue;
+    const next = view[i + 1]?.line;
+    const effect = next === '|-supereffective|' + target ? 1 : next === '|-resisted|' + target ? -1 :
+      next?.startsWith('|-damage|' + target + '|') && !next.includes('|[from]') ? 0 : null;
+    if (effect === null) continue;
+    const { types } = foe.pokemon.species;
+    const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
+      // The type input is the parity of each IV. Ask Showdown for
+      // the type of each class, including every way to get one type.
+      const ivs = statsWith((s, j) => n >> j & 1);
+      return { ivs, type: dex.getHiddenPower(ivs).type };
+    });
+    const rows = all.filter(({ type }) => Math.sign(dex.getEffectiveness(type, types)) === effect);
+    possibilities.set(user, { rows, turn, name });
+  }
+  for (const [rec, { rows, turn, name }] of possibilities) {
+    if (!rows.length) continue;
+    const { kn } = rec, pairs = {};
+    for (const stat of STAT_IDS) {
+      const parity = rows[0].ivs[stat];
+      if (!rows.every(r => r.ivs[stat] === parity)) continue;
+      const allowed = sequence(kn.ivCap + 1).reduce((mask, iv) => iv % 2 === parity ? mask | bit(iv) : mask, 0);
+      pairs[stat] = Array(kn.cap + 1).fill(allowed >>> 0);
+    }
+    if (!Object.keys(pairs).length) continue;
+    const before = evSummary(kn);
+    intersectEVs(kn, { pairs, conditional: {} });
+    events.push({ turn, what: `${rec.name}'s ${name} typing`, cuts: [cut(rec, before)] });
+  }
+}
+
 // A percentage, exact fraction or pixel bar is evidence only when the
 // simulator can print that token. Do not assign a display to a guessed
 // identity, or assume the initial maximum after an unresolved forme change.
@@ -1481,6 +1530,7 @@ function readTraining(context) {
   };
   const chains = new Map();
   const links = context.suggest ? null : damageLinks();
+  if (!context.suggest) readTypes(context);
   readHP(context, spaceOf, displaysFor);
   const spaces = new Map();
   const speedInputs = (rec, read, real) => {
