@@ -2182,8 +2182,8 @@ const TRIALS_PER_TURN = 28, START_LIMIT = 740;
 const WIDER = 4, MOST_PASSES = 8;
 // The turn from which on the spreads for all the hits so far are solved before anything else is tried.
 const LATE = 16;
-// How often a search that got nowhere starts over from other dice, and how far
-// apart their seeds are.
+// How often a search that got nowhere starts over, every other time without the first
+// order, and how far apart the seeds of its dice are.
 const FRESH_STARTS = 3, FRESH_SEED = 100;
 // Each goes on from the furthest trial there is. The first one follows an edit through the
 // hits before it, which takes a fresh team further than common sets and other equipment do.
@@ -2241,17 +2241,17 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     const { resume, ...result } = best;
     return { ...result, work, capped };
   };
-  // Which spreads the first hits suggest hangs on the dice they were tried with,
-  // and every later order goes on from there. Other dice can lead past a line that
-  // no further team from the same start explains.
+  // Every later order goes on from the spreads and equipment that the first one settled
+  // on, and those hang on where it began and on the dice. Beginning from common sets or
+  // with other dice can lead past a line that no further team from the same start explains.
   const afresh = async function* () {
     for (let n = 1; n <= FRESH_STARTS && !best.built.report.complete && Date.now() < (options.deadline ?? Infinity); n++) {
       const kept = best;
       best = undefined;
-      firstSeed = (options.sampleSeed ?? 1) + n * FRESH_SEED;
+      firstSeed = (options.sampleSeed ?? 1) + (n >> 1) * FRESH_SEED;
       searchedOnce = true;
-      options.onProgress?.('Starting the replay over from other dice.');
-      yield* advance(orders);
+      options.onProgress?.(`Starting the replay over from ${n % 2 ? 'common sets' : 'other dice'}.`);
+      yield* advance(n % 2 ? orders.slice(1) : orders);
       const [previous, current] = [kept, best].map(trial => trial.resume);
       if (!better(current.score, previous.score)) best = kept;
       // Repeating the very same disagreement with other dice is a

@@ -4311,7 +4311,8 @@ if (mine()) {
   const others = ['Klefki', 'Aggron', 'Skeledirge', 'Sinistcha', 'Garchomp'].map((species, i) => (
     { species, ability: ['Prankster', 'Sturdy', 'Blaze', 'Hospitality', 'Rough Skin'][i], evs: { hp: 32 }, moves: ['Protect'] }));
   // Guesses that are right but for what one line tells. A side without any is known.
-  for (const [game, wrong, most] of [
+  // `alone` asks it of the order that starts from common sets.
+  for (const [game, wrong, most, alone] of [
     // The Weezing that acted too soon in the trial is a Zoroark there as well.
     [played('gen9ou', [
       [{ species: 'Gholdengo', ability: 'Good as Gold', nature: 'Modest', moves: ['Nasty Plot', 'Shadow Ball', 'Make It Rain'] }],
@@ -4346,7 +4347,7 @@ if (mine()) {
       [{ species: 'Magneton', ability: 'Magnet Pull', item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Fire', 'Sunny Day'] }],
     ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']], 0),
     [{ ability: 'Thick Fat', item: 'Leftovers', nature: 'Careful', evs: { hp: 252, spd: 252 } },
-      { item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Rock', 'Sunny Day'] }], 12],
+      { item: 'Leftovers', nature: 'Modest', evs: { hp: 4, spa: 252, spe: 252 }, moves: ['Hidden Power Rock', 'Sunny Day'] }], 12, true],
     // A Jirachi that left was not held by the Magneton it faced, which is not in the turn at all.
     [played('gen3ou', [
       [{ species: 'Jirachi', ability: 'Serene Grace', moves: ['Calm Mind'] }, { species: 'Zapdos', ability: 'Pressure', moves: ['Agility'] }],
@@ -4547,7 +4548,7 @@ if (mine()) {
       [{ species: 'Incineroar', ability: 'Intimidate', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Throat Chop', 'Protect'] },
         { species: 'Kingambit', ability: 'Defiant', nature: 'Jolly', evs: { atk: 252, spe: 252 }, moves: ['Swords Dance'] }],
     ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1 2, move 1'], ['move 1, move 2 1', 'move 2, move 1']], 0),
-    [{}, { item: 'Assault Vest', nature: 'Careful' }], 4],
+    [{}, { item: 'Assault Vest', nature: 'Careful' }], 5],
     // An Iron Valiant whose best stat is its Speed was still slower than a Tyrantrum: with a Choice Scarf.
     [played('gen9nationaldex', [
       [{ species: 'Iron Valiant', ability: 'Quark Drive', nature: 'Modest', evs: { hp: 252, spe: 252 }, moves: ['Calm Mind'] },
@@ -4611,7 +4612,7 @@ if (mine()) {
   ]) {
     const sets = readOff(game).map((team, s) => wrong[s] ? team : game.sets[s]);
     for (const [s, patch] of wrong.entries()) if (patch) Object.assign(sets[s].at(patch.ability === 'Magnet Pull' ? -1 : 0), patch);
-    const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch) });
+    const { built, work } = await searchReplay({ ...game, sets, known: wrong.map(patch => !patch), ...alone && { maxTrials: most } });
     assert(built.report.complete && work.rebuilds <= most, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // An Instruct uses a move again at the place it was aimed at, whoever drew it to itself then (Rage Powder).
@@ -4817,7 +4818,7 @@ if (mine()) {
     [played('gen9nationaldex', [
       [{ species: 'Ferrothorn', ability: 'Anticipation', nature: 'Relaxed', evs: { hp: 252, def: 252 }, moves: ['Leech Seed'] }],
       [{ species: 'Iron Thorns', ability: 'Quark Drive', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Ice Punch'] }],
-    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Ice Punch'], ['Fire Punch', 'Low Kick', 'Stone Edge'], '|-damage|p1a: Ferrothorn', 80, { ability: 'Iron Barbs' }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0), 1, ['Ice Punch'], ['Fire Punch', 'Low Kick', 'Stone Edge'], '|-damage|p1a: Ferrothorn', 86, { ability: 'Iron Barbs' }],
   ]) {
     assert(game.observed.some(line => line.startsWith(shown)), game.observed.join('\n'));
     const [guess, ...rest] = readOff(game)[s], team = [Object.defineProperty({ ...guess, moves: [...seen, ...standIns] }, 'boxes', { value: { ...guess.boxes, standIns } }), ...rest];
@@ -5051,7 +5052,7 @@ if (mine()) {
   // else does that is an ability with other Speeds (Slush Rush), or other spreads, and then the
   // guesses beside the moves it showed are in the way as well (Last Resort).
   const spare = { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] };
-  for (const { formatid, teams, lead, choices, guess, most, probes = Infinity, seed } of [
+  for (const { formatid, teams, lead, choices, guess, maxTrials, most = maxTrials, probes = Infinity, seed } of [
     { formatid: 'gen9championsdoublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 2, move 1'], ['move 1, move 1', 'move 1 1, move 1']], most: 60,
       teams: [
         [{ species: 'Weavile', ability: 'Pressure', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Swords Dance'] }, { species: 'Slowbro', ability: 'Oblivious', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Calm Mind'] }, ...bench],
@@ -5481,7 +5482,7 @@ if (mine()) {
       [{ species: 'Gholdengo', ability: 'Good as Gold', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, spe: 252 }, moves: ['Shadow Ball', 'Nasty Plot'] },
         { species: 'Clefable', ability: 'Unaware', item: 'Leftovers', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
     ], lead: ['team 1234', 'team 12'], choices: [['move 1 -2, move 1', 'move 1 1, move 1'], ['switch 3, switch 4', 'move 2, move 1'], ['move 1 2, move 1', 'move 2, move 1'], ['switch 3, pass', '']],
-    guess: sets => { sets[0][1].ability = 'Regenerator'; }, most: 7 },
+    guess: sets => { sets[0][1].ability = 'Regenerator'; }, maxTrials: 7 },
     // Whoever's confusion ends has begun its turn there, ahead of the other one.
     { formatid: 'gen9nationaldex', teams: [
       [{ species: 'Dragonite', ability: 'Inner Focus', item: 'Leftovers', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Extreme Speed', 'Dragon Dance'] }],
@@ -5500,7 +5501,7 @@ if (mine()) {
       return Object.assign(set, { ability, nature, evs, moves });
     }));
     guess(sets);
-    const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false], maxTrials });
     assert(built.report.complete && work.rebuilds <= most && work.probes <= probes, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   }
   // Safety Goggles spare a Clefairy the sandstorm only with other stats for the hits before it, which the
