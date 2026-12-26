@@ -8097,6 +8097,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw UNRESOLVED_DRY;
         return die.value;
       }));
+      // Battle.faint discards the old HP that Pokemon.faint returns.
+      // A move may queue its own user's faint before calculating damage.
+      // Once queued, zero is the same under every starting spread.
+      let queuing = false;
+      if (training && original.move.selfdestruct) {
+        const faint = battle.faint;
+        undo.push(override(battle, 'faint', function (p, from, move) {
+          if (reading !== 'preparation' || p !== source || from !== source || move !== battle.activeMove) {
+            return faint.apply(this, arguments);
+          }
+          queuing = true;
+          try {
+            if (faint.apply(this, arguments) !== undefined || !p.faintQueued || p.hp !== 0) throw UNRESOLVED_DRY;
+          } finally { queuing = false; }
+        }));
+      }
       // A prefix that reads a stat may have been prepared differently for
       // another spread even with the same equipment. Its snapshot is usable
       // only where preparation did not read an unmodelled candidate value.
@@ -8150,6 +8166,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           Object.defineProperty(p, key, {
             configurable: true, enumerable: desc.enumerable,
             get() {
+              if (queuing && p === source && key === 'hp') return value;
               if (!ownReads && !livenessDepth && (reading || (calculating && p !== source && p !== target))
                 && !(reading === 'Damage' && p === target)) {
                 // This read is the core hit loop's test for a living target,
@@ -8163,7 +8180,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               return value;
             },
             set(v) {
-              if (reading === 'preparation' && !ownReads && v !== value) throw UNRESOLVED_DRY;
+              if (reading === 'preparation' && !ownReads && v !== value &&
+                  !(queuing && p === source && key === 'hp' && v === 0)) throw UNRESOLVED_DRY;
               value = v;
             },
           });
