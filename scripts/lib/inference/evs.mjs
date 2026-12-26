@@ -579,9 +579,20 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   };
 }
 
+// A change of form belongs to its actor. It says nothing about another
+// Pokémon's HP. A shared HP write or a replacement can affect both names.
+function breaksHealth(line, rec, byIdent) {
+  const change = /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.exec(line);
+  if (!change) return false;
+  if (change[1] === '-sethp' || change[1] === 'replace') return true;
+  const who = line.split('|')[2];
+  const actor = byIdent.get(`${identSide(who)}:${identName(who)}`);
+  return !actor || actor === rec;
+}
+
 // Work from two printed displays of the same Pokémon. Stop at
 // changes that can replace the holder or its maximum.
-function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, faint = false) {
+function healthChange({ battle, view, hpLine, byIdent }, rec, start = battle.log.length, faint = false) {
   const i = view.findIndex(e => e.at >= start);
   if (i < 1) return;
   const { line, at } = view[i];
@@ -590,7 +601,7 @@ function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, 
       !after.token.includes('/') && !(faint && after.token === '0')) return;
   for (let j = i - 1; j >= 0; j--) {
     const e = view[j];
-    if (/^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(e.line)) return;
+    if (breaksHealth(e.line, rec, byIdent)) return;
     const before = hpLine(e.line);
     if (before?.side !== rec.side || before.name !== rec.name) continue;
     if (before.token.includes('/')) return { line, at, before, previous: e.at, after, tags: tagsOf(line) };
@@ -734,12 +745,12 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { knockout: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800 };
+  const remaining = { knockout: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800 };
   return (rec, effect, ask, afterMove) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
-    const cost = effect.effectType === 'Move';
-    if (cost && suggest) return;
+    const move = effect.effectType === 'Move';
+    if (move && suggest) return;
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp) return;
@@ -747,11 +758,13 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
-    const budget = faint ? 'knockout' : cost ? 'cost' : condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
+    const budget = faint ? 'knockout' : move ? (effect.heal ? 'heal' : 'cost') :
+      condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
-    const from = cost ? undefined : effect.effectType === 'Status' ? effect.id :
+    const from = move ? undefined : effect.effectType === 'Status' ? effect.id :
       weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
-    if (tags.from !== from || tags.of || (cost || afterMove) && after.kind !== '-damage') return;
+    if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
+    if (move && after.kind !== (effect.heal ? '-heal' : '-damage')) return;
     if (!faint && effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
@@ -788,7 +801,8 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       if (!path.apply()) return;
       const change = cut(rec, prior);
       if (change.initialStats || change.narrowed.length) events.push({
-        turn: battle.turn, what: `${rec.name}'s ${effect.name}`, shown: `${before.token} → ${after.token}`,
+        turn: battle.turn, what: move && effect.heal ? `${effect.name} healed ${rec.name}` : `${rec.name}'s ${effect.name}`,
+        shown: `${before.token} → ${after.token}`,
         residual: after.kind, cuts: [change],
       });
     };
@@ -983,7 +997,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     const expected = battle.log.length;
     let previous, previousAt, current, lineAt;
     for (const { line, at } of view) {
-      if (at < expected && /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(line)) {
+      if (at < expected && breaksHealth(line, target, context.byIdent)) {
         // A shared HP change breaks the path for the proof. Only a
         // private proposal may start from the simulator's resulting HP.
         if (!context.suggest || !line.startsWith('|-sethp|')) {
