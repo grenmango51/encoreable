@@ -32,12 +32,23 @@ export default async () => {
   const one = { ...evKnowledge({ cap: 252, ivCap: 31, budget: 510 }), axes: kn.axes };
   intersectEVs(one, { conditional: {}, pairs: Object.fromEntries(Object.entries(few).map(([s, evs]) => [s, Array.from({ length: 253 }, (_, ev) =>
     evs.includes(ev) ? ivs[s].reduce((mask, iv) => (mask | (1 << iv)) >>> 0, 0) : 0)])) });
-  let sets = 0;
+  let sets = 0, same = 0, spreads = 0;
   for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
+    const prior = same;
     for (const nature of plain) for (const h of ivs.hp) for (const d of ivs.def) {
-      sets += acceptsEVs(one, { hp, atk, def, spa: 0, spd, spe }, nature, { hp: h, atk: 31, def: d, spa: 31, spd: 0, spe: 31 });
+      const fits = acceptsEVs(one, { hp, atk, def, spa: 0, spd, spe }, nature, { hp: h, atk: 31, def: d, spa: 31, spd: 0, spe: 31 });
+      sets += fits;
+      if (h % 2 === d % 2) same += fits;
     }
+    if (same > prior) spreads++;
   }
   assert(sets > 0);
   assert.equal(evSets(one), sets);
+
+  // HP and Defence IVs must agree in parity as well as sharing one
+  // maximum across the hits. Compare to the direct enumeration above.
+  one.ivClasses = Array.from({ length: 64 }, (_, n) => n).filter(n => (n & 1) === (n >> 2 & 1));
+  assert(same > 0 && same < sets);
+  assert.equal(evSets(one), same);
+  assert.equal(evSummary(one).spreads, spreads);
 };
