@@ -743,21 +743,27 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { residual: 4800, move: 4800, weather: 4800, condition: 4800 };
-  return (rec, effect, ask, afterMove) => {
+  const remaining = { residual: 4800, move: 4800, weather: 4800, condition: 4800, counter: 4800 };
+  return (rec, effect, ask, afterMove, counter) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
-    const budget = condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
+    const budget = counter ? 'counter' : condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
     const change = healthChange(context, rec);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
-    const from = effect.effectType === 'Status' ? effect.id :
-      weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
-    if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
-    if (effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
+    if (tags.of || afterMove && after.kind !== '-damage') return;
+    if (effect.effectType === 'Status') {
+      // The cause can name a different status. Require the exact status
+      // on the HP display and the simulator's full line after the call.
+      if (after.kind !== '-damage' || !line.split('|')[3]?.split(' ').includes(effect.id) ||
+          (counter ? battle.dex.conditions.get(tags.from || '').effectType !== 'Status' : tags.from !== effect.id)) return;
+    } else {
+      const from = weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
+      if (tags.from !== from) return;
+    }
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
     if (own < 0) return;
@@ -796,6 +802,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
         turn: battle.turn, what: `${rec.name}'s ${effect.name}`, shown: `${before.token} → ${after.token}`,
         residual: after.kind, cuts: [change],
       });
+      return true;
     };
   };
 }
