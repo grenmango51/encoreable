@@ -7034,7 +7034,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // An open nature needs the stat axes even when each actual stat row must
     // run under hidden alternatives or be checked against them.
     if (!hit.backSets && hit.readers.every(r => r.bys.length === 1) && (hit.natureUnion || !referenceRows)) {
-      const hitSig = !referenceRows && !prepared && !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
+      const hitSig = !ev && !referenceRows && !prepared && !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
       // Another nature can ask Showdown about the exact same raw stat
       // values. A class number is local to the pass. Instead key by the
       // actual patches handed to dryRow, under the same ordered list of
@@ -7067,7 +7067,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         return row;
       };
-      const refCache = referenceRows || prepared ? new Map() : null;
+      const refCache = ev || referenceRows || prepared ? new Map() : null;
       const cacheSim = (key, make) => {
         if (refCache) {
           if (!refCache.has(key)) refCache.set(key, make());
