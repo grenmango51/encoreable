@@ -3434,15 +3434,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     }
   } else {
-    // Stage 2A FIRST: Sound simulator-proved equipment refutation before the
-    // final reading, so the final reading runs once on the pruned hidden sets
-    // and carries its caches directly into Stage 2B.
+    // Outside VGC, size equipment checks from the unfiltered reading. A
+    // short witness can leave hundreds of legal items per slot. The cost of
+    // finding that witness says little about the cost of reading them.
+    const readFirst = playback && expandedFormat(formatid);
+    if (readFirst) await readPlayback();
     const stageStartEvents = eventsNow();
-    const stage2aPrior = Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
+    const stage2aPrior = readFirst ? stage2Question(best, stage2Least) :
+      Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
-    // A replay supplied by the team search has no prior reading. Let the
-    // measured replay and the number of relevant alternatives size its work.
-    const stage2aEventCapMax = STAGE2_SCALE * (playback ? STAGE2_LEAST / 2 :
+    const stage2aEventCapMax = STAGE2_SCALE * (playback && !readFirst ? STAGE2_LEAST / 2 :
       Math.max(1_000_000, Math.floor(stage2aPrior * 0.5)));
 
     const survivingItems = new Map();
@@ -3535,28 +3536,30 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const disguiseCandidates = new Set();
     const prunedBaseHidden = prunedHiddenOf(bestSets);
 
-    // One final reading on the Stage-2A-pruned hidden lists.
-    const climbEvents = playback ? 0 : (best?.work?.events || 0);
-    const climbChecks = playback ? [] : (best?.checks || []);
-    const finalPlayback = playback || {
-      built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
-      work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
-    };
-    const basePassCache = cacheFor(builtPhaseA.inputLog);
-    const readRes = absorb(await inferSpreads({
-      ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
-      hypotheses: false, noRestarts: true, readings: false,
-      finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false,
-      simCache, finalCache: basePassCache,
-    }));
-    if (!playback) {
-      readRes.work.events = (readRes.work.events || 0) + climbEvents;
-      if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
+    if (!readFirst) {
+      // One final reading on the Stage-2A-pruned hidden lists.
+      const climbEvents = playback ? 0 : (best?.work?.events || 0);
+      const climbChecks = playback ? [] : (best?.checks || []);
+      const finalPlayback = playback || {
+        built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
+        work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
+      };
+      const basePassCache = cacheFor(builtPhaseA.inputLog);
+      const readRes = absorb(await inferSpreads({
+        ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
+        hypotheses: false, noRestarts: true, readings: false,
+        finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false,
+        simCache, finalCache: basePassCache,
+      }));
+      if (!playback) {
+        readRes.work.events = (readRes.work.events || 0) + climbEvents;
+        if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
+      }
+      best = readRes;
     }
-    best = readRes;
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
-    const priorEvents = stage2Question(best, stage2Least);
+    const priorEvents = readFirst ? stage2aPrior : stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts after Stage 2A and the pruned final reading.
     const stage2bStart = eventsNow();
@@ -3564,13 +3567,26 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
 
     let prunedBaseKn = cloneKnowledge(best.knowledge);
+    if (readFirst && refutedCount && withinStage2()) {
+      // The final reading already ran. A single pass can now use any
+      // exclusions proved since then, retaining every earlier bound.
+      const settled = await settleClosedFocus({
+        inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+        focusId: null, hidden: prunedBaseHidden, cache: cacheFor(best.built.inputLog), simCache,
+        disguiseCandidates, deadline, eventDeadline: stage2EventDeadline, ...QUICK_READ,
+      });
+      for (const [id, kn] of prunedBaseKn) {
+        if (!kn.known) prunedBaseKn.set(id, clampTo(settled.knowledge.get(id), kn));
+      }
+      if (settled.orders?.length) best.orders = settled.orders;
+    }
     const prunedBaseHiddenSig = JSON.stringify(prunedBaseHidden);
     const preStage2BSpreads = new Map([...prunedBaseKn].filter(([, k]) => !k.known).map(([id, k]) => [id, spreadsLeft(k)]));
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 48;
-    const spectatorView = !known.some(Boolean);
+    const spectatorView = !known.some(Boolean) && !expandedFormat(formatid);
     let stage2bChanged = false;
     // Each class that fits gets prefix evidence and a replay check.
     // None is rebuilt.
@@ -3657,7 +3673,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // The first reading and this class search each get a share of
     // the same work. Let the class search spend the first reading's
     // savings as well as keeping its own share.
-    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5), stage2aEvents);
+    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
     const stage2bMax = STAGE2_SCALE * (share + (rowSavings.get(best) || 0));
     const classRead = async (fn) => {
       const from = eventsNow();

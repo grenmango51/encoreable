@@ -2029,10 +2029,10 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const work = searchWork();
   let best;
   let capped = false;
-  // With the other team known, a short search from common sets often suffices.
+  // With our team and their preview known, try common sets before linked edits.
   const common = ORDERS.slice(1);
-  const knownSide = options.known.some(Boolean);
-  const orders = options.maxTrials != null ? ['guided'] : knownSide ? common : ORDERS;
+  const commonFirst = options.known.some(Boolean) && options.observed.some(l => l.startsWith?.('|poke|'));
+  const orders = options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS;
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.
   let firstSeed = options.sampleSeed ?? 1;
@@ -2070,7 +2070,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       best = undefined;
       firstSeed = (options.sampleSeed ?? 1) + (n >> 1) * FRESH_SEED;
       searchedOnce = n > 1;
-      const next = n % 2 ? (knownSide ? ORDERS : common) : orders;
+      const next = n % 2 ? (commonFirst ? ORDERS : common) : orders;
       options.onProgress?.(`Starting the replay over from ${next === common ? 'common sets' : 'linked edits'}.`);
       yield* advance(next);
       const [previous, current] = [kept, best].map(trial => trial.resume);
