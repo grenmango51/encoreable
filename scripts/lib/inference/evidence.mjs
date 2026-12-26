@@ -7992,6 +7992,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const end = {};
     const realLines = shownLines(battle.log.slice(prep.logAt, ctx.startAt));
     const expectedDice = prep.dice().filter(d => d.i < ctx.drawAt);
+    const checkAccuracy = training && expectedDice.some(d => d.i < original.draws[0]?.i &&
+      d.chance && d.from !== d.chanceNum);
     return (assign, read, assignments, start = null) => guarded(() => {
       // The rewind cuts the log and hint set. Give it its own copies so the
       // suspended real move still has the lines and hints it already wrote.
@@ -8018,6 +8020,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // another spread even with the same equipment. Its snapshot is usable
       // only where preparation did not read an unmodelled candidate value.
       let reading = 'preparation';
+      // A single target reaching damage tells the outcome of its
+      // accuracy check. Other chances, even one in a handler called
+      // during that check, are not observations.
+      let accuracy = -1;
+      if (checkAccuracy) {
+        const chance = battle.randomChance;
+        undo.push(override(battle, 'randomChance', function (...args) {
+          const at = draw;
+          const result = chance.apply(this, args);
+          if (reading === 'preparation' && result && draw === at + 1 &&
+              battle.activeTarget === target && battle.activePokemon === source &&
+              battle.activeMove?.id === original.clone.id && !battle.activeMove.spreadHit && !battle.activeMove.smartTarget &&
+              new Error().stack?.split('\n')[2]?.includes('BattleActions.hitStepAccuracy')) accuracy = at;
+          return result;
+        }));
+      }
       for (const p of prep.pokemon) {
         const rec = byPokemon.get(p);
         for (const method of rec?.kn.known ? [] : ['calculateStat', 'getStat']) {
@@ -8080,7 +8098,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const from = draw;
         // A hidden choice of face before the calculation must not
         // supply an unobserved variable to a stored-stat proof.
-        if (training && expectedDice.slice(0, from).some(d => !d.chance || d.from !== d.chanceNum)) throw UNRESOLVED_DRY;
+        if (training && expectedDice.slice(0, from).some((d, i) => !d.chance || (d.from !== d.chanceNum && i !== accuracy))) throw UNRESOLVED_DRY;
         // A different critical-hit probability can change the range of
         // this draw. Use the same observed result as the stored-stat
         // rows, only when no handler can change it after the draw.
