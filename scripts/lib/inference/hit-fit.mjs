@@ -176,14 +176,23 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (damageCallback) move.damageCallback = damageCallback;
         }
       };
-      // Whether a move reaches its target at all can go by the HP the two have (Endeavor).
+      // Whether a move reaches its target at all can go by the HP the two have (Endeavor). To ask
+      // for a type reads the HP of everyone as well, to see who is still up (Leech Seed): only
+      // where more for the one or for the other makes a difference are the two compared.
       const { singleEvent } = b;
       b.singleEvent = function (event, effect, state, target, source, ...rest) {
-        if (event !== 'TryImmunity' || !target?.maxhp || !source?.maxhp) return singleEvent.call(this, event, effect, state, target, source, ...rest);
+        const ask = () => singleEvent.call(this, event, effect, state, target, source, ...rest);
+        if (event !== 'TryImmunity' || !target?.maxhp || !source?.maxhp) return ask();
         const outer = asked, at = this.log.length, mine = asked = new Set();
-        try { return singleEvent.call(this, event, effect, state, target, source, ...rest); } finally {
+        try { return ask(); } finally {
+          asked = null;
+          const { prng } = this, hps = [target.hp, source.hp], [more, less] = mine.has(target) && mine.has(source) ? [[2, 1], [1, 2]].map(([one, other]) => {
+            [target.hp, source.hp] = [one, other];
+            this.prng = prng.clone();
+            try { return ask(); } finally { [target.hp, source.hp] = hps; this.prng = prng; }
+          }) : [];
           asked = outer;
-          if (mine.has(target) && mine.has(source)) weighed.push({ turn: this.turn, at, target, source, hp: target.hp, max: target.maxhp, left: source.hp, of: source.maxhp });
+          if (more !== less) weighed.push({ turn: this.turn, at, target, source, hp: target.hp, max: target.maxhp, left: source.hp, of: source.maxhp });
         }
       };
       // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
