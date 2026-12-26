@@ -705,6 +705,9 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   const visit = (day, last, ...effects) => [`|t:|${Date.parse(day) / 1000}`, '|switch|p1b: S|Sinistcha|24/100', ...last, '|switch|p1a: O|Ogerpon-Hearthflame-Tera, F, tera:Fire|36/100', ...effects, '|turn|5'];
   const [tea, embodied] = [['|-heal|p1a: O|61/100|[from] ability: Hospitality|[of] p1b: S'], ['|-ability|p1a: O|Embody Aspect (Hearthflame)|boost', '|-boost|p1a: O|atk|1']];
   for (const day of ['2024-12-01', '2025-02-01']) assert.deepEqual(inTodaysLines(visit(day, [], ...tea, ...embodied)), day < '2025' ? visit(day, [], ...embodied, ...tea) : visit(day, [], ...tea, ...embodied));
+  // One that thaws by its own move does so as it moves, not as the other one enters.
+  const thawed = visit('2024-05-14', [], '|-enditem|p1a: O|Booster Energy', '|-activate|p1a: O|ability: Protosynthesis|[fromitem]', '|-start|p1a: O|protosynthesisatk', '|-curestatus|p2a: M|frz|[from] move: Scald', '|move|p2a: M|Scald|p1a: O');
+  assert.deepEqual(inTodaysLines(thawed), thawed);
   const apart = visit('2024-12-01', [...tea, '|move|p2a: K|Protect|p2a: K'], ...embodied);
   assert.deepEqual(inTodaysLines(apart), apart);
   const [costar, wet] = ['|-copyboost|p1b: S|p1a: O|[from] ability: Costar', '|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O'];
@@ -5448,6 +5451,16 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     guess(sets);
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= most && work.probes <= probes, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
+  }
+  // A paralysis that stops a dance that Dancer copied leaves its holder's own move alone, and the die is read off its line.
+  {
+    const game = played('gen9ou', [
+      [{ species: 'Oricorio', ability: 'Dancer', evs: { hp: 252 }, moves: ['Calm Mind'] }],
+      [{ species: 'Dragonite', ability: 'Inner Focus', evs: { hp: 252 }, moves: ['Thunder Wave', 'Dragon Dance'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ...Array(4).fill(['move 1', 'move 2'])], 0, '17,122,532,1726');
+    assert.equal(game.observed.filter(line => line === '|cant|p1a: Oricorio|par|[from] ability: Dancer').length, 2);
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 20, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
   }
   // A move that calls another with the power of a crystal names the Z-Move that this one becomes, which
   // is no move of its own: Komala called one that it knows, and the Metronome an attack of the power that hit.

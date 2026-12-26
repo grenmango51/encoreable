@@ -19,7 +19,7 @@ const playedBefore = (lines, date) => {
 // confusion, wake up, thaw or change its stance before the move is named.
 const beforeMoving = (lines, at, user) => {
   const first = [`|-activate|${user}|confusion`, `|-end|${user}|confusion`, `|-activate|${user}|move: Attract|`,
-    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
+    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-curestatus|${user}|frz|[from] move: `, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
   while (first.some(start => lines[at - 1]?.startsWith(start))) at--;
   return at;
 };

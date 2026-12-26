@@ -2253,7 +2253,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         const res = origChance.call(this, n, d);
         if (now && holder && eff) {
           const ident = String(holder);
-          const next = now.wantHard[now.from] || '';
+          // What stops a dance that Dancer copied says so.
+          const next = (now.wantHard[now.from] || '').replace(/^(\|cant\|.*)\|\[from\] ability: Dancer$/, '$1');
           const slice = now.wantHard.slice(now.from, now.end);
           let want = null;
           if (eff.id === 'par' || eff.id === 'attract') {
