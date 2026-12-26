@@ -8017,7 +8017,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const at = draw, result = chance.call(this, n, d);
           if (!rolling || reading !== 'preparation') return result;
           if (at !== chances++ || draw !== at + 1 || !expectedDice[at]?.chance) throw UNRESOLVED_DRY;
-          if (n === d) return result;
+          if (n >= d || n <= 0) return result;
           if (chanceAt !== undefined) throw UNRESOLVED_DRY;
           chanceAt = at;
           if (test.flip) return !result;
