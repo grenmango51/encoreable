@@ -136,6 +136,17 @@ function replaced(lines) {
       if (at && (out[k] === `|-ability|${copier}|${ability}` || out[k] === `|-ability|${copier}|${ability}|boost` || out[k].endsWith(by) || out[k].split('|')[3] === `ability: ${ability}`) ||
         out[k].includes(`${by}|[of] ${copier}`)) first = k;
     }
+    // Before 7bb2fd186 Trace waited for Update after suppression
+    // ended. Today it runs at Start. Neither participant may be the
+    // entrant whose arrival first made this copy possible.
+    if (out[i].includes('|[from] ability: Trace|') && playedBefore(lines, TOGETHER)) {
+      const by = out[i].split('|[of] ')[1];
+      let at = first;
+      while (at && out[at - 1].startsWith('|faint|')) at--;
+      const entered = /^\|(?:switch|drag)\|([^|]*)\|/.exec(out[at - 1])?.[1];
+      if (entered && entered !== copier && entered !== by) at--;
+      if (by && /^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(out[at - 1])) first = at;
+    }
     if (first < i) out.splice(first, 0, ...out.splice(i, 1));
   }
   return out;
@@ -185,6 +196,18 @@ function beforeEating(lines, at) {
   return first;
 }
 const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
+// A cure or a silent end on the way out belongs to the next
+// switch, even when two Pokemon leave one after the other.
+function beforeLeaving(lines, at, next, start = 0) {
+  const slot = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(next)?.[1];
+  while (slot && at > start) {
+    const line = lines[at - 1];
+    if (!(line.startsWith(`|-end|${slot}`) && line.endsWith('|[silent]') ||
+          line.startsWith(`|-curestatus|${slot}`) && line.includes('|[from] ability: Natural Cure'))) break;
+    at--;
+  }
+  return at;
+}
 function waited(lines) {
   const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
   if (!waiting.length) return lines;
@@ -218,10 +241,8 @@ function waited(lines) {
       continue;
     }
     if (held.length && over(lines[i])) {
-      const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1], left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(lines[i])?.[1];
-      let at = mover ? beforeMoving(out, out.length, mover) : out.length;
-      // What ends as one leaves comes with whoever takes its place.
-      while (left && out[at - 1]?.startsWith(`|-end|${left}`) && out[at - 1].endsWith('|[silent]')) at--;
+      const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
+      const at = mover ? beforeMoving(out, out.length, mover) : beforeLeaving(out, out.length, lines[i]);
       out.splice(entered ? at : beforeEating(out, at), 0, ...used());
     }
     if (/^\|(?:switch|drag|move)\|/.test(lines[i])) entered = !lines[i].startsWith('|move|');
@@ -581,9 +602,7 @@ function hosted(lines) {
     let end = from(out, at, line => line.startsWith('|-') && !EVOLVED.test(line) && !OVER.test(line));
     const mover = /^\|(?:move|cant)\|([^|]*)/.exec(out[end])?.[1];
     if (mover) end = Math.max(at, beforeMoving(out, end, mover));
-    // What ends as one leaves comes with whoever takes its place.
-    const left = /^\|(?:switch|drag)\|(p[1-4][a-d]: )/.exec(out[end])?.[1];
-    while (left && end > at && out[end - 1].startsWith(`|-end|${left}`) && out[end - 1].endsWith('|[silent]')) end--;
+    end = beforeLeaving(out, end, out[end], at);
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
     const ranks = [[], [], [], [], []];
     // What the weather or the terrain itself set off came right after it, as it does today.
