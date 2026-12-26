@@ -5422,7 +5422,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Or for another type of a move no log shows the type of (Hidden Power). In Gen 3 that
     // says which two stats its hits go by. Of those that go by the same, one is enough.
-    const solveTyped = async (start) => {
+    const solveTyped = async (start, paired = false) => {
       if (!readable(start) || !slots.some(slot => slot.variants.length)) return;
       const { dex } = validator, { hits } = await readHits(start, slots, turns, channel, difference(start), halves);
       const moveOf = hit => toID(turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3]);
@@ -5430,17 +5430,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // How many of its hits no spreads fit. That costs far less than to play the answers.
       const amiss = async (trial) => {
         const read = await readHits(trial, slots, turns, channel, difference(trial), halves);
-        return fitHits(model, read.hits, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health: true, unshown,
+        return fitHits(model, read.hits, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health: !paired, unshown,
           paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits }).unfit;
       };
       let most;
       try {
         for (const slot of slots) {
-          const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species), held = slot.variants.find(({ j, name }) => name === set.moves[j]);
+          const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species);
+          const held = slot.variants.find(({ j, name }) => name === set.moves[j]) ||
+            slot.variants.find(({ j, name }) => j >= 0 && toID(set.moves[j]) === dex.moves.get(name).id);
           if (!held || !hits.some(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id)) continue;
           // Where some spreads fit them all, the type is not what is wrong.
+          if (paired && !hits.some(hit => hit.raises?.slot === slot && hit.turn === difference(start).turn && moveOf(hit) === dex.moves.get(held.name).id)) continue;
           if (!(most ??= await amiss(start))) return;
-          const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set([goesBy(dex.moves.get(held.name))]);
+          const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set(held.name === set.moves[held.j] ? [goesBy(dex.moves.get(held.name))] : []);
           // Another ability of one it hit can go by the type as well (Thick Fat).
           const struck = [...new Set(hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id).map(hit => hit.target))].filter(x => x && !x.pinned);
           const answers = typed(slot, start).flatMap(patch => {
@@ -5458,7 +5461,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const trial = await test(sets, start, 'redraw');
             if (!trial) continue;
             if (better(trial.score, next.score)) next = trial;
-            if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial);
+            if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial, paired ? [[false, true], [false, false]] : undefined);
             if (further()) return;
           }
         }
@@ -5522,7 +5525,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (sets.some((team, s) => !pack(team, s))) continue;
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;
-          if (!further() && readable(paired)) await solveHits(paired, [[false, true], [false, false]]);
+          if (!further() && readable(paired)) {
+            await solveHits(paired, [[false, true], [false, false]]);
+            if (!further()) await solveTyped(paired, true);
+          }
           if (further()) return;
         }
       } finally { model.destroy(); }
