@@ -2745,6 +2745,7 @@ const CLIMB_EVENTS = 8_000_000;
 const SPECTATOR_CLIMB_EVENTS = 40_000_000;
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
+  const closedStart = meter();
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const stage2Least = !expandedFormat(formatid) && player ? STAGE2_LEAST : 1;
@@ -3376,15 +3377,41 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const settled = !exhausted && phaseAComplete && (!disguises.length || before === Infinity);
   const prefix = !exhausted && phaseAComplete && finalBefore < Infinity && before > 0;
   const statsOnly = disguises.length && (!player || identities.length > 1 || !identities[0].previewOnly);
-  const runStage2 = settled && !statsOnly;
+  const stage = m => ({ cpu: m.cpu === null ? null : +m.cpu.toFixed(3), events: m.events });
+  const phaseA = stage(since(closedStart));
+  let stage2A = { cpu: 0, events: 0 };
+  let finalRead = { cpu: 0, events: 0 };
+  let stage2B = { cpu: 0, events: 0 };
+  const anchored = known.some(Boolean);
+  const specMode = anchored ? 'full' : (globalThis.process?.env?.ENCOREABLE_SPECTATOR_STAGES || 'full');
+  const candidateLists = () => {
+    const survivingItems = new Map(), survivingAbilities = new Map();
+    for (const [s, team] of bestSets.entries()) {
+      if (known?.[s]) continue;
+      for (const [i, set] of team.entries()) {
+        const pid = `p${s + 1}:${i}`;
+        survivingItems.set(pid, set.boxes?.item === 'assumed' ? candidatesFor(s, i, 'item', bestSets) : [set.item || '']);
+        survivingAbilities.set(pid, set.boxes?.ability === 'assumed' ? candidatesFor(s, i, 'ability', bestSets) : [set.ability || '']);
+      }
+    }
+    propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+    return { survivingItems, survivingAbilities };
+  };
+  const wholeEquipment = (survivingItems, survivingAbilities) => new Map(best.pokemon.filter(p => !p.known).map((p) => {
+    const items = survivingItems.get(p.id) || [''], abilities = survivingAbilities.get(p.id) || [];
+    return [p.id, { items, abilities, classes: [{ items, abilities, knowledge: best.knowledge.get(p.id), ...(best.orders?.length ? { orders: best.orders } : {}) }] }];
+  }));
+  const runStage2 = settled && !statsOnly && specMode !== 'none';
   let equipment = null;
   if (!runStage2) {
+    const tFinal = meter();
     if (playback) await readPlayback();
     // The guess the climb ends on without a rebuild is read once more with its
     // final reading, which the climb spared every guess during the search.
     if (!playback && best.finalSkipped) {
       best = await runHypothesis(bestSets, { final: true });
     }
+    finalRead = stage(since(tFinal));
     if (!best.complete) limits.add('searches');
     options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : prefix ? `identified through turn ${before - 1}` : 'every spread kept'}`);
     if (prefix) {
@@ -3402,20 +3429,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // A rebuild that stopped short still plays the replay's own lines up to
     // where it stopped. An item or ability refuted inside them is refuted:
     // the proof reads no line past them. Spreads stay as they are.
-    const partial = !exhausted && !best.complete && best.built?.inputLog && player && !disguises.length;
+    const partial = !exhausted && !best.complete && best.built?.inputLog && player && specMode !== 'none' && !disguises.length;
     if (partial && Date.now() < deadline) {
+      const t2a = meter();
       const priorEvents = stage2Question(best, stage2Least);
-      const survivingItems = new Map();
-      const survivingAbilities = new Map();
-      for (const [s, team] of bestSets.entries()) {
-        if (known?.[s]) continue;
-        for (const [i, set] of team.entries()) {
-          const pid = `p${s + 1}:${i}`;
-          survivingItems.set(pid, set.boxes?.item === 'assumed' ? candidatesFor(s, i, 'item', bestSets) : [set.item || '']);
-          survivingAbilities.set(pid, set.boxes?.ability === 'assumed' ? candidatesFor(s, i, 'ability', bestSets) : [set.ability || '']);
-        }
-      }
-      propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+      const { survivingItems, survivingAbilities } = candidateLists();
       const { refutedCount, base: partialBase } = refuteClosedEquipment({
         formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
         eventCap: STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
@@ -3423,36 +3441,25 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       });
       partialBase.close();
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+      stage2A = stage(since(t2a));
       if (refutedCount) count('closed equipment refuted before an incomplete rebuild stopped', refutedCount);
-      equipment = new Map();
-      for (const p of best.pokemon) {
-        if (p.known) continue;
-        const items = survivingItems.get(p.id) || [''];
-        const abilities = survivingAbilities.get(p.id) || [];
-        equipment.set(p.id, { items, abilities, classes: [{ items, abilities, knowledge: best.knowledge.get(p.id) }] });
-      }
+      equipment = wholeEquipment(survivingItems, survivingAbilities);
     }
+    } else if (!statsOnly) {
+      const { survivingItems, survivingAbilities } = candidateLists();
+      equipment = wholeEquipment(survivingItems, survivingAbilities);
     }
   } else {
     // Stage 2A FIRST: Sound simulator-proved equipment refutation before the
     // final reading, so the final reading runs once on the pruned hidden sets
     // and carries its caches directly into Stage 2B.
+    const t2a = meter();
     const stageStartEvents = eventsNow();
     const stage2aPrior = Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
     const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5));
 
-    const survivingItems = new Map();
-    const survivingAbilities = new Map();
-    for (const [s, team] of bestSets.entries()) {
-      if (known?.[s]) continue;
-      for (const [i, set] of team.entries()) {
-        const pid = `p${s + 1}:${i}`;
-        survivingItems.set(pid, set.boxes?.item === 'assumed' ? candidatesFor(s, i, 'item', bestSets) : [set.item || '']);
-        survivingAbilities.set(pid, set.boxes?.ability === 'assumed' ? candidatesFor(s, i, 'ability', bestSets) : [set.ability || '']);
-      }
-    }
-    propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+    const { survivingItems, survivingAbilities } = candidateLists();
 
     const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: builtPhaseA, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
@@ -3462,6 +3469,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
     const stage2aEvents = eventsNow() - stageStartEvents;
     count('closed stage 2A events', stage2aEvents);
+    if (specMode === '2a') refBase.close();
+    stage2A = stage(since(t2a));
 
     // With `holdsOne`, the excluded Pokemon is a class of one item: Item
     // Clause keeps that item off its teammates, so their hidden lists drop it.
@@ -3534,6 +3543,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const prunedBaseHidden = prunedHiddenOf(bestSets);
 
     // One final reading on the Stage-2A-pruned hidden lists.
+    const tFinal = meter();
     const climbEvents = playback ? 0 : (best?.work?.events || 0);
     const climbChecks = playback ? [] : (best?.checks || []);
     const finalPlayback = playback || {
@@ -3552,8 +3562,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
     }
     best = readRes;
+    finalRead = stage(since(tFinal));
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
+    if (specMode === '2a') {
+      equipment = wholeEquipment(survivingItems, survivingAbilities);
+    } else {
+    const t2b = meter();
     const priorEvents = stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts after Stage 2A and the pruned final reading.
@@ -4018,6 +4033,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
 
     refBase.close();
+    stage2B = stage(since(t2b));
     count('closed stage 2B events', eventsNow() - stage2bStart);
     if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
       const { counts } = takeCensus();
@@ -4038,12 +4054,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const classes = equipClasses.get(pid) || [{ items, abilities, knowledge: best.knowledge.get(pid) }];
       equipment.set(pid, { items, abilities, classes });
     }
+    }
   }
   best.joints = [];
+  const total = stage(since(closedStart));
 
   return Object.assign(best, {
     sets: best.sets || bestSets,
     ...(equipment ? { equipment } : {}),
+    stages: { phaseA, stage2A, finalRead, stage2B, total },
     work,
     warnings,
     lost,

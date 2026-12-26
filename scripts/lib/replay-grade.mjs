@@ -463,6 +463,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     row.rebuildEvents = inf.census?.counts?.['rebuilds events'] ?? 0;
     row.probes = inf.work?.probes;
     row.cpu = inf.cpu;
+    if (inf.stages) row.stages = inf.stages;
     row.stop = inf.stop;
     row.damageLines = observed.filter(l => l.startsWith('|-damage|')).length;
     row.evidence = inf.events?.filter(e => e.cuts?.length).length || 0;
