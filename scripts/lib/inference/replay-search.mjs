@@ -6238,6 +6238,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (await tryChange(victim, patch)) break experiments;
           }
         }
+        // The known recipient's heal can constrain the preceding
+        // donor and a roll on an earlier hit against it.
+        if (!slot && known[channel - 1] && want[1] === '-heal' && identSide(want[2]) === 'p' + channel) {
+          const giver = drained(turn[diff.index - 1], diff.expected);
+          if (giver) slot = slots.find(x => !x.pinned && !x.max &&
+            x.side === identSide(giver) && x.name === identName(giver));
+        }
         if (!slot && outgoing) {
           reads ??= await inspectStats(best);
           slot = reads.hints.find(h => h.stat !== 'hp' && !h.slot.pinned && h.slot.side !== identSide(want[2]))?.slot;
