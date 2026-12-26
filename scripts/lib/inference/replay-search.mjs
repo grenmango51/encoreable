@@ -5514,6 +5514,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           for (const spread of slot.guesses.slice(0, 3)) if (await tryChange(slot, { item, ...spread })) break experiments;
         }
       }
+      if (next !== best) break experiments;
+      for (const [slot, list] of extras) {
+        for (const item of list.slice(16)) if (await tryChange(slot, { item })) break experiments;
+      }
     }
     if (next === best && !done()) {
       const full = await test(best.sets, best, 'full');
