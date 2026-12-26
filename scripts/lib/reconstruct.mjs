@@ -546,11 +546,11 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
           battle.actions.canMegaEvo(p),
           ...items.map(it => it?.megaStone?.[p.baseSpecies.name]).filter(Boolean),
         ].filter(Boolean)),
-        maxhp: p.maxhp,
-        // A disguise could have any maximum the simulator gives its species.
+        // A guess is read by its full span. Keep its temporary maximum
+        // out of the sheet so that changing HP can reuse the analysis.
         ...(guessed?.includes(`p${s + 1}`) ? {
           hpSpan: [hpAt(battle, p.species, p.set, 0, evs ? 0 : ivCap), hpAt(battle, p.species, p.set, cap, ivCap)],
-        } : {}),
+        } : { maxhp: p.maxhp }),
         illusion: toID(p.set.ability) === 'illusion',
       })),
     };
