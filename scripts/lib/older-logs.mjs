@@ -541,7 +541,12 @@ function hosted(lines) {
       const held = HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])), [rank, first, rest] = held && !(roused && held[3]) ? held : [0];
       const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
       const hurt = first && HAS_HP.test(out[i]) && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
-      const into = ranks[hurt ? 0 : rank];
+      // An immediate cure of a status just inflicted on entry still
+      // precedes the ability announcements in today's simulator.
+      const status = who && out[i - 1].startsWith(`|-status|${who}|`) && out[i - 1].split('|')[3];
+      const cured = status && out[i + 1]?.startsWith(`|-curestatus|${who}|${status}|`) &&
+        Dex.items.get(out[i].split('|')[3]).onAfterSetStatus;
+      const into = ranks[hurt || cured ? 0 : rank];
       into.push(out[i]);
       while (rest && i + 1 < end && [rest, HANDED_ON].some(told => told.exec(out[i + 1])?.[1] === who)) into.push(out[++i]);
       roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);

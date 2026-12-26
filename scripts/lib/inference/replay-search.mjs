@@ -3334,8 +3334,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!has.includes(at.join()) && !kinds.has(key) &&
           (stopped ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
+      const locked = slot.items.length && validator.dex.items.get(set.item).isChoice;
       for (const move of kinds.values()) {
-        if (await tryChange(slot, { moves: [...required, move.name] }, base)) return true;
+        const moves = [...required, move.name];
+        if (await tryChange(slot, { moves }, base)) return true;
+        // A guessed item can lock the user to a different move. A
+        // new priority alone will not change what the simulator offers.
+        if (locked && await tryChange(slot, { moves, item: '' }, base)) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
       // With an ordinary one it can still be in the wrong place by its Speed alone.
@@ -4487,7 +4492,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, { ability }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          if (!further()) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:ability`] });
+          const step = { trial, moved: [`${slot.side}:${slot.i}:ability`] };
+          if (!further()) await inPlace(model, step);
+          // The faster actor can still be behind an ability that changed
+          // the other move's priority. Try the two abilities together.
+          if (!further() && actors[0] === slot && actorsOf(difference(trial))[0] === slot) await ranked(model, step, 1);
           if (further()) return true;
         }
         // Or the guess gave it one that it never had (Choice Scarf).

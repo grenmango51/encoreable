@@ -104,7 +104,9 @@ Random battles and Gen 9 VGC are out of scope.
   closed player reading only if every entrance is settled, with the simulator's
   full move pools for all possible formes and no forced disguise. In EV formats
   a public replacement can settle the actor back to its entrance. A revealed
-  Illusion user cannot switch in for itself. A swap clears that evidence. Unresolved
+  Illusion user cannot switch in for itself. A swap clears that evidence.
+  A powered move under an unresolved disguise suggests crystals and moves
+  on either possible user without requiring them on either. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
@@ -240,6 +242,8 @@ the optional guesses removed. When the refusal names another move,
 try removing a guess that let a foe disable the recorded choice.
 A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
+A move stopped before execution can need both a different priority
+and the removal of an item that locked its user to a previous choice.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
 In EV formats it tries items checked on the fewest holders first and
@@ -279,6 +283,13 @@ the search can try its index in the array Showdown sampled. A locked
 continuation still needs a choice in the replay. Its release gives
 no further evidence about starting move slots. A choice refused over a
 lock, or a move only one log shows as locked, redraws how long the lock lasts.
+A move's BasePower handler runs inside each guarded EV damage row.
+An unmodelled stat, HP read or extra draw still discards that hit.
+An EV damage reading can reuse a successful accuracy check
+on one target. A draw inside an accuracy handler stays unresolved.
+An unannounced fractional priority can still be read when the
+only return of a value needs a publicly announced item consumption.
+The dry priority call refuses that consumption.
 A public item consumption can supply an
 HP reading through Showdown's Eat callback if the holder, effect and
 single change agree and no unresolved input affects the answer.

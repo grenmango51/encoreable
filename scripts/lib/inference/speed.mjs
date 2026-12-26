@@ -343,7 +343,8 @@ export function attachSpeed(battle, {
     if (!hidden || !(out instanceof Map)) return out;
     for (const [id, entry] of out) {
       const p = byId.get(id)?.pokemon;
-      const each = p ? hidden.each(() => guarded(() => entry.ids.map(m => detFractionalPriority(p, battle.dex.getActiveMove(m))))) : null;
+      const read = () => entry.ids.map(m => detFractionalPriority(p, battle.dex.getActiveMove(m)));
+      const each = p ? hidden.each(() => guarded(read), { unannounced: p }) : null;
       entry.fracsUnder = each && each.every(Array.isArray)
         ? new Map(entry.ids.map((m, k) => [m, [...new Set(each.map(r => r[k]))]]))
         : null;
