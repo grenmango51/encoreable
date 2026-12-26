@@ -344,7 +344,9 @@ export function attachSpeed(battle, {
     for (const [id, entry] of out) {
       const p = byId.get(id)?.pokemon;
       const read = () => entry.ids.map(m => detFractionalPriority(p, battle.dex.getActiveMove(m)));
-      const each = p ? hidden.each(() => guarded(read), { unannounced: p }) : null;
+      const mode = { unannounced: p };
+      const each = p ? hidden.each(() => guarded(read), mode) : null;
+      entry.held = mode.held;
       entry.fracsUnder = each && each.every(Array.isArray)
         ? new Map(entry.ids.map((m, k) => [m, [...new Set(each.map(r => r[k]))]]))
         : null;
@@ -390,13 +392,28 @@ export function attachSpeed(battle, {
       return (a.fractionalPriority > 0 ? [a.fractionalPriority] : fracs.get(id)).map((fractionalPriority) => {
         const asked = { ...a, move, fractionalPriority };
         battle.getActionSpeed(asked);
-        return { id, priority: asked.priority || 0 };
+        return { id, priority: asked.priority || 0, fractionalPriority };
       });
     });
     const each = hidden.each(() => guarded(askEach));
     if (!each || !each.every(Array.isArray)) return null;
     const seen = new Set();
-    return each.flat().filter(m => !seen.has(`${m.id}|${m.priority}`) && seen.add(`${m.id}|${m.priority}`));
+    const all = each.flat();
+    const moves = all.filter(m => !seen.has(`${m.id}|${m.priority}`) && seen.add(`${m.id}|${m.priority}`));
+    // Keep only the queued fraction tied to an item. Every answer
+    // from getActionSpeed for that fraction stays possible, including
+    // answers that needed a different ability or other hidden gear.
+    const id = a.move?.id;
+    const k = offered?.held ? offered.ids.indexOf(id) : -1;
+    if (k >= 0 && !(a.fractionalPriority > 0)) {
+      const groups = new Map();
+      for (const [item, rows] of offered.held.groups) {
+        const possible = all.filter(m => m.id === id && rows.some(r => r[k] === m.fractionalPriority));
+        groups.set(item, possible.map(m => m.priority));
+      }
+      moves.held = { id, state: offered.held.state, groups };
+    }
+    return moves;
   });
 
   // Transform copies the moves, not the dynamaxLevel 0 a reading with moves
@@ -1003,7 +1020,9 @@ export function attachSpeed(battle, {
 
   let scaffoldOrders = [];
   let cutoffSpeeds = [];
+  const heldOrders = new Map();
   function speedRules() {
+    heldOrders.clear();
     const upTo = Math.min(prefix.cutoffAt, battle.log.length);
     const firstAt = (at) => {
       let lo = 0;
@@ -1347,9 +1366,25 @@ export function attachSpeed(battle, {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
       const pu = prioritiesIn(u, S);
       const pv = prioritiesIn(v, S);
-      if (!pu.length || !pv.length || Math.max(...pu) !== Math.min(...pv)) return;
+      if (!pu.length || !pv.length) return;
       const X = byPokemon.get(u.pokemon);
       const Y = byPokemon.get(v.pokemon);
+      if (speedInputs && X && Y && X.kn.known !== Y.kn.known &&
+          u.action.choice === 'move' && v.action.choice === 'move' && shown.get(u.action)?.on && shown.get(v.action)?.on) {
+        const fast = Y.kn.known;
+        const rec = fast ? X : Y;
+        const actor = fast ? u : v;
+        const queue = actor.moves?.held;
+        const speed = S.speeds.get(rec)?.held;
+        const other = S.speeds.get(fast ? Y : X);
+        const fixed = fast ? other?.lo || other : other?.hi || other;
+        if (queue && queue.id === actor.action.move.id && speed && queue.state === speed.state && fixed?.table.length === 1) {
+          if (!heldOrders.has(queue.state)) heldOrders.set(queue.state, []);
+          heldOrders.get(queue.state).push({ rec, fast, speed, queue, fixed: fixed.table[0],
+            priority: fast ? Math.min(...pv) : Math.max(...pu) });
+        }
+      }
+      if (Math.max(...pu) !== Math.min(...pv)) return;
       const rule = X && Y && X !== Y ? ruleOf(X, Y, S.speeds, S.turn, `${label(X)} ${verbOf(u.action)} before ${label(Y)}`) : null;
       if (rule) rules.push(rule);
     };
@@ -1632,6 +1667,8 @@ export function attachSpeed(battle, {
     return rules;
   }
 
+  const outOfOrder = (first, last, strict) => strict ? first <= last : first < last;
+
   /**
    * One order as bounds on the two Speeds it compares, each narrowing the
    * other: no Speed of the faster one below the slower one's lowest
@@ -1657,7 +1694,7 @@ export function attachSpeed(battle, {
       const tFast = (fastNat && tfByNature?.[fastNat]) || tf;
       const tSlow = (fastNat && tsByNature?.[fastNat]) || ts;
       for (let v = 0; v < fast.flat.spe.length; v++) {
-        if (fast.flat.spe[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) drop(fast, v);
+        if (fast.flat.spe[v] && outOfOrder(tFast[v], tSlow[v], strict)) drop(fast, v);
       }
       return moved;
     }
@@ -1691,12 +1728,12 @@ export function attachSpeed(battle, {
     }
     if (!multiFast) {
       for (let v = 0; v < fast.flat.spe.length; v++) {
-        if (fast.flat.spe[v] && (strict ? tFast[v] <= minSlow : tFast[v] < minSlow)) drop(fast, v);
+        if (fast.flat.spe[v] && outOfOrder(tFast[v], minSlow, strict)) drop(fast, v);
       }
     }
     if (!multiSlow) {
       for (let v = 0; v < slow.flat.spe.length; v++) {
-        if (slow.flat.spe[v] && (strict ? tSlow[v] >= maxFast : tSlow[v] > maxFast)) drop(slow, v);
+        if (slow.flat.spe[v] && outOfOrder(maxFast, tSlow[v], strict)) drop(slow, v);
       }
     }
     return moved;
@@ -1709,6 +1746,34 @@ export function attachSpeed(battle, {
    * many orders as link them.
    */
   function applySpeed(rules) {
+    // One unchanged held item must support the observed orders together.
+    // The opposing bound and all ability effects can still vary freely.
+    for (const orders of heldOrders.values()) {
+      if (orders.length < 2) continue;
+      const { rec } = orders[0];
+      const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...o.queue.groups.keys()]));
+      const supported = new Uint8Array(rec.flat.spe.length);
+      for (const id of ids) {
+        const alive = rec.flat.spe.slice();
+        for (const { fast, speed, queue, fixed, priority } of orders) {
+          const ps = queue.groups.get(id) || queue.groups.get('');
+          const rows = speed.groups.get(id) || speed.groups.get('');
+          if (!ps?.length || !rows) continue;
+          const best = fast ? Math.max(...ps) : Math.min(...ps);
+          if (fast ? best > priority : best < priority) continue;
+          if (best !== priority) { alive.fill(0); break; }
+          for (let i = 0; i < alive.length; i++) {
+            if (alive[i] && rows.every(r => fast ? outOfOrder(r.table[i], fixed) : outOfOrder(fixed, r.table[i]))) alive[i] = 0;
+          }
+        }
+        for (let i = 0; i < alive.length; i++) supported[i] |= alive[i];
+      }
+      if (!supported.some(Boolean)) continue;
+      const before = measure(rec);
+      rec.flat.spe.set(supported);
+      const cut = cutOf(rec, before);
+      if (cut) events.push({ turn: battle.turn, what: `${label(rec)}'s orders with one held item`, cuts: [cut] });
+    }
     for (const rule of rules) {
       // Counting all spreads and collecting the two grids costs far
       // more than applying an order. Only measure when the rule drops a

@@ -5900,6 +5900,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
+  // Keep the simulator's existing alternatives grouped by held item.
+  // The empty id covers every item the question never looked up.
+  // A change of item state breaks the link between two readings.
+  const heldRows = (alts, rows, id) => {
+    if (!readTraining) return;
+    const k = alts[0].findIndex(([slot]) => slot.kind === 'item' && slot.rec.id === id);
+    if (k < 0) return;
+    const groups = new Map();
+    for (const [j, alt] of alts.entries()) {
+      const item = alt[k][1];
+      if (!groups.has(item)) groups.set(item, []);
+      groups.get(item).push(rows[j]);
+    }
+    return { state: alts[0][k][0].rec.pokemon.itemState, groups };
+  };
   const hiddenForSpeed = !hiddenSlots.length ? null : {
     // Whether an item or ability the log never showed is on `p` right now.
     live: p => liveSlots().some(slot => slot.rec.pokemon === p),
@@ -5928,7 +5943,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         const hi = fold(v => Math.max(...v));
         const lo = fold(v => Math.min(...v));
-        return hi && lo ? { ...base, hi, lo } : null;
+        return hi && lo ? { ...base, hi, lo, held: heldRows(alts, each, base.owner) } : null;
       } finally {
         hiddenSafe--;
       }
@@ -5941,7 +5956,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try {
         if (alts === false) return null;
         if (alts === null) return [fn()];
-        return alts.map(alt => withHidden(alt, fn));
+        const rows = alts.map(alt => withHidden(alt, fn));
+        if (mode?.unannounced && readTraining) mode.held = heldRows(alts, rows, byPokemon.get(mode.unannounced)?.id);
+        return rows;
       } finally {
         hiddenSafe--;
       }
