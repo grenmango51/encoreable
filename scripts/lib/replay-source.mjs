@@ -1543,7 +1543,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const touched = new Map(), unhurt = new Map();
   const barbedBy = (key) => {
     const own = holding(key), since = own && unhurt.get(key);
-    const givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    let givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    // One that is known to hold the Barb gave it, whoever else was touched.
+    const known = givers.filter(x => monOf(holding(x).origin)?.item === 'Sticky Barb');
+    if (known.length === 1) givers = known;
     // It holds one from here on, until it ends another turn unhurt.
     unhurt.delete(key);
     if (own && givers.length) nameItem(own, '');

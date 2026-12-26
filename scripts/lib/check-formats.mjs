@@ -4836,6 +4836,19 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const [[vivillon], theirs] = readOff(game), item = species => theirs.find(set => set.species === species);
     assert.deepEqual([vivillon.item, item('Clefable').item, item('Clefable').boxes.item, item('Vaporeon').boxes.item], ['', 'Sticky Barb', 'read', 'assumed']);
   }
+  // One that touched two gave way to the Barb of the one known to hold it, and passes that one on.
+  {
+    const bulky = { nature: 'Relaxed', evs: { hp: 252, def: 252 } };
+    const game = played('gen9ou', [
+      [{ species: 'Vivillon', ability: 'Shield Dust', ...bulky, moves: ['Tailwind', 'Pounce'] }, { species: 'Hariyama', ability: 'Thick Fat', item: 'Air Balloon', ...bulky, moves: ['Knock Off', 'Drain Punch'] },
+        { species: 'Alomomola', ability: 'Regenerator', item: 'Heavy-Duty Boots', ...bulky, moves: ['Wish'] }],
+      [{ species: 'Clefable', ability: 'Magic Guard', item: 'Sticky Barb', ...bulky, moves: ['Wish'] }, { species: 'Vaporeon', ability: 'Water Absorb', item: 'Leftovers', ...bulky, moves: ['Tackle'] },
+        { species: 'Blissey', ability: 'Natural Cure', item: 'Heavy-Duty Boots', ...bulky, moves: ['Soft-Boiled'] }],
+    ], ['team 123', 'team 123'], [['move 1', 'move 1'], ['move 2', 'move 1'], ['switch 2', 'switch 2'], ['move 1', 'move 1'], ['switch 3', 'move 1'], ['switch 2', 'move 1'], ['switch 3', 'switch 3'], ['move 2', 'move 1'], ['move 2', 'switch 3']], 0);
+    assert.deepEqual(game.observed.filter(line => line.endsWith('|[from] item: Sticky Barb')).map(line => line.split('|')[2]), ['p1a: Vivillon', 'p2a: Vaporeon', 'p1a: Hariyama']);
+    const [, theirs] = readOff(game), item = species => theirs.find(set => set.species === species);
+    assert.deepEqual([item('Clefable').item, item('Clefable').boxes.item, item('Vaporeon').item, item('Blissey').boxes.item], ['Sticky Barb', 'read', 'Leftovers', 'assumed']);
+  }
   // What a Pokemon chose with the item it brought says which items that is not: no Assault Vest leaves
   // it a status move, and no Choice item a second move before it leaves.
   {
