@@ -24,7 +24,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST } from './rounded-hp.mjs';
@@ -1845,7 +1845,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // One that transformed uses the moves of another with its own crystal.
         const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
         if (species && !ms.ambiguous) {
-          const options = zMoveOptions(formatid, species, p[3]);
+          const options = zMoveOptions(formatid, species, p[3], poweredBase(dex, p[3], from));
           const items = new Set(options.map(o => o.item));
           const moves = new Set(options.map(o => o.move));
           if (items.size === 1) nameItem(holding(sKey), options[0].item);
