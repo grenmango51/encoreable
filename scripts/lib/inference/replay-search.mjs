@@ -3243,13 +3243,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
-        const lines = arriving(d) || [d.expected, d.actual].map(String), who = lines.map(holderOf);
+        const entry = arriving(d);
+        const lines = entry || [d.expected, d.actual].map(String), who = lines.map(holderOf);
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
         const switching = lines.every(line => line.startsWith('|switch|'));
         const evolving = lines.every(evolves);
-        if (!switching && !evolving && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return reached;
+        if (!entry && !switching && !evolving && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return reached;
         // The known side has no editable slot. It still supplies the
         // outgoing Speed against which the other side has to fit.
         const active = switching && occupants(d, turns);
@@ -3273,7 +3274,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         });
         if (!actors.every(Boolean) || !actors.some(actor => actor.slot)) return reached;
         // A replacement goes by the Speed left to the one that fainted.
-        const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : !evolving && lines.every(line => line.startsWith('|-'));
+        const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') :
+          !!entry || !evolving && lines.every(line => line.startsWith('|-'));
         const closing = !switching && over && atClose(d, turns);
         const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing }, actors);
         if (!paced) return reached;
@@ -5691,9 +5693,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const previous = before.at(-1);
       const lines = String(d.actual).startsWith('|-') && isLater(d) ? [d.expected, d.actual]
         : previous?.split('|')[1] === d.expected.split('|')[1] && [previous, d.expected];
-      if (!lines) return;
-      const [first, second] = lines.map(holderOf);
-      if (first !== second && came.has(first) && came.has(second)) return lines;
+      if (lines) {
+        const [first, second] = lines.map(holderOf);
+        if (first !== second && came.has(first) && came.has(second)) return lines;
+      }
+      // Showdown runs simultaneous entrances in one runSwitch action.
+      // A follow-up check can concern just its first entrant. If the
+      // activation after entry damage is missing, try that holder first.
+      const who = holderOf(d.expected);
+      if (came.size === 2 && came.has(who) && d.expected.startsWith('|-activate|') &&
+          previous?.startsWith('|-damage|') && holderOf(previous) === who) {
+        return [d.expected, before.findLast(line => line.startsWith('|switch|') && holderOf(line) !== who)];
+      }
     };
     // Two that switch in, where nothing but the Speeds of those they relieve decides who is first.
     const relieving = d => {
