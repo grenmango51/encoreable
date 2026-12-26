@@ -5,7 +5,7 @@ import { itemTimes, itemWeights } from '../inference/replay-search.mjs';
 
 const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
-export default async ({ played }) => {
+export default async ({ played, readOff, searchReplay }) => {
   const match = item => played('gen9ou', [
     [{ species: 'Mamoswine', item, ability: 'Thick Fat', moves: ['Earthquake', 'Ice Shard'] }],
     [{ species: 'Alomomola', ability: 'Regenerator', moves: ['Wish'], evs: { hp: 252, def: 252 } }],
@@ -14,11 +14,19 @@ export default async ({ played }) => {
   const built = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)) });
   assert(built.report.complete);
   const losses = g => g.observed.filter(l => l.startsWith('|-damage|'));
-  const boosted = losses(match('Metronome')), ordinary = losses(game);
+  const real = match('Metronome');
+  const boosted = losses(real), ordinary = losses(game);
   assert.equal(ordinary[0], boosted[0]);
   assert.notEqual(ordinary[1], boosted[1]);
   const slot = { s: 0, i: 0 }, items = ['Metronome', 'Leftovers'];
   const weights = await itemTimes({ built }, slot, items, 3);
   assert.deepEqual(weights.map(h => [...h.weights.keys()]), [[], ['Metronome'], []]);
   assert.deepEqual(await itemWeights({ built }, slot, 2, Infinity, items), weights[1].weights);
+
+  // The earlier hit still has to play after a change of item.
+  const hidden = readOff(real)[0];
+  const { ability, moves, nature, evs } = real.sets[0][0];
+  Object.assign(hidden[0], { ability, moves, nature, evs, item: '' });
+  const result = await searchReplay({ ...real, sets: [hidden, real.sets[1]], known: [false, true], maxTrials: 35 });
+  assert(result.built.report.complete);
 };
