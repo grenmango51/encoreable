@@ -656,13 +656,16 @@ const shed = lines => lines.map((line, i) =>
 const FREED = Date.UTC(2025, 3, 18), OWN_END = /\|\[from\] (?:item: Leftovers|Leech Seed|brn|psn|tox|Nightmare|Curse)(?:\||$)/;
 function freed(lines) {
   const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5));
-  if (!(gen <= 5) || !playedBefore(lines, FREED) || !lines.some(line => line.endsWith('|[partiallytrapped]'))) return lines;
+  if (!Number.isInteger(gen) || gen < 1 || gen > 5 || !playedBefore(lines, FREED)) return lines;
   const held = new Map(), out = [], place = who => String(who).split(':')[0];
   let acted = 0;
   for (const [i, line] of lines.entries()) {
     const [, kind, who, what, of] = line.split('|');
-    if (kind === '-activate' && what?.startsWith('move: ') && of?.startsWith('[of] ') && lines.slice(i, from(lines, i, line => !line.startsWith('|turn|'))).some(line =>
-      line.startsWith(`|-damage|${who}|`) && line.endsWith(`|[from] ${what}|[partiallytrapped]`))) held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
+    // Its user can leave before the very first residual damage line.
+    if (kind === '-activate' && what?.startsWith('move: ') && of?.startsWith('[of] ') &&
+        Dex.mod(`gen${gen}`).moves.get(what.slice(6)).volatileStatus === 'partiallytrapped') {
+      held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
+    }
     if (kind === '-end' && line.includes('|[partiallytrapped]')) held.delete(who);
     if (['switch', 'drag', 'faint'].includes(kind)) {
       for (const [one, trap] of held) {
