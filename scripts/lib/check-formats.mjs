@@ -27,7 +27,7 @@ import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTi
 import { inTodaysLines } from './older-logs.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, ivsLeftOpen, legalIvs, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from './replay-teams.mjs';
-import { partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
+import { opensMoveAct, partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
 import { armLine, atLine, parseSpec, snapshot } from './rng-control.mjs';
 import { battleLines, beatUpOff } from './protocol.mjs';
@@ -538,6 +538,11 @@ console.log('PASS: HP gained on the way out tells the ability.');
 }
 console.log('PASS: the types of a Hidden Power that its hits allow.');
 
+// One that struggles or thaws by its own move opens its turn to act with that, so that its Speed is
+// what is asked about where another one should have come first. Others open none.
+assert.deepEqual(['|-activate|p2a: Sneasler|move: Struggle', '|-curestatus|p1a: Milotic|frz|[from] move: Scald', '|-curestatus|p1a: Milotic|frz|[msg]', '|move|p1b: Whimsicott|Moonblast|p2b: Salamence',
+  '|-activate|p1a: Charizard|move: Protect', '|-curestatus|p1a: Milotic|frz', '|move|p1a: Oricorio|Quiver Dance|p1a: Oricorio|[from] ability: Dancer'].map(opensMoveAct), [true, true, true, true, false, false, false]);
+
 // Older logs print the team sizes above the generation, or above the preview.
 {
   const today = ['|gametype|singles', '|gen|9', '|tier|[Gen 9] OU', '|clearpoke', '|poke|p1|Dondozo, M|', '|teampreview', '|teamsize|p1|6', '|teamsize|p2|5', '|start', '|switch|p1a: D|Dondozo, M|100/100'];
@@ -751,6 +756,9 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // Nor is what the next one's turn begins with an effect of those who came in.
   const [woke, cold, chilly] = ['|-curestatus|p2a: K|slp|[msg]', '|move|p2a: K|Chilly Reception|p2a: K', '|-prepare|p2a: K|Chilly Reception|[premajor]'];
   assert.deepEqual([[], [woke]].map(first => inTodaysLines(visit('2024-05-22', [], ...bolt, ...first, cold))), [[], [woke]].map(first => visit('2024-05-22', [], ...bolt, chilly, ...first, cold)));
+  // A server that calls a Snowscape Snow runs a version from before that move was announced, whatever the day.
+  const other = snow => [stamp('2026-06-13'), '|turn|15', cold, `|-weather|${snow}`];
+  assert.deepEqual(['Snow', 'Snowscape'].map(snow => inTodaysLines(other(snow))), [other('Snowscape').toSpliced(2, 0, chilly), other('Snowscape')]);
   // Roused by a sun that the next one's rain put out at once, it is not roused at all today, but for a Booster Energy.
   const [rain, dimmed] = [['|-weather|RainDance|[from] ability: Drizzle|[of] p1a: O', '|-end|p2b: W|Protosynthesis'], '|-end|p1b: S|Protosynthesis'];
   const boosted = ['|-enditem|p1b: S|Booster Energy', '|-activate|p1b: S|ability: Protosynthesis|[fromitem]', bolt[1]];

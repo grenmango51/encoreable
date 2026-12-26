@@ -2336,7 +2336,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         // for coloured bars. Include two percentage points either way.
         if (score[2] < -4) {
           const { expected, actual } = built.report.diffs[0];
-          const actors = [expected, actual].map(line => /^\|(?:move|cant)\|(p[12][a-d]): /.exec(line)?.[1]);
+          const actors = [expected, actual].map(line => opensMoveAct(String(line)) && /^\|[^|]*\|(p[12][a-d]): /.exec(line)?.[1]);
           if (!actors.every(Boolean) || actors[0] === actors[1]) continue;
         }
       }

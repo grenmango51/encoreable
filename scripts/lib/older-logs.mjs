@@ -10,10 +10,12 @@ import { dancedAlong, inTodaysWords } from './protocol.mjs';
 const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
-// Some of it tells no more than the day it was played.
+// Some of it tells no more than the day it was played. A server can run an older version than
+// that day's: one that calls a Snowscape Snow is from before 19 February 2025.
+const SNOWED = Date.UTC(2025, 1, 19);
 const playedBefore = (lines, date) => {
   const stamp = lines.find(line => /^\|t:\|[1-9]\d{8,}$/.test(line));
-  return stamp && Number(stamp.slice(4)) * 1000 < date;
+  return stamp && (Number(stamp.slice(4)) * 1000 < date || SNOWED < date && lines.some(line => /^\|-weather\|Snow(?:\||$)/.test(line)));
 };
 // Where the lines a Pokemon's turn to move begins with start: it can snap out of
 // confusion, wake up, thaw or change its stance before the move is named.
