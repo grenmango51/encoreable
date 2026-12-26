@@ -4429,8 +4429,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2])), id = slot && `${slot.side}:${slot.i}`;
       const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
+      // A move's activation may come before the entrant's own ability.
+      // Ask about the items checked there before a guess hides that check.
+      const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
+      if (!slot || slot.pinned || before.includes(id)) return false;
+      if (activated) {
+        for (const item of slot.items.length ? await askedByName(base, slot) : []) {
+          if (await tryChange(slot, { item }, base)) return true;
+        }
+        return false;
+      }
       if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
-        !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
+        got[1] === want[1] && got[2] === want[2]) return false;
       const set = base.sets[slot.s][slot.i], events = [...SPARING, ...hurt ? ['Damage'] : []];
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
