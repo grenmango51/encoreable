@@ -5687,7 +5687,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (order === 'chain') {
         // Late in a long battle any change to one set moves a hit somewhere before it, so the
         // spreads for all of them together come first.
-        if (options.solveFirst || best.score[0] >= LATE && readable(best)) await solve();
+        // A transfer can need both maxima and the hits preceding it.
+        const transfer = want[1] === '-heal' && drained(turns[diff.turn]?.[diff.index - 1], diff.expected);
+        if (options.solveFirst || (transfer || best.score[0] >= LATE) && readable(best)) await solve();
         if (further() || await chase()) break experiments;
         const model = new Battle({ formatid });
         try { if (await chase([...returned, ...await swaps(model)])) break experiments; } finally { model.destroy(); }
