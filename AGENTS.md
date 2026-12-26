@@ -741,9 +741,11 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   read at most one unresolved stored stat per participant. For an ordinary
   knockout every roll reaching the preceding HP fits. Under hidden
   equipment, ask about preparation and delivery on their own budget.
-  A raw roll that already supports every starting HP needs no further
-  delivery probes. Stop a row when a roll reaches every possible
-  starting HP. The same lower bound applies to fixed damage.
+  A single uncertain chance before the calculation is usable when
+  replaying its other outcome under each assignment gives a miss
+  without another draw. Stop a row when a raw roll reaches every
+  possible starting HP. It needs no further delivery probes.
+  The same lower bound applies to fixed damage.
   For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
