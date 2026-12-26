@@ -75,7 +75,7 @@ export const { evidencePass, trainingEvidence, replayRaw, NATURE_STATS, NATURE_I
 export const EV_INPUTS = 95;
 // Simulator events this pass may take. It then stops at the next command
 // with what it has proved.
-const EV_BUDGET = 1_000_000;
+const EV_BUDGET = 1_000_000 * (process.env.EVX_BUDGET || 1);
 const inputOf = set => Object.fromEntries(STAT_IDS.map(s =>
   [s, (set.ivs?.[s] ?? 31) + Math.floor((set.evs?.[s] ?? 0) / 4)]));
 let evReader;
