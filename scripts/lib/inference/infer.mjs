@@ -3442,7 +3442,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
     // A replay supplied by the team search has no prior reading. Let the
     // measured replay and the number of relevant alternatives size its work.
-    const stage2aEventCapMax = STAGE2_SCALE * (playback ? STAGE2_LEAST :
+    const stage2aEventCapMax = STAGE2_SCALE * (playback ? STAGE2_LEAST / 2 :
       Math.max(1_000_000, Math.floor(stage2aPrior * 0.5)));
 
     const survivingItems = new Map();
@@ -3465,13 +3465,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
     const stage2aEvents = eventsNow() - stageStartEvents;
     count('closed stage 2A events', stage2aEvents);
-    // Spectators have neither team sheet, so Stage 2B's per-class partition
-    // takes over half their CPU while changing almost no spread bits or
-    // equipment exclusions beyond Stage 2A. Keep Stage 2A and one final
-    // reading for spectators; run Stage 2B only when one side is known.
-    const runStage2B = known.some(Boolean);
-    if (!runStage2B) refBase.close();
-
     // With `holdsOne`, the excluded Pokemon is a class of one item: Item
     // Clause keeps that item off its teammates, so their hidden lists drop it.
     const prunedHiddenOf = (teams, excludePid = null, holdsOne = false) => {
@@ -3563,17 +3556,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = readRes;
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
-    if (!runStage2B) {
-      equipment = new Map(best.pokemon.filter(p => !p.known).map((p) => {
-        const items = survivingItems.get(p.id) || [''];
-        const abilities = survivingAbilities.get(p.id) || [];
-        return [p.id, {
-          items,
-          abilities,
-          classes: [{ items, abilities, knowledge: best.knowledge.get(p.id), ...(best.orders?.length ? { orders: best.orders } : {}) }],
-        }];
-      }));
-    } else {
     const priorEvents = stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts after Stage 2A and the pruned final reading.
@@ -3588,6 +3570,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 48;
+    const spectatorView = !known.some(Boolean);
     let stage2bChanged = false;
     // Each class that fits gets prefix evidence and a replay check.
     // None is rebuilt.
@@ -3605,6 +3588,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const inertA = provedInertAbilities.get(pid) || new Set();
       const rPairs = refutedPairs.get(pid) || new Set();
 
+      // With neither side known, a long item list rarely fits in the class
+      // budget. Keep its full union and spend the reads on small partitions.
+      if (spectatorView && items.length > 8) {
+        count('closed spectator item lists kept together');
+        return { pid, items, abilities, trivial: true };
+      }
       if (items.length <= 1 && abilities.length <= 1) return { pid, items, abilities, trivial: true };
 
       // Collapse ONLY equipment proved inert on the full replay into one inert class;
@@ -3668,7 +3657,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // The first reading and this class search each get a share of
     // the same work. Let the class search spend the first reading's
     // savings as well as keeping its own share.
-    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5));
+    const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5), stage2aEvents);
     const stage2bMax = STAGE2_SCALE * (share + (rowSavings.get(best) || 0));
     const classRead = async (fn) => {
       const from = eventsNow();
@@ -4057,7 +4046,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const abilities = survivingAbilities.get(pid) || [];
       const classes = equipClasses.get(pid) || [{ items, abilities, knowledge: best.knowledge.get(pid) }];
       equipment.set(pid, { items, abilities, classes });
-    }
     }
   }
   best.joints = [];
