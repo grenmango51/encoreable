@@ -1677,10 +1677,25 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
     return false;
   };
-  const gainAfterStart = (at, recipient, item) => {
-    const next = unmasked[at + 1] || '';
-    const gain = gainAt(at + 1) || pairedGain(at + 1, next.split('|'), tagsOf(next));
-    return gain?.recipient === recipient && toID(gain.item) === toID(item);
+  // setItem can announce the item, or even use it and print its effects,
+  // before the transfer names the donor. Read that transfer just once.
+  let receivedAt = -1;
+  const gainAfterStart = (at, recipient, item, used = false) => {
+    let next = at + 1;
+    if (used) {
+      while (next < unmasked.length) {
+        const [, kind, who] = unmasked[next].split('|');
+        if (!/^-(?:clearnegativeboost|boost|unboost|activate|start)$/.test(kind) || keyOf(identOf(who)) !== recipient) break;
+        next++;
+      }
+    }
+    const line = unmasked[next] || '';
+    if (pairedGain(next, line.split('|'), tagsOf(line))) next++;
+    const gain = gainAt(next);
+    if (gain?.recipient !== recipient || toID(gain.item) !== toID(item)) return null;
+    // A donation triggered by using an item can give a second copy of it.
+    if (used && !(gain.donor && unmasked[next].startsWith('|-item|'))) return null;
+    return { gain, at: next };
   };
   const receiveItem = ({ donor, recipient, item, cause }) => {
     const empty = holding(recipient);
@@ -1970,7 +1985,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         if (sClear && !theirs?.ambiguous) settledHeld.set(sKey, theirs);
         if (oClear && !mine?.ambiguous) settledHeld.set(oKey, mine);
       }
-      trick = { [sKey]: oKey, [oKey]: sKey };
+      // One recipient can already have used its new item by the time the
+      // other is told it got nothing. Keep what each gave at the exchange.
+      trick = { [sKey]: mine, [oKey]: theirs };
     }
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
     // A Berry says when it is eaten. One that waits for a later move (Micle Berry) ends
@@ -1979,11 +1996,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (waited && waited.isBerry && waited.condition) continue;
     if (kind === '-enditem' && sKey) {
       if (/^move: (Trick|Switcheroo)$/.test(from)) {
-        const given = holding(trick?.[sKey]);
+        const given = trick?.[sKey];
         nameItem(given, p[3]);
         // The silent loss says the token received in the swap was empty.
         // Only a token still tracing to a starting slot proves it was empty then.
-        if (trackItemOrigins && trick?.[sKey]) {
+        if (trackItemOrigins && trick && Object.hasOwn(trick, sKey)) {
           const token = holding(sKey);
           // One that held nothing gave this away: it came to it without a line (a Sticky
           // Barb, from one that it touched), maybe from the one that has nothing now.
@@ -1999,6 +2016,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       } else {
         // The gain line accounts for both halves of a paired transfer.
         if (trackItemOrigins && pairedGain(idx, p, tags)) continue;
+        if (trackItemOrigins && waited?.onStart) {
+          const receipt = gainAfterStart(idx, sKey, p[3], true);
+          if (receipt) {
+            receiveItem(receipt.gain);
+            receivedAt = receipt.at;
+          }
+        }
         // Used up, knocked off, flung, or eaten by a Bug Bite or Pluck, whose
         // user then eats a Berry it did not bring.
         if (tags.eat !== undefined && !from) ateOwn.add(sKey);
@@ -2007,11 +2031,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         if (from === 'stealeat' && oKey) eating.set(oKey, toID(p[3]));
       }
     }
-    if (trackItemOrigins && (kind === '-item' || kind === '-activate')) {
+    if (trackItemOrigins && idx !== receivedAt && (kind === '-item' || kind === '-activate')) {
       const gain = gainOf(p, tags);
       if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
       else if (gain) receiveItem(gain);
-      // setItem can print the item's start before the gain names its origin.
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
     if (!trackItemOrigins && kind === '-item' && sKey) {

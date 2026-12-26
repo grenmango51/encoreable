@@ -149,6 +149,17 @@ function replaced(lines) {
         out[k].includes(`${by}|[of] ${copier}`)) first = k;
     }
     if (first < i) out.splice(first, 0, ...out.splice(i, 1));
+    // Before 5ead2874e an earlier entrance could leave a copy pending.
+    // On returning, the ability then spoke before the entry conditions.
+    const entered = line => line?.startsWith(`|switch|${copier}|`) || line?.startsWith(`|drag|${copier}|`);
+    if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 7)) || !out.slice(0, first - 1).some(entered)) continue;
+    const end = from(out, i + 1, line => {
+      if (!line.startsWith(`|-damage|${copier}|`)) return false;
+      const cause = line.split('|[from] ')[1];
+      return cause && Dex.conditions.get(cause).onSwitchIn;
+    });
+    if (end > i + 1) out.splice(first, 0, ...out.splice(i + 1, end - i - 1));
+    i = end - 1;
   }
   return out;
 }
@@ -177,10 +188,11 @@ function paidLast(lines) {
 // caused it is over: a Mirror Herb and Opportunist since 29 January 2025, the two others since 16 May
 // 2025. Before that they were used at once, in the middle of it. After an entrance they
 // go in this order.
+const EFFECT_ORDER = Date.UTC(2025, 0, 30);
 const WAITING = [
   { item: 'White Herb', since: Date.UTC(2025, 4, 17), then: (line, holder) => line === `|-clearnegativeboost|${holder}|[silent]` },
-  { item: 'Mirror Herb', since: Date.UTC(2025, 0, 30), then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && line.endsWith('|[from] item: Mirror Herb') },
-  { item: 'Opportunist', since: Date.UTC(2025, 0, 30), then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && !line.includes('|[from]') },
+  { item: 'Mirror Herb', since: EFFECT_ORDER, then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && line.endsWith('|[from] item: Mirror Herb') },
+  { item: 'Opportunist', since: EFFECT_ORDER, then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && !line.includes('|[from]') },
   { item: 'Eject Pack', since: Date.UTC(2025, 4, 17), then: () => false },
 ];
 // The Berry that one eats once a move is over comes last: for what its own Life Orb cost it, or
@@ -197,6 +209,24 @@ function beforeEating(lines, at) {
   return first;
 }
 const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
+// Since 7bb2fd186 an item used on receipt can act before the transfer is
+// announced. A swap can name either recipient first, a theft its donor first.
+function onReceipt(out, lines, end, holder, item) {
+  const receipt = line => line?.startsWith(`|-item|${holder}|${item}|[from] `) && !line.includes('|[from] ability: Frisk|');
+  const transfer = line => /^\|-(?:item\|[^|]*\|[^|]*|enditem\|[^|]*\|[^|]*\|\[silent\])\|\[from\] /.test(line);
+  if (receipt(lines[end]) || transfer(lines[end]) && receipt(lines[end + 1])) return out.length;
+  let start = out.length;
+  while (transfer(out[start - 1])) start--;
+  let at = start;
+  while (at < out.length && !receipt(out[at])) at++;
+  if (at === out.length) return -1;
+  const [, , , , source, donor] = out[at].split('|'), cause = source.slice(7);
+  if (donor?.startsWith('[of] ')) {
+    const loss = `|-enditem|${donor.slice(5)}|${item}|[silent]|[from] ${cause}`;
+    return out[at - 1]?.startsWith(loss) ? at - 1 : at;
+  }
+  return out[start - 1]?.startsWith('|-activate|') && out[start - 1].includes(`|${cause}|[of] `) ? at : -1;
+}
 function waited(lines) {
   const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
   if (!waiting.length) return lines;
@@ -215,9 +245,27 @@ function waited(lines) {
   };
   for (let i = 0; i < lines.length; i++) {
     const [, holder, item] = /^\|-(?:enditem|ability(?=\|[^|]*\|Opportunist\|boost$))\|([^|]*)\|([^|]*)(?:\|boost)?$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
+    // Since 7bb2fd186 simultaneous updates on one holder put the
+    // ability's change of forme and its cost before the item's cure.
+    if (item && lines[i + 1]?.startsWith(`|-end|${holder}|`) && lines[i + 2]?.startsWith(`|detailschange|${holder}|`) &&
+        lines[i - 1] === lines[i + 1].replace('|-end|', '|-start|') && playedBefore(lines, EFFECT_ORDER) && Dex.items.get(item).onUpdate) {
+      const form = lines[i + 2].split('|')[3].split(',')[0], cost = lines[i + 3];
+      if (cost?.startsWith(`|-damage|${holder}|`) && cost.endsWith(`|[from] pokemon: ${form}`)) {
+        out.push(lines[i + 2], cost, lines[i], lines[i + 1]);
+        i += 3;
+        continue;
+      }
+    }
     if (use) {
       const end = from(lines, i + 1, line => use.then(line, holder)), told = lines.slice(i, end);
       i = end - 1;
+      if (Dex.items.get(item).onStart) {
+        const at = onReceipt(out, lines, end, holder, item);
+        if (at >= 0) {
+          out.splice(at, 0, ...told);
+          continue;
+        }
+      }
       // One picked up as the turn ended was used after the last of that, and is now a part of it.
       const ending = out.lastIndexOf('|upkeep');
       if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
@@ -239,9 +287,8 @@ function waited(lines) {
 
 // An Air Balloon shows itself before Quark Drive and Protosynthesis start, since 29
 // January 2025.
-const BALLOON_FIRST = Date.UTC(2025, 0, 30);
 function balloonFirst(lines) {
-  if (!playedBefore(lines, BALLOON_FIRST)) return lines;
+  if (!playedBefore(lines, EFFECT_ORDER)) return lines;
   const out = lines.slice();
   for (let i = 2; i < out.length; i++) {
     const holder = /^\|-item\|([^|]*)\|Air Balloon$/.exec(out[i])?.[1];

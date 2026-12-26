@@ -2939,8 +2939,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!allowChangedEnd && rawLog.length !== best.built.rawLog.length) return;
       return { sets, built: { inputLog, rawLog, pins } };
     };
-    const refitTransfer = async (sets, slot, other, pins) => {
-      const base = await editedTrial(sets, slot, pins);
+    const refitTransfer = async (sets, slot, other, pins, both = false) => {
+      const base = await editedTrial(sets, slot, pins, false, both && other);
       if (!base) return;
       const previousLog = best.built.rawLog;
       work.passes++;
@@ -4429,8 +4429,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2])), id = slot && `${slot.side}:${slot.i}`;
       const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
+      // A move's activation may come before the entrant's own ability.
+      // Ask about the items checked there before a guess hides that check.
+      const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
+      if (!slot || slot.pinned || before.includes(id)) return false;
+      if (activated) {
+        for (const item of slot.items.length ? await askedByName(base, slot) : []) {
+          if (await tryChange(slot, { item }, base)) return true;
+        }
+        return false;
+      }
       if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
-        !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
+        got[1] === want[1] && got[2] === want[2]) return false;
       const set = base.sets[slot.s][slot.i], events = [...SPARING, ...hurt ? ['Damage'] : []];
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
@@ -6492,6 +6502,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const trial = await test(earlier.sets, { built: { ...earlier.built, pins } }, 'prior');
               if (trial && better(trial.score, next.score)) next = trial;
               if (further()) break experiments;
+            }
+          }
+          // A recovery can need a new maximum after several earlier
+          // attackers. Drop a guessed damage item and retry the rolls.
+          // Keep the nature's boost but spare a second stat read on a hit.
+          if (linked && want[1] === '-heal' && repeatedDamage(turns, diff, want[2]) && !done()) {
+            const { earlierTargets, damageReads, statReads } = await inspectStats(best, true);
+            const used = statReads.get(slot), current = best.sets[slot.s][slot.i];
+            const { plus, minus } = validator.dex.natures.get(current.nature);
+            const spare = !given.nature && used?.has(minus) && validator.dex.natures.all()
+              .find(n => n.plus === plus && !used.has(n.minus));
+            for (const [source, targets] of earlierTargets) {
+              if (source.pinned || !source.items.includes('') || ![...targets.values()].some(t => t.has(slot))) continue;
+              const events = damageReads.get(`${source.side}:${source.i}`), item = best.sets[source.s][source.i].item;
+              if (!item || !events || !effectMatchesLooked(validator.dex, 'item', item, events)) continue;
+              const bare = replace(best.sets, source, { item: '' });
+              for (const teams of spare ? [bare, replace(bare, slot, { nature: spare.name })] : [bare]) {
+                if (done() || work.passes >= 36 * budgetScale) break;
+                if (await refitTransfer(teams, source, slot, best.built.pins, true)) break experiments;
+              }
             }
           }
           if (linked && want[1] === '-damage' && best.score[2] >= -4 && !done()) {

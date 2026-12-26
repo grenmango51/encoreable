@@ -3259,7 +3259,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, descending = false, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3572,14 +3572,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
-    if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
+    // A redraw walks backwards. Saving only the requested turn leaves
+    // the very next probe starting at zero again. Keep sparse positions
+    // on the way there, using the same choice and dice checks as usual.
+    const earlier = descending && snaps && steer === snapshotAt && k < snapshotAt && k % 8 === 0 && !snaps.has(k);
+    if (snaps && (!from || k > from.turn) && (k === snapshotAt || earlier) && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
         }
         keepSnapshot(snaps, k, snap);
-        if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
+        if (earlier) count('snapshots kept on a backward scan');
+        else if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
           trialPrefixes.set(snap, {
             trace: trace.slice(), choices: choices.slice(), inputLog: battle.inputLog.slice(),
             invisiblePrios: invisiblePrios.slice(), slotDigits: slotDigitsByTurn.slice(),
@@ -5296,7 +5301,8 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       const probe = await ask.get({ ...subs, [draw.i]: v });
       probes++;
       if (scoreOf(probe, t)[0] !== Infinity) continue;
-      const found = (run.steer?.get(draw.i)?.groups.get(v) || [v]).map(value => ({ i: draw.i, value, subHps: probe.subHps }));
+      const faces = run.steer?.get(draw.i)?.groups.get(v) || [v];
+      const found = faces.map(value => ({ i: draw.i, value, faces, subHps: probe.subHps }));
       options.push(...found);
       // Most of a turn's dice have nothing to do with the Pokemon that is stuck.
       // Only the ones that actually move its HP are worth spending a backtrack
@@ -5328,11 +5334,38 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       }));
     const subKey = sameSub ? `${expSub[2]}:${expSub[3]}` : null;
     const wasSub = subKey ? run.subHps?.[subKey] : undefined;
+    // The local probe already stood for all faces in its group. Follow
+    // it to the later failure once too, but charge, rank and sample every
+    // face. A different earlier pin or a new choice layout can change
+    // which die this is. Start over for each hidden choice at the failure.
+    const scoresWith = extra => {
+      let last;
+      return async ({ i, value, faces }) => {
+        const reuse = last?.faces === faces;
+        if (reuse && !common.turnPlays.verify) {
+          common.tally.plays++;
+          count('redraw scores reused');
+          return last.score;
+        }
+        const share = common.turnPlays && common.tally.limit == null && faces.length > 1 &&
+          !Object.keys(extra || {}).some(k => Number(k) < i && extra[k] !== subs[k]);
+        const layouts = share && Object.keys(common.radices).length;
+        const score = scoreOf(await runTo(common, { ...subs, ...extra, [i]: value }, failing), failing);
+        if (reuse) {
+          if (score[0] !== last.score[0] || score[1] !== last.score[1]) {
+            throw new ProbeVerificationError(`VERIFY_PROBES changed redraw from turn ${t} to ${failing} on die ${i}`);
+          }
+          count('redraw scores verified');
+        }
+        last = share && layouts === Object.keys(common.radices).length ? { faces, score } : null;
+        return score;
+      };
+    };
+    const afterChoice = scoresWith(tried);
     const subBetter = [];
     for (const option of options) {
       if (!spend(failing - t + 1)) break;
-      const afterRun = await runTo(common, { ...subs, ...tried, [option.i]: option.value }, failing);
-      const after = scoreOf(afterRun, failing);
+      const after = await afterChoice(option);
       if (after[0] > before[0] || (after[0] === before[0] && after[1] > before[1])) {
         moving.push(option);
       } else if (wasSub !== undefined && option.subHps?.[subKey] !== undefined && after[0] === before[0] && after[1] === before[1]) {
@@ -5356,10 +5389,11 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       if (!spend(1)) break;
       common.variants[failing] = alt;
       const was = scoreOf(await runTo(common, subs, failing), failing);
+      const afterAlt = scoresWith(null);
       for (const option of options) {
         if (probes >= budget || !spend(failing - t + 1)) { common.limits.add('redrawProbes'); break; }
         probes++;
-        const after = scoreOf(await runTo(common, { ...subs, [option.i]: option.value }, failing), failing);
+        const after = await afterAlt(option);
         if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(option);
       }
     }
@@ -6768,6 +6802,7 @@ async function reconstructOnce({
     // The failing turn's hidden choices, one for each score its search saw.
     const outcomes = [...new Map((variantsAt.get(t) || []).map(w => [JSON.stringify(w.score), w.variant])).values()].slice(0, MAX_OUTCOMES);
     let moved = false;
+    const firstBack = back;
     while (back >= 0 && !moved) {
       if (!redrawsLeft) { common.limits.add('redrawProbes'); break; }
       // The later turns keep the dice they settled while a die is judged, so
@@ -6778,9 +6813,10 @@ async function reconstructOnce({
       const later = Object.fromEntries(Object.entries(subs).filter(([key]) => subTurn[key] > back));
       if (hpFigure) forget(back + 1);
       const redrawFrom = eventsNow();
+      const scan = trialPlan && back < firstBack && back > 8 ? { ...common, descending: true } : common;
       moved = hpFigure
-        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw, toward)
-        : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
+        ? await redrawTurn(back, scan, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw, toward)
+        : await redrawTurn(back, scan, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
       const kind = hpFigure ? 'redraw scans for HP' : 'redraw scans for other lines';
       count(kind);
       count(`${kind} events`, eventsNow() - redrawFrom);
