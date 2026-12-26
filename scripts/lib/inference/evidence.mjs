@@ -5744,6 +5744,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (;;) {
         const combos = product(slots.map((_, k) => ['', ...rel[k]]));
         if (!combos) return false;
+        // Every assignment already visited is in this larger product.
+        // Each new legal one needs at least one branch. If the table
+        // cannot finish, leave that work for the next hit.
+        const room = forPrepared?.budget?.branches;
+        if (room != null && combos.length - seen.size > room &&
+            (!hasItemClause || combos.filter(c => itemClauseOk(slots, c)).length - seen.size > room)) {
+          count('EV preparations over the branch budget before a batch');
+          return false;
+        }
         let grew = false;
         for (const combo of combos) {
           if (!itemClauseOk(slots, combo)) continue;
@@ -11513,9 +11522,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const fixedDamage = !!hit.move.damage;
     if (fixedDamage && target.kn.known) return;
     const budget = knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
-    if (!budget.rows || !budget.branches) return;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
+    if (!budget.rows || !budget.branches) {
+      count(!budget.branches ? 'EV preparations over the branch budget' : 'EV preparations over the row budget');
+      return;
+    }
     const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : reader.damageStarts(target, knockout);
     if (!starts?.length) return;
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
@@ -11544,7 +11556,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (space.allowed && !space.allowed[j]) continue;
         if (!verifying && covered(value)) continue;
         if (!verifying) {
-          if (!budget.rows) throw UNRESOLVED_DRY;
+          if (!budget.rows) {
+            count('EV preparations over the row budget');
+            throw UNRESOLVED_DRY;
+          }
           budget.rows--;
         }
         const row = ask([value], verifying ? undefined : enough);
@@ -11559,7 +11574,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit }, ctx, ({ branch, effect, hasEvent, watchEvent, assign }) => {
       if (effect !== branch.move) throw UNRESOLVED_DRY;
       if (!verifying) {
-        if (!budget.branches) throw UNRESOLVED_DRY;
+        if (!budget.branches) {
+          count('EV preparations over the branch budget');
+          throw UNRESOLVED_DRY;
+        }
         budget.branches--;
         if (seen) for (const [j, [, id]] of assign.entries()) seen[j].add(id);
       }
@@ -11597,7 +11615,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (start?.event) replay(assign, true, 1, start);
       }
     };
-    const choices = hiddenAlternatives(null, prep.slots, ask, { fixedCrit, first });
+    const choices = hiddenAlternatives(null, prep.slots, ask, { fixedCrit, first, budget });
     if (choices === false || !aggregate.size) return;
     if (seen) {
       // Check even the individual alternatives the lookup recorder
@@ -11633,7 +11651,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // all possible starting HP displays. An event needing another random
   // draw or an unmodelled stat makes the entire reading unusable.
   function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget) {
-    if (!verifying && starts.length * amounts.size > budget.probes) throw UNRESOLVED_DRY;
+    const exhausted = () => {
+      count('EV preparations over the probe budget');
+      throw UNRESOLVED_DRY;
+    };
+    if (!verifying && starts.length * amounts.size > budget.probes) exhausted();
     const changed = new Map();
     const undo = [];
     const fail = () => { throw UNRESOLVED_DRY; };
@@ -11641,7 +11663,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const restore = snapshot(battle);
     const query = (amount, max, hp, face) => {
       if (!verifying) {
-        if (!budget.probes || ev && state.overBudget()) fail();
+        if (!budget.probes) exhausted();
+        if (ev && state.overBudget()) fail();
         budget.probes--;
       }
       chance = face;
