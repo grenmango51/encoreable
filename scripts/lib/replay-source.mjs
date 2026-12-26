@@ -24,10 +24,10 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { inTodaysLines } from './older-logs.mjs';
-import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST } from './rounded-hp.mjs';
+import { ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -179,7 +179,7 @@ function clausesThen(dex, rules, lines) {
   return [...gone.filter(id => !parts.has(id) && !back.some(rule => rule.startsWith(`${id}=`))).map(id => `!${id}`), ...back];
 }
 
-// When Showdown rounded down the HP it printed (rounded-hp.mjs): from and until, on its main server and the tournament one. Others never did.
+// When Showdown rounded down the HP it printed (historical-printing.mjs): from and until, on its main server and the tournament one. Others never did.
 const ROUNDED = { '': [Date.UTC(2026, 3, 25, 22, 40), Date.UTC(2026, 4, 1, 18, 33)], smogtours: [Date.UTC(2026, 3, 27, 14), Date.UTC(2026, 4, 4, 12)] };
 // What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth
 // or a sixth: 93%, 87% and 83% are rounded down, 95%, 88% and 84% up, and 94% can be either.
@@ -230,6 +230,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const lifted = [
     ...clausesThen(dex, rules, lines),
     ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
+    ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
@@ -1686,20 +1687,25 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (!movesets.has(key)) movesets.set(key, { origin: key });
     return movesets.get(key);
   };
+  // With several possible disguisers the single-user sheet cannot settle the
+  // entrance. Offer the move to all of them. Only the replay can pick one.
+  const disguisers = expandedFormat(formatid) ? mons.filter(m => canHave(m, 'Illusion')) : [];
+  const pools = disguisers.length > 1 && new Map(disguisers.map(mon =>
+    [mon, replayMovePool(dex, formatid, dex.species.get(mon.species).id)]));
   const addMove = (ms, name, assumed = false) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
     if (ms.acquired?.has(move.id)) return;
-    if (ms.ambiguous || assumed) {
-      for (const key of [ms.origin, ms.ambiguous].filter(Boolean)) {
-        const mon = monOf(key);
-        if (mon && !mon.moves.includes(move.name) && !mon.assumedMoves.includes(move.name)) {
-          mon.assumedMoves.push(move.name);
+    const mon = monOf(ms.origin);
+    const others = pools && mon && disguisers.filter(other => other !== mon && pools.get(other).has(move.id));
+    if (ms.ambiguous || assumed || others?.length) {
+      for (const candidate of [mon, monOf(ms.ambiguous), ...others || []]) {
+        if (candidate && !candidate.moves.includes(move.name) && !candidate.assumedMoves.includes(move.name)) {
+          candidate.assumedMoves.push(move.name);
         }
       }
       return;
     }
-    const mon = monOf(ms.origin);
     if (mon && !mon.moves.includes(move.name)) mon.moves.push(move.name);
   };
   const isMega = (details) => {
@@ -1840,7 +1846,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // One that transformed uses the moves of another with its own crystal.
         const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
         if (species && !ms.ambiguous) {
-          const options = zMoveOptions(formatid, species, p[3]);
+          const options = zMoveOptions(formatid, species, p[3], poweredBase(dex, p[3], from));
           const items = new Set(options.map(o => o.item));
           const moves = new Set(options.map(o => o.move));
           if (items.size === 1) nameItem(holding(sKey), options[0].item);

@@ -38,8 +38,8 @@ import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
-import { broughtForward, hpAt, trainingFor } from './replay-teams.mjs';
-import { printHpAsBefore } from './rounded-hp.mjs';
+import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
+import { printAsBefore } from './historical-printing.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -343,7 +343,8 @@ function planSegment(segment, dex, readAnnouncements) {
       // exception: a locked Pokemon still gets a request offering exactly one
       // move (sim/pokemon.ts:1084), so it does need a choice line, even if
       // Encore landed on it earlier in the turn.
-      if (from && from !== 'lockedmove' && !broughtForward(from)) continue;
+      const zBase = powering.has(parts[2]) && poweredBase(dex, parts[3], from);
+      if (from && from !== 'lockedmove' && !broughtForward(from) && !zBase) continue;
       const side = identSide(parts[2]);
       const slot = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
       const moveid = toID(parts[3]);
@@ -355,7 +356,7 @@ function planSegment(segment, dex, readAnnouncements) {
       plan.actions[side][slot] = {
         user: parts[2],
         moveid,
-        zMove: powering.delete(parts[2]),
+        zMove: powering.delete(parts[2]), zBase,
         target,
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
@@ -914,10 +915,36 @@ function analyseIllusion(lines, sheets) {
   };
 }
 
-function unmaskWithSheet(lines, sheets = null, forced = null) {
+// A trial often changes only an investment or the opposing team. Enumerating
+// the possible disguises reads just the public lines and one side's sheet.
+// Save the forced entrances alone, before applying this trial's choices.
+function unmaskWithSheet(lines, sheets, forced, trialPlan) {
   if (!sheets) return unmaskIllusion(lines, null, forced);
-  const analysis = analyseIllusion(lines, sheets);
-  const fullForced = new Set([...(forced || []), ...analysis.autoForced]);
+  const fullForced = new Set(forced);
+  let prior = trialPlan?.disguises;
+  if (trialPlan && (!prior || prior.lines.length !== lines.length || !prior.lines.every((l, i) => lines[i] === l))) {
+    prior = trialPlan.disguises = { lines, entries: new Map() };
+  }
+  for (const side of ['p1', 'p2']) {
+    const sheet = sheets[side];
+    if (!sheet?.members.some(m => m.illusion)) continue;
+    const key = prior && JSON.stringify([side, sheet], (_, v) => v instanceof Set ? [...v] : v);
+    let ats = prior?.entries.get(key);
+    if (ats) {
+      count('trial disguise analyses reused');
+      if (globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES &&
+          ats.join() !== analyseIllusionSide(lines, sheets, side).autoForced.join()) {
+        throw new ProbeVerificationError(`VERIFY_PROBES changed forced entrances for ${side}`);
+      }
+    } else {
+      ats = analyseIllusionSide(lines, sheets, side).autoForced;
+      if (prior) {
+        if (prior.entries.size >= 16) prior.entries.delete(prior.entries.keys().next().value);
+        prior.entries.set(key, ats);
+      }
+    }
+    for (const at of ats) fullForced.add(at);
+  }
   return unmaskIllusion(lines, sheets, fullForced);
 }
 
@@ -1358,7 +1385,9 @@ function choiceFor(side, plan, state, notes) {
     const offered = action.zMove ? slot.canZMove || [] : slot.moves;
     const matches = [];
     for (const [j, m] of offered.entries()) {
-      if (m && (action.zMove ? toID(m.move) : m.id) === action.moveid) matches.push(j);
+      if (!m) continue;
+      if (action.zBase ? slot.moves[j]?.id === action.zBase :
+          (action.zMove ? toID(m.move) : m.id) === action.moveid) matches.push(j);
     }
     const at = matches.length > 1 ? matches[state.nextVariantDigit(matches.length, false)] : matches[0] ?? -1;
     // Imprison disables a foe's moves without telling its player: the request
@@ -3068,7 +3097,7 @@ function restoreSnapshot(snap, subs) {
       })),
     };
     battle = Battle.fromJSON(state);
-    printHpAsBefore(battle);
+    printAsBefore(battle);
   } catch {
     return null;
   }
@@ -4198,11 +4227,22 @@ const sameMoveHead = (a, b) => {
   return pa[1] === 'move' && pb[1] === 'move' && pa[2] === pb[2] && pa[3] === pb[3];
 };
 
+// A delayed attack can append [miss] to the last move even after
+// another request. A switch does not give Showdown a new move line.
+function lastEdit(got, want, at) {
+  const miss = got[at] + '|[miss]' === want[at] || want[at] + '|[miss]' === got[at];
+  for (let j = at + 1; j < got.length; j++) {
+    const kind = got[j].split('|')[1];
+    if (miss ? kind === 'move' || kind === '-anim' : ACTION_START.has(kind)) return j;
+  }
+  return Infinity;
+}
+
 /**
  * Which of turn `t`'s draws could change the line the turn disagrees on. A die
  * thrown after that line was written cannot - with one exception: a move line
  * is amended after the fact (`[miss]`, `[still]`, a retarget - `attrLastMove`,
- * `retargetLastMove`), so a move line stays open until the next action starts.
+ * `retargetLastMove`), so a move line can stay open across later actions.
  */
 function canReach(common, run, t, { strictMove = false } = {}) {
   const diff = run.diffs[0];
@@ -4211,10 +4251,7 @@ function canReach(common, run, t, { strictMove = false } = {}) {
   let limit = diff.index;
   const line = gotHard[limit] || '';
   if (line.startsWith('|-anim|') || (line.startsWith('|move|') && (!strictMove || sameMoveHead(line, wantHard[limit])))) {
-    limit = Infinity;
-    for (let j = diff.index + 1; j < gotHard.length; j++) {
-      if (ACTION_START.has(gotHard[j].split('|')[1])) { limit = j; break; }
-    }
+    limit = lastEdit(gotHard, wantHard, diff.index);
   }
   if (limit === Infinity) return () => true;
   const reachOf = new Map();
@@ -4293,11 +4330,7 @@ function turnFailLogAt(common, t, start, lines, idx, extendMove = true, refused 
   const { wantHard, gotHard } = compareTurn(common, t, lines);
   const line = gotHard[idx] || '';
   if (extendMove && (line.startsWith('|-anim|') || (line.startsWith('|move|') && sameMoveHead(line, wantHard[idx])))) {
-    let next = Infinity;
-    for (let j = idx + 1; j < gotHard.length && next === Infinity; j++) {
-      if (ACTION_START.has(gotHard[j].split('|')[1])) next = j;
-    }
-    idx = next;
+    idx = lastEdit(gotHard, wantHard, idx);
   }
   if (idx >= gotHard.length) return end;
   let lo = start;
@@ -5341,7 +5374,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   // Who was really sent in, and who really acted, is planned from the log with
   // every Illusion seen through; the turns are still compared as shown.
   const sheets = plain ? null : sheetsOf(formatid, packedTeams, channel, guessed);
-  const unmasked = unmaskWithSheet(lines, sheets, forced);
+  const unmasked = unmaskWithSheet(lines, sheets, forced, trialPlan);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
   recoverChargeTargets(fullPlans);
   recoverRepeatedTargets(fullPlans, splitTurns(unmasked.lines));

@@ -579,9 +579,20 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   };
 }
 
+// A change of form belongs to its actor. It says nothing about another
+// Pokémon's HP. A shared HP write or a replacement can affect both names.
+function breaksHealth(line, rec, byIdent) {
+  const change = /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.exec(line);
+  if (!change) return false;
+  if (change[1] === '-sethp' || change[1] === 'replace') return true;
+  const who = line.split('|')[2];
+  const actor = byIdent.get(`${identSide(who)}:${identName(who)}`);
+  return !actor || actor === rec;
+}
+
 // Work from two printed displays of the same Pokémon. Stop at
 // changes that can replace the holder or its maximum.
-function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, faint = false) {
+function healthChange({ battle, view, hpLine, byIdent }, rec, start = battle.log.length, faint = false) {
   const i = view.findIndex(e => e.at >= start);
   if (i < 1) return;
   const { line, at } = view[i];
@@ -590,7 +601,7 @@ function healthChange({ battle, view, hpLine }, rec, start = battle.log.length, 
       !after.token.includes('/') && !(faint && after.token === '0')) return;
   for (let j = i - 1; j >= 0; j--) {
     const e = view[j];
-    if (/^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(e.line)) return;
+    if (breaksHealth(e.line, rec, byIdent)) return;
     const before = hpLine(e.line);
     if (before?.side !== rec.side || before.name !== rec.name) continue;
     if (before.token.includes('/')) return { line, at, before, previous: e.at, after, tags: tagsOf(line) };
@@ -608,18 +619,20 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
     const p = hit.target;
     if (tainted() || !target || target.kn.known || p.transformed ||
         p.species !== target.startSpecies || p.baseMaxhp !== p.maxhp) return;
-    const change = healthChange(context, target);
+    const change = healthChange(context, target, battle.log.length, true);
     if (!change || change.after.kind !== '-damage' || change.tags.from) return;
     const { line, at, before, previous, after } = change;
+    const faint = after.token === '0';
+    const limit = faint && Math.max(...amounts);
     const space = spaceOf(target, 'hp');
     const path = healthPath(chains, target, space, previous, at);
     for (const [j, max] of space.values.entries()) {
       if (space.allowed && !space.allowed[j]) continue;
       const displays = displaysFor(target, max);
-      const exits = displays.get(after.token);
+      const exits = faint ? [0] : displays.get(after.token);
       if (!exits) continue;
       for (const first of path.starts(max, displays, before.token) || []) {
-        for (const last of exits) if (amounts.has(first - last)) path.keep(j, first, last);
+        for (const last of exits) if (faint ? first <= limit : amounts.has(first - last)) path.keep(j, first, last);
       }
     }
     return (start, end) => {
@@ -732,23 +745,33 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800 };
-  return (rec, effect, ask, afterMove) => {
+  const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800 };
+  return (rec, effect, ask, afterMove, counter) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
-    const cost = effect.effectType === 'Move';
-    if (cost && suggest) return;
-    const budget = cost ? 'cost' : condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
+    const move = effect.effectType === 'Move';
+    if (move && suggest) return;
+    const healing = move && (effect.heal || /\.heal\(/.test(effect.onHit));
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
-        p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
-    const change = healthChange(context, rec);
+        p.baseMaxhp !== p.maxhp) return;
+    const change = healthChange(context, rec, battle.log.length, !suggest);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
-    const from = cost ? undefined : effect.effectType === 'Status' ? effect.id :
-      weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
-    if (tags.from !== from || tags.of || (cost || afterMove) && after.kind !== '-damage') return;
-    if (effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
+    const faint = after.token === '0';
+    const budget = faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
+      condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
+    if (!remaining[budget]) return;
+    if (tags.of || afterMove && after.kind !== '-damage') return;
+    if (effect.effectType === 'Status') {
+      // The cause can name a different status. Require the exact status
+      // on the HP display and the simulator's full line after the call.
+      if (after.kind !== '-damage' || !faint && !line.split('|')[3]?.split(' ').includes(effect.id) ||
+          (counter ? battle.dex.conditions.get(tags.from || '').effectType !== 'Status' : tags.from !== effect.id)) return;
+    } else {
+      const from = move ? undefined : weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
+      if (tags.from !== from || move && after.kind !== (healing ? '-heal' : '-damage')) return;
+    }
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
     if (own < 0) return;
@@ -758,7 +781,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     for (const [j, max] of space.values.entries()) {
       if (space.allowed && !space.allowed[j]) continue;
       const displays = displaysFor(rec, max);
-      const ends = displays.get(after.token);
+      const ends = faint ? [0] : displays.get(after.token);
       if (!ends) continue;
       const starts = path.starts(max, displays, before.token);
       for (const hp of starts || []) {
@@ -784,9 +807,11 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       if (!path.apply()) return;
       const change = cut(rec, prior);
       if (change.initialStats || change.narrowed.length) events.push({
-        turn: battle.turn, what: `${rec.name}'s ${effect.name}`, shown: `${before.token} → ${after.token}`,
+        turn: battle.turn, what: healing ? `${effect.name} healed ${rec.name}` : `${rec.name}'s ${effect.name}`,
+        shown: `${before.token} → ${after.token}`,
         residual: after.kind, cuts: [change],
       });
+      return true;
     };
   };
 }
@@ -900,7 +925,7 @@ function supportDamage(axes, maxima, losses, ask) {
     if (tested[pos]) return true;
     tested[pos] = 1;
     const row = ask([left.space.values[i], right?.space.values[j] ?? null], i);
-    if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return false;
+    if (!row) return false;
     for (const n of row) {
       const compatible = losses.get(n);
       if (!compatible) continue;
@@ -944,20 +969,23 @@ function supportDamage(axes, maxima, losses, ask) {
   return hpAlive;
 }
 
-// For a direct nonlethal hit, pair the simulator's rolls with every
+// For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
 function damageReader(context, spaceOf, displaysFor, chains) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
-  let remaining = 36_000;
+  // Knockouts have their own allowance so a new proof never displaces
+  // a later nonlethal hit.
+  let remaining = 36_000, knockouts = 36_000;
   // Do not spend the share of a later hit that would have fitted
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
   return (hit, inputs, ask) => {
     const target = byPokemon.get(hit.target);
-    if (tainted() || !unchanged(target) || !remaining) return;
+    const faint = !context.suggest && hit.target.hp <= hit.real;
+    if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
     const axes = [];
     for (const { rec, stat } of inputs) {
       if (!unchanged(rec) || rec.unmapped.has(stat) || rec.deps[stat]) return;
@@ -967,14 +995,16 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       axes.push({ rec, stat, space, own: space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
     }
     const size = axes.reduce((n, axis) => n * axis.alive.length, 1);
-    if (size <= reserved) reserved -= size;
-    if (remaining <= reserved) return;
+    if (!faint) {
+      if (size <= reserved) reserved -= size;
+      if (remaining <= reserved) return;
+    }
     // Ask while the original simulator call is still on the stack, then
     // require the anticipated line to fall inside that very call.
     const expected = battle.log.length;
     let previous, previousAt, current, lineAt;
     for (const { line, at } of view) {
-      if (at < expected && /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.test(line)) {
+      if (at < expected && breaksHealth(line, target, context.byIdent)) {
         // A shared HP change breaks the path for the proof. Only a
         // private proposal may start from the simulator's resulting HP.
         if (!context.suggest || !line.startsWith('|-sethp|')) {
@@ -987,7 +1017,8 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       if (at < expected) { previous = hp; previousAt = at; }
       else { current = hp; lineAt = at; break; }
     }
-    if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return;
+    if (current?.kind !== '-damage' || !previous?.token.includes('/') ||
+        (faint ? current.token !== '0' : !current.token.includes('/'))) return;
     const shared = previous.kind === '-sethp';
     if (shared && context.suggest?.at !== lineAt) return;
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
@@ -1014,7 +1045,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       const starts = shared ? [target.pokemon.hp] :
         path ? path.starts(max, displays, previous.token) : displays.get(previous.token);
       for (const first of starts || []) {
-        for (const last of displays.get(current.token) || []) {
+        for (const last of faint ? [0] : displays.get(current.token) || []) {
           const loss = first - last;
           if (preferred && first === oldStart && (!Number.isInteger(oldEnd) || last === oldEnd)) preferred.add(loss);
           if (!losses.has(loss)) losses.set(loss, []);
@@ -1026,13 +1057,23 @@ function damageReader(context, spaceOf, displaysFor, chains) {
         }
       }
     }
+    // A knockout gives a lower bound. Every starting HP at or below
+    // some simulator roll fits, including rolls beyond the last HP.
+    const starts = faint && [...losses.keys()];
+    const enough = faint && Math.max(...starts);
     const rolled = new Map();
     const hpAlive = supportDamage(axes, maxima, losses, (values, i) => {
-      if (remaining <= reserved) return;
-      remaining--;
-      const row = ask(values);
+      if (faint ? !knockouts : remaining <= reserved) return;
+      if (faint) knockouts--;
+      else remaining--;
+      let row = ask(values, enough);
+      if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
+      if (faint) {
+        const most = Math.max(...row);
+        row = starts.filter(hp => hp <= most);
+      }
       if (roll && (path || attacks)) roll.rows[i] = row;
-      if (row && path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
+      if (path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
       return row;
     });
     if (!hpAlive) return;
@@ -1046,8 +1087,8 @@ function damageReader(context, spaceOf, displaysFor, chains) {
         if ((axes[0].space.allowed && !axes[0].space.allowed[a]) || (axes[1]?.space.allowed && !axes[1].space.allowed[b])) continue;
         const row = ask([axes[0].space.values[a], axes[1]?.space.values[b] ?? null]);
         if (!row?.length) throw new Error('VERIFY_ROWS could not read a stored stat pair');
-        for (const n of row) {
-          if (!losses.has(n)) continue;
+        for (const n of faint ? starts : row) {
+          if (!losses.has(n) || faint && !row.some(amount => amount >= n)) continue;
           ref[0][a] = 1;
           if (axes[1]) ref[1][b] = 1;
           for (const j of losses.get(n)) ref.at(-1)[j] = 1;
@@ -1183,19 +1224,22 @@ function readTraining(context) {
   return {
     state,
     spaceOf,
-    damageStarts(target) {
-      const d = healthChange(context, target);
-      if (!d || d.after.kind !== '-damage' || d.tags.from) return;
+    damageStarts(target, knockout) {
+      const d = healthChange(context, target, battle.log.length, knockout);
+      // A raw roll can be lethal even when a Damage handler saves
+      // the target. Only abbreviate the rows for a printed knockout.
+      if (!d || d.after.kind !== '-damage' || d.tags.from || (knockout && d.after.token !== '0')) return;
       const space = spaceOf(target, 'hp');
       const starts = [];
       for (const [j, max] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
         const displays = displaysFor(target, max);
-        if (!displays.has(d.after.token)) continue;
+        if (d.after.token !== '0' && !displays.has(d.after.token)) continue;
         for (const hp of displays.get(d.before.token) || []) starts.push([max, hp]);
       }
       return starts;
     },
+    proposing: !!context.suggest,
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,

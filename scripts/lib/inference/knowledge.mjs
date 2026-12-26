@@ -395,7 +395,7 @@ export function syncKnowledge(kn) {
       kn.ties = cloneTies(sub.ties);
       first = false;
     } else {
-      uniteSingleKnowledge(kn, sub);
+      uniteSingleKnowledge(kn, sub, false);
     }
   }
 }
@@ -516,6 +516,16 @@ function reach(masks) {
 function budgetTestFromMask(mask, dom, spent) {
   const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
   for (let k = 0; k < KEYS; k++) if (mask[k]) keySums[KEY_SUM[k]] = 1;
+  return budgetForSums(keySums, dom, spent);
+}
+
+function budgetTest(keys, dom, spent) {
+  const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
+  for (const k of keys) keySums[KEY_SUM[k]] = 1;
+  return budgetForSums(keySums, dom, spent);
+}
+
+function budgetForSums(keySums, dom, spent) {
   const within = (sums) => {
     if (spent) return need => need >= 0 && need < sums.length && sums[need] === 1;
     const upTo = new Uint8Array(sums.length);
@@ -531,26 +541,8 @@ function budgetTestFromMask(mask, dom, spent) {
     else anyKeyCut = true;
   }
   return {
+    key: k => keyOkBySum[KEY_SUM[k]],
     anyKeyCut,
-    keyOkBySum,
-    flat: FLAT.map((s, j) => {
-      const rest = within(reach([keySums, ...FLAT.filter((_, i) => i !== j).map(x => dom[x])]));
-      return v => rest(BUDGET - v);
-    }),
-  };
-}
-function budgetTest(keys, dom, spent) {
-  const keySums = new Uint8Array(3 * (SPAN - 1) + 1);
-  for (const k of keys) keySums[KEY_SUM[k]] = 1;
-  const within = (sums) => {
-    if (spent) return need => need >= 0 && need < sums.length && sums[need] === 1;
-    const upTo = new Uint8Array(sums.length);
-    for (let t = 0, any = 0; t < sums.length; t++) { any |= sums[t]; upTo[t] = any; }
-    return need => need >= 0 && upTo[Math.min(need, sums.length - 1)] === 1;
-  };
-  const flatFits = within(reach(FLAT.map(s => dom[s])));
-  return {
-    key: k => flatFits(BUDGET - KEY_SUM[k]),
     flat: FLAT.map((s, j) => {
       const rest = within(reach([keySums, ...FLAT.filter((_, i) => i !== j).map(x => dom[x])]));
       return v => rest(BUDGET - v);
@@ -678,8 +670,17 @@ function tiedBudget(keys, dom, ties, spent) {
   return { key: k => keyOkStamps[k] === stampOf, flat: FLAT.map(x => v => flatOk[x][v] === 1) };
 }
 
-function uniteSingleKnowledge(kn, other) {
+function uniteSingleKnowledge(kn, other, link = true) {
   const tied = new Set([...Object.keys(kn.ties || {}), ...Object.keys(other.ties || {})]);
+  // Joining two readings can create a tie where neither had one.
+  // A value unique to one cannot accompany a value unique to the
+  // other. The summary over natures already keeps each reading apart.
+  if (link) {
+    const exclusive = (a, b) => FLAT.filter(s => a.dom[s].some((on, i) => on && !b.dom[s][i]));
+    const left = exclusive(kn, other);
+    const right = exclusive(other, kn);
+    for (const a of left) for (const b of right) if (a !== b) tied.add(pairName(a, b));
+  }
   const ties = {};
   for (const s of [...tied].filter(n => n.includes('|'))) {
     const [a, b] = s.split('|');
@@ -833,49 +834,25 @@ export function uniteKnowledge(kn, other) {
 }
 
 function tightenSingle(kn) {
+  if (!kn.keys.includes(1) || FLAT.some(s => !kn.dom[s].includes(1))) {
+    const any = kn.keys.includes(1) || FLAT.some(s => kn.dom[s].includes(1));
+    kn.keys.fill(0);
+    for (const s of FLAT) kn.dom[s].fill(0);
+    return any;
+  }
+  // A budget witness already includes the key and all three flat
+  // stats, including every tie. Projecting those same whole spreads
+  // onto each domain cannot invalidate any of their witnesses.
   let moved = false;
-  for (let round = 0; round < 8; round++) {
-    if (!kn.keys.includes(1) || FLAT.some(s => !kn.dom[s].includes(1))) {
-      const any = kn.keys.includes(1) || FLAT.some(s => kn.dom[s].includes(1));
-      kn.keys.fill(0);
-      for (const s of FLAT) kn.dom[s].fill(0);
-      return moved || any;
-    }
-    let changed = false;
-    const tied = hasTies(kn.ties);
-    if (!tied) {
-      const fits = budgetTestFromMask(kn.keys, kn.dom, kn.spent);
-      if (fits.anyKeyCut) {
-        const okBySum = fits.keyOkBySum;
-        for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !okBySum[KEY_SUM[k]]) { kn.keys[k] = 0; changed = true; }
-      }
-      for (const [j, s] of FLAT.entries()) {
-        for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; changed = true; }
-      }
-      if (!changed) break;
-      moved = true;
-      continue;
-    }
-    const keys = maskKeys(kn.keys);
-    if (tied) {
-      const sup = supported(keys, kn.dom, kn.ties);
-      if (sup.keys.length < keys.length) {
-        const keep = new Uint8Array(KEYS);
-        for (const k of sup.keys) keep[k] = 1;
-        for (const k of keys) if (!keep[k]) { kn.keys[k] = 0; changed = true; }
-      }
-      for (const s of FLAT) {
-        for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !sup.dom[s][v]) { kn.dom[s][v] = 0; changed = true; }
-      }
-      if (changed) { moved = true; continue; }
-    }
-    const fits = tied ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTest(keys, kn.dom, kn.spent);
-    for (const k of keys) if (!fits.key(k)) { kn.keys[k] = 0; changed = true; }
-    for (const [j, s] of FLAT.entries()) {
-      for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; changed = true; }
-    }
-    if (!changed) break;
-    moved = true;
+  const keys = hasTies(kn.ties) ? maskKeys(kn.keys) : null;
+  const fits = keys ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTestFromMask(kn.keys, kn.dom, kn.spent);
+  if (keys) {
+    for (const k of keys) if (!fits.key(k)) { kn.keys[k] = 0; moved = true; }
+  } else if (fits.anyKeyCut) {
+    for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !fits.key(k)) { kn.keys[k] = 0; moved = true; }
+  }
+  for (const [j, s] of FLAT.entries()) {
+    for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; moved = true; }
   }
   return moved;
 }
@@ -1064,9 +1041,12 @@ function sums(lists) {
  * using all 66.
  */
 export function spreadCount(keys, dom, ties = {}) {
-  if (pairsOf(ties).length || ties?.[KEYED]) return pairedCount(keys, dom, ties);
+  const pairs = pairsOf(ties);
   const tied = FLAT.filter(s => ties?.[s]);
-  const flat = sums(FLAT.filter(s => !tied.includes(s)).map(s => aliveOf(dom[s])));
+  if (ties?.[KEYED] || (pairs.length && tied.length)) return pairedCount(keys, dom, ties);
+  // A flat pair alone has the same sums at every key.
+  const flat = pairs.length ? pairedSums({}, dom, pairRows(pairs))
+    : sums(FLAT.filter(s => !tied.includes(s)).map(s => aliveOf(dom[s])));
   const upTo = new Float64Array(flat.length);
   let run = 0;
   for (let t = 0; t < flat.length; t++) { run += flat[t]; upTo[t] = run; }
@@ -1224,9 +1204,9 @@ export function spreadsLeft(kn, keys, dom) {
 export function valuesOf(keys, dom, spent = false, ties = {}) {
   const values = Object.fromEntries(STAT_IDS.map(s => [s, new Uint8Array(SPAN)]));
   const grids = { def: new Uint8Array(SPAN * SPAN), spd: new Uint8Array(SPAN * SPAN) };
-  const { keys: list, dom: flat } = supported(keys, dom, ties);
-  if (!list.length || FLAT.some(s => !flat[s].includes(1))) return { values, grids };
-  const fits = hasTies(ties) ? tiedBudget(list, flat, ties, spent) : budgetTest(list, flat, spent);
+  const list = Array.isArray(keys) ? keys : [...keys];
+  if (!list.length || FLAT.some(s => !dom[s].includes(1))) return { values, grids };
+  const fits = hasTies(ties) ? tiedBudget(list, dom, ties, spent) : budgetTest(list, dom, spent);
   let any = false;
   for (const k of list) {
     if (!fits.key(k)) continue;
@@ -1238,7 +1218,7 @@ export function valuesOf(keys, dom, spent = false, ties = {}) {
     grids.spd[KEY_HP[k] * SPAN + KEY_SPD[k]] = 1;
   }
   if (!any) return { values, grids };
-  for (const [j, s] of FLAT.entries()) for (const v of aliveOf(flat[s])) if (fits.flat[j](v)) values[s][v] = 1;
+  for (const [j, s] of FLAT.entries()) for (const v of aliveOf(dom[s])) if (fits.flat[j](v)) values[s][v] = 1;
   return { values, grids };
 }
 
