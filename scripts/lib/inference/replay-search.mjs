@@ -19,7 +19,7 @@ import {
 import { applyJoints, indexJoints } from './joints.mjs';
 import { evProposals, healthDisplays } from './evs.mjs';
 import { atLine } from '../rng-control.mjs';
-import { printHpAsBefore } from '../rounded-hp.mjs';
+import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor, wished } from './hit-fit.mjs';
 
@@ -1828,7 +1828,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
   const battle = new Battle({ formatid });
   battle.reportPercentages = shown.some(line => /\/100/.test(line));
   battle.setPlayer('p1', { name: '', team: [set] });
-  printHpAsBefore(battle);
+  printAsBefore(battle);
   const mon = battle.sides[0].pokemon[0];
   const fractions = new Map([...new Set(names)].flatMap(name => {
     const keys = [name, `${name} ${slot.side} ${slot.name}`], all = [...keys, ...keys.map(grown)];
