@@ -43,7 +43,7 @@ import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, fo
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
 import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, creditReused, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
-import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
+import { applyJoints, indexJoints, projectSharedAttacks } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -4074,7 +4074,7 @@ function onlyLiveNature(kn) {
 const jointSlice = kn => kn && !kn.known ? (kn.natures ? onlyLiveNature(kn) : kn) : null;
 const jointKey = j => `${j.attacker}|${j.stat}|${j.defender}`;
 
-function settleJointSupport(knowledge, joints, orders, stars = new Map()) {
+function settleJointSupport(knowledge, joints, orders) {
   const index = indexJoints(joints);
   const hasNatures = index.length > 0 && [...knowledge.values()].some(kn => kn.natures);
   let moved = false;
@@ -4082,7 +4082,7 @@ function settleJointSupport(knowledge, joints, orders, stars = new Map()) {
   for (let n = 0; n < 8; n++) {
     const slices = hasNatures ? new Map([...knowledge].map(([id, kn]) => [id, kn.natures ? onlyLiveNature(kn) : kn])
       .filter(([, slice]) => slice)) : knowledge;
-    const cut = index.length && applyJoints(slices, index, orders, idle, stars);
+    const cut = index.length && applyJoints(slices, index, orders, idle);
     if (cut && hasNatures) {
       for (const id of slices.keys()) syncKnowledge(knowledge.get(id));
     }
@@ -7807,8 +7807,7 @@ async function inferOnce({
   // partner that cut removed is gone, and a speed or budget cut that follows
   // can remove the next one, until none of the three still moves.
   let finalJoints = result.joints || [];
-  const stars = new Map();
-  const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders, stars);
+  const jointCut = wantJoints && finalJoints.length && settleJointSupport(final, finalJoints, finalOrders);
   if (jointCut && ![...final.values()].some(kn => !kn.known && kn.natures)) {
     for (let n = 0; n < 2; n++) {
       const pass = await evidencePass({
@@ -7824,7 +7823,7 @@ async function inferOnce({
       for (const o of pass.orders) finalOrderMap.set(orderKey(o), o);
       finalOrders = [...finalOrderMap.values()];
       finalJoints = pass.readJoints?.() ?? finalJoints;
-      if (!settleJointSupport(final, finalJoints, finalOrders, stars) && !moved) break;
+      if (!settleJointSupport(final, finalJoints, finalOrders) && !moved) break;
     }
   }
 
@@ -8333,7 +8332,6 @@ export async function inferSpreads(options) {
       ? await inferClosed(options, {}) : await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
       const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
-      for (const id of projectTeamConsistency(res.knowledge, res.joints, res.orders)) moved.add(id);
       for (const p of res.pokemon) {
         if (moved.has(p.id)) Object.assign(p, summarise(res.knowledge.get(p.id)));
       }

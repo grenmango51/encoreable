@@ -425,14 +425,14 @@ async function* fitTogether(trial, targets, slots, options, work, finished, refi
   }
   const links = indexJoints(pass.joints || []);
   const orders = pass.orders || [];
-  // What a pair or star last removed nothing from carries over to a proposal:
+  // What a pair last removed nothing from carries over to a proposal:
   // its Pokemon only lose spreads from here, and most are not touched by it.
   const still = new Map();
   // One pass over the pairs is enough for a proposal, which only a rebuild
-  // judges: whole stars and further rounds cost more than they redirect.
+  // judges: further rounds cost more than they redirect.
   const settle = (map, idle, whole = false) => {
     for (let n = 0; n < (whole ? 4 : 1); n++) {
-      let moved = links.length && applyJoints(map, links, orders, idle, whole ? idle : null);
+      let moved = links.length && applyJoints(map, links, orders, idle);
       moved = orderSpeeds(map, orders) || moved;
       for (const kn of map.values()) if (!kn.known) moved = tighten(kn) || moved;
       if (!moved) break;

@@ -16,9 +16,9 @@ import { writeReconstruction } from './lib/recordings.mjs';
 import { evidencePass } from './lib/inference/evidence.mjs';
 import { clearCensus, takeCensus } from './lib/inference/census.mjs';
 import { combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
-import { applyJoints, applyStar, applyStarProofs, indexJoints, projectSharedAttacks, projectTeamConsistency } from './lib/inference/joints.mjs';
+import { applyJoints, indexJoints, projectSharedAttacks } from './lib/inference/joints.mjs';
 import {
-  BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge,
+  BUDGET, FLAT, KEYED, KEYS, KEY_DEF, KEY_HP, KEY_SPD, KEY_SUM, SPAN, aliveOf, closestSpread, containsSpread, freshKnowledge, intersectKnowledge, orderSpeeds,
   STAT_IDS, keyOf, newTie, packKnowledge, pinKnowledge, restrictKnowledge, spreadAt, spreadReachable, spreadsLeft, tieHas, tighten, typicalSpread, unpackKnowledge, valuesOfKnowledge,
 } from './lib/inference/knowledge.mjs';
 import { ACTION_KINDS, moveReseatsQueue } from './lib/inference/speed.mjs';
@@ -750,175 +750,6 @@ function checkKeyedPairTies() {
     assert.deepEqual(all.filter(s => containsSpread(kn, evs(s))), real);
     assert(containsSpread(kn, closestSpread(kn, evs({ k: focalKeys[1], atk: 8, spe: 3 }))));
   }
-}
-
-function checkStarCutoffs() {
-  const focalKeys = [keyOf(0, 0, 2), keyOf(0, 1, 1), keyOf(0, 2, 0)];
-  const partnerKeys = [keyOf(0, 0, 0), keyOf(0, 1, 0)];
-  const pairs = [[1, 2], [1, 1], [2, 1]];
-  const mask = value => [1 << value, 0];
-  const classes = 10_000;
-  const keyBudget = 10_000;
-  const knowledge = (keys) => {
-    const kn = freshKnowledge({}, false);
-    kn.keys.fill(0);
-    for (const k of keys) kn.keys[k] = 1;
-    kn.dom.atk.fill(0);
-    kn.dom.atk.fill(1, 1, 3);
-    kn.dom.spa.fill(0);
-    kn.dom.spa[0] = 1;
-    kn.dom.spe.fill(0);
-    kn.dom.spe[0] = 1;
-    return kn;
-  };
-  const run = (order, limits = {}, later = () => {}) => {
-    const focal = knowledge(focalKeys);
-    const arms = ['p2:0', 'p2:1'].map((side, i) => {
-      const partner = knowledge(partnerKeys);
-      partner.ties.atk = newTie();
-      partnerKeys.forEach((k, j) => partner.ties.atk.set(mask(j + 1), 2 * k));
-      const [out, back] = indexJoints([
-        { attacker: 'p1:0', defender: side, stat: 'atk', rows: partnerKeys.map((k, j) => [k, ...mask(j + 1)]) },
-        { attacker: side, defender: 'p1:0', stat: 'atk', rows: focalKeys.map((k, j) => [k, ...mask(order[j][i])]) },
-      ]);
-      return { partner, outgoing: [out], incoming: [back], rules: [] };
-    });
-    const work = { star: true, keys: keyBudget, classes, flat: 10_000, planes: 100, profiles: 100, 'speed tests': 0, ...limits };
-    const proofs = [];
-    applyStar(focal, arms, work, proofs);
-    const beforeProofs = { keys: aliveOf(focal.keys), work: work.keys };
-    later(focal, work);
-    applyStarProofs(proofs, work);
-    const keys = [focal, ...arms.map(arm => arm.partner)].map(kn => aliveOf(kn.keys));
-    return { work, keys, beforeProofs, focalAttack: aliveOf(focal.dom.atk), attackTie: focal.ties.atk };
-  };
-
-  const input = [focalKeys, partnerKeys, partnerKeys];
-  for (const order of [pairs, pairs.toReversed()]) {
-    const full = run(order);
-    assert.equal(full.work.capped, undefined);
-    assert.deepEqual(full.keys, [[focalKeys[1]], [partnerKeys[0]], [partnerKeys[0]]]);
-    assert.deepEqual(full.focalAttack, [1]);
-
-    const grouping = run(order, { keys: focalKeys.length - 1 });
-    assert.equal(grouping.work.capped, 'keys');
-    assert.equal(grouping.work.phase, 'grouping keys');
-    assert.deepEqual(grouping.keys, input);
-
-    const matching = run(order, { planes: 2 });
-    assert.equal(matching.work.capped, 'planes');
-    assert.equal(matching.work.phase, 'arm matching');
-    assert.deepEqual(matching.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
-    assert.deepEqual(matching.focalAttack, [1, 2]);
-
-    const reverse = run(order, { classes: classes - full.work.classes - 1 });
-    assert.equal(reverse.work.capped, 'classes');
-    assert.equal(reverse.work.phase, 'partner projection');
-    assert.deepEqual(reverse.keys, [full.keys[0], full.keys[1], partnerKeys]);
-    assert.deepEqual(reverse.focalAttack, full.focalAttack);
-
-    for (const capped of [grouping, matching, reverse]) {
-      for (const [i, keys] of full.keys.entries()) {
-        assert(keys.every(k => capped.keys[i].includes(k)), `${capped.work.phase} cut a key kept by the full star`);
-      }
-    }
-  }
-
-  // The two surviving keys require different Attack values. The ordinary
-  // sweep pays for grouping regardless of whether a reverse scan finishes.
-  const tieOrder = [[1, 2], [1, 1], [2, 2]];
-  const keyVisits = focalKeys.length + 2 * partnerKeys.length;
-  const tied = run(tieOrder);
-  assert.equal(tied.work.capped, undefined);
-  assert.equal(tied.work.keys, keyBudget - keyVisits);
-  assert.deepEqual(tied.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
-  assert.deepEqual(tied.focalAttack, [1, 2]);
-  const attackByKey = tied.keys[0].map(k => tied.focalAttack.filter(attack => tieHas(tied.attackTie, k, attack)));
-  assert.deepEqual(attackByKey, [[1], [2]]);
-
-  const reverseClasses = classes - tied.work.classes - 1;
-  const publication = focalKeys.length + KEYS + FLAT.length * SPAN;
-  const partial = run(tieOrder, { planes: 3 });
-  assert.equal(partial.work.capped, 'planes');
-  assert.deepEqual(partial.keys, [focalKeys.slice(1), partnerKeys, partnerKeys]);
-  // The cheap fixture cannot allocate a full-sized tie at this cap. With
-  // enough key budget the completed middle group excludes Attack 2 there.
-  assert.equal(partial.attackTie, undefined);
-  const partialPaid = run(tieOrder, { planes: 3, keys: keyBudget + KEYS });
-  assert.deepEqual(partialPaid.focalAttack, [1, 2]);
-  assert(tieHas(partialPaid.attackTie, focalKeys[1], 1));
-  assert(!tieHas(partialPaid.attackTie, focalKeys[1], 2));
-  assert(tieHas(partialPaid.attackTie, focalKeys[2], 1));
-  assert(tieHas(partialPaid.attackTie, focalKeys[2], 2));
-
-  const paid = run(tieOrder, { keys: keyVisits + publication, classes: reverseClasses }, (_, work) => {
-    work.flat = 0;
-  });
-  assert.equal(paid.work.capped, 'classes');
-  assert.equal(paid.work.phase, 'partner projection');
-  assert.deepEqual(paid.beforeProofs, { keys: focalKeys, work: publication });
-  assert.equal(paid.work.keys, 0);
-  assert.deepEqual(paid.keys, tied.keys);
-  assert.deepEqual(paid.focalAttack, tied.focalAttack);
-  assert.deepEqual(paid.attackTie, tied.attackTie);
-
-  const allocation = run(tieOrder, { keys: keyVisits + publication - 1, classes: reverseClasses });
-  assert.equal(allocation.work.capped, 'classes');
-  assert.equal(allocation.work.phase, 'partner projection');
-  assert.equal(allocation.work.keys, publication - 2 - KEYS - 2 * (FLAT.length + 1));
-  assert.deepEqual(allocation.keys, tied.keys);
-  assert.deepEqual(allocation.focalAttack, [1, 2]);
-  assert.deepEqual(allocation.keys[0].map(k => allocation.focalAttack.filter(attack => tieHas(allocation.attackTie, k, attack))), attackByKey);
-
-  const later = run(tieOrder, { classes: reverseClasses }, focal => {
-    focal.keys[focalKeys[1]] = 0;
-    focal.ties.atk = newTie();
-    focal.ties.atk.set(mask(1), 2 * focalKeys[2]);
-  });
-  assert.deepEqual(later.keys[0], [focalKeys[2]]);
-  assert(!tieHas(later.attackTie, focalKeys[2], 1));
-  assert(!tieHas(later.attackTie, focalKeys[2], 2));
-
-  // Both key groups share the same arm masks, which allow (1, 1) and (2, 2).
-  // Only the wider group has room for (2, 2). The scan fits in the flat
-  // budget, but there is no work left for the full projection.
-  const wider = keyOf(30, 30, 2);
-  const narrower = keyOf(30, 30, 3);
-  const [partnerKey] = partnerKeys;
-  const attackRow = { attacker: 'p1:0', defender: 'p2:0', stat: 'atk' };
-  const matchedRows = partnerKeys.map((k, i) => [k, ...mask(i + 1)]);
-  const ordinaryRows = [
-    { ...attackRow, rows: matchedRows },
-    { ...attackRow, stat: 'spa', rows: matchedRows },
-  ];
-  const pairRow = { ...attackRow, rows: [[partnerKey, 6, 0]], pairRows: [['spa', [[partnerKey, [1, 2, 2, 4]]]]] };
-  for (const [keys, rows] of [[[partnerKey], [pairRow]], [partnerKeys, ordinaryRows]]) {
-    const focal = knowledge([wider, narrower]);
-    focal.dom.spa.set(focal.dom.atk);
-    const arms = [
-      { partner: knowledge(keys), outgoing: indexJoints(rows), incoming: [], rules: [] },
-      { partner: knowledge([partnerKey]), incoming: [], rules: [],
-        outgoing: indexJoints([{ ...attackRow, defender: 'p2:1', rows: [[partnerKey, 6, 0]] }]) },
-    ];
-    const work = { star: true, keys: 2 * KEYS + keyBudget, classes, flat: 2 * FLAT.length * SPAN + 17,
-      planes: 100, profiles: 100, 'speed tests': 0 };
-    const proofs = [];
-    applyStar(focal, arms, work, proofs);
-    assert.equal(work.capped, 'flat');
-    assert.equal(work.phase, 'focal projection');
-    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
-    const keysLeft = work.keys;
-    applyStarProofs(proofs, work);
-    assert.equal(work.keys, keysLeft - 2 * FLAT.length - 2 * (KEYS + 1));
-    assert.deepEqual(aliveOf(focal.keys), [wider, narrower]);
-    for (const stat of ['atk', 'spa']) {
-      assert(tieHas(focal.ties[stat], narrower, 1));
-      assert(!tieHas(focal.ties[stat], narrower, 2));
-      assert(tieHas(focal.ties[stat], wider, 1));
-      assert(tieHas(focal.ties[stat], wider, 2));
-    }
-  }
-  console.log('PASS: complete damage stars preserve their key budget and cutoff results preserve all full-scan keys.');
 }
 
 {
@@ -1839,7 +1670,7 @@ async function checkClosedUsage(dex) {
   checkBestOfUsageCut();
 }
 
-function checkTeamConsistency() {
+function checkJointCrossAndKnown() {
   const make = (keys, { atk = [0], spa = [0], spe = [0] } = {}, known = false) => {
     const kn = freshKnowledge(known ? { evs: { hp: KEY_HP[keys[0]], def: KEY_DEF[keys[0]], spd: KEY_SPD[keys[0]], atk: atk[0], spa: spa[0], spe: spe[0] } } : {}, known);
     if (known) return kn;
@@ -1853,52 +1684,9 @@ function checkTeamConsistency() {
   };
   const speeds = Array.from({ length: SPAN }, (_, sp) => sp);
 
-  // 1. 4-Pokémon cycle (a >= c >= d >= b and a hits b): pair, star, and
-  // triangle projections keep (bulky, spe=20), while global team consistency
-  // proves a.atk + a.spe = 30 + 20 > 46 impossible.
-  {
-    const a = 'p1:0', b = 'p2:0', c = 'p1:1', d = 'p2:1';
-    const kA = keyOf(20, 0, 0), weak = keyOf(0, 0, 0), bulky = keyOf(0, 10, 0), k0 = keyOf(0, 0, 0);
-    const map = new Map([
-      [a, make([kA], { atk: [0, 30], spe: [10, 20] })],
-      [b, make([weak, bulky], { spe: [10, 20] })],
-      [c, make([k0], { spe: [10, 20] })],
-      [d, make([k0], { spe: [10, 20] })],
-    ]);
-    const joints = indexJoints([{ attacker: a, defender: b, stat: 'atk', rows: [[weak, 1, 0], [bulky, 1 << 30, 0]] }]);
-    const orders = [
-      { fast: d, slow: b, tf: speeds, ts: speeds },
-      { fast: c, slow: d, tf: speeds, ts: speeds },
-      { fast: a, slow: c, tf: speeds, ts: speeds },
-    ];
-    applyJoints(map, joints, orders);
-    projectSharedAttacks(map, joints, orders);
-    assert(containsSpread(map.get(b), { def: 10, spe: 20 }), 'pair/star/triangle projections should not close the 4-cycle');
-    projectTeamConsistency(map, joints, orders);
-    assert(!containsSpread(map.get(b), { def: 10, spe: 20 }), 'projectTeamConsistency must eliminate the 4-cycle FP');
-    assert(containsSpread(map.get(b), { def: 10, spe: 10 }) && containsSpread(map.get(b), { def: 0, spe: 20 }));
-  }
-
-  // 2. nf === 2 (atk + spa with no Speed orders): stride indexing must keep
-  // asymmetric (atk=3, spa=7) and drop swapped (atk=7, spa=3).
-  {
-    const a = 'p1:0', b = 'p2:0';
-    const kA = keyOf(20, 20, 16), kB = keyOf(0, 0, 0);
-    const map = new Map([
-      [a, make([kA], { atk: [3, 7], spa: [3, 7], spe: [0] })],
-      [b, make([kB], { spe: [0] })],
-    ]);
-    const joints = indexJoints([
-      { attacker: a, defender: b, stat: 'atk', rows: [[kB, 1 << 3, 0]] },
-      { attacker: a, defender: b, stat: 'spa', rows: [[kB, 1 << 7, 0]] },
-    ]);
-    projectTeamConsistency(map, joints, []);
-    assert(containsSpread(map.get(a), { hp: 20, def: 20, spd: 16, atk: 3, spa: 7, spe: 0 }));
-    assert(!containsSpread(map.get(a), { hp: 20, def: 20, spd: 16, atk: 7, spa: 3, spe: 0 }));
-  }
-
-  // 3. hasCross joint-row consistency: kBad requires atk=1 on spe=1 while the
-  // cross row requires atk=2 on (a.spe=1, b.spe=1).
+  // hasCross joint-row consistency: kBad requires atk=1 on spe=1 while the
+  // cross row requires atk=2 on (a.spe=1, b.spe=1). Pair projection keeps
+  // every consistent spread and drops the inconsistent ones.
   {
     const a = 'p1:0', b = 'p2:0';
     const k0 = keyOf(0, 0, 0), k1 = keyOf(1, 0, 0), kBad = keyOf(2, 0, 0);
@@ -1917,7 +1705,7 @@ function checkTeamConsistency() {
         rows: [[[k0, k1, kBad], [0, 1 << 1, 1, 1 << 2, 2, 0, 3, 0]]],
       }],
     }]);
-    projectTeamConsistency(new Map([[a, A], [b, B]]), joints, []);
+    applyJoints(new Map([[a, A], [b, B]]), joints, []);
     assert.equal(B.keys[kBad], 0);
     assert.equal(B.keys[k0], 1);
     assert.equal(B.keys[k1], 1);
@@ -1925,8 +1713,8 @@ function checkTeamConsistency() {
     assert(!containsSpread(A, { atk: 1, spe: 1 }) && !containsSpread(A, { atk: 2, spe: 0 }));
   }
 
-  // 4. Known-Pokémon interaction: constrains unknown partners without mutating
-  // the known Pokémon's own knowledge.
+  // Known-Pokémon interaction: orderSpeeds + applyJoints keep every valid
+  // spread on unknown partners without mutating the known Pokémon's knowledge.
   {
     const a = 'p1:0', b = 'p2:0', k = 'p2:1';
     const k0 = keyOf(0, 0, 0);
@@ -1936,17 +1724,19 @@ function checkTeamConsistency() {
     const K = make([k0], { spe: [5] }, true);
     const snap = () => JSON.stringify([[...K.keys], FLAT.map(s => [...K.dom[s]]), K.ties]);
     const before = snap();
+    const map = new Map([[a, A], [b, B], [k, K]]);
     const joints = indexJoints([{ attacker: a, defender: b, stat: 'atk', rows: [[k0, 1, 0]] }]);
     const orders = [
       { fast: k, slow: a, tf: speeds, ts: speeds },
       { fast: a, slow: b, tf: speeds, ts: speeds },
     ];
-    projectTeamConsistency(new Map([[a, A], [b, B], [k, K]]), joints, orders);
+    orderSpeeds(map, orders);
+    applyJoints(map, joints, orders);
     assert.equal(Math.max(...aliveOf(A.dom.spe)), 5);
     assert.equal(Math.max(...aliveOf(B.dom.spe)), 5);
     assert.equal(snap(), before);
   }
-  console.log('PASS: projectTeamConsistency handles 4-mon cycles, nf=2 atk+spa strides, crossRows, and known Pokemon.');
+  console.log('PASS: applyJoints handles crossRows and known-Pokemon order propagation.');
 }
 
 async function checkClosedStage2(dex, formatid) {
@@ -2342,9 +2132,8 @@ console.log('PASS: loopback configuration and format verification successful.');
 // subprocess fail here before it repeats the inference checks.
 checkOracleNodeLimit();
 console.log('PASS: oracle parity uses the original node cutoff, including after a late simulator load.');
-checkStarCutoffs();
 checkKeyedPairTies();
-checkTeamConsistency();
+checkJointCrossAndKnown();
 checkPriorityStandIns(championsDex, format.id);
 await checkUnshownMoveCategory(championsDex, format.id);
 await checkIndependentClosedProof(championsDex, format.id);
