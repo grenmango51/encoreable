@@ -397,11 +397,13 @@ function planSegment(segment, dex, readAnnouncements) {
  * moves it, so the charge turn keeps its other targets as variants, and
  * `carriedInto` names the turn they show on.
  */
-function recoverChargeTargets(plans) {
+function recoverChargeTargets(plans, dex) {
   for (const [k, plan] of plans.entries()) {
     for (const side of ['p1', 'p2']) {
       for (const [slot, action] of plan.actions[side].entries()) {
-        if (!action || action.target || !action.needsTarget) continue;
+        // A failure can hide the target too. A later use is then
+        // a fresh choice, which can even have a different PP cost.
+        if (!action || action.target || !action.needsTarget || !dex.moves.get(action.moveid).flags.charge) continue;
         // The stored choice follows its user through position swaps. The
         // next request names the slot it occupied at the end of this turn.
         let current = slot;
@@ -5392,7 +5394,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   const sheets = plain ? null : sheetsOf(formatid, packedTeams, channel, guessed);
   const unmasked = unmaskWithSheet(lines, sheets, forced, trialPlan);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
-  recoverChargeTargets(fullPlans);
+  recoverChargeTargets(fullPlans, dex);
   recoverRepeatedTargets(fullPlans, splitTurns(unmasked.lines));
   const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
   const segments = fullSegments.slice(0, segLimit);
