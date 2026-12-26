@@ -2753,10 +2753,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     return trial;
   };
+  const fullHps = new Map();
+  const fullHp = ({ species, level, evs, ivs }) => {
+    const key = [species, level, evs.hp, ivs?.hp].join();
+    if (!fullHps.has(key)) {
+      const model = new Battle({ formatid });
+      try { fullHps.set(key, hpAt(model, model.dex.species.get(species), { species, level, evs, ivs }, evs.hp)); } finally { model.destroy(); }
+    }
+    return fullHps.get(key);
+  };
   // Move an assumed item off another slot if the validator's clause requires
   // it. Fixed equipment never moves. The whole changed team is revalidated.
   const replace = (current, slot, patch) => {
     const { s, i } = slot;
+    // A maximum the replay prints stays as it is: what a patch takes from it comes from the other stats.
+    const was = current[s][i], after = { ...was, ...patch };
+    if (slot.max && patch.evs && patch.evs.hp < was.evs.hp && fullHp(was) === slot.max && fullHp(after) !== slot.max) {
+      const evs = { ...patch.evs, hp: was.evs.hp }, [raised] = STAT_IDS.filter(x => x !== 'hp').sort((a, b) => (evs[b] - was.evs[b]) - (evs[a] - was.evs[a]));
+      if (fullHp({ ...after, evs }) === slot.max) patch = { ...patch, evs: invest(evs, 'hp', evs.hp, training.budget, undefined, raised) };
+    }
     const next = current.slice();
     const team = next[s] = current[s].slice();
     // A one-stat change must preserve the other IVs selected by
