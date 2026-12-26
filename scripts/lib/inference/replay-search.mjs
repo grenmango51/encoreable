@@ -4086,7 +4086,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // failed only in the trial, one of the two shares a move that the other has, or both have one more.
     const trySame = async () => {
       const { dex } = validator, { onTryHit } = dex.moves.get(want[3]);
-      if (!failedOnlyIn(got, want) || !/\.foes\(\)[^]*\.moves\b/.test(String(onTryHit))) return false;
+      const remove = failedOnlyIn(want, got);
+      if ((!remove && !failedOnlyIn(got, want)) || !/\.foes\(\)[^]*\.moves\b/.test(String(onTryHit))) return false;
       const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const parts = x => {
         const { species, moves, boxes } = best.sets[x.s][x.i], guessed = boxes?.standIns || [];
@@ -4096,6 +4097,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const having = ({ slot, own, guessed }, move) => (own.includes(move) || guessed.includes(move) ? null :
         { slot, patch: { moves: [...own, move, ...guessed.slice(0, 3 - own.length)] } });
       for (const foe of slot ? [...standing(diff, turns, slots).values()].filter(x => x && x.side !== slot.side) : []) {
+        // The inverse disagreement can come from an optional guess
+        // on either side. Both sets can need their guesses removed.
+        if (remove) {
+          const [first, second] = [slot, foe].flatMap(x => {
+            const moves = !x.pinned && withoutFillers(best.sets[x.s][x.i]);
+            return moves ? [{ slot: x, patch: { moves } }] : [];
+          });
+          if (first && await tryChange(first.slot, first.patch, best, second)) return true;
+          continue;
+        }
         const user = parts(slot), other = parts(foe), before = (turns[diff.turn] || []).slice(diff.index);
         // One that this foe uses from here on was not taken from it.
         const used = [...before, ...turns.slice(diff.turn + 1, diff.turn + 3).flat()].map(line => line.split('|')).filter(p => p[1] === 'move' && identName(p[2]) === foe.name).map(p => p[3]);
