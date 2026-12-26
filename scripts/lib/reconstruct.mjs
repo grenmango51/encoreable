@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, beatUpOff, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -665,6 +665,7 @@ function stayImpossibleForZoroark(rawLines, seenLines, stayAt, side, sheet) {
     if (zoroarkUnique && who && who[2] === side && who[1] !== slot && who[3] === zoroark.name) return true;
     if (q[1] === '-activate' && line.includes(`${slot}: `)) {
       abilitySpoiled = true;
+      if (CALLED_BACK.test(line) && q[2].startsWith(slot)) illusionSuppressed = true;
       if (/^move: (Mimic|Sketch)$/.test(q[3] || '')) moveSpoiled = true;
     }
     if (!abilitySpoiled && (q[1] === '-fieldstart' || q[1] === '-weather')) {
