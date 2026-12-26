@@ -4225,6 +4225,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         reads ??= await inspectStats(best);
         const model = new Battle({ formatid });
         try {
+          const lowered = [];
           for (const { slot, stat } of reads.amounts) {
             const set = best.sets[slot.s][slot.i];
             const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
@@ -4234,6 +4235,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const most of [true, false]) {
               if (done() || next.built.report.complete) return further();
               const patch = heldEnd(model, set, stat, most, natures, training, free);
+              if (!most && patch) lowered.push({ slot, stat, low: patch, natures, free });
               if (patch) await tryChange(slot, patch);
             }
           }
@@ -4245,6 +4247,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const fixed = options.sets[slot.s][slot.i].nature;
             for (const patch of levels(set, stat, model.dex, fixed, training)) {
               if (done() || await tryChange(slot, { ...patch, item: '' })) return further();
+            }
+          }
+          // A comparison can require both stats of one participant to
+          // change. Lower one first so the other can spend what it frees.
+          if (!further()) for (const { slot, stat, low, natures, free } of lowered) {
+            for (const other of reads.amounts) {
+              if (other.slot !== slot || other.stat === stat || done()) continue;
+              const high = heldEnd(model, { ...best.sets[slot.s][slot.i], ...low }, other.stat, true, natures, training, free);
+              if (high && await tryChange(slot, high)) return true;
             }
           }
         } finally { model.destroy(); }
