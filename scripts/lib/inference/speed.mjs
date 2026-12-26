@@ -449,11 +449,16 @@ export function attachSpeed(battle, {
       sync();
       // Where each acting Pokemon stands as the queue is sorted: a switch line
       // names the Pokemon coming in, never the one in that slot.
+      // An EV reading has a verified whole log, hence no cutoff
+      // guesses. It only compares distinct Pokemon of the same order.
+      // Keep lone actions in the trace, without simulating their tables.
+      const compared = a => !speedInputs || this.list.some(b =>
+        b.order === a.order && b.pokemon && b.pokemon !== a.pokemon);
       const entry = {
         turn: battle.turn,
         ordinal: sortOrdinal,
         list: this.list.map((a) => {
-          const moves = a.choice === 'move' && a.pokemon ? movePriorities(a) : null;
+          const moves = a.choice === 'move' && a.pokemon && compared(a) ? movePriorities(a) : null;
           const p = a.pokemon || null;
           // Read here, at the sort: switching out clears `transformed`.
           const poolOpen = !!p && (p.dynamaxLevel === 0 || (!!p.transformed && copiedOpen.get(p) !== false));
@@ -467,7 +472,7 @@ export function attachSpeed(battle, {
       };
       for (const item of entry.list) {
         const rec = item.pokemon && byPokemon.get(item.pokemon);
-        if (rec && !entry.speeds.has(rec)) entry.speeds.set(rec, speedTable(rec));
+        if (rec && !entry.speeds.has(rec) && compared(item)) entry.speeds.set(rec, speedTable(rec));
       }
       sortOrdinal++;
       sorts.push(entry);

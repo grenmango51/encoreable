@@ -1490,7 +1490,9 @@ function readTraining(context) {
     rec.flat = { spe: Uint8Array.of(1) };
   }
   const refused = new Map();
-  const speed = attachSpeed(battle, {
+  // A private HP trial returns its proposals before the order pass.
+  // It never reads a Speed table or projects an order.
+  const speed = !context.suggest && attachSpeed(battle, {
     ...context, sync() {}, frames: null, unmaskedAfter: () => false, speedInputs,
     measure: rec => rec.flat.spe.slice(),
     cutOf(rec, previous) {
@@ -1547,7 +1549,7 @@ function readTraining(context) {
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
-      context.suggest?.finish(chains, spaceOf, displaysFor);
+      if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
       speed.apply(rules, refused);
