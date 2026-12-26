@@ -2287,11 +2287,17 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     // Typed moves and event sets may require particular IVs. Let the
     // validator fill them if the first proposed IVs conflict.
     while (pinned && guesses.length > 1 && !legalSet(current, { ...set, ...guesses[0] })) guesses.shift();
-    if (training.evs && !pinned) legalStart(current, set, guesses, training);
     // The IVs of a typed move can take a point of HP off the maximum printed.
     if (max && training.evs && !pinned) for (const guess of guesses) {
       const filled = { ...set, ...guess, ...(guess.ivs && { ivs: { ...guess.ivs } }) };
-      current.validateSet(filled, {});
+      // A low maximum can suggest an HP IV incompatible with the
+      // other IVs of a typed move. Start again with the validator's
+      // own choices before looking for a compatible combination.
+      if (current.validateSet(filled, {})?.length && guess.ivs) {
+        delete guess.ivs;
+        filled.ivs = set.ivs && { ...set.ivs };
+        current.validateSet(filled, {});
+      }
       if (hpAt(model, species, filled, guess.evs.hp) === max) continue;
       let hp = hpGuess(model, filled, max);
       // Other IVs can give it the same type and leave that point where it is.
@@ -2307,6 +2313,9 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       }
       if (hp !== undefined) Object.assign(guess, { evs: invest(guess.evs, 'hp', hp, training.budget), ivs: TeamValidator.fillStats(filled.ivs, training.ivCap) });
     }
+    // Matching the printed maximum may spend the last EV, so check
+    // the actual opening spread after any IV and investment edits.
+    if (training.evs && !pinned) legalStart(current, set, guesses, training);
     // Rank further items by what the simulator asked about near the
     // mismatch. An untried item is still in the evidence domain.
     const extraItems = (queries, like = null) => {
