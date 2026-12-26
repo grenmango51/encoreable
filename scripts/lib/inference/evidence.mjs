@@ -5485,6 +5485,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // the outcome is public and the move is replayed with that outcome.
   const pureRatio = (name, fn) => name === 'onModifyCritRatio' &&
     /^\s*onModifyCritRatio\s*\(\s*(\w+)\s*\)\s*\{\s*return\s+\1\s*\+\s*\d+\s*;?\s*\}$/.test(String(fn));
+  // detFractionalPriority refuses consumption. A state check that
+  // only guards a publicly announced consumption cannot affect that
+  // answer. Require the handler to have no other nonempty return.
+  const announcedPriority = fn => {
+    const source = String(fn);
+    const match = /^onFractionalPriority\(\w+,\s*(\w+),[^)]*\)\s*\{([^{}]*)\{\s*if\s*\(\1\.eatItem\(\)\)\s*\{\s*this\.add\(["']-activate["'],\s*\1,[^;]*\);\s*return\s+[\d.]+;?\s*\}\s*\}\s*\}$/.exec(source);
+    if (!match || source.includes('[silent]')) return false;
+    const tests = match[2].replace(/\breturn\s*;/g, '').replace(/\.hasAbility\(["']\w+["']\)/g, '');
+    return !/\breturn\b|\b(?!if\b)\w+\s*\(|=(?!=)|\+\+|--/.test(tests.replace(/===|!==|<=|>=/g, ''));
+  };
   const isPublicStart = (c) => {
     const fn = c?.onStart;
     if (typeof fn !== 'function') return false;
@@ -5516,7 +5526,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   // 0: never asked in the run; 1: asked, and asked again dry it answers as it
   // would have; 2: asked, and it would have answered from a state it builds up.
-  const bearing = (slot, id, looked, forPrepared = false) => {
+  const bearing = (slot, id, looked, mode = false) => {
+    const forPrepared = mode?.unannounced ? false : mode;
     const names = looked.get(slot.rec.pokemon);
     if (!names || !id) return 0;
     const info = infoOf(slot.kind, id);
@@ -5532,7 +5543,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // modifiers are read directly during `getDamage`.
         } else {
           if (typeof fn === 'function' && STATEFUL.test(String(fn)) &&
-              !(training && forPrepared && name === 'onDamage' && SETS_FLAG.test(String(fn)))) return 2;
+              !(training && forPrepared && name === 'onDamage' && SETS_FLAG.test(String(fn))) &&
+              !(mode?.unannounced === slot.rec.pokemon && slot.kind === 'item' &&
+                name === 'onFractionalPriority' && announcedPriority(fn))) return 2;
           b = 1;
         }
       }
@@ -5868,8 +5881,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     },
     // What `fn` gives under each that bears on it, as a list: null where one
     // bears on it in a way a dry run cannot ask.
-    each(fn) {
-      const alts = hiddenAlternatives(() => guarded(fn));
+    each(fn, mode) {
+      const alts = hiddenAlternatives(() => guarded(fn), undefined, undefined, mode);
       hiddenSafe++;
       try {
         if (alts === false) return null;
