@@ -1234,7 +1234,7 @@ function supportDamage(axes, maxima, losses, link, ask) {
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains, links) {
+function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   // Knockouts have their own allowance so a new proof never displaces
@@ -1244,7 +1244,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, ask, afterSkippedBatch) => {
+  return (hit, inputs, ask, held, afterSkippedBatch) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1404,6 +1404,34 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
         link?.apply();
       }
+      if (held) {
+        // Only a completed projection and a damage line inside this
+        // simulator call can exclude a class. Test the same losses as
+        // the stat projection, including every compatible HP maximum.
+        const { amounts, slot } = held;
+        const [{ rec, stat, space, own }] = axes;
+        const min = faint && Math.min(...starts);
+        // Keep one initial stat per item across the hits that read it.
+        // Which items are inert can differ between moves, so expand
+        // their common row before intersecting with an earlier one.
+        const masks = new Map();
+        for (const [item, rows] of amounts) {
+          let mask = 0n;
+          for (const [i, value] of space.values.entries()) {
+            if (space.allowed[i] && [...rows.get(value)].some(n => faint ? n >= min : losses.has(n))) mask |= storedBit(i);
+          }
+          masks.set(item, mask);
+        }
+        const earlier = heldStats.get(space)?.possible;
+        const possible = new Map();
+        for (const id of slot.ids) {
+          const fits = (masks.get(id) ?? masks.get('') ?? 0n) & (earlier?.get(id) ?? -1n);
+          possible.set(id, fits);
+        }
+        if ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own)) {
+          heldStats.set(space, { rec, stat, own, possible });
+        }
+      }
       // A hit recovered by skipping an earlier batch must not displace
       // the shared reader's independent link to the HP history.
       if (!afterSkippedBatch) context.covered?.add(start);
@@ -1482,7 +1510,10 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
-  const speed = attachSpeed(battle, {
+  const heldStats = new Map(), refused = new Map();
+  // A private HP trial returns its proposals before the order pass.
+  // It never reads a Speed table or projects an order.
+  const speed = !context.suggest && attachSpeed(battle, {
     ...context, sync() {}, frames: null, unmaskedAfter: () => false, speedInputs,
     measure: rec => rec.flat.spe.slice(),
     cutOf(rec, previous) {
@@ -1540,7 +1571,7 @@ function readTraining(context) {
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
-    damage: damageReader(context, spaceOf, displaysFor, chains, links),
+    damage: damageReader(context, spaceOf, displaysFor, chains, links, heldStats),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: responseReader(context, spaceOf, displaysFor, chains),
@@ -1549,10 +1580,25 @@ function readTraining(context) {
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
-      context.suggest?.finish(chains, spaceOf, displaysFor);
+      if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
-      speed.apply(rules);
+      // An item has to explain the losses and the orders together.
+      // Let the orders see which items still fit every damage row,
+      // then project only the rows of the surviving items.
+      for (const { rec, possible } of heldStats.values()) {
+        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
+        for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
+      }
+      speed.apply(rules, refused);
+      for (const [space, { rec, stat, own, possible }] of heldStats) {
+        let support = 0n;
+        for (const [id, fits] of possible) if (!refused.get(rec.id).has(id)) support |= fits;
+        if (!(support & storedBit(own)) || !space.allowed.some((yes, i) => yes && !(support & storedBit(i)))) continue;
+        const before = evSummary(rec.kn);
+        project(rec, stat, space, space.values.map((_, i) => !!(support & storedBit(i))));
+        events.push({ turn: battle.turn, what: `${rec.name}'s hits with one held item`, cuts: [cut(rec, before)] });
+      }
       links?.finish(context);
       // The one-link representation avoids splitting nature profiles by
       // maximum. If several stats share a maximum, the shared reader's
@@ -1587,7 +1633,7 @@ function readTraining(context) {
         });
       }
     },
-    result: () => ({ checks, events, hiddenTaint: tainted() }),
+    result: () => ({ checks, events, refused, hiddenTaint: tainted() }),
   };
 }
 
@@ -1719,6 +1765,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
       else if (!possible.size && !pin) {
+        for (const [id, excluded] of channel > 0 && known[channel - 1] && answer.refused || []) {
+          const choices = equipment.get(id);
+          const items = choices.items.filter(item => !excluded.has(toID(item)));
+          if (items.length) choices.items = items;
+        }
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, covered,
           natures: dex.natures.all().map(n => n.name) });
         for (const rec of extra.recs) {
@@ -1738,6 +1789,8 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
+    // Discard the item reading that used those same stat rows.
+    for (const [id, choices] of equipment) choices.items = survivingItems.get(id);
     for (const { kn } of units) {
       delete kn.initialStats;
       delete kn.link;
