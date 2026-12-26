@@ -977,8 +977,8 @@ async function paces(trial, turn, { ended = false, moves = false, closing = fals
 // The highest IV it can have there: the type of a Hidden Power can rule out 31.
 const topIv = (training, set, stat) => training.ivsOf(set, stat).at(-1);
 
-/** Every Speed a spread can give this set, with one way to get it. */
-export function speedsOf(battle, set, fixedNature, training) {
+/** One way to get each Speed, per nature when the forme can change. */
+export function speedsOf(battle, set, fixedNature, training, changesForm = false) {
   set = training.settled?.(set) ?? set;
   const { baseStats } = battle.dex.species.get(set.species);
   const natures = fixedNature ? [set.nature] : new Set([set.nature, 'Serious',
@@ -989,7 +989,9 @@ export function speedsOf(battle, set, fixedNature, training) {
       for (let v = 0; v <= training.cap; v += training.evs ? 4 : 1) {
         const evs = { ...set.evs, spe: v }, ivs = training.evs ? { ...set.ivs, spe: iv } : set.ivs;
         const value = battle.statModify(baseStats, { ...set, nature, evs, ivs: ivs || {} }, 'spe');
-        if (!found.has(value)) found.set(value, { value, v, set: { nature, evs, ivs: ivs || {} } });
+        // Equal on entry need not mean equal after a forme change.
+        const key = changesForm ? `${value}|${nature}` : value;
+        if (!found.has(key)) found.set(key, { value, v, set: { nature, evs, ivs: ivs || {} } });
       }
     }
   }
@@ -3175,10 +3177,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // One that was shown to have its Speed for its best stat (Quark Drive) keeps the others below it.
     const swiftest = new Set(turns.flat().map(line => /^\|-start\|(p[12])[a-d]: ([^|]*)\|(?:protosynthesis|quarkdrive)spe/.exec(line)?.slice(1).join(': ')));
     // Without a boost since it came in, only a Speed that the others can stay below under some nature goes with that.
-    const unaided = new Set(), boosted = new Set();
+    const unaided = new Set(), boosted = new Set(), changesForm = new Set();
     for (const line of turns.flat()) {
       const [, kind, who = '', what = ''] = line.split('|'), id = `${identSide(who)}: ${identName(who)}`;
-      if (kind === 'switch' || kind === 'drag') boosted.delete(id);
+      if (kind === 'detailschange' || kind === '-formechange') changesForm.add(id);
+      else if (kind === 'switch' || kind === 'drag') boosted.delete(id);
       else if (/^-(?:boost|unboost|setboost|swapboost|copyboost|invertboost)$/.test(kind)) boosted.add(id);
       else if (kind === '-start' && /^(?:protosynthesis|quarkdrive)spe/.test(what) && !boosted.has(id)) unaided.add(id);
     }
@@ -3217,7 +3220,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!known.has(slot)) {
             const set = base.sets[slot.s][slot.i];
             const now = model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
-            const fixed = options.sets[slot.s][slot.i].nature, all = speedsOf(model, set, fixed, training), alike = nature => (fixed ? [model.dex.natures.get(nature)] : model.dex.natures.all())
+            const fixed = options.sets[slot.s][slot.i].nature;
+            const all = speedsOf(model, set, fixed, training, changesForm.has(`${slot.side}: ${slot.name}`));
+            const alike = nature => (fixed ? [model.dex.natures.get(nature)] : model.dex.natures.all())
               .filter(n => ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
             const best = all.filter(x => alike(x.set.nature).some(n => staysBest(model, slot, set, n.name, x.value)));
             known.set(slot, { now, speeds: best.length ? best : all });
@@ -3249,8 +3254,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = [];
           if (!speeds && !held) for (const slot of known.keys()) crossed.add(slot);
           for (const [slot, { value, v, set: { nature, ivs } }] of speeds || []) {
-            if (value === known.get(slot).now) continue;
             const set = base.sets[slot.s][slot.i];
+            if (value === known.get(slot).now && (!formes.has(slot) || set.nature === nature)) continue;
             changed.push(`${slot.side}:${slot.i}:spe`);
             // Two natures that give one Speed give another forme two.
             const natures = model.dex.natures.all().filter(n => !formes.has(slot) ||
