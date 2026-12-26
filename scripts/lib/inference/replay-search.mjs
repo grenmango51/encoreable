@@ -3711,12 +3711,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const set = best.sets[slot.s][slot.i], ivs = { spe: set.ivs?.spe ?? training.ivCap };
         const speed = model.statModify(dex.species.get(set.species).baseStats, { ...set, ivs }, 'spe');
         const patch = heldSpread(model, set, 'spe', speed, natures, training, unread(slot, diff));
-        if (patch && await tryChange(slot, patch)) return true;
         const { plus } = dex.natures.get(set.nature);
-        for (const nature of natures.filter(name => dex.natures.get(name).plus === plus).slice(0, 4)) {
-          const trial = !done() && await test(replace(best.sets, slot, { nature }), best);
+        const same = natures.filter(name => dex.natures.get(name).plus === plus).slice(0, 4);
+        for (const edit of [patch, ...same.map(nature => ({ nature }))]) {
+          if (!edit) continue;
+          const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
+          // Once a spurious announcement is gone a second one (a
+          // teammate's flinch, for example) can occupy the same line.
+          if (!further() && level(trial.score, best.score) && difference(trial).actual !== diff.actual &&
+              await trySparing(trial)) return true;
           if (!further() && readable(trial)) await solveHits(trial);
           if (further()) return true;
         }
