@@ -2670,9 +2670,18 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       const line = now?.wantHard[now.from];
       if (line?.startsWith('|move|') && tagsOf(line).from === 'move: ' + frame.preMove.name) {
         const [, , actor, name] = line.split('|');
-        const index = items.findIndex(m => m.name === name);
-        if (actor === String(battle.activePokemon) && index >= 0 && items[index] !== sampled) {
-          frame.called = { i, index, sampled: sampled.id, user: battle.activePokemon };
+        const user = battle.activePokemon;
+        // A call with the power of a crystal names the Z-Move that the one it calls becomes: a
+        // face for each power that this one can have then.
+        const powered = battle.dex.moves.get(name).isZ && new Map();
+        for (const [index, m] of powered ? items.entries() : []) {
+          const z = m.category !== 'Status' && this.actions.getActiveZMove(battle.dex.getActiveMove(m), user);
+          const key = z.name === name && [z.basePower, z.category, z.priority].join();
+          if (key && !powered.has(key)) powered.set(key, index);
+        }
+        const reps = powered ? [...powered.values()] : [items.findIndex(m => m.name === name)].filter(index => index >= 0);
+        if (actor === String(user) && reps.length && !reps.some(index => items[index] === sampled)) {
+          frame.called = { i, reps, sampled: sampled.id, user };
         }
       }
     }
@@ -2774,8 +2783,8 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const prev = frame;
     // Confirm that the caller used the actual selection for this user.
     if (prev?.called && prev.called.user === pokemon && prev.called.sampled === toID(moveOrMoveName)) {
-      const { i, index } = prev.called;
-      out.set(i, { reps: [index], groups: new Map(), wrong: true, shifts: true, suggestion: true });
+      const { i, reps } = prev.called;
+      out.set(i, { reps, groups: new Map(), wrong: true, shifts: true, suggestion: true });
       count('called move samples read');
       prev.called = null;
     }

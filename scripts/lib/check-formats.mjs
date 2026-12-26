@@ -5432,6 +5432,20 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
     assert(built.report.complete && work.rebuilds <= most && work.probes <= probes, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   }
+  // A move that calls another with the power of a crystal names the Z-Move that this one becomes, which
+  // is no move of its own: Komala called one that it knows, and the Metronome an attack of the power that hit.
+  for (const [species, ability, moves, called, seed] of [
+    ['Komala', 'Comatose', ['Sleep Talk', 'Body Slam'], 'Breakneck Blitz', '2,17,67,211'],
+    ['Clefable', 'Magic Guard', ['Metronome'], 'All-Out Pummeling', '11,80,346,1120'],
+  ]) {
+    const game = played('gen9nationaldex', [
+      [{ species, ability, item: 'Normalium Z', evs: { hp: 252 }, moves }],
+      [{ species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
+    ], ['team 1', 'team 1'], [['move 1 zmove', 'move 1'], ['move 1', 'move 1']], 0, seed);
+    assert(game.observed.some(line => line.startsWith(`|move|p1a: ${species}|${called}|`) && line.includes('|[from] move: ')));
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] });
+    assert(built.report.complete && work.rebuilds <= 100, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  }
   // Safety Goggles spare a Clefairy the sandstorm only with other stats for the hits before it, which the
   // next hit refutes. Magic Guard does it with the Eviolite and all, so it comes before any new stats.
   {

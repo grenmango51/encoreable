@@ -1853,6 +1853,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
         if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
+      } else if (/^move: /.test(from) && dex.moves.get(p[3]).isZ) {
+        // One that calls with the power of a crystal turns an attack into the Z-Move of its
+        // type, whatever the crystal: one of its own moves of that type, where it calls those.
+        const ms = movesetOf(sKey), mon = ms?.origin && !ms.ambiguous && monOf(ms.origin);
+        const options = mon ? new Set(zMoveOptions(formatid, mon.species, p[3]).map(o => o.move)) : [];
+        const own = [...options].filter(move => callerNeedsOwnMove(dex, formatid, from.slice(6), move));
+        if (own.length) mon.calledOne = own;
       } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
         // A move called from the user's own slots (as by Sleep Talk).
         addMove(movesetOf(sKey), p[3]);
@@ -2073,6 +2080,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const name = mon.name || species.name;
     const asleep = mon.wentOn && ![...mon.moves, ...mon.assumedMoves].some(m => dex.moves.get(m).sleepUsable) && asleepMove(dex, species, formatid);
     if (asleep) mon.assumedMoves.push(asleep.name);
+    if (mon.calledOne && !mon.calledOne.some(m => mon.moves.includes(m))) {
+      mon.assumedMoves.push(mon.calledOne.toSorted((a, b) => dex.moves.get(b).basePower - dex.moves.get(a).basePower)[0]);
+    }
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species, formatid) : null;
