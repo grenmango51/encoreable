@@ -244,6 +244,8 @@ A teammate whose hit no longer fits can also drop a guessed item.
 The next loss after a direct hit can need different rolls for the
 first recipient and a new investment for the second.
 A different knockout can change the lines that follow that hit.
+For a recovery by a move, private trials can run the same callback
+used for evidence on the recipient after its earlier hit.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. When two recipients share an attacker,
 try its investment with earlier rolls for both. Recalculate entry
