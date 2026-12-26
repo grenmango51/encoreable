@@ -11,5 +11,5 @@ export const battles = [{
     fast.ability = 'Harvest';
     early.ability = 'Gale Wings';
   },
-  most: 12,
+  maxTrials: 12,
 }];

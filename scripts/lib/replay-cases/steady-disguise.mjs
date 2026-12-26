@@ -13,6 +13,6 @@ export default async ({ played, readOff }) => {
   const costs = game.observed.filter(line => /^\|-damage\|p1a: Great Tusk\|.*Stealth Rock/.test(line));
   assert.equal(costs.length, 2, game.observed.join('\n'));
   assert.notEqual(costs[0], costs[1]);
-  const { built, work } = await searchReadings({ ...game, sets: readOff(game), known: [false, false] });
-  assert(built.report.complete && work.rebuilds <= 260, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
+  const { built, work } = await searchReadings({ ...game, sets: readOff(game), known: [false, false], maxTrials: 260 });
+  assert(built.report.complete, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds}`);
 };

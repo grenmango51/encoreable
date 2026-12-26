@@ -2165,7 +2165,7 @@ const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtr
 /**
  * An earlier hit can be explained by changing either participant. A
  * locally successful edit may make a later observation impossible to
- * match. Start again in a different order before giving up, retaining
+ * match. Go on in a different order before giving up, always from
  * the longest replayed prefix. No trial removes a set from the evidence.
  * `opening` stops after that many trials, and `pause` after the first order:
  * what they return goes on with `more`, which takes what to stop at between two orders.
@@ -2184,8 +2184,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let capped = false;
   const orders = options.maxTrials == null ? ORDERS : ['guided'];
   let scale = options.budgetScale ?? 1;
-  // The first dice of this start, and the trials spent before it.
-  let firstSeed = options.sampleSeed ?? 1, earlier = 0;
+  // The first dice of this start.
+  let firstSeed = options.sampleSeed ?? 1;
   // Every order has run out once, so solve the hits before chasing any one.
   let searchedOnce = false;
   const advance = async function* (orders, openingTrials = 0) {
@@ -2198,11 +2198,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       }
       const resume = best?.resume ?? null;
       const search = { ...options, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
-      if (order === 'repair' && start.training.evs) {
-        // A successful repair can borrow at most one start's worth of trials.
-        const limit = START_LIMIT * scale;
-        search.healthBudget = Math.max(0, Math.min(5 * limit - (work.rebuilds + work.reused - earlier), limit));
-      }
+      // A successful repair can borrow at most one start's worth of trials.
+      if (order === 'repair' && start.training.evs) search.healthBudget = START_LIMIT * scale;
       const suggest = order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
       for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -2224,7 +2221,6 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       const kept = best;
       best = undefined;
       firstSeed = (options.sampleSeed ?? 1) + n * FRESH_SEED;
-      earlier = work.rebuilds + work.reused;
       searchedOnce = true;
       options.onProgress?.('Starting the replay over from other dice.');
       yield* advance(orders);
@@ -2235,10 +2231,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       // rejected requests and different lines at the same position.
       if (start.training.evs && current.score[2] === -Infinity && current.score.every((v, i) => v === previous.score[i])) {
         const [a, b] = [previous, current].map(t => t.built.report.diffs[0]);
-        if (a.index >= 0 && b.index === a.index && a.expected === b.expected && a.actual === b.actual) {
-          firstSeed = (options.sampleSeed ?? 1) + FRESH_STARTS * FRESH_SEED;
-          break;
-        }
+        if (a.index >= 0 && b.index === a.index && a.expected === b.expected && a.actual === b.actual) break;
       }
     }
   };

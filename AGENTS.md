@@ -215,22 +215,17 @@ Different opening announcements can suggest an order for the leads.
 When a third lead announces first after a trial change, try moving it too.
 When two replacements change the field in succession, the second
 announcement can be missing if the trial ran that effect first.
-The additional formats retry legal teams in several orders, retaining the longest
+The search goes through five orders (`ORDERS`), each on from the longest
 reproduced prefix. A blocked status can still produce an announcement. If the recording
 lacks that line, try the other outcome of the secondary draw. A rule that refuses one
 says so in a message, which shows that the draw came up.
-When an HP figure still differs, the search can pay for an
-investment from different stats and try nearby simulator maxima.
+When an HP figure still differs, the search can try nearby simulator maxima.
 When fitting a sequence of recoveries, try changing the HP IV and
 investment together for maxima neither change reaches alone. A changed
-announcement can trigger an earlier redraw, and a final start can leave
-optional hidden items empty. A failed trial with identical packed teams and
+announcement can trigger an earlier redraw. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
 both participants in consecutive HP lines or repair a refused choice and an
 earlier hit together, including a different ability on the other participant.
-When a Champions spectator sees a different knockout, the search can
-try another ability and adjust the earlier opponent's investment before
-asking for new spreads under the proposed equipment.
 A Speed edit can also require a second change to preserve a previous
 order. A forme change can separate natures tied on entry, so the
 search tries each even at the same initial Speed. At a different order the search can pair a change of
@@ -340,35 +335,17 @@ At a hit it can try an item with a different investment in a stat
 Showdown read. It can fit a new Speed investment to the earlier hits
 and try investments giving both actors the same action Speed. If an
 earlier tie disappears, later turns can reuse the old rolls at new indices.
-An extra announcement before an HP line can trigger a fresh seed for
-the next investment search. A missing announcement between actions can
+A missing announcement between actions can
 also lead to another face of an earlier draw in the simulator's trace.
 When an HP display is close the search can also revisit rolls on earlier
 hits to the same recipient, including before a switch.
 Only a fresh simulation can supply a witness.
-In Champions a stalled HP search can vary the natures and investments of
-one or two participants against their earlier hits under trial equipment.
-Earlier move targets can suggest partners to try together. A wider trial
-uses the simulator's hit links and Speed orders to adjust the investments
-of a group, choosing one spread at a time under the guessed natures.
-With few possible maxima it tries a maximum and a defence together
-before choosing spreads. A repeated hit can suggest a different nature
-and an earlier roll. A close HP display or a different actor can trigger
-a short early attempt at fitting the group. For changes involving two
-HP displays, a fit that reaches a later turn can retry that disagreement
-before leaving the group. When a trial tie leaves a
-third actor ahead, it also tries moving that actor.
-When changing an item consulted during an earlier hit, the trial can
-read past differing HP figures and refit the group's spreads under
-that item, following earlier hits to other participants. These
-provisional readings only suggest teams to replay.
+In Champions the search can vary the nature and investment of the holder of
+a wrong HP display against its earlier hits.
 It can also ask the VGC inference rounds for
 investments under guessed equipment and, in spectator views, guessed natures.
 Only the proposed spreads and dice go to the validator and replay. No
-conditional ranges are kept. If a proposal advances past an earlier hit
-but stalls later, first retry from before the proposal, fitting spreads
-under the original equipment. The later disagreement still gets the
-wider search over defences and items if needed.
+conditional ranges are kept.
 Reg M-D spectators with both teams hidden and no possible disguise also
 try legal whole teams before the closed search. A player's view with one
 hidden team tries the likeliest equipment first, then a few whole teams,
@@ -377,8 +354,8 @@ teams. A complete replay seeds the same equipment and spread reading.
 Otherwise the original priority pools remain available.
 
 An edit can explain one line and undo an earlier one. The search then mends the
-earlier line from the edited team before it drops the edit. Right after the
-first order it follows such edits in a chain. A missed hit, drain or recoil
+earlier line from the edited team before it drops the edit. It follows such
+edits in a chain, which is how every start begins. A missed hit, drain or recoil
 shows by how much one stat of the attacker or the target is off, by the
 simulator's own stat formula. The two stats are the ones Showdown read for that
 hit; a transformed Pokémon's, its Speed too, are changed on the one it copied. A
@@ -528,8 +505,7 @@ hit before it.
 
 An edit can add a die early or take one away, which gives every later die
 another number: the trial moves them along and plays again. A duration drawn
-earlier that comes out another length is drawn again. Two teams that end on the
-same knockout each get their own repair. After every order of the search has run once, it goes on from the best
+earlier that comes out another length is drawn again. After every order of the search has run once, it goes on from the best
 team with wider limits for as long as that reaches later turns.
 
 `npm run crawl -- --history --until <UTC> --out <dir> --from <dirs>` walks all
@@ -864,8 +840,6 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   announce itself before its user acts or execute during a switch. Use the Dex's
   callback and that announcement to order guesses. Turn boundaries cannot be
   found by counting lines, so replay one line at a time.
-  For the additional formats, a bounded search that stalls can retry with a
-  different order of team edits. Keep the longest matching prefix across tries.
   A partial saved rebuild opens only through the last turn opening verified by a fresh replay
   of its input log on the original channel.
 - **Bundled mods:** include the generations the validator consults in `BUNDLED_MODS`.

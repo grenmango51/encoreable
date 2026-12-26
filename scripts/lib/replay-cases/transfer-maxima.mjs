@@ -19,7 +19,7 @@ export default async ({ played, readOff, searchReplay }) => {
       return Object.assign(set, { ability, nature, evs, moves, ivs });
     }));
     const start = await searchReplay({ ...game, sets, known: [false, false], pin: { id: 'p1:1', evs: { hp: 252 } } },
-      null, { opening, pause: true });
+      null, { opening });
     const { built, work } = start.more ? await start.more(() => true) : start;
     assert(built.report.complete && work.rebuilds <= limit, `${work.rebuilds} trials`);
   }

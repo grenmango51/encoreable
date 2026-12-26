@@ -4161,7 +4161,7 @@ if (mine()) {
       [{ species: 'Ditto', ability: 'Imposter', item: 'Choice Scarf', moves: ['Transform'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Curse'] }],
       [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Greninja', ability: 'Torrent', ...timid, moves: ['Water Shuriken', 'Dark Pulse'] },
         { species: 'Amoonguss', ability: 'Regenerator', moves: ['Protect'] }],
-    ], ['team 12', 'team 123'], [['move 2 1, move 1', 'move 1, switch 3']], 0), 1, 1, { ability: 'Protean' }, '|-transform|p1a: Ditto|p2b: Greninja', 6],
+    ], ['team 12', 'team 123'], [['move 2 1, move 1', 'move 1, switch 3']], 0), 1, 1, { ability: 'Protean' }, '|-transform|p1a: Ditto|p2b: Greninja', 8],
     // Two effects outlast the turn, each by an item of its own.
     [played('gen9doublesou', [
       [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Snorlax', ability: 'Thick Fat', moves: ['Curse'] }],
