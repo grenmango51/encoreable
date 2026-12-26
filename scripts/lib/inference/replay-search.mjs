@@ -3410,15 +3410,33 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const model = new Battle({ formatid });
       try { return await inPlace(model, step); } finally { model.destroy(); }
     };
-    // A move that failed only in the trial can go by every move its user knows (Last
+    // A holder forced to struggle or prevented from making a second
+    // move may be locked into the first. Refit earlier hits as needed.
+    const tryLocked = async slot => {
+      const current = best.sets[slot.s][slot.i], id = `${slot.side}:${slot.i}`;
+      const held = [];
+      for (const item of slot.items.length ? validator.dex.items.all() : []) {
+        if (!item.isChoice || !canHold(validator, current, item)) continue;
+        const trial = !done() && await test(replace(best.sets, slot, { item: item.name }), best);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) { next = trial; return true; }
+        if (readable(trial)) held.push({ trial, moved: [`${id}:item`] });
+      }
+      return chase(held.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1));
+    };
+    // When the trial alone fails, a move can depend on all the moves its user knows (Last
     // Resort): the guesses for the ones not shown are what it failed for.
-    const tryFewer = async () => {
-      const slot = want[1] === 'move' && got[1] === 'move' && want[2] === got[2] && want[3] === got[3] &&
-        String(diff.actual).includes('|[still]') && !String(diff.expected).includes('|[still]') &&
-        slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      const set = slot && best.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
-      const moves = set ? set.moves.filter(m => !optional.includes(m)) : [];
-      return moves.length > 0 && !slot.pinned && moves.length < set.moves.length &&
+    const tryFailedMove = async () => {
+      if (!failedOnlyIn(got, want) && !failedOnlyIn(want, got)) return false;
+      const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      if (!slot || slot.pinned) return false;
+      if (want.includes('[still]')) {
+        return !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
+          line.startsWith(`|move|${want[2]}|`) && line.split('|')[3] !== want[3]) && tryLocked(slot);
+      }
+      const set = best.sets[slot.s][slot.i], optional = set.boxes?.standIns || [];
+      const moves = set.moves.filter(m => !optional.includes(m));
+      return moves.length > 0 && moves.length < set.moves.length &&
         /\.moveSlots\b/.test(String(validator.dex.moves.get(want[3]).onTry)) && await tryChange(slot, { moves });
     };
     // Some moves are told of before anybody acts (Focus Punch). Where only the trial tells of
@@ -4510,15 +4528,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const [, kind, who, name] = line.split('|');
           return kind === 'move' && toID(name) === 'struggle' && identSide(who) === refused.side && identName(who) === refused.name;
         })) {
-          const held = [];
-          for (const item of refused.items.length ? validator.dex.items.all() : []) {
-            if (!item.isChoice || !canHold(validator, current, item)) continue;
-            const trial = !done() && await test(replace(best.sets, refused, { item: item.name }), best);
-            if (!trial) continue;
-            if (better(trial.score, next.score)) { next = trial; return true; }
-            if (readable(trial)) held.push({ trial, moved: [`${id}:item`] });
-          }
-          if (await chase(held.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1))) return true;
+          if (await tryLocked(refused)) return true;
         }
         if (!refused.items.length || !current.item) continue;
         // The empty slot may already have failed before we reached the
@@ -5273,7 +5283,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFailedMove() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
