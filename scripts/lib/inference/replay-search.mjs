@@ -10,7 +10,7 @@ import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
-import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
+import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, cloneKnowledge, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -5593,6 +5593,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // One that does nothing can be what a hit asks for as well.
           const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
           offer(slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
+        }
+        // No log shows which move a crystal powered, only what became of it: another one has another power.
+        for (const slot of found.length ? [] : slots) {
+          const { dex } = validator, set = start.sets[slot.s][slot.i], guessed = set.boxes?.standIns || [], shown = set.moves.filter(m => !guessed.includes(m));
+          const nameOf = hit => turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3];
+          const own = slot.pinned ? [] : partOf(slot).filter(hit => hit.raises?.slot === slot && dex.moves.get(nameOf(hit)).isZ);
+          const used = own.length && start.built.inputLog?.flatMap(line => line.startsWith(`>${slot.side} `) ? line.slice(4).split(', ') : []).find(part => / zmove$/.test(part));
+          const base = used && dex.moves.get(used.split(' ')[1]);
+          if (!base?.zMove?.basePower) continue;
+          const others = [...new Set(zMoveOptions(formatid, set.species, nameOf(own[0])).map(({ move }) => move))].map(name => dex.moves.get(name))
+            .filter(move => move.id !== base.id && move.category === base.category && move.zMove?.basePower && (set.moves.includes(move.name) || shown.length < 4))
+            .sort((a, b) => set.moves.includes(b.name) - set.moves.includes(a.name));
+          const by = new Map(others.map(move => [set.moves.includes(move.name) ? set.moves : [...shown, move.name, ...guessed].slice(0, 4), move.zMove.basePower / base.zMove.basePower]));
+          offer(slot, 'moves', by.keys(), own, own.map(({ turn, at, target }) => ({ turn, at, target: target && `${target.s}:${target.i}`, weights: by })));
         }
         // An item can print a line of its own that the replay does not have (Life Orb), get
         // a choice refused (Choice Band) or force one (Choice Specs). The next one that does as much takes its place then,
