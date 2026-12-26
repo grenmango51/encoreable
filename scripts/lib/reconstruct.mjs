@@ -292,18 +292,21 @@ function planSegment(segment, dex, readAnnouncements) {
       continue;
     }
 
+    // A self-hit gives the same clue to the invisible choice's
+    // priority as a refusal: this is where it tried to move.
+    const stoppedHere = kind === 'cant' || kind === '-damage' && tagsOf(line).from === 'confusion';
     // An Instruct has its target use its last move again, which that one did not choose here.
     if (kind === '-singleturn' && parts[3] === 'move: Instruct') instructed.add(parts[2]);
-    else if ((kind === 'cant' || kind === 'move') && instructed.delete(parts[2])) continue;
+    else if ((stoppedHere || kind === 'move') && instructed.delete(parts[2])) continue;
 
-    if (kind === 'cant') {
+    if (stoppedHere) {
       const side = identSide(parts[2]);
       const orig = startOf[side]?.[identSlot(parts[2])] ?? identSlot(parts[2]);
       if (stopped.has(i)) plan.hints[side][orig] = 'pursuit';
-      else if (left[side] && orig >= 0 && !left[side].has(orig) && !tagsOf(line).from) {
+      else if (left[side] && orig >= 0 && !left[side].has(orig) && (kind !== 'cant' || !tagsOf(line).from)) {
         // A refusal can name the move the player tried to use. Treat
         // this only as a hint among choices offered by this request.
-        plan.order.push({ side, slot: orig, kind: 'cant', tried: toID(parts[4] || '') });
+        plan.order.push({ side, slot: orig, kind: 'cant', tried: kind === 'cant' ? toID(parts[4] || '') : '' });
       }
       continue;
     }
