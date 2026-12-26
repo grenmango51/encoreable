@@ -70,7 +70,7 @@ export const SOFT_PRETURN = new Set(['tier', 'rated', 'rule', 'showteam', 'teamp
 
 export const identName = ident => String(ident || '').split(': ').slice(1).join(': ');
 export const identSide = ident => String(ident || '').slice(0, 2);
-const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
+export const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
 
 export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.abilities.get(ability).onBeforeSwitchIn || ''));
 export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
@@ -1377,7 +1377,8 @@ function choiceFor(side, plan, state, notes) {
       }
       if (!options.length) return 'pass';
       const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
-      state.invisiblePrios.push({ key: ownKey, prio: picked.prio, miss: picked.miss });
+      state.invisiblePrios.push({ key: ownKey, prio: picked.prio, miss: picked.miss,
+        lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
     }
 
@@ -6858,7 +6859,8 @@ async function reconstructOnce({
     layouts: Object.fromEntries(variants.flatMap((v, t) => (v ? [[t, common.radices[t] || 0]] : []))),
     dice: run.trace.map(({ i, from, to, value, mark, chance, at }) => ({ i, from, to, value, mark, chance, at })),
     choices: run.choices.map(({ turn, side, choice, at }) => ({ turn, side, choice, at })),
-    variantsTried: complete ? null : { turn: run.diffs[0]?.turn ?? null, variants: variantsAt.get(run.diffs[0]?.turn) || [] },
+    variantsTried: complete ? null : { turn: last?.turn ?? null, variants: variantsAt.get(last?.turn) || [],
+      hidden: run.invisiblePrios?.[last?.turn] || [] },
     brokenProof: broken,
     ahead: readOn,
     partyReads: run.party,

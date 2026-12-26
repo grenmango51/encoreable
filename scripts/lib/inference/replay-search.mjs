@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits } from '../replay-teams.mjs';
@@ -1491,7 +1491,7 @@ function otherTarget(diff, dex) {
 }
 
 // Who stood in each position just before the replay went another way.
-function standing(diff, turns, slots) {
+function occupants(diff, turns) {
   const at = new Map();
   for (const line of [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]) {
     const [, kind, who, to] = line.split('|');
@@ -1500,7 +1500,11 @@ function standing(diff, turns, slots) {
     const [from, onto] = [who.slice(0, 3), who.slice(0, 2) + 'abc'[to]], other = at.get(onto);
     at.set(onto, at.get(from)).set(from, other);
   }
-  return new Map([...at].map(([position, who]) => [position,
+  return at;
+}
+
+function standing(diff, turns, slots) {
+  return new Map([...occupants(diff, turns)].map(([position, who]) => [position,
     slots.find(x => who && x.side === identSide(who) && x.name === identName(who))]));
 }
 
@@ -3212,10 +3216,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const switching = lines.every(line => line.startsWith('|switch|'));
         const evolving = lines.every(evolves);
         if (!switching && !evolving && !lines.every(opensMoveAct) && !lines.every(line => line.startsWith('|-'))) return reached;
-        const active = switching && standing(d, turns, slots);
-        const actors = who.map(name => {
-          const slot = switching ? active.get(name.slice(0, 3)) : pacedBy(name, d, turns, slots);
-          if (switching && !slot) return null;
+        // The known side has no editable slot. It still supplies the
+        // outgoing Speed against which the other side has to fit.
+        const active = switching && occupants(d, turns);
+        const actors = who.map(ident => {
+          const name = switching ? active.get(ident.slice(0, 3)) : ident;
+          if (!name) return null;
+          const slot = pacedBy(name, d, turns, slots);
           if (!slot || slot.pinned) return { side: identSide(name), name: identName(name) };
           if (!known.has(slot)) {
             const set = base.sets[slot.s][slot.i];
@@ -3225,10 +3232,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const best = all.filter(x => alike(x.set.nature).some(n => staysBest(model, slot, set, n.name, x.value)));
             known.set(slot, { now, speeds: best.length ? best : all });
           }
-          return { ...switching ? { side: slot.side, name: slot.name } : { side: identSide(name), name: identName(name) },
+          return { side: identSide(name), name: identName(name),
             slot, speeds: known.get(slot).speeds };
         });
-        if (!actors.every(Boolean)) return reached;
+        if (!actors.every(Boolean) || !actors.some(actor => actor.slot)) return reached;
         // A replacement goes by the Speed left to the one that fainted.
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') : !evolving && lines.every(line => line.startsWith('|-'));
         const closing = !switching && over && atClose(d, turns);
@@ -4523,14 +4530,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
-      // Its last move can be one that nobody uses twice in a row (Gigaton Hammer).
-      const before = [...turns.slice(0, d.turn).flat(), ...turns[d.turn].slice(0, d.index)].findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2])?.split('|') || [];
-      const spent = move => move.flags.cantusetwice && before[1] === 'move' && move.name === before[3];
-      const lowest = Math.min(...set.moves.map(m => dex.moves.get(m)).filter(move => !spent(move)).map(move => place(move)));
+      // A nominally slower choice can be disabled. Use the priorities
+      // Showdown gave the moves available at this request.
+      const actor = `${slot.side}:${identSlot(got[2])}`;
+      const lowest = base.built.variantsTried?.hidden.find(p => p.key === actor)?.lowest;
+      if (lowest == null) return false;
       const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
-        if (place(move) < lowest && place(move) <= latest && !kinds.has(key)) kinds.set(key, move);
+        if (place(move) < lowest && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];

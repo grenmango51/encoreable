@@ -293,7 +293,8 @@ When the earlier hit no longer matches, the search can try another roll
 or change the earlier attacker's investment and item together. These
 trials never narrow the evidence. A repair that reaches later turns can
 use up to one more start's worth of trials.
-On simultaneous switches it also tries changes to the Pokémon occupying
+On simultaneous switches the outgoing Pokémon of a supplied team gives
+a fixed Speed for the opposite side to fit. The search tries changes to the Pokémon occupying
 those positions when Showdown asked for the choices, including an HP
 change to preserve a previous hit. A change to both outgoing investments
 can require adjusting a third actor to keep an earlier order.
@@ -377,8 +378,8 @@ If the order of two effects makes an earlier hit differ, refit the hits at the n
 ability that turns a wrong line into a wrong order is followed the same way. Where a
 choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
 the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
-had chosen a move that comes later than those it is known by, by the priority its ability
-gives them (`tryLater`), or an attack where a Sucker Punch or an Upper Hand hit it (`tryAttacks`). One that sleep,
+had chosen a move that comes later than those it is known by, by the priorities Showdown
+gave the moves still available in that request (`tryLater`), or an attack where a Sucker Punch or an Upper Hand hit it (`tryAttacks`). One that sleep,
 a flinch or its own confusion stopped can have chosen a move of any priority: one of each finds its place (`tryStopped`).
 A flinch no move explains asks for an item or an ability that causes one (`flinches`). A boost
 that goes to the best stat names it: the spread then has to make that one the best
