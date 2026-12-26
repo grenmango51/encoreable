@@ -1536,6 +1536,7 @@ function readTraining(context) {
       return starts;
     },
     proposing: !!context.suggest,
+    trialView: context.suggest && context.view,
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
