@@ -82,7 +82,7 @@ import { createRequire } from 'module';
 import { battleLines } from './lib/protocol.mjs';
 import { listLogFiles, newestLogFile, posix as toPosix, writeReconstruction } from './lib/recordings.mjs';
 import { certifyRanges, combineGames, inferSpreads, inferenceRecord } from './lib/inference/infer.mjs';
-import { containsSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
+import { containsSpread, packedSpread, unpackKnowledge } from './lib/inference/knowledge.mjs';
 import { baseFormat, expandedFormat } from './lib/formats.mjs';
 import { closedPlayerView, closedUsageFor, formatGuesses, likelySpreads, outsideUsageFields, usualSpreads } from './lib/inference/usage.mjs';
 import { usageSpreads } from './lib/mimic.mjs';
@@ -565,7 +565,7 @@ async function runOne({
     const real = realOf(side, index, p.species);
     if (!real) return '';
     spreadTruth = true;
-    const kept = contains(real.evs, real.nature, real.ivs);
+    const kept = contains(...packedSpread(real));
     const excluded = snapshot ? outsideUsageFields(snapshot, dex, read, real) : [];
     if (excluded.length) {
       outsideCut.add(p.id);

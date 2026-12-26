@@ -4,7 +4,7 @@
  * simulator stats only while asking about an observation. A missing table
  * means all inputs remain possible. No SP grids or usage cut are involved.
  */
-import { fullEvs, STAT_IDS } from './knowledge.mjs';
+import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { forcedBefore, illusionEntrances } from '../replay-source.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
@@ -561,7 +561,7 @@ function inputSpace(battle, rec, stat) {
     }
     count('EV stat inputs', byInput.length);
     count('EV stat pairs', byPair.length);
-    sets.push({ natures, byPair });
+    sets.push({ natures, byPair, byInput });
   }
   return { values: [...values.keys()], sets, species };
 }
@@ -809,10 +809,10 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
-function recoilReader(context, spaceOf, displaysFor, chains) {
+function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
   const { battle, events, tainted } = context;
   let remaining = 12_000;
-  return (user, hit, total, ask) => {
+  return (user, hit, total, ask, effect) => {
     const { rec: target, start, end } = hit;
     const p = user.pokemon;
     const { suggest } = context;
@@ -820,7 +820,9 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
     if ([user, target].some(({ pokemon: q, startSpecies }) =>
       q.transformed || q.species !== startSpecies || q.baseMaxhp !== q.maxhp)) return;
     const after = healthChange(context, user, battle.log.length, true);
-    if (!after || after.after.kind !== '-damage' || after.tags.from !== 'Recoil') return;
+    const from = effect ? `${effect.effectType.toLowerCase()}: ${effect.name}` : drain ? 'drain' : 'Recoil';
+    if (!after || after.after.kind !== (drain ? '-heal' : '-damage') || after.tags.from !== from ||
+        (effect || drain) && after.tags.of !== String(target.pokemon)) return;
     if (suggest && (suggest.at !== after.at || target.kn.known)) return;
     const taken = healthChange(context, target, start, true);
     if (!taken || taken.at >= end || taken.after.kind !== '-damage' || taken.tags.from) return;
@@ -889,8 +891,9 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
       }
       const cuts = Array.from(before, ([rec, prior]) => cut(rec, prior));
       if (cuts.some(c => c.initialStats || c.narrowed.length)) events.push({
-        turn: battle.turn, what: `${user.name}'s recoil after hitting ${target.name}`,
-        shown: `${after.before.token} → ${after.after.token}`, residual: '-damage', cuts,
+        turn: battle.turn, what: effect ? `${target.name}'s ${effect.name} affected ${user.name}` :
+          `${user.name}'s ${drain ? 'drain' : 'recoil'} after hitting ${target.name}`,
+        shown: `${after.before.token} → ${after.after.token}`, residual: after.after.kind, cuts,
       });
     };
   };
@@ -905,7 +908,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
   const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800, other: 4800 };
-  return (rec, effect, ask, afterMove, { counter, holder } = {}) => {
+  return (rec, effect, ask, afterMove, { counter, holder, transfer } = {}) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
@@ -914,15 +917,18 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp) return;
-    const change = healthChange(context, rec, battle.log.length, !suggest);
+    const change = healthChange(context, rec, transfer ? transfer.lines[1 - transfer.known].at : battle.log.length, !suggest);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
     const budget = holder ? 'other' : faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
       condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
-    if (tags.of !== (holder && String(holder)) || afterMove && after.kind !== '-damage') return;
-    if (effect.effectType === 'Status') {
+    if ((!transfer && tags.of !== (holder && String(holder))) || (afterMove && after.kind !== '-damage')) return;
+    if (transfer) {
+      if (suggest && (transfer.known !== 1 || suggest.at !== transfer.lines[1].at)) return;
+      if (after.kind !== (transfer.known ? '-damage' : '-heal')) return;
+    } else if (effect.effectType === 'Status') {
       // The cause can name a different status. Require the exact status
       // on the HP display and the simulator's full line after the call.
       if (after.kind !== '-damage' || !faint && !line.split('|')[3]?.split(' ').includes(effect.id) ||
@@ -958,7 +964,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       suggest.history.set(at, { transfers });
       return;
     }
-    if (suggest?.at === at) return suggest.take(path.proposal());
+    if (suggest && (suggest.at === at || transfer)) return suggest.take(path.proposal());
     if (control === undefined) return;
     return () => {
       if (tainted() || p.hp !== control || battle.log[at] !== line || battle.log.length <= at) return;
@@ -1228,7 +1234,7 @@ function supportDamage(axes, maxima, losses, link, ask) {
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains, links) {
+function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   // Knockouts have their own allowance so a new proof never displaces
@@ -1238,7 +1244,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, ask) => {
+  return (hit, inputs, ask, held, afterSkippedBatch) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1398,6 +1404,38 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
         link?.apply();
       }
+      if (held) {
+        // Only a completed projection and a damage line inside this
+        // simulator call can exclude a class. Test the same losses as
+        // the stat projection, including every compatible HP maximum.
+        const { amounts, slot } = held;
+        const [{ rec, stat, space, own }] = axes;
+        const min = faint && Math.min(...starts);
+        // Keep one initial stat per item across the hits that read it.
+        // Which items are inert can differ between moves, so expand
+        // their common row before intersecting with an earlier one.
+        const masks = new Map();
+        for (const [item, rows] of amounts) {
+          let mask = 0n;
+          for (const [i, value] of space.values.entries()) {
+            if (space.allowed[i] && [...rows.get(value)].some(n => faint ? n >= min : losses.has(n))) mask |= storedBit(i);
+          }
+          masks.set(item, mask);
+        }
+        const earlier = heldStats.get(space)?.possible;
+        const possible = new Map();
+        for (const id of slot.ids) {
+          // One that nothing asked about stays possible.
+          const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
+          possible.set(id, fits);
+        }
+        if ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own)) {
+          heldStats.set(space, { rec, stat, own, possible });
+        }
+      }
+      // A hit recovered by skipping an earlier batch must not displace
+      // the shared reader's independent link to the HP history.
+      if (!afterSkippedBatch) context.covered?.add(start);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
@@ -1477,7 +1515,10 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
-  const speed = attachSpeed(battle, {
+  const heldStats = new Map(), refused = new Map();
+  // A private HP trial returns its proposals before the order pass.
+  // It never reads a Speed table or projects an order.
+  const speed = !context.suggest && attachSpeed(battle, {
     ...context, sync() {}, frames: null, unmaskedAfter: () => false, speedInputs,
     measure: rec => rec.flat.spe.slice(),
     cutOf(rec, previous) {
@@ -1492,7 +1533,7 @@ function readTraining(context) {
     spaceOf,
     // A public effect can act on someone other than its holder. For
     // DamagingHit the callback also gets the previous damage as input.
-    // Require that exact amount from the preceding pair of displays.
+    // When not replaying every compatible loss, require the exact amount.
     recipient(holder, damage) {
       if (context.suggest) return;
       const i = context.view.findIndex(e => e.at >= battle.log.length);
@@ -1507,6 +1548,13 @@ function readTraining(context) {
       }
       const who = line.split('|')[2];
       return recs.find(rec => rec.pokemon.isActive && rec.pokemon !== holder && String(rec.pokemon) === who);
+    },
+    exactLoss(target) {
+      if (!target.kn.known || !target.exact || context.suggest) return;
+      const d = healthChange(context, target);
+      if (d?.after.kind === '-damage' && !d.tags.from) {
+        return Number(d.before.token.split('/')[0]) - Number(d.after.token.split('/')[0]);
+      }
     },
     damageStarts(target, knockout) {
       const d = healthChange(context, target, battle.log.length, knockout);
@@ -1524,46 +1572,73 @@ function readTraining(context) {
       return starts;
     },
     proposing: !!context.suggest,
+    trialView: context.suggest && context.view,
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
-    damage: damageReader(context, spaceOf, displaysFor, chains, links),
+    damage: damageReader(context, spaceOf, displaysFor, chains, links, heldStats),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
-    recoil: recoilReader(context, spaceOf, displaysFor, chains),
+    recoil: responseReader(context, spaceOf, displaysFor, chains),
+    drain: responseReader(context, spaceOf, displaysFor, chains, true),
+    contact: responseReader(context, spaceOf, displaysFor, chains),
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
-      context.suggest?.finish(chains, spaceOf, displaysFor);
+      if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
-      speed.apply(rules);
+      // An item has to explain the losses and the orders together.
+      // Let the orders see which items still fit every damage row,
+      // then project only the rows of the surviving items.
+      for (const { rec, possible } of heldStats.values()) {
+        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
+        for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
+      }
+      speed.apply(rules, refused);
+      for (const [space, { rec, stat, own, possible }] of heldStats) {
+        let support = 0n;
+        for (const [id, fits] of possible) if (!refused.get(rec.id).has(id)) support |= fits;
+        if (!(support & storedBit(own)) || !space.allowed.some((yes, i) => yes && !(support & storedBit(i)))) continue;
+        const before = evSummary(rec.kn);
+        project(rec, stat, space, space.values.map((_, i) => !!(support & storedBit(i))));
+        events.push({ turn: battle.turn, what: `${rec.name}'s hits with one held item`, cuts: [cut(rec, before)] });
+      }
       links?.finish(context);
-      // The sliders can represent one linked pair at a time. Keep the
-      // strongest, retaining all other observations as marginals.
+      // The one-link representation avoids splitting nature profiles by
+      // maximum. If several stats share a maximum, the shared reader's
+      // tables can keep them all, at the same HP input in every row.
       for (const rec of recs) {
         if (!rec.links?.size) continue;
         const { kn } = rec, width = kn.ivCap + 1;
         const before = evSummary(kn);
-        let best;
+        const names = [];
         for (const [stat, { maximum, support, axis }] of rec.links) {
-          const link = {
-            stat, hp: packedInput(maximum.sets[0].byPair, width),
-            groups: axis.space.sets.map(({ natures, byPair }) => ({ natures, ...packedInput(byPair, width) })),
-            support: support.map(bits => bits.toString(16)),
-          };
-          const spreads = evSummary({ ...kn, link }).spreads;
-          if (spreads && (!best || spreads < best.spreads)) best = { link, spreads };
+          names.push(battle.dex.stats.names[stat]);
+          if (rec.links.size === 1) {
+            kn.link = {
+              stat, hp: packedInput(maximum.sets[0].byPair, width),
+              groups: axis.space.sets.map(({ natures, byPair }) => ({ natures, ...packedInput(byPair, width) })),
+              support: support.map(bits => bits.toString(16)),
+            };
+          } else {
+            const maxima = maximum.sets[0].byInput;
+            const groups = axis.space.sets.map(({ natures, byInput }) => {
+              const bits = byInput.map(storedBit);
+              return { natures, support: maxima.map(h => bits.reduce((m, b, j) =>
+                support[h] & b ? m | storedBit(j) : m, 0n).toString(16)) };
+            });
+            (kn.axes ||= []).push({ stat, groups });
+          }
         }
-        if (!best) continue;
-        kn.link = best.link;
-        if (best.spreads < before.spreads) events.push({
+        const change = cut(rec, before);
+        if (change.after < change.before) events.push({
           turn: battle.turn, what: `${rec.name}'s linked investments`,
-          shown: `HP and ${battle.dex.stats.names[best.link.stat]} across observed hits`, cuts: [cut(rec, before)],
+          shown: `HP and ${names.join(' and ')} across observed hits`, cuts: [change],
         });
       }
     },
-    result: () => ({ checks, events, hiddenTaint: tainted() }),
+    result: () => ({ checks, events, refused, hiddenTaint: tainted() }),
   };
 }
 
@@ -1688,13 +1763,20 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   }
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
-    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, readTraining, beforeTurn });
+    const covered = new Set();
+    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
+      readTraining: context => readTraining({ ...context, covered }) });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
-      else if (channel > 0 && known[channel - 1] && !replaced.length && !pin) {
-        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
+      else if (!replaced.length && !pin) {
+        for (const [id, excluded] of channel > 0 && known[channel - 1] && !possible.size && answer.refused || []) {
+          const choices = equipment.get(id);
+          const items = choices.items.filter(item => !excluded.has(toID(item)));
+          if (items.length) choices.items = items;
+        }
+        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
           natures: dex.natures.all().map(n => n.name) });
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);
@@ -1710,10 +1792,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
     }
   }
-  // Showdown omits the EV field when all six investments are zero.
-  if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, fullEvs(used.evs), used.nature, used.ivs))) {
+  if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
+    // Discard the item reading that used those same stat rows.
+    for (const [id, choices] of equipment) choices.items = survivingItems.get(id);
     for (const { kn } of units) {
       delete kn.initialStats;
       delete kn.link;

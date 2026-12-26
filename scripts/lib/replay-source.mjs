@@ -1367,7 +1367,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
     for (const [i, hit] of hits.entries()) {
       const x = calls[i], next = [];
       if (!hit || !x) continue;
-      key += `|${x.mon ? x.mon.name : hidden.indexOf(x)}`;
+      key += `|${x.mon ? attack(x.mon) : `unseen ${hidden.indexOf(x)}`}`;
       if (through.has(key)) { ways = through.get(key); continue; }
       for (const way of ways) {
         const alike = new Map(), among = x.mon ? [attack(x.mon)] : way.behind.get(hidden.indexOf(x)) || [...usual.keys()];
@@ -1483,8 +1483,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     byName.set(who.name, mon);
   }
   // So do the hits of a Beat Up that names nobody, and what those not seen are like.
-  let gaps = [];
+  let gaps = [], party;
   if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
+    party = team => beatUpOrder(formatid, dex, team, teamSize, lines, side).map(({ mon }) => mon);
     const order = beatUpOrder(formatid, dex, mons, teamSize, lines, side);
     mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
     gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, likely: x.likely }]);
@@ -1545,7 +1546,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   /** What a line naming a Pokemon's item is about: what it holds, or what it last held. */
   const itemOf = key => holding(key) || lost.get(key) || null;
   const nameItem = (h, item) => {
-    if (!h?.origin || item == null || (!item && !trackItemOrigins)) return;
+    if (!h?.origin || item == null || (!item && (!trackItemOrigins || h.maybeSpent))) return;
     const resolved = item ? dex.items.get(item).name || item : '';
     if (h.ambiguous || h.uncertain) {
       monOf(h.origin)?.assumedItems.add(resolved);
@@ -1628,6 +1629,21 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
     held.set(key, null);
     return h;
+  };
+  // Whether a move takes the item of its user without a line (Natural Gift): Showdown's own
+  // callback is asked with every item.
+  const spending = new Map();
+  const spends = (move) => {
+    if (!spending.has(move.id)) {
+      spending.set(move.id, Boolean(move.onPrepareHit) && dex.items.all().some((item) => {
+        let spent = false, told = false;
+        const user = { ignoringItem: () => false, getItem: () => item, setItem: (id) => { spent = !id; } };
+        const battle = { dex, debug() {}, runEvent() {}, add: () => { told = true; } };
+        try { move.onPrepareHit.call(battle, {}, user, { ...move }); } catch { return false; }
+        return spent && !told;
+      }));
+    }
+    return spending.get(move.id);
   };
   const gainOf = (parts, tags) => {
     const who = keyOf(identOf(parts[2]));
@@ -1857,6 +1873,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === 'move') {
       lastMover = sKey;
       lastMove = p[3];
+      if (sKey && tags.notarget === undefined && spends(dex.moves.get(p[3]))) {
+        // One that failed may have failed before or after it took the item.
+        if (tags.still === undefined) loseItem(sKey);
+        else if (holding(sKey)) holding(sKey).maybeSpent = true;
+      }
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
         const mon = ms?.origin === sKey && monOf(sKey);
@@ -1952,6 +1973,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       trick = { [sKey]: oKey, [oKey]: sKey };
     }
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
+    // A Berry says when it is eaten. One that waits for a later move (Micle Berry) ends
+    // once more under its name, also where somebody else's was thrown at this one.
+    const waited = kind === '-enditem' && p.length === 4 && dex.items.get(p[3]);
+    if (waited && waited.isBerry && waited.condition) continue;
     if (kind === '-enditem' && sKey) {
       if (/^move: (Trick|Switcheroo)$/.test(from)) {
         const given = holding(trick?.[sKey]);
@@ -2202,7 +2227,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       })),
     };
   }
-  return { sets, assumed, boxes, gaps };
+  return { sets, assumed, boxes, gaps, party };
 }
 
 /**
@@ -2333,8 +2358,8 @@ export function alignedTeam(source, packed, i, supplied = true) {
   if (size && !source.lines.some(l => l.startsWith(`|poke|${side}|`)) && Teams.unpack(packed).length !== Number(size.split('|')[3])) {
     throw new Error(`${side}: the replay announces a team of ${size.split('|')[3]} Pokémon. Supply the entire roster.`);
   }
-  const { sets, gaps } = setsFromLog(source.lines, side, source.formatid);
-  return teamInLogOrder(source.formatid, packed, sets, side, gaps);
+  const { sets, party } = setsFromLog(source.lines, side, source.formatid);
+  return teamInLogOrder(source.formatid, packed, sets, side, party);
 }
 
 /**

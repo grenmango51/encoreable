@@ -14,8 +14,9 @@ export default async ({ played }) => {
     assert(result.complete);
     const p = result.pokemon.find(p => p.id === 'p2:0');
     const real = game.sets[1][0];
-    assert(p.contains(real.evs, real.nature, real.ivs));
-    if (game === original) assert(result.equipment.get('p2:0').items.length > 1);
+    assert(p.contains(real.evs, real.nature, real.ivs || {}));
+    // The item did not print. Only one can reach the displayed order.
+    if (game === original) assert.deepEqual(result.equipment.get('p2:0').items, ['Choice Scarf']);
     return p;
   };
   const p = await read(original);
@@ -24,7 +25,7 @@ export default async ({ played }) => {
   const visible = g => g.observed.filter(l => !l.startsWith('|t:|'));
   assert.deepEqual(visible(alt), visible(original));
   const other = alt.sets[1][0];
-  assert(p.contains(other.evs, other.nature, other.ivs));
+  assert(p.contains(other.evs, other.nature, other.ivs || {}));
 
   const proc = race(0, 'Quick Claw', '1,2,3,1');
   assert(proc.observed.some(l => l.startsWith('|-activate|p2a:')));

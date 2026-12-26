@@ -185,9 +185,8 @@ export function checkedTeam(formatid, team, side, { trial = false, noStart = fal
 
 /** The server receives a validated team. Match it one-to-one to team preview
  * before adopting the names and cosmetic details visible in this battle. Those
- * never seen come last, or in the `gaps` an old Beat Up showed for them, the one
- * whose base Attack best explains the hits there. */
-export function teamInLogOrder(formatid, packed, seen, side, gaps = []) {
+ * never seen come last, or where `party` puts them by the hits of an old Beat Up. */
+export function teamInLogOrder(formatid, packed, seen, side, party = team => team) {
   const dex = Dex.forFormat(formatid);
   const left = checkedTeam(formatid, Teams.unpack(packed), side);
   const ordered = seen.map(mon => {
@@ -203,21 +202,9 @@ export function teamInLogOrder(formatid, packed, seen, side, gaps = []) {
     return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
       gender: mon.gender || set.gender };
   });
-  const odds = (set, likely) => likely.get(dex.species.get(set.species).baseStats.atk) ?? -Infinity;
-  const pairs = gaps.flatMap(gap => gap.likely ? left.map(set => ({ gap, set, odds: odds(set, gap.likely) })) : []);
-  const placed = new Map();
-  for (const { gap, set } of pairs.sort((a, b) => b.odds - a.odds)) {
-    if (placed.has(gap) || !left.includes(set)) continue;
-    placed.set(gap, set);
-    left.splice(left.indexOf(set), 1);
-  }
-  for (const gap of gaps) {
-    const set = placed.get(gap) || left.shift();
-    if (set) ordered.splice(gap.at, 0, set);
-  }
   // Event and transfer restrictions can also concern gender or shininess.
   // Validate the team that will actually be handed to the simulator.
-  return Teams.pack(checkedTeam(formatid, [...ordered, ...left], side));
+  return Teams.pack(checkedTeam(formatid, party([...ordered, ...left]), side));
 }
 
 // No team preview: the starting roster size is public but some Pokémon

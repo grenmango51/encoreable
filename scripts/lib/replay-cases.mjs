@@ -1,7 +1,7 @@
 /** Small battles whose teams the search has to find again, one file per topic in replay-cases/.
  * `npm run check` runs all of them: node scripts/lib/replay-cases.mjs [<topic>...] runs them, or those named, alone.
  * A file exports `battles`, a list (or a function of the helpers that returns one) of
- *   { formatid, teams, lead, choices, seed, guess, most, probes }
+ *   { formatid, teams, lead, choices, channel, seed, guess, most, probes }
  * and, or, a default async function of the helpers with assertions of its own. `guess(sets)` puts the
  * misleading start into the sets read off the log, which otherwise get their true ability, nature, EVs and
  * moves. `most` is how many rebuilds the search may take. */
@@ -40,8 +40,8 @@ const helpers = { played, readOff, searchReplay,
   spare: { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] },
   bench: others.map(([species, ability]) => ({ species, ability, evs: { hp: 32 }, moves: ['Protect'] })) };
 
-export async function solve({ formatid, teams, lead, choices, seed, guess, most, probes = Infinity }) {
-  const game = played(formatid, teams, lead, choices, 0, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
+export async function solve({ formatid, teams, lead, choices, channel = 0, seed, guess, most, probes = Infinity }) {
+  const game = played(formatid, teams, lead, choices, channel, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
     const { ability, nature, evs, moves } = game.sets[s][i];
     return Object.assign(set, { ability, nature, evs, moves });
   }));

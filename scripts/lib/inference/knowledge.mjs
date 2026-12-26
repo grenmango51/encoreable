@@ -36,6 +36,10 @@ export const KEY_DIM = { def: KEY_DEF, spd: KEY_SPD };
 export const keyOf = (hp, def, spd) => (hp * SPAN + def) * SPAN + spd;
 
 export const fullEvs = evs => Object.fromEntries(STAT_IDS.map(s => [s, Number(evs?.[s]) || 0]));
+// Teams.unpack omits all-zero EVs and all-default IVs. The former
+// are zero, and an empty IV table supplies the simulator defaults.
+// An absent IV argument instead asks if *any* IVs fit the investment.
+export const packedSpread = set => [fullEvs(set.evs), set.nature, set.ivs ?? {}];
 export const aliveOf = (mask) => {
   const out = [];
   for (let v = 0; v < mask.length; v++) if (mask[v]) out.push(v);
