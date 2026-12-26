@@ -869,10 +869,10 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
       remaining -= totals.length;
       const answers = ask(max, hp, totals);
       if (!answers) return;
-      for (const [k, last] of answers.entries()) {
+      for (const [k, possibleHP] of answers.entries()) for (const last of possibleHP) {
         const dealt = totals[k];
         if (!exits.includes(last)) continue;
-        if (hp === p.hp && max === p.maxhp && dealt === total) control = last;
+        if (hp === p.hp && max === p.maxhp && dealt === total && last === possibleHP[0]) control = last;
         for (const [j, mask] of possible.get(dealt)) {
           const value = foe.values[j];
           support.set(value, (support.get(value) || 0n) | mask);
@@ -952,12 +952,14 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       for (const hp of starts || []) {
         if (!remaining[budget]) return;
         remaining[budget]--;
-        const result = ask(max, hp);
-        if (result == null) return;
-        if (!ends.includes(result)) continue;
-        if (j === own && hp === p.hp) control = result;
-        if (transfers) transfers.push([j, hp, result]);
-        else path.keep(j, hp, result);
+        const possible = ask(max, hp);
+        if (!possible) return;
+        for (const result of possible) {
+          if (!ends.includes(result)) continue;
+          if (j === own && hp === p.hp && result === possible[0]) control = result;
+          if (transfers) transfers.push([j, hp, result]);
+          else path.keep(j, hp, result);
+        }
       }
     }
     if (transfers) {

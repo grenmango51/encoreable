@@ -5921,7 +5921,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * Every dry run of the evidence pass goes through here. `extra` names
    * Pokemon off the field that the run may change.
    */
-  function guarded(fn, extra = []) {
+  function guarded(fn, extra = [], keepHP = null) {
     if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
     state.dry++;
     const dry = st.dry;
@@ -5959,7 +5959,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const before = battle.log.length;
           const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
           const lines = battle.log.slice(before);
-          return { same: sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]), looked: more };
+          // An HP reader can keep different endpoints, provided that
+          // every other field agrees and it retains the entire union.
+          const same = keepHP ? sameLines(lines, printed) && keepHP(alt, out) :
+            sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]);
+          return { same, looked: more };
         } catch {
           return { same: false, looked: new Map() };
         } finally {
@@ -12273,34 +12277,42 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // One hidden-assignment check for all totals with the same
         // starting HP. Keep every line for the comparison, then hand
         // the simulator back its original state before the next total.
-        const trial = face => {
-          if (!totals) return guarded(() => probe(face));
-          const one = n => {
-            const value = probe(face, n);
-            return value == null ? null : { value, lines: battle.log.slice(start) };
+        const trial = (face, amounts = totals || [undefined]) => {
+          const extra = [];
+          const keep = (other, row) => {
+            if (!other || !row || !other.every((r, i) => sameLines(r.lines, row[i].lines))) return false;
+            for (const [i, r] of other.entries()) {
+              if (r.value !== row[i].value) (extra[i] ??= new Set()).add(r.value);
+            }
+            return true;
           };
           const row = guarded(() => {
-            const restore = totals.length > 1 && snapshot(battle);
+            const restore = amounts.length > 1 && snapshot(battle);
             const answers = [];
-            for (const n of totals) {
+            for (const n of amounts) {
               if (answers.length) restore();
-              const result = one(n);
-              if (!result) return null;
-              answers.push(result);
+              const value = probe(face, n);
+              if (value == null) return null;
+              answers.push({ value, lines: battle.log.slice(start) });
             }
             return answers;
-          });
-          if (VERIFY_ROWS && row && totals.length > 1) {
-            for (const [j, n] of totals.entries()) {
-              const ref = guarded(() => one(n));
-              if (!sameAnswer(row[j], ref)) throw new Error('VERIFY_ROWS changed a recoil answer');
+          }, [], keep);
+          if (!row) return null;
+          // The first endpoint must still reproduce the actual callback.
+          const possible = row.map((r, i) => [r.value, ...extra[i] || []]);
+          if (VERIFY_ROWS && amounts.length > 1) {
+            for (const [j, n] of amounts.entries()) {
+              const ref = trial(face, [n]);
+              if (!ref || !sameAnswer(row[j], ref.row[0]) || !sameAnswer(possible[j], ref.possible[0])) {
+                throw new Error('VERIFY_ROWS changed a recoil answer');
+              }
             }
           }
-          return row;
+          return { row, possible };
         };
         const answer = trial(false);
-        if (answer == null || drew && !sameAnswer(trial(true), answer) || dependent) return null;
-        return totals ? answer.map(r => r.value) : answer;
+        if (!answer || drew && !sameAnswer(trial(true), answer) || dependent) return null;
+        return totals ? answer.possible : answer.possible[0];
       };
       const previous = rowRun;
       let apply;
