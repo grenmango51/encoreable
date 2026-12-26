@@ -1071,7 +1071,866 @@ function dice(seed) {
  * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
+function control(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
+  const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
+  const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
+  // Each nature that differs in more than its name, as a sign for each stat.
+  const kinds = new Map();
+  for (const { name, plus, minus } of natures.all()) {
+    const signs = Object.fromEntries(STAT_IDS.map(s => [s, plus === minus ? 0 : (plus === s) - (minus === s)]));
+    const key = Object.values(signs).join();
+    if (!kinds.has(key)) kinds.set(key, { name, signs });
+  }
+  const kindOf = name => {
+    const { plus, minus } = natures.get(name);
+    return [...kinds.values()].find(({ signs }) => STAT_IDS.every(s => signs[s] === (plus === minus ? 0 : (plus === s) - (minus === s))));
+  };
+  // Four EVs do as much for a stat as one IV, so a lower IV counts as less than nothing invested.
+  // The type of a Hidden Power goes by the IVs, which then stay.
+  const under = training.evs ? step * training.ivCap : 0, spent = evs => STAT_IDS.reduce((sum, s) => sum + Math.max(0, evs[s]), -training.budget);
+  const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
+  // Each as high as the type allows, for as many EVs less, leaves the most to invest.
+  const typeOf = ivs => model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs }).type;
+  const raised = set => STAT_IDS.reduce((set, s) => {
+    const iv = set.ivs?.[s] ?? training.ivCap, top = under && training.ivsOf?.(set, s).at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
+    return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
+  }, set);
+  // An event leaves only some of them to choose from, and then the nearest of those counts.
+  const ivAt = ({ set, legal }, s, v) => {
+    const iv = training.ivCap + Math.min(0, v) / step;
+    if (!training.ivsOf) return iv;
+    if (!legal.has(s)) legal.set(s, training.ivsOf(set, s));
+    return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
+  };
+  const states = new Map(), linked = [];
+  const stateOf = slot => {
+    if (!slot || slot.pinned) return null;
+    if (!states.has(slot)) {
+      const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
+      const least = given.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id)) ? 0 : -under, set = least ? given : raised(given);
+      const invested = (s, ev) => { const less = least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
+      const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
+      if (held) {
+        evs.hp = invested('hp', maxima.get(slot));
+        let excess = spent(evs);
+        for (const s of STAT_IDS.filter(s => s !== 'hp').sort((a, b) => evs[b] - evs[a])) {
+          const take = Math.min(Math.max(0, evs[s]), Math.ceil(Math.max(0, excess) / step) * step);
+          evs[s] -= take;
+          excess -= take;
+        }
+      }
+      states.set(slot, { slot, set, own, held, least, first, evs, nature: own, legal: new Map(), tables: new Map(), hits: [], chains: [],
+        worn: 0, gear: [null, ...gear?.get(slot) || []],
+        natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => paces || kind.signs.spe === own.signs.spe) });
+    }
+    return states.get(slot);
+  };
+  // The logarithm of a stat by investment, for each effect a nature has on it.
+  const tableOf = (state, stat, species) => {
+    const key = `${stat} ${species || ''}`;
+    if (!state.tables.has(key)) state.tables.set(key, [-1, 0, 1].map(() => new Float64Array(under + training.cap + 1)));
+    const table = state.tables.get(key), { set, least } = state, forme = model.dex.species.get(species || set.species);
+    const by = (v, nature) => {
+      const row = table[nature.signs[stat] + 1], at = under + v;
+      if (!row[at]) {
+        const ev = Math.max(0, v), iv = least ? ivAt(state, stat, v) : set.ivs?.[stat] ?? training.ivCap;
+        row[at] = Math.log(stat === 'hp' ? hpAt(model, forme, set, ev, iv) :
+          model.statModify(forme.baseStats, { ...set, nature: nature.name, evs: { [stat]: ev }, ivs: { [stat]: iv } }, stat));
+      }
+      return row[at];
+    };
+    return Object.assign((evs, nature) => by(evs[stat], nature), { by });
+  };
+  const parts = [];
+  for (const hit of hits) {
+    const part = { hit, wrong: 0, ends: [], base: Math.log(hit.top / hit.max) };
+    for (const [slot, stat, species, value, sign] of [
+      hit.raises && [hit.raises.slot, hit.raises.stat, hit.raises.species, hit.raises.value, 1],
+      hit.against && [hit.against.slot, hit.against.stat, hit.against.species, hit.against.value, -1],
+      health && hit.given && !hit.given.slot?.max && [hit.given.slot, 'hp', hit.given.body, hit.given.value, 1],
+      health && !hit.target?.max && [hit.target, 'hp', hit.body, hit.max, -1]].filter(Boolean)) {
+      const state = stateOf(slot);
+      if (state) part.ends.push({ state, stat, sign, value: Math.log(value), table: tableOf(state, stat, species) });
+    }
+    if (!part.ends.length) continue;
+    parts.push(part);
+    for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
+  }
+  // Whether some HP is shown as both lines of a Pain Split out of these maxima.
+  const together = pair => {
+    const rooms = pair.map(([max, { shown: [low, high] }]) => [Math.max(1, Math.ceil(low * max - 1e-6)), Math.floor(high * max + 1e-6)]);
+    return Math.max(...rooms.map(room => room[0])) <= Math.min(...rooms.map(room => room[1]));
+  };
+  const maxOf = (state, side, { evs, nature } = state) => Math.round(Math.exp(tableOf(state, 'hp', side.body)(evs, nature)));
+  const meeting = new Map();
+  if (health) for (const split of shared) {
+    const ends = split.map(side => ({ state: side.slot.max ? null : stateOf(side.slot), stat: 'hp', sign: 1, value: Math.log(side.max) }));
+    const part = { split: split.map((side, k) => [side, ends[k].state]), wrong: 0, ends: ends.filter(end => end.state) };
+    for (const end of part.ends) end.table = tableOf(end.state, 'hp', split[ends.indexOf(end)].body);
+    if (!part.ends.length) continue;
+    parts.push(part);
+    meeting.set(split.key, part);
+    for (const { state } of part.ends) state.hits.push(part);
+  }
+  // Only who took part in a hit moves for the others, and the two that acted in the wrong order.
+  for (const { asked, fast, slow } of paces || []) if (asked) [fast, slow].forEach(({ slot }) => stateOf(slot));
+  // Lines in a row say something of a maximum even where no hit goes by a stat, and so does
+  // a single one that takes a share of what is left: half of 273 is never printed as 50%.
+  // So do shares of that maximum alone, in a row (Spikes, then Leftovers).
+  const says = items => items.some(item => item.portion || item.meets) || items.filter(item => item.key || health && item.share).length > 1;
+  const followed = chains.filter(({ items }) => says(items));
+  // With one of them goes whoever took the hit that a drain or a recoil there comes from, as
+  // only one roll does both.
+  const sources = new Set(hits.filter(({ key, exact }) => exact?.of && followed.some(({ items }) => items.some(item => item.key === key))).map(({ exact }) => exact.of));
+  followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ key }) => sources.has(key))));
+  // Nor does it take a hit to see that a maximum never prints a line (1 HP left by Sturdy).
+  if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
+  // An ability can change the hits of others alone (Friend Guard).
+  for (const slot of gear?.keys() || []) stateOf(slot);
+  const totals = ranks.filter(rank => rank.sums);
+  for (const { slot } of totals.flatMap(({ sums }) => sums.flat())) stateOf(slot);
+  if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0, fewest: 0, still: true });
+  // Most fitting work dispatches no simulator event. Accumulate in the
+  // tight loops and write to the census only once per fit.
+  let scores = 0, reused = 0, rollQueries = 0, rollMisses = 0, paths = 0, scans = 0, chaseTrials = 0;
+  const verify = globalThis.process?.env?.ENCOREABLE_VERIFY_FITS;
+  // What another item would have made of a hit. A drain or a recoil goes by the hit before it.
+  for (const part of parts) {
+    const key = part.hit?.exact?.of || part.hit?.key;
+    part.worn = [...states.values()].map(state => [state, state.gear.map(worn => Math.log(worn?.by.get(key) ?? 1))]).filter(([, by]) => by.some(Boolean));
+    for (const [state] of part.worn) if (!state.hits.includes(part)) state.hits.push(part);
+  }
+  const wornOf = part => { let force = 0; for (const [state, by] of part.worn) force += by[state.worn]; return force; };
+  for (const { fast, slow } of paces || []) {
+    const part = { wrong: 0, pace: [fast, slow].map(({ slot, by, value, species }) => {
+      const state = states.get(slot);
+      return state ? { state, stat: 'spe', by, table: tableOf(state, 'spe', species) } : { speed: by * value };
+    }) };
+    part.ends = part.pace.filter(end => end.state);
+    if (part.ends.length) parts.push(part);
+    for (const { state } of part.ends) state.hits.push(part);
+  }
+  // Nor do the stats of several that an effect added up, of which the one sum has to stay the larger.
+  for (const { sums, before } of totals) {
+    const part = { wrong: 0, before, sums: sums.map(sum => sum.map(({ slot, by, value, stat, species }) => {
+      const state = states.get(slot);
+      return state ? { state, stat, by, table: tableOf(state, stat, species) } : { value };
+    })) };
+    part.ends = part.sums.flat().filter(end => end.state);
+    if (part.ends.length) parts.push(part);
+    for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
+  }
+  // An effect can have compared stats that no hit used.
+  const told = ranks.filter(rank => !rank.sums).flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
+  const all = [...states.values()];
+  for (const state of all) {
+    const missed = health && unshown?.(state.slot), counts = new Map(), body = hits.findLast(hit => hit.target === state.slot)?.body;
+    state.missed = missed ? () => {
+      const { hp } = state.evs;
+      if (!counts.has(hp)) counts.set(hp, missed(Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature)))));
+      return counts.get(hp);
+    } : () => 0;
+    state.ranks = ranks.filter(rank => rank.slot === state.slot).map(({ first, others }) => [first, ...others]
+      .map(({ stat, species, by, before }) => ({ table: tableOf(state, stat, species), by: Math.log(by), before })));
+    state.stats = STAT_IDS.map(stat => tableOf(state, stat, null));
+    state.from = state.stats.map(table => table(state.first, state.own));
+  }
+  // A drain or a recoil comes from the same roll as the hit before it.
+  for (const part of parts) {
+    part.of = part.hit?.exact?.of && parts.find(({ hit }) => hit?.exact?.amounts && hit.key === part.hit.exact.of);
+    for (const { state } of part.of?.ends || []) if (!state.hits.includes(part)) state.hits.push(part);
+  }
+  // How many of its rolls leave an HP that prints what the log shows. A hit takes whole
+  // numbers, so between two rolls next to each other some amounts are never dealt.
+  const within = (x, [from, to]) => (Array.isArray(x) ? x[0] <= to && x.at(-1) >= from : x >= from && x <= to);
+  const windowOf = part => {
+    const { hit: { exact, max, raises, against }, ends } = part, asked = part.asked ??= new Array(ends.length * 2);
+    // As it was, where nothing behind it has moved since.
+    let same = part.window && !part.worn?.length;
+    for (let i = 0; i < ends.length; i++) {
+      const { evs, nature } = ends[i].state;
+      if (asked[2 * i] !== evs || asked[2 * i + 1] !== nature) same = false;
+      asked[2 * i] = evs;
+      asked[2 * i + 1] = nature;
+    }
+    if (same) return part.window;
+    const stats = [raises?.value, against?.value];
+    const worn = wornOf(part);
+    let rest = worn, force = rest, whole = max;
+    for (const { state, stat, table, value, sign } of ends) {
+      const now = table(state.evs, state.nature);
+      // The maximum it is a share of gives what is dealt, as a stat does.
+      if (stat === 'hp' && sign < 0) whole = Math.round(Math.exp(now));
+      else {
+        force += sign * (now - value);
+        if (stat === 'hp') rest += now - value;
+        else stats[sign > 0 ? 0 : 1] = Math.round(Math.exp(now));
+      }
+    }
+    exact.rooms ??= new Map();
+    if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
+    return part.window = { exact, whole, room: exact.rooms.get(whole), at: [Math.exp(force), stats, Math.abs(rest) < 1e-9 ? 1 : Math.exp(rest)],
+      key: (stats[0] || 0) * 2048 + (stats[1] || 0), rest: Math.round(rest * 1e5), loose: exact.loose || Math.abs(worn) > 1e-9 };
+  };
+  // What each roll takes. With another item Showdown cuts other numbers down, so there anything
+  // down to what the next roll takes can be what one does.
+  const dealtAt = ({ exact, at, loose }) => {
+    const each = exact.amounts(...at);
+    return loose ? each.map((x, i) => { const top = [x].flat().at(-1), low = [each[i + 1] ?? x].flat()[0]; return Array.from({ length: Math.max(1, top - low + 1) }, (_, k) => Math.min(low, top) + k); }) : each;
+  };
+  // What is known for those numbers already, by what else makes more or less of it.
+  const memoOf = (exact, name, { rest }) => {
+    const maps = exact[name] ??= new Map();
+    if (!maps.has(rest)) maps.set(rest, new Map());
+    return maps.get(rest);
+  };
+  const rollsOf = part => {
+    if (!part.hit.exact?.amounts) return;
+    const own = windowOf(part), first = part.of && windowOf(part.of);
+    const { exact, at, whole, room } = own, key = (own.key * 2048 + whole) * 2048 + (first?.room ? first.whole : 0);
+    if (!room) return 0;
+    const known = memoOf(exact, 'known', own);
+    rollQueries++;
+    if (!known.has(key)) {
+      rollMisses++;
+      const dealt = first?.room && dealtAt({ ...first, at });
+      known.set(key, dealtAt(own).filter((x, i) => within(x, room) && (!dealt || within(dealt[i], first.room))).length);
+    }
+    return known.get(key);
+  };
+  // One hit leaves the HP that the next one starts from. Each can fit by itself where no HP goes
+  // through them all: follow every whole number there from line to line.
+  const known = new Map(parts.filter(part => part.hit?.exact?.amounts).map(part => [part.hit.key, part]));
+  for (const { slot, max, body, items } of followed) {
+    const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
+    if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => sources.has(line.key))) continue;
+    const state = !slot.max && states.get(slot) || null, chain = { slot, state, lines, told, wholes: new Map(), split: [],
+      whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
+    linked.push(chain);
+    chain.ties = [];
+    chain.group = { chains: [chain], known: new Map() };
+  }
+  // Two that a move left with the HP of both go on from what each had: they are followed together.
+  // So are one that was knocked out and one that a share of all it had left went to or was taken from.
+  for (const chain of linked) for (const line of chain.lines) {
+    const { meets, ofRest } = line;
+    if (!meets && !(ofRest && line.part)) continue;
+    const other = linked.find(x => x !== chain && (line.with = (meets || x.slot === ofRest.who) && x.lines.find(meets ? x => x.meets?.key === meets.key : ({ place }) => place === ofRest.key)));
+    if (!other) continue;
+    line.of = other;
+    if (!meets) line.with.spent = true;
+    if (other.group === chain.group) continue;
+    chain.group.chains.push(...other.group.chains);
+    for (const x of other.group.chains) x.group = chain.group;
+  }
+  for (const chain of linked) {
+    for (const x of new Set(chain.group.chains.flatMap(({ state, told }) => [state, ...told.flatMap(({ part }) => part.ends.map(end => end.state))]))) if (x) x.chains.push(chain);
+  }
+  // A drain or a recoil is on the lines of another Pokemon than the hit it comes from: each
+  // can fit by a roll of its own where no single one fits both.
+  const ties = [];
+  for (const chain of linked) for (const { part } of chain.lines) {
+    const from = part?.of && linked.find(({ lines }) => lines.some(line => line.part === part.of));
+    if (!from) continue;
+    const tie = { parts: [part.of, part], chains: [from, chain], wrong: 0 };
+    ties.push(tie);
+    for (const x of tie.chains) x.ties.push(tie);
+  }
+  const apartBy = ({ parts, chains, count }) => {
+    if (count) return count();
+    const [one, other] = chains.map((chain, i) => chain.rolls?.get(parts[i]) || []);
+    return one.length && other.length && !one.some(roll => other.includes(roll)) ? 1 : 0;
+  };
+  // The rolls of each tied hit that some HP goes through all lines by, where `reached` holds
+  // what each line can leave.
+  const rollsAlong = (chain, reached, whole) => {
+    const rolls = new Map();
+    let live = null;
+    for (let i = chain.lines.length - 1; i > 0; i--) {
+      const { part, gain, portion } = chain.lines[i], [hps, after] = [reached[i - 1], live || reached[i]];
+      live = null;
+      if (!after?.goes || !hps) continue;
+      const own = part && windowOf(part), by = part && dealtAt(own).map(x => [x].flat());
+      const leads = (was, amount) => { const hp = gain ? was + amount : was - amount; return after.includes(hp) || gain && hp > whole && after.includes(whole); };
+      if (part && chain.ties.some(tie => tie.parts.includes(part))) {
+        rolls.set(part, by.flatMap((amounts, roll) => (hps.some(was => amounts.some(amount => leads(was, amount))) ? [roll] : [])));
+      }
+      const span = chain.wholes.get(whole)[i].by;
+      live = hps.filter(was => (portion ? after.includes(was + portion(was)) : part ? by.some(amounts => amounts.some(amount => leads(was, amount))) :
+        !span || after.some(hp => hp - was >= span[0] && hp - was <= span.at(-1) || span.at(-1) > 0 && hp === whole && was + span.at(-1) >= whole)));
+      live.goes = hps.goes;
+    }
+    return rolls;
+  };
+  const amountsAt = part => {
+    const own = windowOf(part), sets = memoOf(own.exact, 'sets', own);
+    if (!sets.has(own.key)) sets.set(own.key, new Set(dealtAt(own).flat()));
+    return sets.get(own.key);
+  };
+  // How many times no HP gets from one line to the next, or gets there whatever the hits
+  // that go by a stat take, where those are `free`, and whatever others give where `alone`.
+  const splits = (chain, free = false, alone = false) => {
+    paths++;
+    const { group } = chain, all = free ? [chain] : group.chains;
+    // Most changes come back to numbers that were followed before.
+    let key = '';
+    if (!free) for (const x of all) { key += `${x.whole()}`; for (const { part } of x.told) { const own = windowOf(part); key += ` ${own.key},${own.rest}`; } }
+    const same = !free && group.known.get(key);
+    if (same) {
+      const own = same[all.indexOf(chain)];
+      [chain.split, chain.rolls] = [own.split, own.rolls];
+      return own.count;
+    }
+    scans += all.length;
+    const runs = new Map(all.map(x => [x, { at: 0, whole: x.whole(), hps: null, before: null, count: 0, split: [], reached: !free && x.ties.length ? [] : null }]));
+    for (const [x, run] of runs) {
+      if (!x.wholes.has(run.whole)) {
+        x.wholes.set(run.whole, x.lines.map(({ shown, share }) => ({ span: shown && [Math.max(1, Math.ceil(shown[0] * run.whole - 1e-6)), Math.floor(shown[1] * run.whole + 1e-6)],
+          by: share && [share(run.whole)].flat().sort((a, b) => a - b) })));
+      }
+      run.rows = x.wholes.get(run.whole);
+    }
+    // The next line of one, or of both where they share their HP.
+    const step = (chain, run) => {
+      const i = run.at++, { part, gain, portion, spent, ofRest, of } = chain.lines[i], { hps } = run, { span, by } = run.rows[i];
+      if (spent) run.had = hps;
+      // Nothing goes on from a line with another reading, or from a knockout.
+      if (!span || span[1] < 1) { run.hps = null; return; }
+      const next = run.given || [], rest = ofRest && of && runs.get(of)?.had;
+      const amounts = hps && part && !(free && part.ends.some(end => end.stat !== 'hp' || alone && end.state !== chain.state)) && (rest ? new Set(rest.flatMap(ofRest.sharesOf)) : amountsAt(part)), tied = hps && (amounts || by && !part);
+      const left = hps && portion && new Set(hps.map(was => was + portion(was)));
+      if (!run.given) for (let hp = span[0]; hp <= span[1]; hp++) {
+        if (left ? left.has(hp) : !tied || hps.some(was => (amounts ? amounts.has(gain ? hp - was : was - hp) : hp - was >= by[0] && hp - was <= by.at(-1)) ||
+          (gain || by?.at(-1) > 0) && hp === run.whole && was + (amounts ? Math.max(...amounts) : by.at(-1)) >= run.whole)) next.push(hp);
+      }
+      run.given = null;
+      // Whether what the line before left leads here.
+      next.goes = Boolean(hps && next.length);
+      if (!next.length) {
+        run.count++;
+        run.split.push(...[run.before, part].filter(Boolean));
+        for (let hp = span[0]; hp <= span[1]; hp++) next.push(hp);
+      }
+      if (part) run.before = part;
+      run.hps = next;
+      if (run.reached) run.reached[i] = next;
+    };
+    // What both can have had there, as far as it leaves them with HP that both lines show.
+    const share = (pair, { key, both }) => {
+      if (pair.some(({ hps, rows, at }) => !hps || !rows[at].span || rows[at].span[1] < 1)) return;
+      const left = pair.map(() => new Set());
+      for (const one of pair[0].hps) for (const other of pair[1].hps) {
+        const hps = both(one, other)?.map((hp, i) => Math.min(hp, pair[i].whole));
+        if (hps?.every((hp, i) => hp >= pair[i].rows[pair[i].at].span[0] && hp <= pair[i].rows[pair[i].at].span[1])) hps.forEach((hp, i) => left[i].add(hp));
+      }
+      pair.forEach((run, i) => { run.given = left[i].size || !i ? [...left[i]].sort((a, b) => a - b) : null; });
+      if (!left[0].size) pair[0].split.push(...[pair[1].before, meeting.get(key)].filter(Boolean));
+    };
+    if (all.length < 2) for (const [x, run] of runs) while (run.at < x.lines.length) step(x, run);
+    else for (;;) {
+      let next = null;
+      for (const [x, run] of runs) if (run.at < x.lines.length && !(next && x.lines[run.at].at >= next[0].lines[next[1].at].at)) next = [x, run];
+      if (!next) break;
+      const [x, run] = next, { meets, of, with: line } = x.lines[run.at], other = meets?.first && runs.get(of);
+      if (other && of.lines[other.at] === line) share([run, other], meets);
+      step(x, run);
+    }
+    const found = all.map(x => { const { count, split, reached, whole } = runs.get(x); return { count, split, rolls: reached ? rollsAlong(x, reached, whole) : undefined }; });
+    if (!free) group.known.set(key, found);
+    const own = found[all.indexOf(chain)];
+    [chain.split, chain.rolls] = [own.split, own.rolls];
+    return own.count;
+  };
+  // Where two such hits or more tie the same two, the rolls that suit each hit can still leave no HP
+  // of both that goes on to the next one. Both are followed together then, where nothing else is wrong.
+  const twos = new Map();
+  for (const { parts, chains } of ties) {
+    const key = chains.map(chain => linked.indexOf(chain)).sort((a, b) => a - b).join();
+    if (!twos.has(key)) twos.set(key, { chains: key.split(',').map(i => linked[i]), pairs: [] });
+    twos.get(key).pairs.push(parts);
+  }
+  const eachAt = part => {
+    const own = windowOf(part), sets = memoOf(own.exact, 'each', own);
+    if (!sets.has(own.key)) sets.set(own.key, dealtAt(own).map(x => [x].flat()));
+    return sets.get(own.key);
+  };
+  for (const { chains, pairs } of twos.values()) {
+    if (pairs.length < 2 || chains[0] === chains[1]) continue;
+    const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), told = chains.flatMap(chain => chain.told);
+    const lines = chains.flatMap((chain, k) => chain.lines.map((line, i) => ({ ...line, k, i }))).sort((a, b) => a.at - b.at || a.k - b.k);
+    const simple = ties.filter(tie => !tie.count && tie.chains.every(chain => chains.includes(chain)));
+    const tie = { parts: pairs[0], chains, wrong: 0, count: () => {
+      if (chains.some(chain => chain.split.length) || simple.some(apartBy)) return 0;
+      const wholes = chains.map(chain => chain.whole());
+      let key = wholes.join();
+      for (const { part } of told) { const own = windowOf(part); key += ` ${own.key},${own.rest}`; }
+      if (!known.has(key)) known.set(key, goThrough(wholes));
+      const { count, parts } = known.get(key);
+      tie.parts = parts;
+      return count;
+    } };
+    // The HP of both and the roll that the next line of the other goes by, as one number.
+    const goThrough = wholes => {
+      const rows = chains.map((chain, k) => chain.wholes.get(wholes[k]));
+      let states = new Set([0]), before = pairs[0][0];
+      for (const { k, i, part, gain, portion } of lines) {
+        const { span, by } = rows[k][i], next = new Set(), whole = wholes[k];
+        const add = (state, hp, roll) => next.add(k ? hp * 4096 + state % 4096 + roll * 16777216 : Math.floor(state / 4096) % 4096 * 4096 + hp + roll * 16777216);
+        const each = part && eachAt(part);
+        for (const state of states) {
+          const was = k ? Math.floor(state / 4096) % 4096 : state % 4096, given = Math.floor(state / 16777216), left = then.has(part) ? 0 : given;
+          if (!span || span[1] < 1) { add(state, 0, left); continue; }
+          const shows = hp => hp >= span[0] && hp <= span[1];
+          if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(state, hp, left); }
+          else if (was && part) {
+            for (let roll = 0; roll < each.length; roll++) {
+              if (given && then.has(part) && given - 1 !== roll && given <= each.length) continue;
+              for (const some of each[roll]) { const hp = gain ? Math.min(whole, was + some) : was - some; if (shows(hp)) add(state, hp, firsts.has(part) ? roll + 1 : left); }
+            }
+          } else if (was && by) { for (let hp = span[0]; hp <= span[1]; hp++) if (hp - was >= by[0] && hp - was <= by.at(-1) || by.at(-1) > 0 && hp === whole && was + by.at(-1) >= whole) add(state, hp, left); }
+          else for (let hp = span[0]; hp <= span[1]; hp++) add(state, hp, left);
+        }
+        if (!next.size) return { count: 1, parts: [before, part || before] };
+        states = next;
+        if (part) before = part;
+      }
+      return { count: 0, parts: pairs[0] };
+    };
+    ties.push(tie);
+    for (const chain of chains) chain.ties.push(tie);
+  }
+  // How far a hit is, as a share, from what it took whatever its roll. Where some
+  // rolls do it, a little for each that does not.
+  const off = part => {
+    scores++;
+    if (part.pace) {
+      const [fast, slow] = part.pace.map(({ state, table, by, speed }) => speed ?? by * Math.round(Math.exp(table(state.evs, state.nature))));
+      part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : 0;
+      return part.wrong && part.wrong + 0.03;
+    }
+    if (part.sums) {
+      const [first, other] = part.sums.map(sum => sum.reduce((all, { state, table, by, value }) => all + (value ?? by * Math.round(Math.exp(table(state.evs, state.nature)))), 0));
+      part.wrong = other > first || part.before && other === first ? Math.max(Math.log(other / first), 1e-3) : 0;
+      return part.wrong && part.wrong + 0.03;
+    }
+    if (part.split) {
+      part.wrong = together(part.split.map(([side, state]) => [state ? maxOf(state, side) : side.max, side])) ? 0 : 1;
+      return part.wrong && part.wrong + 0.03;
+    }
+    let force = wornOf(part);
+    for (const { state, table, value, sign } of part.ends) force += sign * (table(state.evs, state.nature) - value);
+    const { takes: [from, to], low, floor, ceiling } = part.hit, most = Math.exp(part.base + force), least = most * low;
+    part.wrong = 0;
+    if (from > most) part.wrong = Math.log(from / most);
+    else if (to < least) part.wrong = Math.log(least / Math.max(to, 1e-3));
+    if (floor > 0 && force < Math.log(floor)) part.wrong = Math.max(part.wrong, Math.log(floor) - force);
+    if (ceiling < Infinity && force > Math.log(ceiling)) part.wrong = Math.max(part.wrong, force - Math.log(ceiling));
+    if (!part.wrong && part.hit.apart?.some(by => Math.abs(force - by) < 0.001)) part.wrong = 0.001;
+    const fits = part.wrong ? 0 : rollsOf(part);
+    if (fits === 0) part.wrong ||= 0.001;
+    if (part.wrong) return part.wrong + 0.03;
+    if (fits) return -0.002 * Math.log(fits / ROLLS);
+    const rolls = most > least ? (Math.min(most, to) - Math.max(least, from)) / (most - least) : 1;
+    return -0.002 * Math.log(Math.max(rolls, 0.02));
+  };
+  // How far the stats an effect compared are from the order it found them in.
+  const torn = state => {
+    let sum = 0;
+    for (const [first, ...others] of state.ranks) {
+      const top = first.table(state.evs, state.nature) + first.by;
+      for (const { table, by, before } of others) {
+        const over = table(state.evs, state.nature) + by - top;
+        if (over > (before ? -1e-9 : 1e-9)) sum += 0.1 + over;
+      }
+    }
+    return sum;
+  };
+  const cost = state => {
+    let sum = 0.02 * state.missed() + torn(state) + 0.01 * Math.max(0, lowered(state.evs) - lowered(state.first)) + (state.worn ? 0.02 : 0);
+    for (let i = 0; i < state.stats.length; i++) sum += 0.004 * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
+    return sum;
+  };
+  // Only some maxima print every line, with many between them that do not: the investments
+  // whose maximum prints the most, to go straight from one to another.
+  // A lower IV only where no investment prints them all.
+  const missing = (state, hp) => {
+    const { evs } = state, counts = state.missing ??= new Map(), at = hp - ((hp % step) + step) % step;
+    if (!counts.has(at)) {
+      state.evs = { ...evs, hp: at };
+      const hits = state.hits.filter(part => part.hit?.exact?.amounts && part.ends.some(end => end.state === state && end.stat === 'hp' && end.sign < 0));
+      counts.set(at, state.missed() + hits.filter(part => !windowOf(part).room).length +
+        linked.reduce((sum, chain) => sum + (chain.state === state ? splits(chain, true, true) : 0), 0));
+      state.evs = evs;
+    }
+    return counts.get(at);
+  };
+  const printing = state => state.printing ??= (() => {
+    let every = [];
+    for (let hp = 0; hp <= cap; hp += step) every.push(hp);
+    if (every.every(hp => missing(state, hp))) for (let hp = state.least; hp < 0; hp += step) every.push(hp);
+    const fewest = Math.min(...every.map(hp => missing(state, hp)));
+    return every.filter(hp => missing(state, hp) === fewest);
+  })();
+  // One held at a maximum can still have any other that prints as many lines.
+  const alike = state => state.alike ??= (() => {
+    const { evs } = state, every = [];
+    for (let hp = Math.min(0, evs.hp); hp <= cap; hp += step) every.push(hp);
+    const counts = every.map(hp => { state.evs = { ...evs, hp }; return state.missed(); });
+    state.evs = evs;
+    return every.filter((hp, i) => counts[i] <= state.missed());
+  })();
+  const maximaOf = state => (state.held ? alike(state) : printing(state));
+  const donors = STAT_IDS.filter(s => (paces || s !== 'spe') && (health || s !== 'hp'));
+  // The fewest that cannot fit however the others go: a hit out of reach at both ends of every stat
+  // behind it, and what no single maximum of one Pokemon prints. No other seed does better than that.
+  const fewest = () => {
+    if (parts.some(part => part.worn?.length)) return 0;
+    const reaches = new Map(), reachOf = ({ state, stat, table }) => {
+      const key = `${all.indexOf(state)} ${stat}`;
+      if (!reaches.has(table)) reaches.set(table, new Map());
+      if (!reaches.get(table).has(key)) {
+        const ends = [];
+        for (const nature of state.natures) for (const v of state.held && stat === 'hp' ? alike(state) : [state.least, cap]) ends.push(table({ ...state.evs, [stat]: v }, nature));
+        reaches.get(table).set(key, [Math.min(...ends), Math.max(...ends)]);
+      }
+      return reaches.get(table).get(key);
+    };
+    const own = new Map();
+    let count = 0;
+    for (const part of parts) {
+      if (!part.hit) continue;
+      if (part.ends.every(end => end.stat === 'hp' && end.state === part.ends[0].state)) {
+        own.set(part.ends[0].state, [...own.get(part.ends[0].state) || [], part]);
+        continue;
+      }
+      const { takes: [from, to], low, floor = 0, ceiling = Infinity } = part.hit, force = [0, 0];
+      for (const end of part.ends) {
+        const reach = reachOf(end).map(x => end.sign * (x - end.value)).sort((a, b) => a - b);
+        force[0] += reach[0];
+        force[1] += reach[1];
+      }
+      const [least, most] = force.map(x => Math.exp(part.base + x));
+      if (from > most || to < least * low || floor > 0 && force[1] < Math.log(floor) || force[0] > Math.log(ceiling)) count++;
+    }
+    for (const state of all) {
+      const mine = own.get(state) || [], its = linked.filter(chain => chain.state === state), { evs } = state;
+      if (!mine.length && !its.length) continue;
+      let least = Infinity;
+      for (const hp of state.held ? alike(state) : Array.from({ length: (cap - state.least) / step + 1 }, (_, i) => state.least + i * step)) {
+        state.evs = { ...evs, hp };
+        least = Math.min(least, mine.reduce((sum, part) => { off(part); return sum + (part.wrong ? 1 : 0); }, 0) + its.reduce((sum, chain) => sum + splits(chain, true, true), 0));
+        if (!least) break;
+      }
+      state.evs = evs;
+      count += least;
+    }
+    return count + linked.filter(chain => !chain.state).reduce((sum, chain) => sum + splits(chain, true, true), 0);
+  };
+  // Whose maximum prints fewer lines than another would, whether or not a hit says so.
+  const unprinted = () => (health ? all.filter(state => !state.held && missing(state, state.evs.hp) > missing(state, printing(state)[0])) : []);
+  for (const part of parts) part.cost = off(part);
+  for (const chain of linked) chain.cost = 0.03 * splits(chain);
+  for (const tie of ties) tie.wrong = apartBy(tie);
+  let now = 0, best = 0, wrong = [], apart = [], lost = [], tries = 0, at = 0;
+  let kept = all.map(({ evs, nature, worn }) => ({ evs, nature, worn }));
+  // Below none at all it is the IV that goes down, by whole ones.
+  const bounded = (to, least) => { const ev = Math.max(least, Math.min(cap, to)); return ev < 0 ? ev - ev % step : ev; };
+  // The investment with this one in `stat`, paid for by others where the budget needs it.
+  const paid = ({ evs, held, least, first }, stat, to) => {
+    const next = { ...evs, [stat]: bounded(to, least) };
+    let excess = spent(next);
+    for (let k = Math.floor(random() * donors.length), left = donors.length; excess > 0 && left > 0; k++, left--) {
+      const from = donors[k % donors.length];
+      if (from === stat || held && from === 'hp') continue;
+      const take = Math.min(Math.max(0, next[from]), Math.ceil(excess / step) * step);
+      next[from] -= take;
+      excess -= take;
+    }
+    return excess > 0 || lowered(next) > Math.max(MOST_LOWERED, lowered(first)) ? null : next;
+  };
+  const anywhere = (least = 0) => (least && random() < 0.1 ? -Math.ceil(random() * -least / step) : Math.floor(random() * (cap / step + 1))) * step;
+  // The investment that brings a stat nearest to this many times what it is, as a logarithm.
+  const nearest = ({ evs, nature, least }, { stat, table }, by) => {
+    const want = table(evs, nature) + by;
+    let best = evs[stat], closest = Math.abs(table.by(best, nature) - want);
+    for (let v = least; v <= cap; v += step) {
+      const far = Math.abs(table.by(v, nature) - want);
+      if (far < closest) [best, closest] = [v, far];
+    }
+    return best;
+  };
+  // Another maximum moves every hit on a Pokemon. Its defences go as far the other way, so
+  // that those hits stay about as they are.
+  for (const state of all) {
+    state.ends = new Map();
+    for (const part of state.hits) for (const end of part.ends) if (end.state === state) state.ends.set(end.stat, end);
+    state.donors = [...donors].sort((a, b) => state.ends.has(a) - state.ends.has(b));
+  }
+  const levelled = (state, to, { ends, donors: order } = state) => {
+    const { evs, nature, least, first } = state, next = { ...evs, hp: bounded(to, least) };
+    const { table } = ends.get('hp') || {}, by = table && table(next, nature) - table(evs, nature);
+    if (by) for (const stat of ['def', 'spd']) if (ends.has(stat)) next[stat] = nearest(state, ends.get(stat), -by);
+    let excess = spent(next);
+    for (const s of order) {
+      if (excess <= 0 || s === 'hp') continue;
+      const take = Math.min(Math.max(0, next[s]), Math.ceil(excess / step) * step);
+      next[s] -= take;
+      excess -= take;
+    }
+    return excess > 0 || lowered(next) > Math.max(MOST_LOWERED, lowered(first)) ? null : next;
+  };
+  // The accepted score still holds if a single edit leaves every
+  // table input unchanged. Gear and dependent rolls can read more.
+  // The wrong flags are refreshed in full before anyone reads them.
+  const edited = (part, state, was) => {
+    if (part.of || part.worn?.length) return off(part);
+    for (const { state: owner, stat } of part.ends) {
+      if (owner === state && (was.evs[stat] !== state.evs[stat] || was.nature.signs[stat] !== state.nature.signs[stat])) return off(part);
+    }
+    if (verify && !Object.is(part.cost, off(part))) throw new Error('VERIFY_FITS changed a constraint score');
+    reused++;
+    return part.cost;
+  };
+  // Changes these together, unless it costs more than this heat allows.
+  const change = (changes, heat) => {
+    const was = changes.map(([{ evs, nature, worn }]) => ({ evs, nature, worn })), one = changes.length < 2;
+    const { hits, chains } = one ? changes[0][0] : { hits: new Set(changes.flatMap(([state]) => state.hits)), chains: new Set(changes.flatMap(([state]) => state.chains)) };
+    let more = 0, least = 0;
+    for (const [state, evs, nature, worn = state.worn] of changes) {
+      more -= cost(state);
+      Object.assign(state, { evs, nature, worn });
+      more += cost(state);
+    }
+    // What costs the most comes last, and only where this one can still be worth it: none of
+    // those left takes off more than it costs now.
+    const most = -heat * Math.log(1 - random());
+    const tied = ties.length ? new Set([...chains].flatMap(chain => chain.ties)) : [], rolls = tied.size ? [...chains].map(chain => [chain, chain.rolls]) : [];
+    for (const part of hits) least -= part.cost;
+    for (const chain of chains) least -= chain.cost;
+    for (const tie of tied) least -= 0.03 * tie.wrong;
+    for (const part of hits) {
+      if (more + least > most) break;
+      more += part.next = one ? edited(part, changes[0][0], was[0]) : off(part);
+    }
+    for (const chain of chains) {
+      if (more + least > most) break;
+      more += chain.next = 0.03 * splits(chain);
+    }
+    if (more + least <= most) for (const tie of tied) more += 0.03 * (tie.next = apartBy(tie));
+    more += least;
+    if (more > most) {
+      changes.forEach(([state], i) => Object.assign(state, was[i]));
+      for (const [chain, had] of rolls) chain.rolls = had;
+      return;
+    }
+    for (const part of hits) part.cost = part.next;
+    for (const chain of chains) chain.cost = chain.next;
+    for (const tie of tied) tie.wrong = tie.next;
+    now += more;
+    if (now < best - 1e-9) { best = now; at = tries; kept = all.map(({ evs, nature, worn }) => ({ evs, nature, worn })); }
+  };
+  const spots = parts.length ? parts : all.map(state => ({ ends: [{ state, stat: 'hp' }] }));
+  const geared = parts.filter(part => part.worn?.length);
+  const pairs = parts.filter(({ split }) => split?.every(([, state]) => state && !state.held));
+  // Two Pain Splits of one Pokemon tie three maxima, and so on.
+  const bound = new Map();
+  for (const { split } of pairs) for (const [[side, state], [side2, state2]] of [split, split.toReversed()]) {
+    if (!bound.has(state)) bound.set(state, []);
+    bound.get(state).push({ side, other: state2, theirs: side2 });
+  }
+  const drawn = (moved) => {
+    for (const [from] of moved) for (const { other } of bound.get(from)) {
+      if (moved.has(other)) continue;
+      const ties = bound.get(other).filter(tie => moved.has(tie.other));
+      const fit = hp => ties.every(({ side, other: by, theirs }) =>
+        together([[maxOf(other, side, { evs: { ...other.evs, hp }, nature: other.nature }), side], [maxOf(by, theirs, { evs: moved.get(by), nature: by.nature }), theirs]]));
+      if (fit(other.evs.hp)) continue;
+      const fits = [];
+      for (let hp = 0; hp <= cap; hp += step) if (fit(hp)) fits.push(hp);
+      const evs = fits.length && paid(other, 'hp', pick(fits));
+      if (!evs) return;
+      moved.set(other, evs);
+    }
+    return [...moved].map(([state, evs]) => [state, evs, state.nature]);
+  };
+  // What one Pokemon gives others is a share of its maximum (Leech Seed, Wish), so theirs go with it.
+  const gifts = new Map();
+  for (const part of parts) {
+    const [from, to] = [1, -1].map(sign => part.hit?.exact?.amounts && part.ends.find(end => end.stat === 'hp' && end.sign === sign)?.state);
+    if (!from || !to || from === to) continue;
+    if (!gifts.has(from)) gifts.set(from, new Map());
+    gifts.get(from).set(to, [...gifts.get(from).get(to) || [], part]);
+  }
+  // The maxima of those it gave some that go best with one of its own, and how many lines those still miss.
+  const taking = (from, hp) => {
+    from.taking ??= new Map();
+    if (!from.taking.has(hp)) {
+      const { evs } = from, found = { count: 0, fits: [] };
+      from.evs = { ...evs, hp };
+      for (const [to, given] of gifts.get(from)) {
+        const was = to.evs, own = linked.filter(chain => chain.state === to), every = maximaOf(to), counts = every.map(hp => {
+          to.evs = { ...was, hp };
+          return given.filter(part => !rollsOf(part)).length + own.reduce((sum, chain) => sum + splits(chain, true), 0);
+        }), least = Math.min(...counts);
+        to.evs = was;
+        found.count += least;
+        found.fits.push([to, every.filter((hp, i) => counts[i] === least)]);
+      }
+      from.evs = evs;
+      from.taking.set(hp, found);
+    }
+    return from.taking.get(hp);
+  };
+  const giving = from => from.giving ??= (() => {
+    const every = maximaOf(from), least = Math.min(...every.map(hp => taking(from, hp).count));
+    return every.filter(hp => taking(from, hp).count === least);
+  })();
+  for (let n = 0; n < steps; n++) {
+    tries = n;
+    if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong).concat(linked.flatMap(chain => (splits(chain) ? chain.split.slice() : [])), ties.flatMap(tie => (apartBy(tie) ? tie.parts : []))); apart = told.filter(({ state }) => torn(state)); lost = unprinted().map(state => ({ state, stat: 'hp' })); }
+    const heat = Math.max(1e-5, (near ? 0.005 : 0.05) * (1 - n / steps) ** 3);
+    // What a Pain Split shows ties the two maxima: neither moves far without the other.
+    if (pairs.length && random() < 0.25) {
+      const { split } = pick(pairs), [[side, state], [side2, state2]] = random() < 0.5 ? split : split.toReversed();
+      const evs = paid(state, 'hp', random() < 0.5 ? pick(printing(state)) : anywhere());
+      if (!evs) continue;
+      const max = maxOf(state, side, { evs, nature: state.nature }), fits = [];
+      for (let hp = 0; hp <= cap; hp += step) {
+        if (together([[max, side], [maxOf(state2, side2, { evs: { ...state2.evs, hp }, nature: state2.nature }), side2]])) fits.push(hp);
+      }
+      const evs2 = fits.length && paid(state2, 'hp', pick(fits));
+      const moves = evs2 && drawn(new Map([[state, evs], [state2, evs2]]));
+      if (moves) change(moves, heat);
+      continue;
+    }
+    if (gifts.size && random() < 0.05) {
+      const from = pick([...gifts.keys()]), hp = pick(giving(from));
+      const changes = [[from, hp], ...taking(from, hp).fits.map(([to, fits]) => [to, pick(fits)])].map(([state, hp]) => [state, levelled(state, hp), state.nature]);
+      if (changes.every(([, evs]) => evs)) change(changes, heat);
+      continue;
+    }
+    // Another item, with the stat behind one of its hits as far the other way or as it is.
+    if (geared.length && random() < 0.1) {
+      const asked = wrong.filter(part => part.worn?.length), part = pick(asked.length && random() < 0.7 ? asked : geared), [state, by] = pick(part.worn);
+      const worn = Math.floor(random() * state.gear.length), more = by[worn] - by[state.worn], end = part.ends.find(end => end.state === state && end.stat !== 'hp');
+      const evs = !more || !end || random() < 0.5 ? state.evs : paid(state, end.stat, nearest(state, end, -more * end.sign));
+      if (evs && worn !== state.worn) change([[state, evs, state.nature, worn]], heat);
+      continue;
+    }
+    const { state, stat } = apart.length && random() < 0.5 ? pick(apart) : lost.length && random() < 0.2 ? pick(lost) : pick((wrong.length && random() < 0.7 ? pick(wrong) : pick(spots)).ends);
+    const { evs, nature } = state;
+    if (state.held && stat === 'hp') {
+      const next = alike(state).length > 1 && levelled(state, pick(alike(state)));
+      if (next) change([[state, next, nature]], heat);
+      continue;
+    }
+    if (random() < 0.15) change([[state, evs, pick(state.natures)]], heat);
+    else {
+      const to = stat === 'hp' && random() < 0.5 ? pick(printing(state)) : random() < 0.3 ? anywhere(state.least) :
+        evs[stat] + (random() < 0.5 ? -step : step) * (1 + Math.floor(random() ** 2 * cap / step / 3));
+      const next = stat === 'hp' && random() < 0.5 ? levelled(state, to) : paid(state, stat, to);
+      if (next) change([[state, next, nature]], heat);
+    }
+  }
+  all.forEach((state, i) => Object.assign(state, kept[i]));
+  parts.forEach(off);
+  const amiss = () => parts.filter(part => part.wrong && !part.pace).length + linked.reduce((sum, chain) => sum + splits(chain), 0) + ties.filter(apartBy).length +
+    unprinted().length + all.filter(state => torn(state)).length;
+  // What puts one right can put another wrong: a larger maximum asks for a harder hit before it, and
+  // that for another target of the same attacker. So whatever is wrong is put right by the change that
+  // costs the others the least, and what has changed then stays for a while.
+  const chase = () => {
+    // The chase varies HP alone, paying from the ordinary donor order.
+    const alone = { ends: new Map(), donors };
+    const around = state => {
+      const tied = ties.length ? new Set([...state.chains].flatMap(chain => chain.ties)) : [];
+      let sum = cost(state);
+      for (const part of state.hits) sum += off(part);
+      for (const chain of state.chains) sum += 0.03 * splits(chain);
+      for (const tie of tied) sum += 0.03 * apartBy(tie);
+      return sum;
+    };
+    const stays = new Map(), every = Array.from({ length: cap / step + 1 }, (_, n) => n * step);
+    let far = 0, least = 0, found = null;
+    for (let k = 0; k < 150; k++) {
+      const asked = [...parts.filter(part => off(part) && part.wrong).map(part => [part.ends, () => !(off(part) && part.wrong)]),
+        ...linked.flatMap(chain => { const count = splits(chain); return count ? chain.split.map(part => [part.ends, () => splits(chain) < count]) : []; }),
+        ...ties.filter(apartBy).flatMap(tie => tie.parts.map(part => [part.ends, () => !apartBy(tie)]))];
+      if (!asked.length) break;
+      const [ends, mended] = pick(asked), free = ends.filter(({ state, stat }) => !(stays.get(state)?.[stat] > k));
+      if (!free.length) continue;
+      const { state, stat } = pick(free), { evs, nature, worn } = state, was = around(state);
+      const values = stat === 'hp' ? maximaOf(state) : state.least && random() < 0.2 ? [...every, ...every.slice(1, training.ivCap + 1).map(v => -v)] : every;
+      let next = null, low = Infinity;
+      for (const kind of new Set([nature, pick(state.natures), pick(state.natures)])) for (const gear of new Set([worn, Math.floor(random() * state.gear.length)])) {
+        for (const v of values) {
+          if (v === evs[stat] && (stat === 'hp' || kind === nature && gear === worn)) continue;
+          const other = stat === 'hp' && random() < 0.5 ? levelled(state, v, alone) : paid(state, stat, v);
+          if (!other) continue;
+          chaseTrials++;
+          Object.assign(state, { evs: other, nature: kind, worn: gear });
+          const sum = around(state) + (mended() ? 0 : 1);
+          if (sum < low) [low, next] = [sum, { evs: other, nature: kind, worn: gear }];
+          Object.assign(state, { evs, nature, worn });
+        }
+      }
+      if (!next) continue;
+      Object.assign(state, next);
+      low = around(state);
+      stays.set(state, { ...stays.get(state), [stat]: k + 4 + Math.floor(random() * 6) });
+      far += low - was;
+      if (far < least - 1e-9) [least, found] = [far, all.map(({ evs, nature, worn }) => ({ evs, nature, worn }))];
+    }
+    return found;
+  };
+  let unfit = amiss();
+  const bottom = unfit && steps ? fewest() : 0;
+  if (steps && unfit > bottom) {
+    const put = found => { all.forEach((state, i) => Object.assign(state, found[i])); parts.forEach(off); return amiss(); };
+    const found = chase(), left = put(found || kept);
+    count('hit fit chases');
+    count('hit fit chase trials', chaseTrials);
+    if (left < unfit) count('hit fit chases reducing unfit');
+    else count('hit fit chase trials without improvement', chaseTrials);
+    if (left < unfit) [unfit, at] = [left, steps];
+    else if (found) put(kept);
+  }
+  const unpaced = parts.filter(part => part.wrong && part.pace).length;
+  count('hit fits');
+  count('hit fit annealing steps', steps);
+  count('hit fit constraint scores', scores);
+  count('hit fit constraint scores reused', reused);
+  count('hit fit roll queries', rollQueries);
+  count('hit fit roll cache misses', rollMisses);
+  count('hit fit HP path queries', paths);
+  count('hit fit HP chains scanned', scans);
+  return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))
+    .map(({ slot, set, legal, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
+      evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
+      ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) } })),
+  // The fewest that any seed leaves, and whether this one was done almost as it began.
+  { unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
+}
+import assert from 'node:assert/strict';
+let trials=0,base=0,faster=0;
+export function fitHits(...args) {
+  if(trials>=40) return proposed(...args);
+  const hits=args[1];
+  const clean=()=>{args[1]=hits.map(h=>h.exact ? {...h,exact:{...h.exact, known:null, sets:null, each:null, rooms:null}}:h)};
+  clean();
+  const t=performance.now();
+  const o=(trials%2 ? proposed : control)(...args);
+  clean();
+  const m=performance.now();
+  const v=(trials%2 ? control : proposed)(...args);
+  const n=performance.now();
+  assert.deepEqual(o,v);
+  base+=trials%2?n-m:m-t;
+  faster+=trials%2?m-t:n-m;
+  console.log('SAME',++trials, hits.length,Math.round(base),Math.round(faster));
+  return v;
+}
+function proposed(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
