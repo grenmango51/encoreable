@@ -5471,27 +5471,36 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Or for another type of a move no log shows the type of (Hidden Power). In Gen 3 that
     // says which two stats its hits go by. Of those that go by the same, one is enough.
-    const solveTyped = async (start) => {
+    // A transfer can already have settled both maxima. Keep those
+    // fixed while fitting the earlier hit disturbed by that change.
+    const fixedHp = [[false, true], [false, false]];
+    const solveTyped = async (start, paired = false) => {
       if (!readable(start) || !slots.some(slot => slot.variants.length)) return;
-      const { dex } = validator, { hits } = await readHits(start, slots, turns, channel, difference(start), halves);
+      const { dex } = validator, d = difference(start), { hits } = await readHits(start, slots, turns, channel, d, halves);
       const moveOf = hit => toID(turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3]);
       const model = new Battle({ formatid }), unshown = unshownIn();
       // How many of its hits no spreads fit. That costs far less than to play the answers.
       const amiss = async (trial) => {
         const read = await readHits(trial, slots, turns, channel, difference(trial), halves);
-        return fitHits(model, read.hits, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health: true, unshown,
+        return fitHits(model, read.hits, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health: !paired, unshown,
           paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits }).unfit;
       };
       let most;
       try {
         for (const slot of slots) {
-          const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species), held = slot.variants.find(({ j, name }) => name === set.moves[j]);
-          if (!held || !hits.some(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id)) continue;
-          // Where some spreads fit them all, the type is not what is wrong.
+          const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species);
+          // A bare move id leaves the type to the IVs. No explicit
+          // variant has been tested yet in that case.
+          const named = slot.variants.find(({ j, name }) => name === set.moves[j]);
+          const held = named || slot.variants.find(({ j, name }) => j >= 0 && toID(set.moves[j]) === dex.moves.get(name).id);
+          if (!held) continue;
+          const dealt = hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id);
+          if (!dealt.length || paired && !dealt.some(hit => hit.turn === d.turn)) continue;
           if (!(most ??= await amiss(start))) return;
-          const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set([goesBy(dex.moves.get(held.name))]);
+          const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`;
+          const tested = new Set(named ? [goesBy(dex.moves.get(named.name))] : []);
           // Another ability of one it hit can go by the type as well (Thick Fat).
-          const struck = [...new Set(hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id).map(hit => hit.target))].filter(x => x && !x.pinned);
+          const struck = [...new Set(dealt.map(hit => hit.target))].filter(x => x && !x.pinned);
           const answers = typed(slot, start).flatMap(patch => {
             const move = dex.moves.get(patch.moves[held.j]), by = goesBy(move), sets = replace(start.sets, slot, patch);
             return [{ by, sets }, ...struck.flatMap(other => {
@@ -5507,7 +5516,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const trial = await test(sets, start, 'redraw');
             if (!trial) continue;
             if (better(trial.score, next.score)) next = trial;
-            if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial);
+            if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial, paired ? fixedHp : undefined);
             if (further()) return;
           }
         }
@@ -5571,11 +5580,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (sets.some((team, s) => !pack(team, s))) continue;
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;
-          if (!further() && readable(paired)) await solveHits(paired, [[false, true], [false, false]]);
+          if (!further() && readable(paired)) {
+            await solveHits(paired, fixedHp);
+            if (!further()) await solveTyped(paired, true);
+          }
           if (further()) return;
         }
       } finally { model.destroy(); }
     };
+    const transfer = want[1] === '-heal' && drained(turns[diff.turn]?.[diff.index - 1], diff.expected);
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
@@ -5584,7 +5597,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
       if (!further()) await solveTyped(fitted);
-      if (!further()) await solvePaired(best);
+      if (!further() && !transfer) await solvePaired(best);
       // An amount that goes by the maximum alone can be off by a point because only a
       // few maxima print every line. The hits then follow from each of those. That takes
       // many trials, so every order goes first.
@@ -5735,6 +5748,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) break experiments;
       }
       if (order === 'chain') {
+        // A transfer points to both maxima before either spread moves.
+        if (transfer) await solvePaired(best);
+        if (further()) break experiments;
         // Late in a long battle any change to one set moves a hit somewhere before it, so the
         // spreads for all of them together come first.
         if (options.solveFirst || best.score[0] >= LATE && readable(best)) await solve();
