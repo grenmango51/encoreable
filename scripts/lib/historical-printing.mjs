@@ -95,6 +95,31 @@ Dex.data.Rulesets[toID(DELAYED_ENERGY)] = {
   onBegin() { delayEnergy(this); },
 };
 
+// Before Showdown 20dead22c the first immunity switched off silent
+// targeting before the second check. Some servers still printed that
+// line on 16 February. Restore it only on a log that shows it, after
+// the simulator has rejected both targets.
+export const SECOND_IMMUNITY = 'Second Immunity Mod';
+export const secondImmunity = (lines, date) => date < Date.UTC(2024, 2, 1) &&
+  lines.some((line, i) => line.startsWith('|move|') && lines[i + 1]?.startsWith('|-immune|') &&
+    Dex.moves.get(line.split('|')[3]).smartTarget);
+
+function showSecond(battle) {
+  const { hitStepTypeImmunity } = battle.actions;
+  battle.actions.hitStepTypeImmunity = function (targets, pokemon, move) {
+    const result = hitStepTypeImmunity.apply(this, arguments);
+    if (move.smartTarget && result.length === 2 && result.every(hit => hit === false)) {
+      this.battle.add('-immune', targets[1]);
+    }
+    return result;
+  };
+}
+
+Dex.data.Rulesets[toID(SECOND_IMMUNITY)] = {
+  effectType: 'Rule', name: SECOND_IMMUNITY, desc: 'Shows the second immunity when neither target can be hit',
+  onBegin() { showSecond(this); },
+};
+
 // Before Showdown a99ea8717 the ordinary immunity check ran before
 // the check for trapping. Both can prevent the same move, but only
 // the former can name the attacker's ability. Ask that same simulator
@@ -128,6 +153,7 @@ Dex.data.Rulesets[toID(EARLY_HINT)] = {
 
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(SECOND_IMMUNITY))) showSecond(battle);
   if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
