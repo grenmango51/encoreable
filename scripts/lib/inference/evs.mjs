@@ -561,7 +561,7 @@ function inputSpace(battle, rec, stat) {
     }
     count('EV stat inputs', byInput.length);
     count('EV stat pairs', byPair.length);
-    sets.push({ natures, byPair });
+    sets.push({ natures, byPair, byInput });
   }
   return { values: [...values.keys()], sets, species };
 }
@@ -908,7 +908,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
   const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800, other: 4800 };
-  return (rec, effect, ask, afterMove, { counter, holder } = {}) => {
+  return (rec, effect, ask, afterMove, { counter, holder, transfer } = {}) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
@@ -917,15 +917,18 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp) return;
-    const change = healthChange(context, rec, battle.log.length, !suggest);
+    const change = healthChange(context, rec, transfer ? transfer.lines[1 - transfer.known].at : battle.log.length, !suggest);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
     const budget = holder ? 'other' : faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
       condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
-    if (tags.of !== (holder && String(holder)) || afterMove && after.kind !== '-damage') return;
-    if (effect.effectType === 'Status') {
+    if ((!transfer && tags.of !== (holder && String(holder))) || (afterMove && after.kind !== '-damage')) return;
+    if (transfer) {
+      if (suggest && (transfer.known !== 1 || suggest.at !== transfer.lines[1].at)) return;
+      if (after.kind !== (transfer.known ? '-damage' : '-heal')) return;
+    } else if (effect.effectType === 'Status') {
       // The cause can name a different status. Require the exact status
       // on the HP display and the simulator's full line after the call.
       if (after.kind !== '-damage' || !faint && !line.split('|')[3]?.split(' ').includes(effect.id) ||
@@ -961,7 +964,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       suggest.history.set(at, { transfers });
       return;
     }
-    if (suggest?.at === at) return suggest.take(path.proposal());
+    if (suggest && (suggest.at === at || transfer)) return suggest.take(path.proposal());
     if (control === undefined) return;
     return () => {
       if (tainted() || p.hp !== control || battle.log[at] !== line || battle.log.length <= at) return;
@@ -1533,6 +1536,7 @@ function readTraining(context) {
       return starts;
     },
     proposing: !!context.suggest,
+    trialView: context.suggest && context.view,
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
@@ -1550,27 +1554,36 @@ function readTraining(context) {
       if (tainted()) return;
       speed.apply(rules);
       links?.finish(context);
-      // The sliders can represent one linked pair at a time. Keep the
-      // strongest, retaining all other observations as marginals.
+      // The one-link representation avoids splitting nature profiles by
+      // maximum. If several stats share a maximum, the shared reader's
+      // tables can keep them all, at the same HP input in every row.
       for (const rec of recs) {
         if (!rec.links?.size) continue;
         const { kn } = rec, width = kn.ivCap + 1;
         const before = evSummary(kn);
-        let best;
+        const names = [];
         for (const [stat, { maximum, support, axis }] of rec.links) {
-          const link = {
-            stat, hp: packedInput(maximum.sets[0].byPair, width),
-            groups: axis.space.sets.map(({ natures, byPair }) => ({ natures, ...packedInput(byPair, width) })),
-            support: support.map(bits => bits.toString(16)),
-          };
-          const spreads = evSummary({ ...kn, link }).spreads;
-          if (spreads && (!best || spreads < best.spreads)) best = { link, spreads };
+          names.push(battle.dex.stats.names[stat]);
+          if (rec.links.size === 1) {
+            kn.link = {
+              stat, hp: packedInput(maximum.sets[0].byPair, width),
+              groups: axis.space.sets.map(({ natures, byPair }) => ({ natures, ...packedInput(byPair, width) })),
+              support: support.map(bits => bits.toString(16)),
+            };
+          } else {
+            const maxima = maximum.sets[0].byInput;
+            const groups = axis.space.sets.map(({ natures, byInput }) => {
+              const bits = byInput.map(storedBit);
+              return { natures, support: maxima.map(h => bits.reduce((m, b, j) =>
+                support[h] & b ? m | storedBit(j) : m, 0n).toString(16)) };
+            });
+            (kn.axes ||= []).push({ stat, groups });
+          }
         }
-        if (!best) continue;
-        kn.link = best.link;
-        if (best.spreads < before.spreads) events.push({
+        const change = cut(rec, before);
+        if (change.after < change.before) events.push({
           turn: battle.turn, what: `${rec.name}'s linked investments`,
-          shown: `HP and ${battle.dex.stats.names[best.link.stat]} across observed hits`, cuts: [cut(rec, before)],
+          shown: `HP and ${names.join(' and ')} across observed hits`, cuts: [change],
         });
       }
     },

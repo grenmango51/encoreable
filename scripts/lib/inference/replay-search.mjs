@@ -6188,7 +6188,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const outgoing = training.evs && known[channel - 1] && want[1] === '-damage' &&
         identSide(want[2]) === 'p' + channel && !tagsOf(diff.expected).from &&
         want[3]?.includes('/') && (got[3]?.includes('/') || got[3] === '0 fnt');
-      if ((followHits || outgoing && order === 'guided' || options.healthBudget != null) &&
+      const donor = training.evs && known[channel - 1] && want[1] === '-heal' && identSide(want[2]) === 'p' + channel &&
+        drained(turn[diff.index - 1], diff.expected);
+      if ((followHits || (outgoing || donor) && order === 'guided' || options.healthBudget != null) &&
           Number.isFinite(best.score[2]) && best.built.rawLog &&
           (want[1] === '-damage' || want[1] === '-heal') && !done()) {
         if (want[1] === '-damage' && (want[3] === '0 fnt') !== (got[3] === '0 fnt')) {
@@ -6254,6 +6256,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (await tryChange(victim, patch)) break experiments;
           }
         }
+        // The known recipient's heal can constrain the preceding
+        // donor and a roll on an earlier hit against it.
+        if (!slot && donor) slot = slots.find(x => !x.pinned && !x.max &&
+          x.side === identSide(donor) && x.name === identName(donor));
         if (!slot && outgoing) {
           reads ??= await inspectStats(best);
           slot = reads.hints.find(h => h.stat !== 'hp' && !h.slot.pinned && h.slot.side !== identSide(want[2]))?.slot;
