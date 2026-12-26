@@ -3259,7 +3259,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, descending = false, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3572,14 +3572,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
-    if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
+    // A redraw walks backwards. Saving only the requested turn leaves
+    // the very next probe starting at zero again. Keep sparse positions
+    // on the way there, using the same choice and dice checks as usual.
+    const earlier = descending && snaps && steer === snapshotAt && k < snapshotAt && k % 8 === 0 && !snaps.has(k);
+    if (snaps && (!from || k > from.turn) && (k === snapshotAt || earlier) && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
         }
         keepSnapshot(snaps, k, snap);
-        if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
+        if (earlier) count('snapshots kept on a backward scan');
+        else if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
           trialPrefixes.set(snap, {
             trace: trace.slice(), choices: choices.slice(), inputLog: battle.inputLog.slice(),
             invisiblePrios: invisiblePrios.slice(), slotDigits: slotDigitsByTurn.slice(),
@@ -6797,6 +6802,7 @@ async function reconstructOnce({
     // The failing turn's hidden choices, one for each score its search saw.
     const outcomes = [...new Map((variantsAt.get(t) || []).map(w => [JSON.stringify(w.score), w.variant])).values()].slice(0, MAX_OUTCOMES);
     let moved = false;
+    const firstBack = back;
     while (back >= 0 && !moved) {
       if (!redrawsLeft) { common.limits.add('redrawProbes'); break; }
       // The later turns keep the dice they settled while a die is judged, so
@@ -6807,9 +6813,10 @@ async function reconstructOnce({
       const later = Object.fromEntries(Object.entries(subs).filter(([key]) => subTurn[key] > back));
       if (hpFigure) forget(back + 1);
       const redrawFrom = eventsNow();
+      const scan = trialPlan && back < firstBack && back > 8 ? { ...common, descending: true } : common;
       moved = hpFigure
-        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw, toward)
-        : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
+        ? await redrawTurn(back, scan, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw, toward)
+        : await redrawTurn(back, scan, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
       const kind = hpFigure ? 'redraw scans for HP' : 'redraw scans for other lines';
       count(kind);
       count(`${kind} events`, eventsNow() - redrawFrom);
