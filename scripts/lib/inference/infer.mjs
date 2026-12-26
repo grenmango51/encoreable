@@ -2129,10 +2129,10 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // Use the handler's own announcement immediately after it instead,
   // with all lookups through the announcement.
   let divRawAt = rawAtVisible(candVis, divIdx);
-  const amended = divRawAt <= actedAt;
+  const amended = divRawAt <= actedAt && actual?.startsWith('|move|');
   if (amended) {
     const next = candVis[divIdx + 1];
-    if (logSpliced || !actual?.startsWith('|move|') || !next || next.startsWith('|move|') ||
+    if (logSpliced || !next || next.startsWith('|move|') ||
         divIdx + 1 >= base.trustedLen || wantTurn.includes(next) || !emitted(divIdx + 1) ||
         rawAtVisible(candVis, divIdx + 1) !== divRawAt + 1) {
       return { ...baseInfo, contradicted: false, why: 'amended-line' };
