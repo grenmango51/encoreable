@@ -88,18 +88,27 @@ export async function evEvidence({ knowledge, natures, ...options }) {
       maskKeys: mask => Array.from(hp).filter(i => mask[i]), ev: true });
   }
   const inputs = new Map();
-  for (const [id, { known, pairs }] of knowledge) {
-    const keys = new Uint8Array(size).fill(1);
-    // The first pass has already checked some HP displays. Reuse
-    // every input any surviving EV/IV pair supplies, across natures.
-    if (!known && pairs?.hp) {
+  // The first pass has already checked some HP displays and hits.
+  // Keep the union of every input any surviving EV/IV pair supplies,
+  // separately for each nature when the first pass distinguished them.
+  const masks = new Map(), full = new Uint8Array(size).fill(1);
+  const mask = pairs => {
+    if (!pairs) return full;
+    if (!masks.has(pairs)) {
       let support = 0n;
-      for (const [ev, ivs] of pairs.hp.entries()) support |= BigInt((ivs ?? 0xffffffff) >>> 0) << BigInt(ev >> 2);
-      if (support) for (let h = 0; h < size; h++) keys[h] = Number((support >> BigInt(h)) & 1n);
+      for (const [ev, ivs] of pairs.entries()) support |= BigInt((ivs ?? 0xffffffff) >>> 0) << BigInt(ev >> 2);
+      masks.set(pairs, support ? Uint8Array.from(full, (_, i) => Number((support >> BigInt(i)) & 1n)) : full);
     }
+    return masks.get(pairs);
+  };
+  for (const [id, { known, pairs, conditional }] of knowledge) {
+    const keys = mask(pairs?.hp).slice();
     const dom = Object.fromEntries(FLAT.map(s => [s, new Uint8Array(size).fill(1, 0, 1)]));
+    const stats = Object.keys(pairs || {}).filter(s => s !== 'hp');
+    const byNature = n => Object.fromEntries(stats.map(s => [s,
+      mask(conditional?.[s]?.find(g => g.natures.includes(n))?.pairs || pairs[s])]));
     inputs.set(id, { known, keys, dom, ties: {},
-      natures: known ? null : new Map(natures.map(n => [n, { keys, dom }])) });
+      natures: known ? null : new Map(natures.map(n => [n, { keys, dom, inputs: byNature(n) }])) });
   }
   const start = eventsNow();
   const result = await evReader.evidencePass({ ...options, knowledge: inputs, cache: new Map(), simCache: new Map(),
@@ -4966,7 +4975,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           rows = Array.from({ length: SPAN }, () => new Set());
           for (const [nature, sub] of rec.kn.natures) {
             if (ev) {
-              for (let v = 0; v < SPAN; v++) rows[0].add(rec.statFor(nature, stat, v, forme));
+              const allowed = sub.inputs[stat];
+              for (let v = 0; v < SPAN; v++) if (!allowed || allowed[v]) rows[0].add(rec.statFor(nature, stat, v, forme));
               continue;
             }
             if (!sub.keys.includes(1) || FLAT.some(s => !sub.dom[s].includes(1))) continue;
