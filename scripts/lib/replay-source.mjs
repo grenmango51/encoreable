@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -227,11 +227,13 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
   // A tournament can put everyone at one level.
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
+  const date = Date.parse(battleDateOf(lines));
   const lifted = [
     ...clausesThen(dex, rules, lines),
     ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
-    ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
+    ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
+    ...(guardWasSilent(lines, date) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),

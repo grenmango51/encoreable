@@ -95,8 +95,40 @@ Dex.data.Rulesets[toID(DELAYED_ENERGY)] = {
   onBegin() { delayEnergy(this); },
 };
 
+// Before Showdown a99ea8717 the ordinary immunity check ran before
+// the check for trapping. Both can prevent the same move, but only
+// the former can name the attacker's ability. Ask that same simulator
+// step for its earlier message, keeping the real result and target.
+export const EARLY_HINT = 'Early Hint Mod';
+const traps = move => /\.runTrappingImmunity\(/.test(move.onTryImmunity);
+export const earlierHint = (lines, date) => date < Date.UTC(2026, 10, 24, 18, 37, 48) &&
+  lines.some((line, i) => line.startsWith('|-hint|') && line.includes('Prankster') &&
+    lines[i - 1]?.startsWith('|move|') && traps(Dex.moves.get(lines[i - 1].split('|')[3])));
+
+function earlyHint(battle) {
+  const { hitStepTryImmunity } = battle.actions;
+  battle.actions.hitStepTryImmunity = function (targets, pokemon, move) {
+    const at = battle.log.length;
+    const result = hitStepTryImmunity.apply(this, arguments);
+    if (targets.length === 1 && battle.log.length === at + 1 && battle.log[at].startsWith('|-immune|') && traps(move)) {
+      const earlier = Object.create(battle);
+      earlier.log = [];
+      hitStepTryImmunity.call({ battle: earlier, dex: this.dex }, targets, pokemon, { ...move, onTryImmunity: undefined });
+      const [hint, immune] = earlier.log;
+      if (hint?.startsWith('|-hint|') && immune === battle.log[at]) battle.log.splice(at, 0, hint);
+    }
+    return result;
+  };
+}
+
+Dex.data.Rulesets[toID(EARLY_HINT)] = {
+  effectType: 'Rule', name: EARLY_HINT, desc: 'Prints the earlier immunity hint when a second check would also prevent the move',
+  onBegin() { earlyHint(this); },
+};
+
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
