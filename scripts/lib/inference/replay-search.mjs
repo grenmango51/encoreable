@@ -5320,7 +5320,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (validator.dex.gen < 6 && want[1] === '-damage' && Number.isFinite(best.score[2]) && !tagsOf(diff.expected).from) {
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const slot = shownBy(who), set = slot && !slot.pinned && best.sets[slot.s][slot.i];
-        if (set && set.moves.some(move => move.startsWith(`${name} `) && validator.dex.moves.get(move).id === toID(name))) {
+        const typed = set && set.moves.find(move => move.startsWith(`${name} `) && validator.dex.moves.get(move).id === toID(name));
+        if (typed && turns.slice(0, diff.turn).some(lines => lines.some(line => {
+          if (!line.startsWith(`|move|${who}|`)) return false;
+          const move = line.split('|')[3];
+          return move !== name && validator.dex.moves.get(move).category === validator.dex.moves.get(typed).category;
+        }))) {
           const own = TeamValidator.fillStats(training.settled(set).ivs, training.ivCap);
           for (const stat of STAT_IDS) {
             if (await tryChange(slot, { ivs: { ...own, [stat]: own[stat] ^ 2 } })) break experiments;
