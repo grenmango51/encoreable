@@ -2031,7 +2031,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let capped = false;
   // With our team and their preview known, try common sets before linked edits.
   const common = ORDERS.slice(1);
-  const commonFirst = options.known.some(Boolean) && options.observed.some(l => l.startsWith?.('|poke|'));
+  const commonFirst = options.known.some(Boolean) && options.observed.some(l => typeof l === 'string' && l.startsWith('|poke|'));
   const orders = options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS;
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.

@@ -3437,14 +3437,16 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Outside VGC, size equipment checks from the unfiltered reading. A
     // short witness can leave hundreds of legal items per slot. The cost of
     // finding that witness says little about the cost of reading them.
-    const readFirst = playback && expandedFormat(formatid);
+    const readFirst = Boolean(playback && expandedFormat(formatid));
     if (readFirst) await readPlayback();
     const stageStartEvents = eventsNow();
     const stage2aPrior = readFirst ? stage2Question(best, stage2Least) :
       Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
-    const stage2aEventCapMax = STAGE2_SCALE * (playback && !readFirst ? STAGE2_LEAST / 2 :
-      Math.max(1_000_000, Math.floor(stage2aPrior * 0.5)));
+    // A VGC spectator can reach this point without any reading. Let the
+    // callback count size those probes up to the same ceiling as a player.
+    const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5),
+      playback && !readFirst ? STAGE2_LEAST / 2 : 0);
 
     const survivingItems = new Map();
     const survivingAbilities = new Map();
@@ -3466,6 +3468,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
     const stage2aEvents = eventsNow() - stageStartEvents;
     count('closed stage 2A events', stage2aEvents);
+
     // With `holdsOne`, the excluded Pokemon is a class of one item: Item
     // Clause keeps that item off its teammates, so their hidden lists drop it.
     const prunedHiddenOf = (teams, excludePid = null, holdsOne = false) => {
@@ -3519,7 +3522,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       return isEmptiedKn(out) ? cloneOneKn(bound) : out;
     };
 
-    // Shared caches across the single post-2A final reading and all Stage 2B
+    // Shared caches across readings of the same input log. In the Stage 2B
     // passes: `simCache` carries pure tables and per-hidden simMemo buckets,
     // and `cacheByLog` keeps one cache per input log (raw log, memo, and
     // per-assignment damage rows) so repeated reads on the base log or on a
@@ -3561,7 +3564,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     const priorEvents = readFirst ? stage2aPrior : stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
-    // Stage 2B's budget starts after Stage 2A and the pruned final reading.
+    // Stage 2B starts after the equipment checks and the final reading.
     const stage2bStart = eventsNow();
     let stage2EventDeadline = stage2bStart + stage2bEventCap;
     const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
@@ -3586,7 +3589,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
     const MAX_EQUIP_CLASSES = 48;
-    const spectatorView = !known.some(Boolean) && !expandedFormat(formatid);
+    const vgcSpectator = !known.some(Boolean) && !expandedFormat(formatid);
     let stage2bChanged = false;
     // Each class that fits gets prefix evidence and a replay check.
     // None is rebuilt.
@@ -3606,7 +3609,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
       // With neither side known, a long item list rarely fits in the class
       // budget. Keep its full union and spend the reads on small partitions.
-      if (spectatorView && items.length > 8) {
+      if (vgcSpectator && items.length > 8) {
         count('closed spectator item lists kept together');
         return { pid, items, abilities, trivial: true };
       }
