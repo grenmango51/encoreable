@@ -207,12 +207,8 @@ function planSegment(segment, dex, readAnnouncements) {
   const powering = new Set();
   // Revival Blessing asks its user's player which fainted Pokemon to bring
   // back, as a switch request for the user's slot; the heal line names the one
-  // chosen. One revived into an empty active slot is switched in at once by
-  // the simulator itself, before any next action or upkeep, so only that
-  // immediate switch answers no request; one revived on the bench and sent in
-  // later answers a request of its own.
+  // chosen.
   let reviver = null;
-  let revived = null;
   let lastMove = null;
   const instructed = new Set();
 
@@ -223,18 +219,10 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === '-heal' && tagsOf(line).from === 'move: Revival Blessing' && reviver) {
       const side = identSide(parts[2]);
       plan.forced[side].push({ slot: reviver.slot, name: identName(parts[2]) });
-      revived = identSlot(parts[2]) >= 0 ? { side, name: identName(parts[2]) } : null;
       reviver = null;
       continue;
     }
-    if (kind === 'switch' && !tagsOf(line).from && revived && identSide(parts[2]) === revived.side && identName(parts[2]) === revived.name) {
-      revived = null;
-      continue;
-    }
-    if (ACTION_START.has(kind) || kind === 'faint') {
-      reviver = null;
-      revived = null;
-    }
+    if (ACTION_START.has(kind) || kind === 'faint') reviver = null;
 
     if (kind === 'swap') {
       const side = identSide(parts[2]);
@@ -1287,6 +1275,12 @@ function choiceFor(side, plan, state, notes) {
         }
         state.unsatisfied = `${sideId} switched in ${entry.name}, which is not on the bench`;
         return 'pass';
+      }
+      // A revival heal may omit the slot even for a fallen active.
+      // The request tells us whether the simulator returns it at once.
+      // Only a revived bench member needs a later switch choice to enter.
+      if (reviving && pokemon[to].active && queue[at + 1]?.slot === to && queue[at + 1].name === entry.name) {
+        queue.splice(at + 1, 1);
       }
       queue.splice(at, 1);
       used.add(to);
