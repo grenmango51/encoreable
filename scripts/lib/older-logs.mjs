@@ -510,6 +510,24 @@ const HELD_BACK = [
 ];
 // What an ally has comes right after the item that made room for it.
 const HANDED_ON = /^\|-activate\|[^|]*\|ability: Symbiosis\|[^|]*\|\[of\] (.*)$/;
+// Before Showdown 7bb2fd186 the item waited until no runSwitch
+// remained. Today it can race an ability at the same priority. Keep
+// its messages together, after those abilities in either speed order.
+const [, energy, activation] = HELD_BACK.find(([rank]) => rank === 3);
+export const delayedEnergy = lines => playedBefore(lines, TOGETHER) &&
+  lines.some(line => energy.test(line)) && lines.some(line => HELD_BACK.some(([rank, first]) => rank === 2 && first.test(line)));
+export function printEnergyLast(log, at) {
+  const later = [];
+  for (let i = at; i < log.length; i++) {
+    const who = energy.exec(log[i])?.[1];
+    if (!who) continue;
+    let end = i + 1;
+    while ([activation, HANDED_ON].some(re => re.exec(log[end])?.[1] === who)) end++;
+    later.push(...log.splice(i, end - i));
+    i--;
+  }
+  log.push(...later);
+}
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
   const out = lines.slice();
