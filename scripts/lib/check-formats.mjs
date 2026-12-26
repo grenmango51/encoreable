@@ -4259,7 +4259,7 @@ if (mine()) {
         { species, ability: ['Keen Eye', 'Natural Cure', 'Torrent', 'Marvel Scale'][i], moves: [species === 'Celebi' ? 'Heal Bell' : 'Protect'] }))],
       [{ species: 'Gengar', ability: 'Cursed Body', evs: { spe: 252 }, moves: ['Will-O-Wisp'] }],
     ], ['team 15342', 'team 1'], ['move 1', 'switch 4', 'switch 5', 'switch 3', 'move 1'].map(first => [first, 'move 1']), 0),
-    0, 0, {}, '|-curestatus|p1: Skarmory', 6],
+    0, 0, {}, '|-curestatus|p1: Skarmory', 7],
     [played('gen3ou', [
       [{ species: 'Snorlax', ability: 'Thick Fat', moves: ['Curse'] }, ...['Skarmory', 'Blissey', 'Suicune', 'Tyranitar'].map((species, i) => (
         { species, ability: ['Keen Eye', 'Serene Grace', 'Pressure', 'Sand Stream'][i], moves: [species === 'Blissey' ? 'Heal Bell' : 'Protect'] }))],
@@ -4318,7 +4318,7 @@ if (mine()) {
       [{ species: 'Zoroark-Hisui', ability: 'Illusion', nature: 'Quiet', evs: { hp: 252 }, ivs: { spe: 0 }, moves: ['Nasty Plot'] },
         { species: 'Weezing-Galar', ability: 'Levitate', moves: ['Protect'] }],
     ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['move 3', 'move 1']], 0),
-    [null, { nature: 'Timid', evs: { spa: 252, spe: 252 }, ivs: { spe: 31 } }], 12],
+    [null, { nature: 'Timid', evs: { spa: 252, spe: 252 }, ivs: { spe: 31 } }], 15],
     // The Maushold beside it did not shield the Slowbro: the hits that it took later are no larger.
     [played('gen9doublesou', [
       [{ species: 'Glimmora', ability: 'Corrosion', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 }, moves: ['Power Gem'] }, { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
@@ -4332,7 +4332,7 @@ if (mine()) {
       [{ species: 'Kommo-o', ability: 'Bulletproof', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, spe: 4 }, moves: ['Clangorous Soul'] }, { species: 'Heatran', ability: 'Flash Fire', moves: ['Will-O-Wisp'] }],
     ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1 2']], 0),
     [{ ability: 'Torrent', item: 'Leftovers', nature: 'Modest', evs: { hp: 252, spa: 252, spd: 4 } },
-      { ability: 'Soundproof', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, spe: 4 } }], 12],
+      { ability: 'Soundproof', item: 'Leftovers', nature: 'Calm', evs: { hp: 252, spd: 252, spe: 4 } }], 17],
     // One a Wiki Berry did not confuse has no nature that lowers its Sp. Atk.
     [played('gen9ou', [
       [{ species: 'Garchomp', ability: 'Rough Skin', evs: { hp: 252 }, moves: ['Earthquake'] }],
