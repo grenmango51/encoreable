@@ -13,7 +13,7 @@ const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3,
 /**
  * True where no such Speeds allow the orders in `lines`, a singles battle of a generation
  * that settles the order of a turn before it begins. An order counts when it goes by
- * Speed alone: two moves of one priority, two replacements, and two lines that one
+ * Speed alone: two moves of one priority, two switches, and two lines that one
  * weather or effects of one place at the end of a turn wrote. `slowest` is the least
  * priority a species can choose: one that an Encore made use another move had not chosen it.
  */
@@ -49,10 +49,12 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       Object.assign(turn, { acts: [], before: paces(), off: false, encored: null });
       fallen = {}; last = null;
     } else if (kind === 'switch' || kind === 'drag') {
-      // Of two replacements the one for the faster of the two that fainted comes first.
-      if (fallen[side] && !from) {
-        if (last?.kind === 'switch' && last.side !== side) before(last.pace, fallen[side]);
-        last = { kind: 'switch', side, pace: fallen[side] };
+      // Take two voluntary switches by those leaving, or two
+      // replacements by those that fainted.
+      const leaving = fallen[side] || (!fallen.p1 && !fallen.p2 && !turn.off && !turn.acts.length && turn.before?.[side]);
+      if (kind === 'switch' && leaving && !from) {
+        if (last?.kind === 'switch' && last.side !== side) before(last.pace, leaving);
+        last = { kind: 'switch', side, pace: leaving };
       } else last = null;
       const kept = from === 'Baton Pass' ? one?.stage : 0;
       if (turn.acts.length < 2) turn.off ||= kind === 'drag';

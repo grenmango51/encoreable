@@ -1,0 +1,70 @@
+/** Small battles whose teams the search has to find again, one file per topic in replay-cases/.
+ * `npm run check` runs all of them: node scripts/lib/replay-cases.mjs [<topic>...] runs them, or those named, alone.
+ * A file exports `battles`, a list (or a function of the helpers that returns one) of
+ *   { formatid, teams, lead, choices, seed, guess, most, probes }
+ * and, or, a default async function of the helpers with assertions of its own. `guess(sets)` puts the
+ * misleading start into the sets read off the log, which otherwise get their true ability, nature, EVs and
+ * moves. `most` is how many rebuilds the search may take. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { searchReplay } from './inference/replay-search.mjs';
+import { inTodaysLines } from './older-logs.mjs';
+import { setsFromLog } from './replay-source.mjs';
+import { checkedTeam } from './replay-teams.mjs';
+
+const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
+const sides = ['p1', 'p2'];
+
+// A battle between two teams, as the search is given it: only the log of one view.
+export const played = (formatid, teams, lead, choices, channel, seed = '1,2,3,4') => {
+  const packed = teams.map((team, s) => Teams.pack(checkedTeam(formatid,
+    team.map(set => ({ nature: 'Serious', evs: { hp: 252 }, item: '', ...set })), sides[s])));
+  const battle = new Battle({ formatid, seed, p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+  battle.makeChoices(...lead);
+  for (const both of choices) battle.makeChoices(...both);
+  const observed = inTodaysLines(extractChannelMessages(battle.log.join('\n'), [channel])[channel]);
+  battle.destroy();
+  return { formatid, observed, channel, sets: packed.map(team => Teams.unpack(team)), playerNames: ['A', 'B'],
+    sampleSeed: 1, threads: 1, battleDate: null };
+};
+// Both teams hidden, read off the log.
+export const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
+
+const others = ['Venusaur Overgrow', 'Charizard Blaze', 'Pidgeot Keen Eye', 'Arbok Intimidate'].map(both => both.split(/ (.*)/));
+const helpers = { played, readOff, searchReplay,
+  // Teammates that stay in the back, for the formats that want a full team.
+  spare: { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] },
+  bench: others.map(([species, ability]) => ({ species, ability, evs: { hp: 32 }, moves: ['Protect'] })) };
+
+export async function solve({ formatid, teams, lead, choices, seed, guess, most, probes = Infinity }) {
+  const game = played(formatid, teams, lead, choices, 0, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
+    const { ability, nature, evs, moves } = game.sets[s][i];
+    return Object.assign(set, { ability, nature, evs, moves });
+  }));
+  guess?.(sets);
+  const { built, work } = await searchReplay({ ...game, sets, known: [false, false] });
+  assert(built.report.complete && work.rebuilds <= most && work.probes <= probes,
+    `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
+  return work;
+}
+
+export async function runCases(only = [], mine = () => true) {
+  const dir = new URL('./replay-cases/', import.meta.url);
+  const topics = fs.readdirSync(dir).filter(file => file.endsWith('.mjs')).map(file => path.basename(file, '.mjs')).sort();
+  for (const name of only) assert(topics.includes(name), `no such topic: ${name}`);
+  for (const topic of only.length ? only : topics) {
+    if (!mine()) continue;
+    const { battles = [], default: more } = await import(new URL(`${topic}.mjs`, dir)), work = [];
+    try {
+      for (const battle of typeof battles === 'function' ? battles(helpers) : battles) work.push((await solve(battle)).rebuilds);
+      await more?.(helpers);
+    } catch (error) { error.message = `${topic}: ${error.message}`; throw error; }
+    console.log(`PASS: ${topic}.${work.length ? ` Rebuilds: ${work.join(', ')}.` : ''}`);
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) await runCases(process.argv.slice(2));

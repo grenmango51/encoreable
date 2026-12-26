@@ -10,16 +10,18 @@ import { dancedAlong, inTodaysWords } from './protocol.mjs';
 const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
-// Some of it tells no more than the day it was played.
+// Some of it tells no more than the day it was played. A server can run an older version than
+// that day's: one that calls a Snowscape Snow is from before 19 February 2025.
+const SNOWED = Date.UTC(2025, 1, 19);
 const playedBefore = (lines, date) => {
   const stamp = lines.find(line => /^\|t:\|[1-9]\d{8,}$/.test(line));
-  return stamp && Number(stamp.slice(4)) * 1000 < date;
+  return stamp && (Number(stamp.slice(4)) * 1000 < date || SNOWED < date && lines.some(line => /^\|-weather\|Snow(?:\||$)/.test(line)));
 };
 // Where the lines a Pokemon's turn to move begins with start: it can snap out of
 // confusion, wake up, thaw or change its stance before the move is named.
 const beforeMoving = (lines, at, user) => {
   const first = [`|-activate|${user}|confusion`, `|-end|${user}|confusion`, `|-activate|${user}|move: Attract|`,
-    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
+    `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-curestatus|${user}|frz|[from] move: `, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
   while (first.some(start => lines[at - 1]?.startsWith(start))) at--;
   return at;
 };
@@ -269,14 +271,25 @@ const FAINT_FIRST = Date.UTC(2026, 9, 19);
 const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
-  const out = lines.slice(), sooner = playedBefore(lines, FAINT_FIRST);
+  // Some servers name the setter on entry damage. Read the same
+  // wording before grouping the announcements with each switch.
+  const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
   let turn = 0, began = 0;
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
     if (out[i].startsWith('|turn|')) { turn++; began = i; }
-    if (sooner && /^\|-end\|[^|]*\|move: (?:Doom Desire|Future Sight)$/.test(out[i])) {
+    const delayed = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(out[i]);
+    if (delayed && Dex.forGen(3).moves.get(delayed[2]).flags?.futuremove) {
+      // A replacement request can publish the last move before the
+      // simulator appends the delayed attack's miss to it.
+      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed[1]) {
+        const last = out.findLastIndex((line, j) => j < i && j > began && /^\|(?:move|-anim)\|/.test(line));
+        if (last >= 0 && !out[last].includes('|[miss]') && out.slice(last + 1, i).some(line => line.startsWith('|switch|'))) {
+          out[last] += '|[miss]';
+        }
+      }
       const hit = from(out, i + 1, line => /^\|-(?:supereffective|resisted|crit)\|/.test(line)), fell = /^\|-damage\|([^|]*)\|0 fnt$/.exec(out[hit])?.[1];
-      if (fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
+      if (sooner && fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
         out.splice(hit + 1, 2, out[hit + 2], out[hit + 1]);
       }
     }
@@ -422,8 +435,12 @@ function givenFirst(lines) {
     let end = i + 1;
     // An Eject Pack waits for both of them, and so does a White Herb.
     while (lines[end]?.startsWith('|-') && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(lines[end])) end++;
-    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
-      x.includes(`|[from] ability: ${ability}`) && x.endsWith(`|[of] ${who}`)));
+    // A copy names its holder directly. A blocked drop is part of the other
+    // ability's announcement, even when it names the one that blocked it.
+    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (
+      x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
+      x.includes(`|[from] ability: ${ability}`) && (x.startsWith(`|-copyboost|${who}|`) ||
+        !x.startsWith('|-fail|') && x.endsWith(`|[of] ${who}`))));
     const [first, second] = [startOf(user, one), startOf(target, two)];
     // What the two had before ended ahead of both.
     const begun = from(lines, i + 1, line => line === SWAP_HINT || /^\|-end\|.*\|\[silent\]$/.test(line));
@@ -504,6 +521,24 @@ const HELD_BACK = [
 ];
 // What an ally has comes right after the item that made room for it.
 const HANDED_ON = /^\|-activate\|[^|]*\|ability: Symbiosis\|[^|]*\|\[of\] (.*)$/;
+// Before Showdown 7bb2fd186 the item waited until no runSwitch
+// remained. Today it can race an ability at the same priority. Keep
+// its messages together, after those abilities in either speed order.
+const [, energy, activation] = HELD_BACK.find(([rank]) => rank === 3);
+export const delayedEnergy = lines => playedBefore(lines, TOGETHER) &&
+  lines.some(line => energy.test(line)) && lines.some(line => HELD_BACK.some(([rank, first]) => rank === 2 && first.test(line)));
+export function printEnergyLast(log, at) {
+  const later = [];
+  for (let i = at; i < log.length; i++) {
+    const who = energy.exec(log[i])?.[1];
+    if (!who) continue;
+    let end = i + 1;
+    while ([activation, HANDED_ON].some(re => re.exec(log[end])?.[1] === who)) end++;
+    later.push(...log.splice(i, end - i));
+    i--;
+  }
+  log.push(...later);
+}
 function hosted(lines) {
   if (!playedBefore(lines, TOGETHER)) return lines;
   const out = lines.slice();
@@ -524,7 +559,12 @@ function hosted(lines) {
       const held = HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])), [rank, first, rest] = held && !(roused && held[3]) ? held : [0];
       const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
       const hurt = first && HAS_HP.test(out[i]) && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
-      const into = ranks[hurt ? 0 : rank];
+      // An immediate cure of a status just inflicted on entry still
+      // precedes the ability announcements in today's simulator.
+      const status = who && out[i - 1].startsWith(`|-status|${who}|`) && out[i - 1].split('|')[3];
+      const cured = status && out[i + 1]?.startsWith(`|-curestatus|${who}|${status}|`) &&
+        Dex.items.get(out[i].split('|')[3]).onAfterSetStatus;
+      const into = ranks[hurt || cured ? 0 : rank];
       into.push(out[i]);
       while (rest && i + 1 < end && [rest, HANDED_ON].some(told => told.exec(out[i + 1])?.[1] === who)) into.push(out[++i]);
       roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
@@ -787,7 +827,36 @@ function chasedOut(lines) {
   return out;
 }
 
+// Who threw a Berry that heals whomever it hits is told since 7 September 2025.
+const THROWN = Date.UTC(2025, 8, 8);
+function thrown(lines) {
+  if (!playedBefore(lines, THROWN)) return lines;
+  return lines.map((line, i) => {
+    const [, eater, berry] = /^\|-heal\|([^|]*)\|[^|]*\|\[from\] item: ([^|]* Berry)$/.exec(line) || [];
+    const thrower = eater && new RegExp(`^\\|-enditem\\|([^|]*)\\|${berry}\\|\\[from\\] move: Fling`).exec(lines.slice(i + 1, i + 4).find(line => line.startsWith('|-enditem|')) || '')?.[1];
+    return thrower && thrower !== eater ? `${line}|[of] ${thrower}` : line;
+  });
+}
+
+// Until 14 March 2024 an Upper Hand asked whether it met anything only after its target's
+// immunity: against one that had come in or moved already it fails before that now.
+const ASKED_LATE = Date.UTC(2024, 2, 15);
+function askedFirst(lines) {
+  if (!playedBefore(lines, ASKED_LATE)) return lines;
+  const acted = new Set(), out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    const [, kind, who, what, target] = line.split('|');
+    if (kind === 'turn') acted.clear();
+    if (kind === 'move' && what === 'Upper Hand' && acted.has(target) && lines[i + 1] === `|-immune|${target}`) {
+      out[i] = `|move|${who}|Upper Hand||[still]`;
+      out[i + 1] = `|-fail|${who}`;
+    }
+    if (kind === 'move' || kind === 'switch' || kind === 'drag') acted.add(who);
+  }
+  return out;
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
