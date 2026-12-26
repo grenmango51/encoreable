@@ -5299,9 +5299,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
       // Showdown reads the item directly to decide groundedness. Ask
-      // again with each item only where that spread move reached a
-      // different target. The same item can undo an earlier Speed order.
-      for (const slot of changedTargets(diff, turns, slots)) {
+      // again where a spread move reached a different target or an
+      // entrance effect is missing. The item can undo an earlier order.
+      const onEntry = want[1] === '-activate' ? want[3]?.replace(/^move: /, '') :
+        want[1] === '-damage' && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
+      const effect = onEntry && validator.dex.conditions.get(onEntry);
+      const entrant = effect?.onSwitchIn && shownBy(want[2]);
+      for (const slot of entrant ? [entrant] : changedTargets(diff, turns, slots)) {
         if (!slot.items.length) continue;
         let items;
         await playedAgain(best, diff.turn, b => {
@@ -5310,7 +5314,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const { isGrounded } = mon;
           mon.isGrounded = function (...args) {
             const ask = () => isGrounded.apply(this, args), now = ask();
-            if (!items && b.turn === diff.turn && b.activeMove?.name === want[3]) {
+            if (!items && b.turn === diff.turn && (entrant ? b.effect?.id === effect.id : b.activeMove?.name === want[3])) {
               if (mon.item && withEach(b, mon, [''], ask)[0] !== now) items = [''];
               else {
                 const names = b.dex.items.all().map(item => item.name);
