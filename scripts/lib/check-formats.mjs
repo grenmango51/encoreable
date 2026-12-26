@@ -667,11 +667,13 @@ if (mine()) {
   // One that charges in the sun is shown that way today.
   const charged = ['|move|p1a: M|Solar Beam||[still]', '|-prepare|p1a: M|Solar Beam', '|-anim|p1a: M|Solar Beam|p2a: S', bugged[1]];
   assert.deepEqual(inTodaysLines(charged), charged);
-  // A Block failed on a Ghost, which is immune today, as it does on one held already.
+  // A Block failed on a Ghost, which is immune today, as it does on one held already or behind
+  // a Substitute. Where neither explains it, a Ghost was there in disguise.
   const blocks = (day, foe, ...after) => ['|gen|9', `|t:|${Date.UTC(2026, 10, day) / 1000}`, `|switch|p2a: X|${foe}|100/100`, '|switch|p1a: P|Pyukumuku, F|100/100', ...after];
-  const failed = ['|move|p1a: P|Block||[still]', '|-fail|p1a: P'], immune = ['|move|p1a: P|Block|p2a: X', '|-immune|p2a: X'], tera = '|-terastallize|p2a: X|';
-  for (const [day, foe, before, now] of [[20, 'Aegislash, F', [], immune], [28, 'Aegislash, F', [], failed], [20, 'Snorlax, M', [], failed],
-    [20, 'Snorlax, M', [`${tera}Ghost`], immune], [20, 'Aegislash, F', [`${tera}Fire`], failed], [20, 'Snorlax, M, tera:Ghost', [], immune]]) {
+  const failed = ['|move|p1a: P|Block||[still]', '|-fail|p1a: P'], immune = ['|move|p1a: P|Block|p2a: X', '|-immune|p2a: X'], tera = '|-terastallize|p2a: X|', held = '|-activate|p2a: X|trapped', behind = '|-start|p2a: X|Substitute';
+  for (const [day, foe, before, now] of [[20, 'Aegislash, F', [], immune], [28, 'Aegislash, F', [], failed], [20, 'Snorlax, M', [held], failed], [20, 'Snorlax, M', [behind], failed], [20, 'Slaking, M', [], immune],
+    [20, 'Slaking, M', [behind, '|-end|p2a: X|Substitute'], immune], [20, 'Slaking, M', [held, '|switch|p1a: P|Pyukumuku, F|100/100'], immune], [20, 'Aegislash, F', [behind], immune],
+    [20, 'Snorlax, M', [held, `${tera}Ghost`], immune], [20, 'Aegislash, F', [`${tera}Fire`, held], failed], [20, 'Snorlax, M, tera:Ghost', [], immune]]) {
     assert.deepEqual(inTodaysLines(blocks(day, foe, ...before, ...failed)), blocks(day, foe, ...before, ...now), `${day} ${foe}`);
   }
   // A Court Change with nothing on either side said both that it swapped and that it failed.
