@@ -24,7 +24,7 @@ export default async ({ played, searchReplay }) => {
   };
   const first = await read(252), other = await read(4);
   assert.notEqual(first.top, other.top);
-  assert.deepEqual(first.exact.amounts(other.raises.value / first.raises.value).flat(), [other.top]);
+  assert.deepEqual(first.exact.amounts(1, [other.raises.value]).flat(), [other.top]);
   const [low, high] = first.exact.room(first.max);
   assert(low <= first.top && first.top <= high && other.top < low);
 };
