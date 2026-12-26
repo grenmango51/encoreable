@@ -2753,10 +2753,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     return trial;
   };
+  const fullHps = new Map();
+  const fullHp = ({ species, level, evs, ivs }) => {
+    const key = [species, level, evs.hp, ivs?.hp].join();
+    if (!fullHps.has(key)) {
+      const model = new Battle({ formatid });
+      try { fullHps.set(key, hpAt(model, model.dex.species.get(species), { species, level, evs, ivs }, evs.hp)); } finally { model.destroy(); }
+    }
+    return fullHps.get(key);
+  };
   // Move an assumed item off another slot if the validator's clause requires
   // it. Fixed equipment never moves. The whole changed team is revalidated.
   const replace = (current, slot, patch) => {
     const { s, i } = slot;
+    // A maximum the replay prints stays as it is: what a patch takes from it comes from the other stats.
+    const was = current[s][i], after = { ...was, ...patch };
+    if (slot.max && patch.evs && patch.evs.hp < was.evs.hp && fullHp(was) === slot.max && fullHp(after) !== slot.max) {
+      const evs = { ...patch.evs, hp: was.evs.hp }, [raised] = STAT_IDS.filter(x => x !== 'hp').sort((a, b) => (evs[b] - was.evs[b]) - (evs[a] - was.evs[a]));
+      if (fullHp({ ...after, evs }) === slot.max) patch = { ...patch, evs: invest(evs, 'hp', evs.hp, training.budget, undefined, raised) };
+    }
     const next = current.slice();
     const team = next[s] = current[s].slice();
     // A one-stat change must preserve the other IVs selected by
@@ -3033,6 +3048,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A change that needs a second one can stop long before the trial it was made to. The two
     // together start from the dice of the one that got further: the other never threw the later ones.
     const furtherOf = (trial, prior) => (better(prior.score, trial.score) ? prior : trial);
+    const shownBy = name => slots.find(x => x.side === name?.slice(0, 2) && x.name === name.slice(5));
+    // What its item was thought to spare it from (Safety Goggles in a Sandstorm) can have been its ability's
+    // doing (Sand Rush), so that it was free to hold another. One answer goes for all that show the same line.
+    const sparing = new Map();
+    const sparedByAbility = async (trial, base) => {
+      if (!trial?.built.report.diffs.length || !better(base.score, trial.score)) return trial;
+      const { turn, index, expected, actual } = difference(trial), [, kind, who] = String(actual).split('|'), slot = shownBy(who);
+      if (!kind?.startsWith('-') || !slot || slot.pinned || String(expected).startsWith(`|${kind}|${who}|`)) return trial;
+      const was = base.sets[slot.s][slot.i], set = trial.sets[slot.s][slot.i], key = `${slot.side}:${slot.i}:${turn}:${index}`;
+      if (toID(was.item) === toID(set.item) || toID(was.ability) !== toID(set.ability)) return trial;
+      const abilities = sparing.get(key) || slot.abilities.filter(ability => toID(ability) !== toID(set.ability));
+      sparing.set(key, []);
+      for (const ability of abilities) {
+        const again = !done() && await test(replace(trial.sets, slot, { ability }), base);
+        if (!again || !better(again.score, trial.score)) continue;
+        sparing.set(key, [ability]);
+        return again;
+      }
+      return trial;
+    };
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
       if (done()) return true;
       if (patch.item && !patch.ability && slot.working.length) {
@@ -3046,6 +3081,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const edit of Array.isArray(other) ? other : [other]) sets = replace(sets, edit.slot, edit.patch);
       }
       let trial = await test(sets, base);
+      if (patch.item !== undefined && !patch.ability && !other) trial = await sparedByAbility(trial, base);
       if (tiedOrders && trial && !done() && trial.score[0] < base.score[0]) {
         const pins = rejoinPins(base.built, trial.built);
         if (pins) {
@@ -4590,6 +4626,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const placed = !further() && await inPlace(model, { trial, moved });
           const rival = !further() && !placed && actorsOf(difference(trial)).find(x => x && x !== slot);
           if (rival && !rival.pinned) pairs.push({ trial, moved, rival });
+          // The other one can still be ahead by an ability that it was only guessed to have (Prankster).
+          const behind = rival && !rival.pinned && dex.abilities.get(trial.sets[rival.s][rival.i].ability).onModifyPriority && await ranked(model, { trial, moved }, 1);
+          if (behind && !further() && readable(behind.trial)) await solveHits(behind.trial);
+          if (further()) return true;
           // Where it went ahead before this, that was then by an ability of its own (Prankster).
           for (const ability of further() || actorsOf(difference(trial))[0] !== slot ? [] : slot.abilities.filter(x => x !== set.ability && dex.abilities.get(x).onModifyPriority)) {
             const both = !done() && await test(replace(best.sets, slot, { item, ability }), best);
@@ -4854,7 +4894,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the same line. Follow that line while it names a new hidden slot.
     let announcements = 0;
     const uncovered = new Set([diff.actual]);
-    const shownBy = name => slots.find(x => x.side === name?.slice(0, 2) && x.name === name.slice(5));
     const tryAnnouncement = async (base, changed = new Set(), undone = []) => {
       const d = difference(base);
       const actual = d.actual || '';
@@ -5588,7 +5627,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             for (const sets of found.splice(0).slice(0, 6)) {
               if (done()) return true;
-              const first = await test(sets, start), shown = first && showsItself(first), played = first && !shown && await otherDice(first);
+              const first = await sparedByAbility(await test(sets, start), start), shown = first && showsItself(first), played = first && !shown && await otherDice(first);
               again ||= shown;
               if (!played) continue;
               if (better(played.score, next.score)) next = played;
