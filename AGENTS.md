@@ -282,7 +282,8 @@ When the earlier hit no longer matches, the search can try another roll
 or change the earlier attacker's investment and item together. These
 trials never narrow the evidence. A repair that reaches later turns can
 use up to one more start's worth of trials.
-On simultaneous switches it also tries changes to the Pokémon occupying
+On simultaneous switches the outgoing Pokémon of a supplied team gives
+a fixed Speed for the opposite side to fit. The search tries changes to the Pokémon occupying
 those positions when Showdown asked for the choices, including an HP
 change to preserve a previous hit. A change to both outgoing investments
 can require adjusting a third actor to keep an earlier order.
