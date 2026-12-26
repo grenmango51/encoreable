@@ -7030,7 +7030,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const earlier = cached?.row;
             if (earlier && !VERIFY_ROWS) {
               count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
-              reusedRowEvents += cached.events;
+              if (hit.natureUnion) reusedRowEvents += cached.events;
               for (let j = 0; j < earlier.length; j++) out.push(earlier[j]);
               continue;
             }

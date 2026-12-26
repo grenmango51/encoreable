@@ -2664,8 +2664,8 @@ const STAGE2_QUESTION = 2;
 // the other formats it narrowed nothing.
 const STAGE2_LEAST = 10_000_000;
 const rowSavings = new WeakMap();
-const stage2Question = (best, least = 1, extra = 0) => {
-  const prior = (best?.work?.events || 0) + extra + (rowSavings.get(best) || 0);
+const stage2Question = (best, least = 1) => {
+  const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
   const events = Math.max(least, STAGE2_QUESTION * prior);
   count('closed stage 2 budget basis', events);
   return events;
@@ -2703,7 +2703,6 @@ const CLIMB_EVENTS = 8_000_000;
 const SPECTATOR_CLIMB_EVENTS = 40_000_000;
 
 async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
-  const closedStartEvents = eventsNow();
   const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const stage2Least = !expandedFormat(formatid) && player ? STAGE2_LEAST : 1;
@@ -3389,9 +3388,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // final reading, so the final reading runs once on the pruned hidden sets
     // and carries its caches directly into Stage 2B.
     const stageStartEvents = eventsNow();
-    const stage2aPrior = Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || (stageStartEvents - closedStartEvents)));
+    const stage2aPrior = Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
-    const stage2aEventCapMax = STAGE2_SCALE * Math.max(2_000_000, Math.floor(stage2aPrior * 0.5));
+    const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5));
 
     const survivingItems = new Map();
     const survivingAbilities = new Map();
@@ -3510,7 +3509,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = readRes;
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
-    const priorEvents = stage2Question(best, stage2Least, stage2aEvents);
+    const priorEvents = stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts after Stage 2A and the pruned final reading.
     const stage2bStart = eventsNow();
