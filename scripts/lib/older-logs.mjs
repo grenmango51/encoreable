@@ -583,7 +583,7 @@ function crowned(lines) {
 // January 2025, its ability before its item. Today some wait for those of everyone: the
 // seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
 // Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy, and
-// a Berry comes last.
+// a Berry triggered by the entrance comes last.
 export const SWITCHES_TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
@@ -629,7 +629,7 @@ function hosted(lines) {
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
     const ranks = [[], [], [], [], []];
     // What the weather or the terrain itself set off came right after it, as it does today.
-    let roused = false;
+    let roused = false, onArrival = true;
     for (let i = at; i < end; i++) {
       const held = HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])), [rank, first, rest] = held && !(roused && held[3]) ? held : [0];
       const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
@@ -639,7 +639,10 @@ function hosted(lines) {
       const status = who && out[i - 1].startsWith(`|-status|${who}|`) && out[i - 1].split('|')[3];
       const cured = status && out[i + 1]?.startsWith(`|-curestatus|${who}|${status}|`) &&
         Dex.items.get(out[i].split('|')[3]).onAfterSetStatus;
-      const into = ranks[hurt || cured ? 0 : rank];
+      // An entrant already in range (for example after being revived)
+      // can eat before the first hazard or ability, even today.
+      onArrival &&= rank === 4 && !!Dex.items.get(out[i].split('|')[3]).onUpdate;
+      const into = ranks[onArrival || hurt || cured ? 0 : rank];
       into.push(out[i]);
       while (rest && i + 1 < end && [rest, HANDED_ON].some(told => told.exec(out[i + 1])?.[1] === who)) into.push(out[++i]);
       roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
