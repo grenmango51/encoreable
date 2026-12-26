@@ -4462,15 +4462,35 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const slot = (want[1] === 'cant' ? want[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(want[1])) && !tagsOf(String(diff.expected)).from &&
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = item => SPARING.some(event => item[`on${event}`]);
-      if (!slot || slot.pinned || !slot.items.length || !spares(dex.items.get(set.item)) || got[1] === want[1] && got[2] === want[2]) return false;
-      const others = dex.items.all().filter(item => item.name !== set.item && spares(item) && canHold(validator, set, item)).map(item => replace(best.sets, slot, { item: item.name }));
-      // Before, it can have been the ability of an ally that spared it that (Flower Veil).
-      for (const by of slots.filter(x => x.s === slot.s && !x.pinned)) for (const ability of by.abilities) {
-        if (SPARING.some(event => dex.abilities.get(ability)[`onAlly${event}`])) others.push(replace(replace(best.sets, slot, { item: '' }), by, { ability }));
+      if (!slot || got[1] === want[1] && got[2] === want[2]) return false;
+      const others = [];
+      if (!slot.pinned && slot.items.length && spares(dex.items.get(set.item))) {
+        for (const item of dex.items.all()) {
+          if (item.name !== set.item && spares(item) && canHold(validator, set, item)) others.push(replace(best.sets, slot, { item: item.name }));
+        }
+        // Before, it can have been the ability of an ally that spared it that (Flower Veil).
+        for (const by of slots.filter(x => x.s === slot.s && !x.pinned)) for (const ability of by.abilities) {
+          if (SPARING.some(event => dex.abilities.get(ability)[`onAlly${event}`])) others.push(replace(replace(best.sets, slot, { item: '' }), by, { ability }));
+        }
+      }
+      // A secondary can be lost when the move is prepared or when the
+      // target receives it. Changing either ability alone can leave it out.
+      const move = turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|');
+      if (move && dex.moves.get(move[3]).secondaries?.length) {
+        const by = shownBy(move[2]), user = by && best.sets[by.s][by.i];
+        const from = user && by !== slot && !by.pinned && dex.abilities.get(user.ability).onModifyMove ?
+          by.abilities.filter(a => a !== user.ability) : [];
+        const to = !slot.pinned && spares(dex.abilities.get(set.ability)) ? slot.abilities.filter(a => a !== set.ability) : [];
+        for (const ability of [...from, null]) {
+          const sets = ability ? replace(best.sets, by, { ability }) : best.sets;
+          for (const target of to) others.push(replace(sets, slot, { ability: target }));
+          if (ability) others.push(sets);
+        }
       }
       for (const sets of others) {
         const trial = !done() && await test(sets, best);
-        if (!trial || better(best.score, trial.score)) continue;
+        // Preparing the move differently can change the preceding hit.
+        if (!trial || better(best.score, trial.score) && !(readable(trial) && difference(trial).turn === diff.turn)) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
