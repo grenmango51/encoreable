@@ -3304,7 +3304,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // all: one of each other priority is enough to find its place.
     const tryStopped = async (base, lines, actors) => {
       const d = difference(base), hurt = tagsOf(turns[d.turn]?.[d.index + 1] || '').from === 'confusion';
-      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && !l[4] || i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion');
+      // A choice replaced before execution is invisible too. The
+      // observed move need not have the priority of the chosen one.
+      const actions = trialPlan.plain?.plans[d.turn]?.actions;
+      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && !l[4] ||
+        i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion' ||
+        l[1] === 'move' && actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]));
       const slot = actors[stopped];
       if (!slot || slot.pinned) return false;
       const set = base.sets[slot.s][slot.i];

@@ -227,6 +227,7 @@ the optional guesses removed. When the refusal names another move,
 try removing a guess that let a foe disable the recorded choice.
 A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
+A choice replaced before it runs can have an unseen priority in either direction.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
 In EV formats it tries items checked on the fewest holders first and
