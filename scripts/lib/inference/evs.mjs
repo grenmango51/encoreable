@@ -1241,7 +1241,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, ask) => {
+  return (hit, inputs, ask, afterSkippedBatch) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1401,7 +1401,9 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
         link?.apply();
       }
-      context.covered?.add(start);
+      // A hit recovered by skipping an earlier batch must not displace
+      // the shared reader's independent link to the HP history.
+      if (!afterSkippedBatch) context.covered?.add(start);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
