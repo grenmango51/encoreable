@@ -5272,7 +5272,7 @@ if (mine()) {
         farigiraf.boxes.standIns = ['Helping Hand'];
       } },
     // Held to its Protect by an Encore it could only struggle: the Sableye that sealed it knows that move.
-    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 3', 'move 1'], ['move 1', 'move 1']], most: 12,
+    { formatid: 'gen9ou', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 3', 'move 1'], ['move 1', 'move 1']], maxTrials: 12,
       teams: [[{ species: 'Sableye', ability: 'Prankster', moves: ['Recover', 'Encore', 'Imprison', 'Protect'] }], [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Protect', 'Calm Mind'] }]],
       guess: ([[sableye]]) => { sableye.moves = ['Recover', 'Encore', 'Imprison']; } },
     // Whimsicott flinched with a choice its Prankster does not bring forward, unlike all it is known
@@ -5315,7 +5315,7 @@ if (mine()) {
       ],
       guess: () => {} },
     // Toxic takes a share more every turn, which with that of a Substitute leaves one maximum in many.
-    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ['move 1', 'move 2'], ['move 1', 'move 2']], most: 4, seed: '8,2,3,4',
+    { formatid: 'gen3ou', lead: ['move 1', 'move 1'], choices: [['move 2', 'move 2'], ['move 1', 'move 2'], ['move 1', 'move 2']], maxTrials: 4, seed: '8,2,3,4',
       teams: [
         [{ species: 'Aerodactyl', ability: 'Pressure', nature: 'Jolly', evs: { hp: 60, atk: 252, spe: 100 }, ivs: { hp: 30 }, moves: ['Agility', 'Substitute'] }],
         [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 4, def: 252 }, moves: ['Toxic', 'Soft-Boiled'] }],
@@ -5342,7 +5342,7 @@ if (mine()) {
         snorlax.boxes.standIns = ['Focus Punch'];
       } },
     // A Pursuit that paralysis stopped as its target left, where another one than the first behind it came in.
-    { formatid: 'gen9championsnationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'switch 5'], ['move 1', 'move 1']], most: 2, probes: 40, seed: '2,2,3,4',
+    { formatid: 'gen9championsnationaldex', lead: ['team 1', 'team 1'], choices: [['move 1', 'move 1'], ['move 2', 'switch 5'], ['move 1', 'move 1']], maxTrials: 2, probes: 40, seed: '2,2,3,4',
       teams: [
         [{ species: 'Kingambit', ability: 'Defiant', evs: { hp: 32 }, moves: ['Swords Dance', 'Pursuit', 'Sucker Punch', 'Iron Head'] }],
         [{ species: 'Cresselia', ability: 'Levitate', evs: { hp: 32, def: 32 }, moves: ['Thunder Wave', 'Trick Room', 'Lunar Dance', 'Moonlight'] }, { species: 'Porygon2', ability: 'Trace', evs: { hp: 32 }, moves: ['Recover'] },
@@ -5381,7 +5381,7 @@ if (mine()) {
       ],
       guess: ([, [clefable]]) => Object.assign(clefable, { ability: 'Magic Guard' }) },
     // After a Skill Swap between allies, which names no ability, what one takes goes by the ability the other one had.
-    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 1, move 1'], ['move 1, move 1', 'move 1 -2, move 1'], ['move 1, move 1', 'move 2 1, move 1']], most: 60, seed: '5,2,3,4',
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1, move 1', 'move 2 1, move 1'], ['move 1, move 1', 'move 1 -2, move 1'], ['move 1, move 1', 'move 2 1, move 1']], maxTrials: 60, seed: '5,2,3,4',
       teams: [
         [{ species: 'Dondozo', ability: 'Oblivious', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Curse'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Calm Mind'] }],
         [{ species: 'Sableye', ability: 'Prankster', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Skill Swap', 'Shadow Claw'] }, { species: 'Clodsire', ability: 'Unaware', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Stockpile'] }],
