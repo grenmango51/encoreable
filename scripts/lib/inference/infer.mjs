@@ -2695,8 +2695,7 @@ const STAGE2_SCALE = 1;
 // so sharing the work across natures does not starve the later proofs.
 const STAGE2_QUESTION = 2;
 // A quick rebuild from a VGC player's view still leaves a few classes worth
-// reading to the end. A spectator's are too many for a floor to finish, and in
-// the other formats it narrowed nothing.
+// reading to the end. In the other formats that narrowed nothing.
 const STAGE2_LEAST = 10_000_000;
 const rowSavings = new WeakMap();
 const stage2Question = (best, least = 1) => {
@@ -3364,6 +3363,27 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   if (!best.complete) limits.add('searches');
   options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : prefix ? `identified through turn ${before - 1}` : 'every spread kept'}`);
   let equipment = null;
+  // What an unshown item or ability would have changed is told by the numbers of the other side.
+  // With both teams guessed hardly anything is ever refuted, and the classes of equipment leave
+  // every spread, for as much work again as the rest of the reading: the lists stay as they are.
+  const anchored = known.some(Boolean);
+  const candidateLists = () => {
+    const survivingItems = new Map(), survivingAbilities = new Map();
+    for (const [s, team] of bestSets.entries()) {
+      if (known[s]) continue;
+      for (const [i, set] of team.entries()) {
+        const pid = `p${s + 1}:${i}`;
+        survivingItems.set(pid, set.boxes?.item === 'assumed' ? candidatesFor(s, i, 'item', bestSets) : [set.item || '']);
+        survivingAbilities.set(pid, set.boxes?.ability === 'assumed' ? candidatesFor(s, i, 'ability', bestSets) : [set.ability || '']);
+      }
+    }
+    propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+    return { survivingItems, survivingAbilities };
+  };
+  const wholeEquipment = (survivingItems, survivingAbilities) => new Map(best.pokemon.filter(p => !p.known).map((p) => {
+    const items = survivingItems.get(p.id) || [''], abilities = survivingAbilities.get(p.id) || [];
+    return [p.id, { items, abilities, classes: [{ items, abilities, knowledge: best.knowledge.get(p.id) }] }];
+  }));
   if (prefix) {
     best.checks.push({ turn: before, what: 'Identities', reason: 'a possible disguise makes attribution uncertain from here' });
   } else if (!settled) {
@@ -3379,20 +3399,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // A rebuild that stopped short still plays the replay's own lines up to
     // where it stopped. An item or ability refuted inside them is refuted:
     // the proof reads no line past them. Spreads stay as they are.
-    const partial = !exhausted && !best.complete && best.built?.inputLog && player && !disguises.length;
+    const partial = !exhausted && !best.complete && best.built?.inputLog && player && anchored && !disguises.length;
     if (partial && Date.now() < deadline) {
       const priorEvents = stage2Question(best, stage2Least);
-      const survivingItems = new Map();
-      const survivingAbilities = new Map();
-      for (const [s, team] of bestSets.entries()) {
-        if (known?.[s]) continue;
-        for (const [i, set] of team.entries()) {
-          const pid = `p${s + 1}:${i}`;
-          survivingItems.set(pid, set.boxes?.item === 'assumed' ? candidatesFor(s, i, 'item', bestSets) : [set.item || '']);
-          survivingAbilities.set(pid, set.boxes?.ability === 'assumed' ? candidatesFor(s, i, 'ability', bestSets) : [set.ability || '']);
-        }
-      }
-      propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+      const { survivingItems, survivingAbilities } = candidateLists();
       const { refutedCount, base: partialBase } = refuteClosedEquipment({
         formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
         eventCap: STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
@@ -3401,14 +3411,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       partialBase.close();
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
       if (refutedCount) count('closed equipment refuted before an incomplete rebuild stopped', refutedCount);
-      equipment = new Map();
-      for (const p of best.pokemon) {
-        if (p.known) continue;
-        const items = survivingItems.get(p.id) || [''];
-        const abilities = survivingAbilities.get(p.id) || [];
-        equipment.set(p.id, { items, abilities, classes: [{ items, abilities, knowledge: best.knowledge.get(p.id) }] });
-      }
+      equipment = wholeEquipment(survivingItems, survivingAbilities);
     }
+  } else if (!statsOnly && !anchored) {
+    const { survivingItems, survivingAbilities } = candidateLists();
+    equipment = wholeEquipment(survivingItems, survivingAbilities);
   } else if (!statsOnly) {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
@@ -3420,17 +3427,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     let stage2EventDeadline = stageStartEvents + stage2bEventCap;
     const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
 
-    const survivingItems = new Map();
-    const survivingAbilities = new Map();
-    for (const [s, team] of bestSets.entries()) {
-      if (known?.[s]) continue;
-      for (const [i, set] of team.entries()) {
-        const pid = `p${s + 1}:${i}`;
-        survivingItems.set(pid, set.boxes?.item === 'assumed' ? candidatesFor(s, i, 'item', bestSets) : [set.item || '']);
-        survivingAbilities.set(pid, set.boxes?.ability === 'assumed' ? candidatesFor(s, i, 'ability', bestSets) : [set.ability || '']);
-      }
-    }
-    propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+    const { survivingItems, survivingAbilities } = candidateLists();
 
     const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap: stage2aEventCap,
