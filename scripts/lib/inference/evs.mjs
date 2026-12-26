@@ -393,16 +393,32 @@ function inputSpace(battle, rec, stat) {
   for (const natures of groups.values()) {
     const set = { ...p.set, nature: natures[0], evs: { ...p.set.evs }, ivs: { ...p.set.ivs } };
     const byPair = new Uint16Array((kn.cap + 1) * (kn.ivCap + 1));
+    // The pinned Battle.statModify reads one combined IV and EV input.
+    // Use it only as a cache key. The simulator still supplies every stat,
+    // and each original pair retains its own full cost and IV in byPair.
+    const byInput = [];
+    const verify = globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS;
     let index = 0;
     for (let ev = 0; ev <= kn.cap; ev++) {
+      const steps = Math.floor(ev / 4);
       set.evs[stat] = ev;
       for (let iv = 0; iv <= kn.ivCap; iv++) {
-        set.ivs[stat] = iv;
-        const value = (stat === 'hp' && species.maxHP) || battle.statModify(species.baseStats, set, stat);
-        if (!values.has(value)) values.set(value, values.size);
-        byPair[index++] = values.get(value);
+        const input = iv + steps;
+        if (byInput[input] === undefined || verify) {
+          set.ivs[stat] = iv;
+          const value = (stat === 'hp' && species.maxHP) || battle.statModify(species.baseStats, set, stat);
+          if (!values.has(value)) values.set(value, values.size);
+          const id = values.get(value);
+          if (verify && byInput[input] !== undefined && byInput[input] !== id) {
+            throw new Error(`VERIFY_ROWS changed ${species.id} ${stat} at ${ev} EVs and ${iv} IVs`);
+          }
+          byInput[input] = id;
+        }
+        byPair[index++] = byInput[input];
       }
     }
+    count('EV stat inputs', byInput.length);
+    count('EV stat pairs', byPair.length);
     sets.push({ natures, byPair });
   }
   return { values: [...values.keys()], sets, species };
