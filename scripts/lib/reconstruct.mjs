@@ -4124,7 +4124,13 @@ export function switchAfter(lines, i) {
 const OPENS_ACT = /^\|(move|cant|-zpower)\||^\|-prepare\|.*\|\[premajor\]$|^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: (?:Attract|Struggle)(?:\||$)|^\|-curestatus\|[^|]+\|(?:(?:slp|frz)\|\[msg\]$|frz\|\[from\] move: )|^\|-formechange\|[^|]+\|[^|]+\|?$/;
 
 export function opensMoveAct(text) {
-  if (!OPENS_ACT.test(text)) return false;
+  if (!OPENS_ACT.test(text)) {
+    // A forme change can be the first announcement of a move when
+    // the ability that makes it runs during move modification.
+    if (!text?.startsWith('|-formechange|')) return false;
+    const from = tagsOf(text).from;
+    return !!(from?.startsWith('ability: ') && Dex.abilities.get(from.slice(9)).onModifyMove);
+  }
   const kind = text.split('|')[1];
   if (kind === 'cant') return !tagsOf(text).of && !tagsOf(text).from;
   if (kind === 'move') {
