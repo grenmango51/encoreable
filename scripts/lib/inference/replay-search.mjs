@@ -4781,41 +4781,55 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A boost can go to the best stat of the one it is for, and name it
     // (Protosynthesis, Beast Boost). Where only that name is off, its spread has to
     // make the other stat the best, which can undo the hits it was fitted to.
-    const tryBest = async (model) => {
+    const tryBest = async () => {
       const { dex } = validator;
       const [now, stat] = [diff.actual, diff.expected].map(line => NAMED_STAT.exec(String(line))?.[1]);
-      const slot = sameButStat(diff) &&
-        slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      const set = slot && best.sets[slot.s][slot.i], ability = set && dex.abilities.get(set.ability);
-      if (!set || slot.pinned || ![ability, ability.condition || {}].flatMap(Object.values)
-        .some(fn => typeof fn === 'function' && String(fn).includes('.getBestStat('))) {
-        // What another ability compared (Download) are the stats of the one it faces.
-        const fitted = sameButStat(diff) && await solveHits();
+      if (!sameButStat(diff)) return [];
+      const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      const patches = new Map();
+      // Ask the comparison that made the announcement. A prior drop
+      // can make an otherwise unattainable stat the best. Lower only
+      // the competitors Showdown still names, one at a time.
+      if (slot && !slot.pinned) await playedAgain(best, diff.turn, b => {
+        const side = b.sides[slot.s], mon = side.pokemon.find(p => p.set === side.team[slot.i]);
+        if (!mon) return;
+        const { getBestStat } = mon;
+        mon.getBestStat = function (unboosted, unmodified) {
+          const top = getBestStat.apply(this, arguments);
+          if (b.turn !== diff.turn || top !== now || !unmodified || this.transformed) return top;
+          const set = best.sets[slot.s][slot.i], probe = Object.create(this);
+          const natures = options.sets[slot.s][slot.i].nature ? [set.nature] :
+            [set.nature, ...dex.natures.all().filter(n => n.plus === stat).map(n => n.name)];
+          const ask = () => getBestStat.call(probe, unboosted, unmodified);
+          for (const nature of natures) for (const part of [0, 1, 2, 3, 4]) {
+            for (const rest of [set.evs, { ...set.evs, [now]: 0 }]) {
+              const evs = invest(rest, stat, Math.max(rest[stat], Math.round(training.cap * part / 4)), training.budget, now);
+              const patch = { nature, evs }, next = { ...this.set, ...patch, ivs: { ...this.set.ivs } };
+              probe.storedStats = b.spreadModify(this.species.baseStats, next);
+              const lowered = new Set();
+              let rival = ask();
+              while (training.evs && rival !== stat && !lowered.has(rival)) {
+                lowered.add(rival);
+                next.ivs[rival] = training.ivsOf(set, rival)[0];
+                evs[rival] = 0;
+                probe.storedStats[rival] = b.statModify(this.species.baseStats, next, rival);
+                rival = ask();
+              }
+              if (rival !== stat) continue;
+              if (lowered.size) patch.ivs = next.ivs;
+              const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap +
+                Number(nature !== set.nature) + 2 * lowered.size;
+              patches.set(JSON.stringify(patch), { patch, cost });
+            }
+          }
+          return top;
+        };
+      });
+      if (!patches.size) {
+        // What another ability compared may be the stats of the one it faces.
+        const fitted = await solveHits();
         if (fitted && !further()) await solveSwapped(fitted);
         return [];
-      }
-      const { baseStats } = dex.species.get(set.species), others = STAT_IDS.filter(s => s !== 'hp' && s !== stat);
-      const natures = options.sets[slot.s][slot.i].nature ? [set.nature] :
-        [set.nature, ...dex.natures.all().filter(n => n.plus === stat).map(n => n.name)];
-      const patches = new Map();
-      for (const nature of natures) {
-        for (const part of [0, 1, 2, 3, 4]) {
-          for (const rest of [set.evs, { ...set.evs, [now]: 0 }]) {
-            const evs = invest(rest, stat, Math.max(rest[stat], Math.round(training.cap * part / 4)), training.budget, now);
-            const patch = { nature, evs }, next = { ...set, ...patch };
-            const value = s => model.statModify(baseStats, { ...next, ivs: { [s]: next.ivs?.[s] ?? training.ivCap } }, s);
-            // The others can have been bred low for it. Of two that are equal the first one is the best.
-            const tops = s => value(s) > value(stat) || value(s) === value(stat) && STAT_IDS.indexOf(s) < STAT_IDS.indexOf(stat);
-            const over = others.filter(tops);
-            if (over.length && training.evs) {
-              patch.ivs = next.ivs = { ...set.ivs, ...Object.fromEntries(over.map(s => [s, training.ivsOf(set, s)[0]])) };
-              for (const s of over) evs[s] = 0;
-            }
-            if (over.some(tops)) continue;
-            const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap + Number(nature !== set.nature) + 2 * over.length;
-            patches.set(JSON.stringify(patch), { patch, cost });
-          }
-        }
       }
       const made = [];
       let raced = 0;
@@ -6010,11 +6024,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       if (!Number.isFinite(best.score[2]) && String(diff.actual).startsWith('|-')) {
-        const model = new Battle({ formatid });
-        try {
-          const made = await tryBest(model);
-          if (further() || chaining && await chase(made)) break experiments;
-        } finally { model.destroy(); }
+        const made = await tryBest();
+        if (further() || chaining && await chase(made)) break experiments;
       }
       // HP shown as one comes back is what it left with and what its ability gave it
       // on the way out (Regenerator).
