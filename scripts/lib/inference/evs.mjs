@@ -1688,7 +1688,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       events = answer.events;
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
-      else if (channel > 0 && known[channel - 1] && !possible.size && !pin) {
+      else if (!possible.size && !pin) {
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden,
           natures: dex.natures.all().map(n => n.name) });
         for (const rec of extra.recs) {
