@@ -2030,7 +2030,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const work = searchWork();
   let best;
   let capped = false;
-  const orders = options.maxTrials == null ? ORDERS : ['guided'];
+  const orders = options.maxTrials != null ? ['guided'] :
+    options.known.some(Boolean) ? ORDERS.slice(1) : ORDERS;
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.
   let firstSeed = options.sampleSeed ?? 1;
@@ -2067,9 +2068,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       const kept = best;
       best = undefined;
       firstSeed = (options.sampleSeed ?? 1) + (n >> 1) * FRESH_SEED;
-      searchedOnce = true;
+      searchedOnce = n > 1;
       options.onProgress?.(`Starting the replay over from ${n % 2 ? 'common sets' : 'other dice'}.`);
-      yield* advance(n % 2 ? orders.slice(1) : orders);
+      yield* advance(n % 2 ? ORDERS.slice(1) : ORDERS);
       const [previous, current] = [kept, best].map(trial => trial.resume);
       if (!better(current.score, previous.score)) best = kept;
       // Repeating the very same disagreement with other dice is a
