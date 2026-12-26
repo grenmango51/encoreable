@@ -3,6 +3,7 @@
 import { createRequire } from 'module';
 import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { SPAN } from './inference/knowledge.mjs';
+import { unmaskIllusion } from './protocol.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -116,6 +117,14 @@ export function ivsGiven(validator, set) {
   const own = copySet(set);
   validator.validateSet(own, {});
   return own.ivs;
+}
+
+/** Those of a set that leaves some out, or that says the highest everywhere though its Hidden Power needs others. */
+export function ivsLeftOpen(validator, set, cap) {
+  const { ivs: own } = set, stats = Object.keys(TeamValidator.fillStats(null, cap));
+  if (stats.every(stat => own?.[stat] != null) && stats.some(stat => own[stat] !== cap)) return;
+  const ivs = TeamValidator.fillStats(ivsGiven(validator, set) || null, cap);
+  if (stats.some(stat => ivs[stat] !== cap)) return ivs;
 }
 
 /**
@@ -256,7 +265,14 @@ export function completeRoster(formatid, seen, size, date, gaps = []) {
 function rejectedPreview(validator, set, lines, side) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
-  if (!species.exists || set.boxes.maskedForm) return;
+  if (!species.exists) return;
+  // A wildcard stands for any of its formes. Where today's rules take none of them, all may have been allowed.
+  if (set.boxes.maskedForm) {
+    if (set.boxes.entered) return;
+    const formes = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !sp.battleOnly && !/Gmax$/.test(sp.forme) && !sp.isNonstandard);
+    const reasons = formes.map(sp => validator.checkSpecies({ species: sp.name, name: sp.name, ability: sp.abilities[0], item: '', moves: [] }, sp, sp, {}));
+    return reasons.length && reasons.every(Boolean) ? { rule: formes.map(sp => `+pokemon:${sp.id}`).join(), reason: reasons[0] } : undefined;
+  }
   // The preview names it, or its first entrance does: Gen 3 has no preview, and a
   // wildcard on one (Urshifu-*) names no forme.
   const preview = lines.find((line) => {
@@ -273,7 +289,7 @@ function rejectedPreview(validator, set, lines, side) {
       toID(item) === toID(set.item);
   });
   const related = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !/Gmax$/.test(sp.forme) &&
-    (sp.isMega || sp.isPrimal || sp.requiredItems || [sp.changesFrom, sp.battleOnly].flat().includes(species.name)));
+    (sp.isMega || sp.isPrimal || sp.requiredItems && species.name === species.baseSpecies || [sp.changesFrom, sp.battleOnly].flat().includes(species.name)));
   let first;
   for (const form of formesShownAs(dex, species.name)) {
     for (const ability of Object.values(form.abilities)) {
@@ -295,10 +311,14 @@ function rejectedChoice(validator, set, lines, side) {
   // of guesses about the species or its moveset. Called moves and
   // choices attributed only provisionally cannot establish this.
   if (!set.boxes.shownMoves?.length) return;
-  for (const line of lines) {
-    if (!line.startsWith(`|move|${side}`) || line.includes('|[from]')) continue;
-    const [, , ident, name] = line.split('|');
-    if (!ident.endsWith(': ' + set.name) || !set.boxes.shownMoves.includes(name)) continue;
+  // One that transformed into it shows its moves as well.
+  const itself = ident => ident?.startsWith(side) && ident.endsWith(': ' + set.name), copies = new Set();
+  for (const line of unmaskIllusion(lines).lines) {
+    const [, kind, ident = '', called = ''] = line.split('|'), name = called.replace(/^Z-/, '');
+    if (['switch', 'drag'].includes(kind)) copies.delete(ident.slice(0, 3));
+    if (kind === '-transform' && itself(name)) copies.add(ident.slice(0, 3));
+    if (kind !== 'move' || line.includes('|[from]')) continue;
+    if (!itself(ident) && !copies.has(ident.slice(0, 3)) || !set.boxes.shownMoves.includes(name)) continue;
     const move = validator.dex.moves.get(name);
     if (!move.exists || !validator.ruleTable.check('move:' + move.id)) continue;
     const reason = validator.checkMove(set, move, {});
@@ -306,9 +326,12 @@ function rejectedChoice(validator, set, lines, side) {
   }
 }
 
+// Of two with an Illusion on one side, either can have come in as another one without a word of it.
+const canHide = (dex, set) => Object.values(dex.species.get(set.species).abilities).some(name => dex.abilities.get(name).id === 'illusion');
+
 // What a set shows can also break a ban on its ability or its item, or a clause that
 // prints no line of its own when a battle begins.
-function rejectedShown(validator, set, legal) {
+function rejectedShown(validator, set, hidden, legal) {
   const { dex, ruleTable, format } = validator, { boxes } = set;
   const banned = kind => id => ruleTable.isBanned(`${kind}:${toID(id)}`);
   const abilities = boxes.ability === 'read' ? [set.ability] : shownAbilities(dex, set.species);
@@ -321,7 +344,27 @@ function rejectedShown(validator, set, legal) {
     const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
     if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
   }
+  // What a species can learn changes as well.
+  if (ruleTable.has('obtainablemoves') && !hidden && legal(TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), '!obtainablemoves'].join()}`))) {
+    return { rule: '!obtainablemoves', reason: `${set.name} cannot have all the moves it showed.` };
+  }
 }
+
+// So can what the whole team shows break a clause on teams (a Baton Pass along with Belly Drum).
+function rejectedTeam(validator, team) {
+  const { dex, ruleTable, format } = validator;
+  const shown = team.map(set => ({ ...copySet(set), item: set.boxes.item === 'read' ? set.item : '', ability: ['read', 'only'].includes(set.boxes.ability) ? set.ability : '',
+    moves: set.moves.filter(move => ![...set.boxes.standIns, ...set.boxes.assumedMoves || []].includes(move)) }));
+  for (const id of ruleTable.keys()) {
+    const { onValidateTeam } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
+    const [reason] = onValidateTeam?.call(validator, shown, format, {}) || [];
+    if (reason) return { rule: `!${id}`, reason };
+  }
+}
+
+const refused = (validator, conflict) => Object.assign(new Error(
+  `The current ${validator.format.name} validator rejects this replay. ${conflict.reason} The rules may have changed since the battle.`
+), { conflict });
 
 // A set can pass validateSet and still break a team rule on its
 // own. If dropping the guessed fillers lets the entire team pass,
@@ -338,7 +381,11 @@ function legalFillers(validator, team) {
     const required = set.moves.filter(m => !set.boxes.standIns.includes(m));
     return subset(set, required.length ? required : set.moves.slice(0, 1));
   });
-  if (!valid(result)) return team;
+  if (!valid(result)) {
+    const conflict = rejectedTeam(validator, team);
+    if (conflict) throw refused(validator, conflict);
+    return team;
+  }
   for (const [i, set] of team.entries()) {
     for (const move of set.boxes.standIns) {
       const current = result[i];
@@ -377,18 +424,25 @@ export function abilitiesByStatus(formatid, set, abilities, lines, side) {
  * allows by how well they did. None where no hit tells. What it hit can have been something else than it
  * showed, so this only says what to try first. */
 export function variantsByHits(dex, lines, side, name, move) {
-  const species = new Map(), hits = [];
+  const species = new Map(), turned = new Map(), hits = [];
   let target;
   for (const line of lines) {
     const [, kind, who, what, at] = line.split('|');
     if (!kind?.startsWith('-') && kind !== 'debug') target = null;
+    // One that terastallized has that type alone, also when it comes back. A Stellar one keeps its own.
+    if (['switch', 'drag', 'replace', '-terastallize'].includes(kind)) {
+      const type = dex.types.get((kind === '-terastallize' ? what : /, tera:(\w+)/.exec(what)?.[1]) || '');
+      if (type.exists && type.name !== 'Stellar') turned.set(who, [type.name]);
+      else turned.delete(who);
+    }
     if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) species.set(who, dex.species.get(what.split(',')[0]).types);
-    else if (kind === '-terastallize' || kind === '-start' && what === 'typechange') species.delete(who);
-    else if (kind === 'move' && who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === name && what === move.name && species.has(at)) {
+    else if (kind === '-transform' && species.has(what)) species.set(who, species.get(what));
+    else if (kind === '-transform' || kind === '-start' && what === 'typechange') species.delete(who);
+    else if (kind === 'move' && who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === name && what === move.name && (turned.has(at) || species.has(at))) {
       target = at;
     } else if (target && who === target) {
       const effect = { '-supereffective': 1, '-resisted': -1, '-immune': null, '-damage': 0 }[kind];
-      if (effect !== undefined && !line.includes('|[from]')) hits.push({ types: species.get(target), effect });
+      if (effect !== undefined && !line.includes('|[from]')) hits.push({ types: turned.get(target) || species.get(target), effect });
       if (effect !== undefined) target = null;
     }
   }
@@ -490,17 +544,20 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
         if (candidate) return candidate;
       }
     }
+    // Showdown did not always correct a gender that its species cannot have (a male Latias).
+    if (!trial && !retry && keepGender && dex.gen > 5 && species.gender && species.gender !== set.gender && ruleTable.has('obtainablemisc')) {
+      throw refused(validator, { rule: '!obtainablemisc', reason: `${set.name || species.name} shows a gender that ${species.name} never has.` });
+    }
     if (!retry && keepGender) return guess(set, false, false);
     if (retry || trial) return null;
     // A failed starting guess by itself cannot establish a rules conflict.
     // Ask about the public preview separately, with no guess supplied.
     const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side) ||
-      rejectedShown(validator, set, without => abilities.some(ability => moves.length && !without.validateSet(copySet({
-        ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...moves], nature: 'Serious', evs: { hp: 1 },
-      }), {})?.length));
-    if (conflict) throw Object.assign(new Error(
-      `The current ${validator.format.name} validator rejects this replay. ${conflict.reason} The rules may have changed since the battle.`
-    ), { conflict });
+      // One that showed no move is asked about with each it could have.
+      rejectedShown(validator, set, sets.filter(x => canHide(dex, x)).length > 1, without => abilities.some(ability => (moves.length ? [moves] : guesses.map(m => [m.name])).some(shown => !without.validateSet(copySet({
+        ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...shown], nature: 'Serious', evs: { hp: 1 },
+      }), {})?.length)));
+    if (conflict) throw refused(validator, conflict);
     throw Object.assign(new Error(`No legal starting set found for ${species.name} in ${validator.format.name}. The replay may hide a forme or a move.`),
       { noStart: true });
   };

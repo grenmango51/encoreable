@@ -91,6 +91,7 @@ const OLD_WORDING = [
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
   [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
   [/^(\|-side(?:start|end)\|[^|]*\|)(?=Light Screen$)/, '$1move: '],
+  [/^(\|poke\|[^|]*\|[^|]*\|)item$/, '$1'],
 ];
 // A format's rules and hints, which upstream spelled "Pokémon" until October 2026 and
 // mostly "Pokemon" since: both sides are brought to the plain spelling.
@@ -116,25 +117,29 @@ export function maskTimestamps(lines) {
 }
 
 // Showdown used to print the team sizes above the game type and generation, or
-// above the team preview. Today they stand right before the start, so an older log
-// is read in that order.
+// above the team preview. Today they stand right before the start and count those that
+// were picked, so an older log is read that way.
 function headed(lines) {
   const first = lines.findIndex(line => line.startsWith('|teamsize|'));
   if (first < 0) return lines;
   const start = lines.indexOf('|start', first);
   const sizes = lines.slice(first, start).filter(line => line.startsWith('|teamsize|'));
-  const from = start - sizes.length;
+  const from = start - sizes.length, picked = Number(/^\|teampreview\|(\d+)/.exec(lines.find(line => line.startsWith('|teampreview|')))?.[1] || Infinity);
   if (start < 0 || lines.slice(from, start).every(line => line.startsWith('|teamsize|'))) return lines;
   const rest = lines.slice(0, start).filter(line => !line.startsWith('|teamsize|'));
-  return [...rest, ...sizes, ...lines.slice(start)];
+  return [...rest, ...sizes.map(line => line.replace(/\d+$/, size => Math.min(size, picked))), ...lines.slice(start)];
 }
 
 // A dance that Dancer copied fails without a word of where it came from for a Pokemon
 // locked into another move, and so does one that something else keeps it from (Taunt).
+// What its confusion does comes between the two.
 const COPIES = /^\|-activate\|([^|]*)\|ability: Dancer$/;
-export function dancedAlong(line, before) {
-  const who = COPIES.exec(before)?.[1];
-  return who && (line.endsWith('||[still]') && line.startsWith(`|move|${who}|`) || line.startsWith(`|cant|${who}|`) && !line.endsWith('|[from] ability: Dancer')) ? `${line}|[from] ability: Dancer` : line;
+export function dancedAlong(lines, i) {
+  const line = lines[i], who = /^\|(?:move|cant)\|([^|]*)\|/.exec(line)?.[1];
+  if (!who || !(line.startsWith('|move|') ? line.endsWith('||[still]') : !line.endsWith('|[from] ability: Dancer'))) return line;
+  let at = i - 1;
+  while ([`|-activate|${who}|confusion`, `|-end|${who}|confusion`].includes(lines[at])) at--;
+  return COPIES.exec(lines[at])?.[1] === who ? `${line}|[from] ability: Dancer` : line;
 }
 
 /**
@@ -153,7 +158,7 @@ export function battleLines(log, { keepPlayerMetadata = false } = {}) {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    line = inTodaysWords(dancedAlong(line, all[i - 1]));
+    line = inTodaysWords(dancedAlong(all, i));
     return !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
   });
 }
@@ -207,8 +212,12 @@ export function beatUpOff(names, strengths, lines, side) {
   const weigh = () => {
     const hits = use?.hits.map((hit, i) => ({ ...hit, by: hit.times * strong.get(use.able[i]) })).filter(hit => hit.by) || [];
     use = null;
-    const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
-    if (hits.length > 1) off += sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2));
+    const offOf = hits => {
+      const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
+      return hits.length > 1 ? sum(x => (x.lost - scale * x.by) ** 2 / ((0.05 * scale * x.by) ** 2 + x.exact ** 2)) : 0;
+    };
+    // The one that met full HP can have been weakened alone (Multiscale).
+    off += hits[0]?.full ? Math.min(offOf(hits), 4 + offOf(hits.slice(1))) : offOf(hits);
   };
   for (const line of lines) {
     const [, kind, who, what, hp] = line.split('|');
@@ -221,10 +230,9 @@ export function beatUpOff(names, strengths, lines, side) {
     } else if (use && kind === '-crit' && who === use.target) use.times = critical;
     else if (enters || kind === '-damage' || kind === '-heal') {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
-      // A knockout only shows the least the hit did.
+      // A knockout only shows the least the hit did, and says nothing here.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
-        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max });
-        else use.able.length = 0;
+        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
         use.times = 1;
       }
       left.set(who, share);

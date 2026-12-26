@@ -72,15 +72,59 @@ export function formatFromTier(lines) {
 }
 
 /**
+ * What made a trap (Whirlpool) take more each turn than it does by itself, or hold for
+ * longer: the items Showdown asks its source for, by the line that tells of the start.
+ */
+function tightened(dex, lines) {
+  const trap = dex.conditions.get('partiallytrapped'), held = new Map(), hp = new Map(), items = new Map();
+  if (!trap.onResidual) return items;
+  const who = name => `${name.slice(0, 2)}${name.slice(name.indexOf(':'))}`;
+  // The share it takes and how many turns it can take that, by whether its source holds what it is asked for.
+  const read = (holds) => {
+    const asked = [], source = { hasItem: id => { asked.push(id); return holds; }, hasAbility: () => false, isActive: true, hp: 1, activeTurns: 1 };
+    const state = { source, sourceEffect: { id: '' } }, foe = { baseMaxhp: 1, maxhp: 1, hp: 1, volatiles: {} };
+    let share = 0;
+    trap.onStart?.call({ add() {}, effectState: state }, foe, source);
+    const [strength] = asked.splice(0);
+    trap.onResidual.call({ add() {}, damage: (x) => { share = x; }, effectState: state }, foe);
+    const lasts = trap.durationCallback?.call({ random: (low, high) => high - 1 }, foe, source) ?? trap.duration;
+    return { share, strength, turns: lasts - 1, length: asked[0] };
+  };
+  const [bare, more] = [false, true].map(read);
+  for (const [at, line] of lines.entries()) {
+    const [, kind, name = '', shown = ''] = line.split('|');
+    if (!/^p[12][a-d]?: /.test(name)) continue;
+    if (kind === '-activate' && dex.moves.get(shown.replace(/^move: /, '')).volatileStatus === trap.id) held.set(who(name), { at, turns: 0 });
+    const token = /^(?:switch|drag|replace)$/.test(kind) ? line.split('|')[4] : /^-(?:damage|heal|sethp)$/.test(kind) ? shown : undefined;
+    if (/^(?:switch|drag)$/.test(kind)) held.delete(who(name));
+    if (token === undefined) continue;
+    const start = held.get(who(name)), [before, of] = String(hp.get(who(name))).split('/').map(parseFloat), after = parseFloat(token);
+    hp.set(who(name), token);
+    if (!start || kind !== '-damage' || !line.includes('|[partiallytrapped]')) continue;
+    if (++start.turns > bare.turns && start.turns <= more.turns && more.length) items.set(start.at, more.length);
+    // The last of its HP can be less than the share, and what is shown hides up to a point at each end.
+    const hidden = of === 100 || of === 48 ? 1 : 0, least = (before - after - hidden) / of;
+    if (more.strength && after > 0 && (hidden ? least >= bare.share : least > bare.share) && least <= more.share) items.set(start.at, more.strength);
+  }
+  return items;
+}
+
+/**
  * What let a weather, a terrain or a screen last longer than it does by itself: the
- * items Showdown asks its source for when it sets how long it lasts.
+ * items Showdown asks its source for when it sets how long it lasts, each by the line
+ * that tells of the start. With them what made a trap stronger.
  */
 function lengthened(dex, lines) {
-  const since = new Map(), items = new Set();
-  const source = { hasItem: id => { items.add(id); return false; }, hasAbility: () => false };
-  let turn = 0;
-  for (const line of lines) {
+  const since = new Map(), items = tightened(dex, lines);
+  let turn = 0, start;
+  const source = { hasItem: id => { items.set(start.at, id); return false; }, hasAbility: () => false };
+  for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
+    if (kind === '-swapsideconditions') {
+      const sides = [...since].filter(([key]) => /^p[12] /.test(key));
+      for (const [key] of sides) since.delete(key);
+      for (const [key, from] of sides) since.set((key[1] === '1' ? 'p2' : 'p1') + key.slice(2), from);
+    }
     // One that comes up after the end of a turn first counts down in the next.
     if (kind === 'upkeep') turn++;
     if (!/^-(?:weather|(?:side|field)(?:start|end))$/.test(kind)) continue;
@@ -88,14 +132,19 @@ function lengthened(dex, lines) {
     const name = kind.startsWith('-side') ? second : first, key = `${place} ${toID(name.replace(/^move: /, ''))}`;
     if (kind === '-weather' ? !line.includes('[upkeep]') && name !== 'none' : kind.endsWith('start')) {
       if (kind === '-weather') for (const old of since.keys()) if (old.startsWith(place)) since.delete(old);
-      since.set(key, { turn, effect: kind === '-weather' ? dex.conditions.get(name) : dex.moves.get(name.replace(/^move: /, '')).condition });
+      const effect = kind === '-weather' ? dex.conditions.get(name) : dex.moves.get(name.replace(/^move: /, '')).condition;
+      // One that an ability brought could stay for good.
+      const by = dex.abilities.get(/\|\[from\] ability: ([^|]+)/.exec(line)?.[1] || ''), state = { duration: effect?.duration };
+      if (kind === '-weather' && by.exists) effect.onFieldStart?.call({ gen: dex.gen, effectState: state, add() {} }, null, null, by);
+      if (state.duration) since.set(key, { at, turn, effect });
+      else since.delete(key);
       continue;
     }
-    const { turn: start, effect } = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key) || {};
+    start = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key);
     // It ends in the last of its turns, and is still up at the end of any earlier one.
     const ended = kind !== '-weather' || name === 'none';
-    if (!effect?.durationCallback || turn - start + (ended ? 0 : 1) < effect.duration) continue;
-    effect.durationCallback.call({}, source, source, null);
+    if (!start?.effect.durationCallback || turn - start.turn + (ended ? 0 : 1) < start.effect.duration) continue;
+    start.effect.durationCallback.call({}, source, source, null);
   }
   return items;
 }
@@ -106,41 +155,53 @@ function lengthened(dex, lines) {
  */
 function clausesThen(dex, rules, lines) {
   const name = text => toID(text.split(':')[0]);
-  const then = new Set(lines.filter(line => line.startsWith('|rule|')).map(line => name(line.slice(6))));
+  const printed = new Map(lines.filter(line => line.startsWith('|rule|')).map(line => [name(line.slice(6)), line])), then = new Set(printed.keys());
   if (!then.size) return [];
   const now = new Set(), gone = [];
   for (const id of rules.keys()) {
     const { onBegin } = dex.formats.get(id), shown = [];
     if (!/^\w+$/.test(id) || !onBegin) continue;
-    try { onBegin.call({ add: (kind, text) => { if (kind === 'rule') shown.push(name(text)); }, getAllPokemon: () => [], sides: [] }); } catch { /* it printed first */ }
+    try { onBegin.call({ add: (kind, text) => { if (kind === 'rule') shown.push(name(text)); }, getAllPokemon: () => [], sides: [], ruleTable: rules }); } catch { /* it printed first */ }
     for (const one of shown) now.add(one);
     if (shown.length && !shown.some(one => then.has(one))) gone.push(id);
   }
   // One that stands for several takes them with it: those the log lists come back.
   const parts = new Set(gone.flatMap(id => (dex.formats.get(id).ruleset || []).map(toID)));
-  return [...gone.filter(id => !parts.has(id)).map(id => `!${id}`), ...[...then].filter(one =>
-    parts.has(one) || !now.has(one) && !rules.has(one) && ['Rule', 'ValidatorRule'].includes(dex.formats.get(one).effectType))];
+  // Some come with a number, which their line says (Item Clause: Limit 1 of each item).
+  const asRule = (one) => {
+    const id = [one, one.replace(/^\d+/, '')].find(id => dex.formats.get(id).exists), rule = dex.formats.get(id);
+    if (!id || !['Rule', 'ValidatorRule'].includes(rule.effectType)) return [];
+    if (!rule.hasValue) return rules.has(id) && !parts.has(id) ? [] : [id];
+    const value = /: Limit (\d+) /.exec(printed.get(one))?.[1];
+    return value ? [`${id}=${value}`] : [];
+  };
+  const back = [...then].filter(one => parts.has(one) || !now.has(one)).flatMap(asRule);
+  return [...gone.filter(id => !parts.has(id) && !back.some(rule => rule.startsWith(`${id}=`))).map(id => `!${id}`), ...back];
 }
 
-// When Showdown rounded down the HP it printed (rounded-hp.mjs): from, everywhere until, and on some servers until.
-const ROUNDED = [Date.UTC(2026, 3, 25, 12), Date.UTC(2026, 4, 1, 16), Date.UTC(2026, 4, 4)];
+// When Showdown rounded down the HP it printed (rounded-hp.mjs): from and until, on its main server and the tournament one. Others never did.
+const ROUNDED = { '': [Date.UTC(2026, 3, 25, 22, 40), Date.UTC(2026, 4, 1, 18, 33)], smogtours: [Date.UTC(2026, 3, 27, 14), Date.UTC(2026, 4, 4, 12)] };
 // What one at full HP has left of it shows how it was rounded where it lost a sixteenth, an eighth
 // or a sixth: 93%, 87% and 83% are rounded down, 95%, 88% and 84% up, and 94% can be either.
+// So does the half that Super Fang takes: 51% is rounded up.
 function roundedFromFull(lines) {
   const full = new Set();
+  let halved = false;
   for (const line of lines) {
     const [, kind, who, what, hp, from] = line.split('|');
     if (['switch', 'drag'].includes(kind)) { if (hp?.startsWith('100/100')) full.add(who); else full.delete(who); }
+    if (kind === 'move') halved = ['Super Fang', "Nature's Madness", 'Ruination'].includes(what);
     if (kind !== '-damage') continue;
+    if (halved && full.has(who) && !hp && /^51\/100(?![gyr])/.test(what)) return false;
     const share = full.delete(who) && /^\[from\] (?:Stealth Rock|Spikes|Sandstorm|brn)$/.test(hp || from || '') && /^(93|95|87|88|83|84)\/100(?![gyr])/.exec(what)?.[1];
     if (share) return ['93', '87', '83'].includes(share);
   }
 }
-function roundedDown(dex, lines) {
-  const date = Date.parse(battleDateOf(lines));
-  if (!(date >= ROUNDED[0] && date < ROUNDED[2]) || dex.currentMod.startsWith('champions')) return false;
+function roundedDown(dex, lines, server) {
+  const date = Date.parse(battleDateOf(lines)), during = (from, until) => date >= from && date < until;
+  if (!during(ROUNDED[''][0], ROUNDED.smogtours[1]) || dex.currentMod.startsWith('champions')) return false;
   const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
-  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? date < ROUNDED[1];
+  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? during(...ROUNDED[server] || []);
 }
 
 // Until 25 June 2025 a few whole percentages were printed as the next one. Only a log with one of those needs to know.
@@ -149,33 +210,43 @@ const sharedFirst = (dex, lines) => Date.parse(battleDateOf(lines)) < SHARED_FIR
 
 // Gen 3 OU allowed Quick Claw until 12 June 2026.
 const CLAWS_GONE = Date.UTC(2026, 5, 13);
-const clawed = (dex, rules, lines) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE && outOfOrder(dex, lines);
+const clawed = (dex, rules, lines, formatid) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE &&
+  outOfOrder(dex, lines, species => Math.min(...Array.from(replayMovePool(dex, formatid, species.id) || [''], id => (id ? dex.moves.get(id).priority : -Infinity))));
 
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
  * let back in: a Pokemon on the preview, a Mega Evolution, a chosen move, an effect
- * that only an item lets last so long or an order that no Speeds give. Showdown takes
+ * that only an item lets last so long or an order that no usual Speeds give. Showdown takes
  * such exceptions in the format's name, so its own validator and battles apply them.
  */
-export function formatWhenPlayed(formatid, lines) {
+export function formatWhenPlayed(formatid, lines, id = '') {
   if (!expandedFormat(formatid)) return formatid;
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  // A tournament can have a preview where the format has none. It says how many of them can come along.
+  const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
+  // A tournament can put everyone at one level.
+  const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
   const lifted = [
     ...clausesThen(dex, rules, lines),
-    ...(roundedDown(dex, lines) ? [toID(ROUNDED_DOWN)] : []),
+    ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
     ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
-    ...[...lengthened(dex, lines)].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
-    ...(clawed(dex, rules, lines) ? ['+item:quickclaw'] : []),
+    ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
+    ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
+    ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
+    ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
+    ...(levels.size === 1 && level < rules.maxLevel && !rules.adjustLevel && !rules.adjustLevelDown ? [`adjustlevel=${level}`] : []),
   ];
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
     for (;;) {
-      let conflict;
-      try { setsFromLog(lines, side, formatid, { standIn: true }); } catch (e) { conflict = e.conflict; }
-      const rule = conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
+      let conflict, boxes = [];
+      try { ({ boxes } = setsFromLog(lines, side, formatid, { standIn: true })); } catch (e) { conflict = e.conflict; }
+      // One chosen under a possible Illusion is refused to neither of the two that can have chosen it.
+      const chosen = boxes.flatMap(box => box.assumedMoves || []).map(move => `move:${toID(move)}`).find(id => rules.isBanned(id) && !formatid.includes(`+${id}`));
+      const rule = chosen ? `+${chosen}` : conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
       // refused even with its ban lifted: something else is wrong with it
-      if (!rule || formatid.split(/@@@|,/).includes(rule)) break;
+      if (!rule || rule.split(',').every(one => formatid.split(/@@@|,/).includes(one))) break;
       formatid += (formatid.includes('@@@') ? ',' : '@@@') + rule;
     }
   }
@@ -786,6 +857,13 @@ function refusedStandIn(dex, species, formatid, effect, shown) {
   }
 }
 
+/** A move that this one can learn and use asleep: rather Sleep Talk than Snore. */
+function asleepMove(dex, species, formatid) {
+  const pools = [species.id, toID(species.baseSpecies)].map(id => [...(replayMovePool(dex, formatid, id) || [])]);
+  return (pools.find(pool => pool.length) || []).map(m => dex.moves.get(m)).filter(m => m.sleepUsable)
+    .sort((a, b) => (b.category === 'Status') - (a.category === 'Status'))[0];
+}
+
 /**
  * What an ally can have chosen for `moveName` to wait for it (`|-waiting|`, the
  * pledges): the moves the simulator's hook looks for, of those the ally can learn.
@@ -944,7 +1022,8 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
     }
   };
   const opens = (move, priority) => reach(move, priority).filter(w => !covered.get(priority)?.has(w)).length;
-  for (const move of shownMoves) cover(move);
+  // One that cannot be chosen twice in a row (Gigaton Hammer) leaves its own bracket open for the turn after it.
+  for (const move of shownMoves) if (!move.flags.cantusetwice) cover(move);
   const out = [];
   const picked = new Set();
   const add = (name) => {
@@ -1464,7 +1543,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const touched = new Map(), unhurt = new Map();
   const barbedBy = (key) => {
     const own = holding(key), since = own && unhurt.get(key);
-    const givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    let givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    // One that is known to hold the Barb gave it, whoever else was touched.
+    const known = givers.filter(x => monOf(holding(x).origin)?.item === 'Sticky Barb');
+    if (known.length === 1) givers = known;
+    // It holds one from here on, until it ends another turn unhurt.
+    unhurt.delete(key);
     if (own && givers.length) nameItem(own, '');
     if (givers.length !== 1) {
       for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
@@ -1485,10 +1569,31 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     item.onDisableMove?.call({ dex }, { moveSlots: [{ id: move.id, move: move.name }], disableMove: () => { no = true; } });
     return no;
   };
+  // Whose item it is that this one still holds and nobody has read, where an item works on it at all.
+  const unread = (key) => {
+    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
+    return mon && mon.item === null && !(monOf(key) && canHave(monOf(key), 'Klutz')) ? mon : null;
+  };
+  // One that a sandstorm or what lies on its side hurt holds no item that spares it of that.
+  const hurtsWith = (condition, item) => {
+    let hurt = false;
+    const pokemon = { hasItem: id => !!item && [id].flat().includes(item.id), isGrounded: () => true, runEffectiveness: () => 0, maxhp: 24, hp: 24 };
+    condition.onSwitchIn.call({ dex, effectState: { layers: 1 }, clampIntRange: () => 0, damage: () => { hurt = true; } }, pokemon);
+    return hurt;
+  };
+  const sparing = new Map();
+  const sparedBy = (from) => {
+    if (!sparing.has(from)) {
+      const condition = dex.conditions.get(from), falls = condition.effectType === 'Weather', items = dex.items.all();
+      sparing.set(from, !binding.length ? [] : falls ? items.filter(item => item.onImmunity?.call({ dex }, condition.id, {}) === false)
+        : condition.onSwitchIn && hurtsWith(condition) ? items.filter(item => !hurtsWith(condition, item)) : []);
+    }
+    return sparing.get(from);
+  };
   const chosen = new Map();
   const choseWith = (key, move) => {
-    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
-    if (!mon || mon.item !== null || move.id === 'struggle' || monOf(key) && canHave(monOf(key), 'Klutz')) return;
+    const h = holding(key), mon = unread(key);
+    if (!mon || move.id === 'struggle') return;
     const before = chosen.get(key);
     for (const item of binding) if (item.isChoice ? before?.held === h && before.id !== move.id : refuses(item, move)) mon.barredItems.add(item.name);
     // What it learns by a Mimic takes the place of the move that it was tied to.
@@ -1626,6 +1731,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const powering = new Set();
   const standing = new Map(), barbed = new Set();
 
+  // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
+  const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
+
+  const lasting = lengthened(dex, unmasked);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
     const kind = p[1];
@@ -1633,6 +1742,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const from = tags.from || '';
     const sKey = keyOf(identOf(p[2]));
     const oKey = keyOf(identOf(tags.of));
+    // Only what its user held then lets a screen, a weather or a terrain last that long.
+    if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
@@ -1650,6 +1761,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // has Mega Evolved, the Mega's ability: what Transform or another ability
     // gave it is gone. On an unsettled Illusion switch-in, the stay's origin is
     // ambiguous between the Pokemon shown and the Illusion user.
+    const hp = sKey && /^(\d+)(?:\/(\d+))?(?: |$)/.exec({ switch: p[4], drag: p[4], replace: p[4], '-damage': p[3], '-heal': p[3], '-sethp': p[3] }[kind] || '');
+    if (hp) {
+      const [, now, max] = hp.map(Number), was = left.get(sKey);
+      // Nothing else gives one that left more than it had.
+      if (mends && ['switch', 'drag'].includes(kind) && was?.now && was.max === max && now > was.now && !unsettledByAt.has(idx) && !ambiguousStay.has(sKey)) {
+        nameAbility(abilityOf(sKey), mends.name);
+      }
+      left.set(sKey, { now, max });
+    }
     if ((kind === 'switch' || kind === 'drag') && sKey) {
       const stay = unsettledByAt.get(idx);
       const zoroarkName = stay && previewSheets[stay.side]?.members.find(m => m.illusion)?.name;
@@ -1680,10 +1800,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       else if (other) for (const one of [mon, monOf(other)]) if (one) one.assumedTera ??= p[3];
     }
     if (kind === '-zpower' && sKey) powering.add(sKey);
+    // One that charges (Focus Punch) says that its user chose it, also where it never comes to use it.
+    const announced = sKey && announcedMove(dex, p, from);
+    if (announced && (kind === '-singleturn' || expandedFormat(formatid))) addMove(movesetOf(sKey), announced.name, kind !== '-singleturn');
     if (expandedFormat(formatid) && sKey) {
-      const announced = announcedMove(dex, p, from);
-      // One that charges (Focus Punch) says that its user chose it, also where it never comes to use it.
-      if (announced) addMove(movesetOf(sKey), announced.name, kind !== '-singleturn');
       if (sKey === lastMover && p[4] && (kind === '-start' || kind === '-activate')) {
         const acquired = acquiredMove(dex, formatid, lastMove, p);
         if (acquired) {
@@ -1733,6 +1853,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
         if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
+      } else if (/^move: /.test(from) && dex.moves.get(p[3]).isZ) {
+        // One that calls with the power of a crystal turns an attack into the Z-Move of its
+        // type, whatever the crystal: one of its own moves of that type, where it calls those.
+        const ms = movesetOf(sKey), mon = ms?.origin && !ms.ambiguous && monOf(ms.origin);
+        const options = mon ? new Set(zMoveOptions(formatid, mon.species, p[3]).map(o => o.move)) : [];
+        const own = [...options].filter(move => callerNeedsOwnMove(dex, formatid, from.slice(6), move));
+        if (own.length) mon.calledOne = own;
       } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
         // A move called from the user's own slots (as by Sleep Talk).
         addMove(movesetOf(sKey), p[3]);
@@ -1758,6 +1885,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       startedAt.get(slotOf(p[2])).set(p[3], sKey);
     }
     if (kind === '-end' && /^move: /.test(p[3] || '')) startedAt.get(slotOf(p[2]))?.delete(p[3]);
+    // Only a move that can be used asleep goes on to what else can stop it.
+    if (kind === 'cant' && p[3] === 'slp' && sKey) {
+      const ms = movesetOf(sKey), next = unmasked[idx + 1]?.split('|') || [];
+      const on = next[2] === p[2] && (next[1] === 'cant' || next[1] === '-activate' && /^(?:confusion|move: Attract)$/.test(next[3]));
+      for (const key of on ? [ms?.origin, ms?.ambiguous].filter(Boolean) : []) if (monOf(key)) monOf(key).wentOn = true;
+    }
     // `|cant|X|move: Throat Chop`, `|cant|X|frz` - a condition refused X's
     // choice without naming it: the choice was one of the moves that
     // condition refuses (a frozen Pokemon's was no move that thaws it).
@@ -1870,6 +2003,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       if (!touched.has(lastMover)) touched.set(lastMover, new Map());
       touched.get(lastMover).set(sKey, idx);
     }
+    if (kind === '-damage' && /^[A-Z]/.test(from) && unread(sKey)) for (const item of sparedBy(from)) unread(sKey).barredItems.add(item.name);
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
@@ -1944,6 +2078,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const notes = [];
     let ability = mon.ability;
     const name = mon.name || species.name;
+    const asleep = mon.wentOn && ![...mon.moves, ...mon.assumedMoves].some(m => dex.moves.get(m).sleepUsable) && asleepMove(dex, species, formatid);
+    if (asleep) mon.assumedMoves.push(asleep.name);
+    if (mon.calledOne && !mon.calledOne.some(m => mon.moves.includes(m))) {
+      mon.assumedMoves.push(mon.calledOne.toSorted((a, b) => dex.moves.get(b).basePower - dex.moves.get(a).basePower)[0]);
+    }
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species, formatid) : null;
@@ -2278,7 +2417,7 @@ export function parseSource(file, raw) {
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
   const tier = formatFromTier(lines), told = inTodaysLines(lines);
-  const formatid = formatWhenPlayed(tier, told);
+  const formatid = formatWhenPlayed(tier, told, link?.id);
   const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
   return {
     kind: 'replay',
