@@ -361,7 +361,8 @@ from the trial that got it wrong and gives all of them Speeds that fit together.
 Two that moved in either order share one Speed. An order is mended this way before
 any item is tried for it. Two that are replaced go by the Speeds of those that left,
 and two that move by those Showdown last sorted them by, after a Mega Evolution too.
-Where new Speeds for both undo an earlier hit, one of them moves alone. An item or an
+Where new Speeds for both undo an earlier hit, one of them moves alone.
+If the order of two effects makes an earlier hit differ, refit the hits at the new Speeds. An item or an
 ability that turns a wrong line into a wrong order is followed the same way. Where a
 choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
 the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
