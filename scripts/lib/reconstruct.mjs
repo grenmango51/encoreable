@@ -3708,6 +3708,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
           return [actor, ...blockers].map(p => `${p.side.id}:${slotOf(p.side, p)}`);
         });
         state.locked = waiting.some(side => side.choice.error && side.active[side.choice.actions.length]?.getLockedMove());
+        console.log('   REFUSED turn', k, waiting.map(side => `${side.id} ${written[side.id]} ${side.choice.error} ${JSON.stringify(side.active.map(x => x && [x.name, x.item, x.moveSlots.map(m => `${m.id}:${m.pp}${m.disabled ? '!' : ''}`).join()]))}`).join(' ; '));
         state.accepted = waiting.reduce((n, side) => n + side.choice.actions.length, 0);
         break;
       }
@@ -5748,6 +5749,7 @@ async function reconstructOnce({
     const held = known?.partial && run.diffs[0]?.index >= compareTurn(common, t, []).exactUpTo;
     const clearFrom = held ? t + 1 : t;
     const before = settledRolls && !held && { run, subs: { ...subs }, subTurn: { ...subTurn }, variant: variants[t] };
+    if (pins.aimed) console.log('   DROPS from', clearFrom, JSON.stringify(run.diffs[0]).slice(0, 260), 'pins', JSON.stringify(Object.fromEntries(Object.entries(subs).filter(([i]) => subTurn[i] === t))), 'dice', run.trace.filter(r => r.mark === t).map(r => `${r.i}:${r.value}/${r.from},${r.to}`).join(' '));
     forget(clearFrom);
     for (let k = clearFrom; k < variants.length; k++) variants[k] = carried[k] || 0;
     run = await playTrial('after clearing a turn', clearFrom);
