@@ -302,8 +302,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.calculateStat = function (stat, ...args) {
           const asker = current, value = calculateStat.call(this, stat, ...args);
-          asker?.reads.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat,
-            value: this.storedStats[stat], species: this.species.name, made: [{ value, made: value, apply: x => x }] });
+          if (asker) {
+            // A stored stat written by an earlier effect need not be
+            // the holder's investment. Keep the observed input for a
+            // trial rather than replacing it on an unrelated HP edit.
+            const stored = this.storedStats[stat];
+            const owner = mon.transformed && copied.has(mon) ? copied.get(mon) :
+              stored === b.statModify(this.species.baseStats, this.set, stat) ? slot : null;
+            asker.reads.push({ slot: owner, stat, value: stored, species: this.species.name,
+              made: [{ value, made: value, apply: x => x }] });
+          }
           return value;
         };
       }
