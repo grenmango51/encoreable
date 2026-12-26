@@ -4753,11 +4753,11 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           // contact ability gives, and with it whether Sleep Clause stops it.
           // A silent critical hit can change an HP figure and still need a
           // different roll. In either case try that chance with the next die.
-          const first = run.diffs[0], changed = rec.diffs[0]?.actual;
-          const hp = draw.chance && first?.expected?.startsWith('|-damage|') && changed !== first.actual &&
+          const first = run.diffs[0], changed = draw.chance && rec.diffs?.[0]?.actual;
+          const hp = changed && first?.expected?.startsWith('|-damage|') && changed !== first.actual &&
             sameButHp(first.expected, first.actual) && sameButHp(first.actual, changed);
-          if ((hp || first?.expected?.startsWith('|-message|')) && draw.chance && probes + 2 <= budget &&
-            rec.score[0] === score[0] && changed !== first.actual) {
+          if (draw.chance && probes + 2 <= budget && rec.score[0] === score[0] &&
+            (hp || first?.expected?.startsWith('|-message|') && changed !== first.actual)) {
             const next = { ...subs, [draw.i]: v };
             const flipped = await runTo(common, next, t, t);
             probes++;
