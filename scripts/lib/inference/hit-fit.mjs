@@ -17,6 +17,9 @@ const require = createRequire(import.meta.url);
 const { Battle, BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
+/** A copy of a move to ask one more question with: it can use up a list of its own when it is asked (Beat Up's allies). */
+export const spareMove = move => (typeof move !== 'object' ? move : Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])));
+
 /** Who made the Wish that healed here, where it goes by that one's maximum (not through Gen 4). */
 export function wished(line, dex) {
   const { from, wisher } = tagsOf(line), who = line.split('|')[2];
@@ -134,6 +137,23 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // An item can make more of a heal that was cut already (Big Root).
         if (this.event?.id === 'TryHeal' && made !== value) raised = { value, made, apply };
         return made;
+      };
+      // Some moves put another number in the place of a stat, the same whatever that one is (Beat Up).
+      const { runEvent } = b;
+      b.runEvent = function (event, target, source, effect, value, ...rest) {
+        const mine = current && /^Modify(?:Atk|Def|SpA|SpD)$/.test(event) && current, spare = mine && spareMove(effect);
+        const got = runEvent.call(this, event, target, source, effect, value, ...rest), own = mine && got !== value && mine.reads[mine.side];
+        if (!own) return got;
+        const { log: { length }, prng } = this;
+        current = { reads: [], cuts: [] };
+        try {
+          const twice = withDice(this, prng.clone(), () => runEvent.call(this, event, target, source, spare, 2 * value, ...rest));
+          if (twice === got) Object.assign(own, { slot: undefined, value: got, made: [{ value: got, made: got, apply: x => x }] });
+        } finally {
+          this.log.length = length;
+          current = mine;
+        }
+        return got;
       };
       b.actions.modifyDamage = function (base, ...args) {
         if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });

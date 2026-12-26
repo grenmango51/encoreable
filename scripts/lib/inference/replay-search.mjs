@@ -21,7 +21,7 @@ import { evProposals, healthDisplays } from './evs.mjs';
 import { atLine, withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
-import { fitHits, fittingRolls, readHits, rollsFor, wished } from './hit-fit.mjs';
+import { fitHits, fittingRolls, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -1337,10 +1337,7 @@ async function timesOf(trial, asked, turn, wanted) {
       for (const [k, { slot: { s, i }, field, names }] of !wanted || b.turn === turn && wanted(b.log.length) ? asked.entries() : []) {
         const mon = (field === 'item' ? [source, target] : b.getAllActive()).find(x => x?.set === b.sides[s].team[i]);
         if (!mon) continue;
-        // A move can use up a list of its own when it is asked (Beat Up's allies).
-        const fresh = () => typeof move !== 'object' ? move :
-          Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
-        const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, fresh(), true)), field);
+        const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, spareMove(move), true)), field);
         const weights = names.map((name, k) => [name, others[k] / held]).filter(([, times]) => times >= 0 && times !== 1);
         if (held > 0) all[k].push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), weights: new Map(weights) });
       }
