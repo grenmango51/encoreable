@@ -5683,6 +5683,20 @@ for (const real of [[252, 4], [4, 252]]) {
   const allowed = ([user, target]) => { const most = hit.top * user / hit.given.value / target; return hit.takes[0] <= most && hit.takes[1] >= most * hit.low; };
   assert.deepEqual([maxima, guess.maxima].map(allowed), [true, false], JSON.stringify([hit, maxima, guess.maxima]));
 }
+// A Grass type is immune to Leech Seed whatever HP the two have, though Showdown reads
+// everyone's as it asks for the type.
+if (mine()) {
+  const formatid = 'gen3ou', packed = sides.map(side => Teams.pack(checkedTeam(formatid, [{ species: 'Celebi', nature: 'Serious', evs: { hp: side === 'p1' ? 4 : 252 }, item: '', ability: 'Natural Cure', moves: ['Leech Seed'] }], side)));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+  if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
+  game.makeChoices('move 1', 'move 1');
+  const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+  game.destroy();
+  assert.equal(turns[1].filter(line => line.startsWith('|-immune|')).length, 2, turns[1].join('\n'));
+  const slots = sides.map((side, s) => ({ s, i: 0, side, name: 'Celebi', max: null }));
+  const { hits } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn: 1, index: turns[1].length });
+  assert.deepEqual(hits, []);
+}
 // A Wish heals by the maximum of the one that made it, Strength Sap by the target's Attack.
 for (const [from, teams, choices, tag] of [
   ['given', evs => [
