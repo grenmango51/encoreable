@@ -674,7 +674,9 @@ can take another snapshot there. Resume only with the same
 earlier dice and choices, including the choice layout for a nonzero
 variant. A success is always replayed from the start. Trials with no
 disguise user can share a plan for identical public lines and the same
-preview permutations. When visible targets and hidden choices share a
+preview permutations. With a disguise user, trials can reuse the entrances
+the same lines and that side's unchanged simulator sheet force, before
+applying the trial's own reading. When visible targets and hidden choices share a
 turn, try the carried choice again after the simulator reveals how many
 choices are hidden. `ENCOREABLE_VERIFY_PROBES=1` replays each reuse.
 In short doubles trials for additional formats, skip rerolling a target
