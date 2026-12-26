@@ -1059,6 +1059,13 @@ function targetOptions(side, actorSlot, moveTarget, observedLoc = null) {
   for (let i = 0; i < Math.max(1, live.length); i++) {
     if (!live.length || live[i]) options.push(` +${i + 1}`);
   }
+  // Two targets can give the same failure line but leave different
+  // PP for a later choice. Try foes without a deduction handler first
+  // when the log gives no target. Keep every choice for the simulator.
+  if (!preferred && options.length > 1) {
+    const charges = suffix => Number(!!side.foe.active[Number(suffix) - 1].getAbility().onDeductPP);
+    options.sort((a, b) => charges(a) - charges(b));
+  }
   if (!options.length) options.push(' +1');
 
   // `normal` and `any` reach an adjacent ALLY too - `>p2 move memento -2` is a
