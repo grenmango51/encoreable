@@ -17,6 +17,9 @@ const require = createRequire(import.meta.url);
 const { Battle, BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
+/** A copy of a move to ask one more question with: it can use up a list of its own when it is asked (Beat Up's allies). */
+export const spareMove = move => (typeof move !== 'object' ? move : Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])));
+
 /** Who made the Wish that healed here, where it goes by that one's maximum (not through Gen 4). */
 export function wished(line, dex) {
   const { from, wisher } = tagsOf(line), who = line.split('|')[2];
@@ -134,6 +137,23 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // An item can make more of a heal that was cut already (Big Root).
         if (this.event?.id === 'TryHeal' && made !== value) raised = { value, made, apply };
         return made;
+      };
+      // Some moves put another number in the place of a stat, the same whatever that one is (Beat Up).
+      const { runEvent } = b;
+      b.runEvent = function (event, target, source, effect, value, ...rest) {
+        const mine = current && /^Modify(?:Atk|Def|SpA|SpD)$/.test(event) && current, spare = mine && spareMove(effect);
+        const got = runEvent.call(this, event, target, source, effect, value, ...rest), own = mine && got !== value && mine.reads[mine.side];
+        if (!own) return got;
+        const { log: { length }, prng } = this;
+        current = { reads: [], cuts: [] };
+        try {
+          const twice = withDice(this, prng.clone(), () => runEvent.call(this, event, target, source, spare, 2 * value, ...rest));
+          if (twice === got) Object.assign(own, { slot: undefined, value: got, made: [{ value: got, made: got, apply: x => x }] });
+        } finally {
+          this.log.length = length;
+          current = mine;
+        }
+        return got;
       };
       b.actions.modifyDamage = function (base, ...args) {
         if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
@@ -969,12 +989,13 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           }
         }
       }
-      if (!next.size) return;
+      if (!next.size) { if (under) console.log('   NO ROLLS', line.who, line.turn, line.index, 'was', last?.now, last?.max, 'to', now, line.max, 'max', max, 'shown', JSON.stringify(line.shown), change ? 'by ' + (change[0] ? Array.from({ length: ROLLS }, (_, f) => change[1](f)).flat() : change[1](0)) : 'any', 'from', [...states?.keys() || []].slice(0, 20).join()); return; }
       if (next.size > most) return null;
       states = next;
     }
     const rolls = new Map();
     let at = states && fewest(states);
+    if (under) rolls.path = at;
     if (at?.changes) for (; at; at = at.from) if (at.die) rolls.set(at.die, at.face);
     return rolls;
   };
@@ -1024,7 +1045,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     }
   };
   const settled = settle([...tied.keys()], none, alone);
-  if (!settled) return null;
+  if (!settled) { if (under) console.log('   NOT SETTLED', tied.size, left); return null; }
   for (const rolls of settled.values()) for (const [die, face] of rolls) faces.set(die, face);
   const other = [...faces].filter(([die, face]) => face !== die.value);
   return other.length ? { subs: Object.fromEntries(other.map(([die, face]) => [die.i, face])),
@@ -1869,6 +1890,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   all.forEach((state, i) => Object.assign(state, kept[i]));
   parts.forEach(off);
+  if (true) {
+    const about = part => { const { hit, ends } = part, x = hit.exact?.amounts && windowOf(part); return `${hit.key} ${hit.target?.name} <- ${ends.map(e => `${e.state.slot.name}.${e.stat}=${Math.round(Math.exp(e.table(e.state.evs, e.state.nature)))}${e.sign < 0 ? '-' : '+'}`).join()} ${x ? `needs ${x.room} has ${[...amountsAt(part)].join()}` : `takes ${hit.takes.map(x => x.toFixed(3))} has ${(hit.top * hit.low / hit.max).toFixed(3)},${(hit.top / hit.max).toFixed(3)}`} ${hit.floor > 0 ? 'floor ' + hit.floor.toFixed(3) : ''}${hit.ceiling < Infinity ? 'ceil ' + hit.ceiling.toFixed(3) : ''}`; };
+    console.log('   FIT health', health, 'near', near, 'paced', Boolean(paces), 'steps', steps, 'parts', parts.length, 'cost', best.toFixed(3), 'wrong', parts.filter(p => p.wrong && p.hit).map(about).join(' ; '), '| splits', linked.map(c => { const k = splits(c); return k ? `${c.state?.slot.name} ${k}/${c.lines.length} [${[...new Set(c.split)].filter(x => x.hit).map(about).join(' ; ')}]` : ''; }).filter(Boolean).join(' ; '), '| unprinted', unprinted().map(s => s.slot.name + ' ' + s.evs.hp).join(), '| paces', parts.filter(p => p.wrong && p.pace).length);
+  }
   const amiss = () => parts.filter(part => part.wrong && !part.pace).length + linked.reduce((sum, chain) => sum + splits(chain), 0) + ties.filter(apartBy).length +
     unprinted().length + all.filter(state => torn(state)).length;
   // What puts one right can put another wrong: a larger maximum asks for a harder hit before it, and

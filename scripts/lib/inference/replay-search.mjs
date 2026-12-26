@@ -21,7 +21,7 @@ import { evProposals, healthDisplays } from './evs.mjs';
 import { atLine, withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
-import { fitHits, fittingRolls, readHits, rollsFor, wished } from './hit-fit.mjs';
+import { fitHits, fittingRolls, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -1337,10 +1337,7 @@ async function timesOf(trial, asked, turn, wanted) {
       for (const [k, { slot: { s, i }, field, names }] of !wanted || b.turn === turn && wanted(b.log.length) ? asked.entries() : []) {
         const mon = (field === 'item' ? [source, target] : b.getAllActive()).find(x => x?.set === b.sides[s].team[i]);
         if (!mon) continue;
-        // A move can use up a list of its own when it is asked (Beat Up's allies).
-        const fresh = () => typeof move !== 'object' ? move :
-          Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
-        const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, fresh(), true)), field);
+        const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, spareMove(move), true)), field);
         const weights = names.map((name, k) => [name, others[k] / held]).filter(([, times]) => times >= 0 && times !== 1);
         if (held > 0) all[k].push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), weights: new Map(weights) });
       }
@@ -2355,7 +2352,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   // The first dice of this start, and the trials spent before it.
   let firstSeed = options.sampleSeed ?? 1, earlier = 0;
   // Every order has run out once, so solve the hits before chasing any one.
-  let searchedOnce = false;
+  let searchedOnce = Boolean(process.env.ONCE);
   const advance = async function* (orders, openingTrials = 0) {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -2568,6 +2565,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const guided = order === 'guided' || order === 'empty';
   const usageFirst = order === 'usage' || guided;
   let redirected = false;
+  if (true) console.log('ORDER', order, resume ? 'resume' : '');
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = (trial, earlier = order === 'fit') =>
@@ -2661,9 +2659,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     });
   };
   const unhelped = new Map();
+  let best0 = null;
   const test = async (sets, base, retry, prior = base) => {
     const packedTeams = sets.map(pack);
-    if (packedTeams.some(x => !x)) {
+    const dbg = msg => { if (true) { const was = (base?.sets ? base : best0)?.sets; const ch = []; if (was) sets.forEach((t, x) => t.forEach((m, y) => { const o = was[x][y]; for (const k of ['item', 'ability', 'nature', 'moves', 'evs', 'ivs']) if (JSON.stringify(m[k]) !== JSON.stringify(o?.[k])) ch.push(`p${x+1}.${m.species}.${k}=${JSON.stringify(m[k])}`); })); console.log('   test', retry || '', ch.join(' ').slice(0, 300), '=>', msg); } };
+    if (packedTeams.some(x => !x)) { dbg('ILLEGAL');
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
@@ -2682,7 +2682,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return { sets, built: old.built, score: old.score, sampleSeed };
       }
     }
-    const wide = unshown(base);
+    const wide = unshown(base), began = Date.now();
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced: options.forced,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
@@ -2715,6 +2715,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
     const trial = { sets, built, score: rank, sampleSeed };
+    dbg(JSON.stringify(rank) + ' ' + String(built.report.diffs?.[0]?.actual).slice(0, 60) + ` #${built.cost.probes}p ${Date.now() - began}ms`);
+    best0 ||= trial;
     // An edit can move the dice after it. Durations drawn before then come out
     // another length, which says nothing about the edit: draw them again. The
     // search does so itself for a team that gets further than the best one.
@@ -5367,7 +5369,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const known = new Map(), chains = new Map(), paces = new Map();
           let trial = start, furthest = null, worn = false;
           // Each answer starts from the last, as long as they get anywhere.
-          for (let round = 0, idle = 0; idle < 1; round++) {
+          for (let round = 0, idle = 0; idle < (+process.env.IDLE || 1); round++) {
             const rolled = await otherRolls(trial, reach), { d, read } = rolled;
             trial = rolled.trial;
             if (rolled.reached || done()) return top;
@@ -5394,6 +5396,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const hit = hitAt(back ? back.diff : d);
             let more = (back || missed)?.more ?? (hit?.given && gainOff(d, turns)?.[0] > 1);
             if (hit?.leaves && more != null) more = !more;
+            if (true) console.log('   SOLVE', health, near, round, d.turn, d.index, 'hit', JSON.stringify(hit && { ...hit, target: hit.target?.name, given: hit.given && hit.given.slot?.name, raises: hit.raises?.stat + hit.raises?.value, against: hit.against?.stat + hit.against?.value }), 'more', more, 'keys', read.hits.map(h => h.key).join());
             // An effect that compared two stats can have gone the other way (Download).
             const other = more == null && sameButStat(d) && read.turned;
             if (read.overtaken) crossed = true;
@@ -5468,8 +5471,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
             const { pins } = trial.built;
             const rolls = pins && rollsFor(model, read, trial.built.dice, sets, trial.sets, training);
-            let played = await test(sets, rolls ? { ...trial, pinsKey: undefined, built: { ...trial.built, pins: { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } } } } : best, crossed && 'speeds');
+            let played = await test(sets, rolls ? { ...trial, pinsKey: undefined, built: { ...trial.built, pins: { ...pins, aimed: true, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } } } } : best, crossed && 'speeds');
             if (!played) break;
+            if (!played.built.report.complete) { const now = await readHits(played, slots, turns, channel, difference(played)); for (const l of now.lines) { const was = read.lines.find(x => x.turn === l.turn && x.index === l.index && x.who === l.who); if (was?.told !== undefined && was.told !== l.now) { console.log('   TOLD', l.who, l.turn, l.index, 'told', was.told, 'was', was.now, was.max, 'is', l.now, l.max, 'before', was.last?.told, l.last?.now, was.line, was.hit ? 'hit' : was.shared ? 'shared' : was.step ? 'step' : '?', JSON.stringify([was, l].map(x => x.hit && { reads: x.hit.reads.map(r => [r.slot?.name, r.stat, r.value, r.made?.map(m => [m.value, m.made])]), cuts: x.hit.cuts?.slice(-4), raw: x.hit.raw, die: x.hit.die?.i, face: x.hit.die?.value, amount: x.hit.amount, steps: x.hit.steps?.map(s => [s.value, s.made]) }))); break; } } }
+            console.log('   AIMED', JSON.stringify(rolls?.subs), 'got', Object.keys(rolls?.subs || {}).map(i => played.built.pins?.subs[i]).join(), 'score', played.score.join(), JSON.stringify(played.built.report.complete ? 'DONE' : difference(played)).slice(0, 300));
+            if (true && !played.built.report.complete) { const now = await readHits(played, slots, turns, channel, difference(played)); for (const h of now.hits) { const was = known.get(h.key); if (!was?.exact?.amounts || !h.exact?.amounts) continue; const q = share({ ...h, max: 1 }) / share({ ...was, max: 1 }); const say = was.exact.amounts(q, [h.raises?.value, h.against?.value]), real = h.exact.amounts(1); if (say.join() !== real.join()) console.log('MODEL', h.key, h.raises?.stat, q.toFixed(4), say.join() === real.join() ? 'same' : say.every((x, i) => Math.abs(x - real[i]) <= 2) ? 'near' : 'OFF', say.slice(0, 3).join(), real.slice(0, 3).join()); } }
             // The hit before a heal that is off can have been any roll that printed
             // the same.
             played = await otherDice(played);
@@ -5542,19 +5548,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const ranks = [...read.ranks, ...sameButStat(missed) && read.turned ? [read.turned] : []];
       const struck = [...new Set(read.hits.map(hit => hit.target))].filter(slot => slot && !slot.pinned && !slot.max);
       const lost = (slot, set) => unshown(slot)(hpAt(model, bodyIn(model, slot, set), set, set.evs.hp));
-      // The investment nearest to this one whose maximum prints the most lines.
+      // The investments whose maxima print the most lines, the nearest to this one first.
       const printing = (slot, sets) => {
         const set = sets[slot.s][slot.i], { hp } = set.evs, step = training.evs ? 4 : 1;
         const lines = lost(slot, set), all = lines ? Array.from({ length: (training.evs ? 252 : training.cap) / step + 1 }, (_, n) => n * step)
           .map(hp => ({ hp, lines: lost(slot, { ...set, evs: { ...set.evs, hp } }) })) : [];
-        return all.filter(x => x.lines < lines).sort((a, b) => a.lines - b.lines || Math.abs(a.hp - hp) - Math.abs(b.hp - hp))[0];
+        const least = Math.min(...all.map(x => x.lines));
+        return all.filter(x => x.lines < lines && x.lines === least).sort((a, b) => Math.abs(a.hp - hp) - Math.abs(b.hp - hp));
       };
-      const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
+      const printable = struck.map(slot => [slot, printing(slot, start.sets)]).filter(([, all]) => all.length);
+      // Another of those can leave the hits amounts that they do deal.
+      const bodies = Array.from({ length: Math.min(8, Math.max(1, ...printable.map(([, all]) => all.length))) }, (_, n) => new Map(printable.map(([slot, all]) => [slot, (all[n] || all[0]).hp])));
       const fit = (hits, steps, maxima, gear, seed) => {
         const patches = fitHits(model, hits, start.sets, { gear, seed, training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           health: true, unshown, paces: read.paces, ranks, chains: read.chains, splits: read.splits, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
-        return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
+        return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets).length) };
       };
       try {
         if (!read.hits.length) return;
@@ -5569,7 +5578,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return;
         }
         const found = [], partOf = slot => read.hits.filter(hit => hit.at !== undefined && (hit.raises?.slot === slot || hit.target === slot));
-        if (maxima.size) {
+        for (const maxima of printable.length ? bodies : []) {
           const { sets, off } = fit(read.hits, undefined, maxima);
           if (!off) found.push(sets);
         }
@@ -5631,8 +5640,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             return left.length ? gear.set(slot, left) : gear.delete(slot);
           });
         };
-        const alone = new Set();
         const swapEach = async () => {
+          for (const maxima of bodies) if (await swapWith(maxima)) return true;
+          return done();
+        };
+        const apart = new Map(bodies.map(maxima => [maxima, new Set()]));
+        const swapWith = async (maxima) => {
+          const alone = apart.get(maxima);
           for (let again = true, n = 0; again && n < 8; n++) {
             again = false;
             // All of them at once, then one at a time.
@@ -5786,6 +5800,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
+      if (true) console.log('   SETS', best.score.join(), best.sets.flat().map(x => `${x.species} ${x.item} ${x.nature} ${Object.values(x.evs).join('/')}`).join(' ; ')); console.log('   PACK', best.score.join(), JSON.stringify(best.sets.map(t => t.map(({ boxes, ...x }) => x))));
       const fitted = await solveHits();
       if (!further()) await tryTurned();
       if (!further()) await solveHealed();
