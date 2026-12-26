@@ -4534,7 +4534,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         // Or the guess gave it one that it never had (Choice Scarf).
         if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(set.item).onModifySpe) {
-          kinds.set('', slot.items.find(item => !validator.dex.items.get(item).onModifySpe) ?? '');
+          // A replacement from usage can add recoil to an earlier hit.
+          // Try removing the guess without introducing another effect.
+          kinds.set('', '');
         }
         for (const [handler, item] of slot && !slot.pinned ? pacingItems(slot, set) : []) if (!kinds.has(handler)) kinds.set(handler, item);
         for (const item of kinds.values()) {
