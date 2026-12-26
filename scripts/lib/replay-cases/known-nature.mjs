@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { inferSpreads } from '../inference/infer.mjs';
-import { containsSpread } from '../inference/knowledge.mjs';
+import { containsSpread, freshKnowledge, uniteKnowledge } from '../inference/knowledge.mjs';
 
 export default async ({ played, bench, spare }) => {
   // A partial sheet gives the nature but leaves the item unresolved.
@@ -18,4 +18,23 @@ export default async ({ played, bench, spare }) => {
   const inf = await inferSpreads({ ...game, sets: [ours, [guess, ...others]], known: [true, false], battleDate: '2026-12-10' });
   assert(inf.complete);
   assert(inf.equipment.get('p2:0').classes.some(c => c.items.includes(lead.item) && containsSpread(c.knowledge, planted, lead.nature)));
+
+  // The same log plays under either item. With only these two
+  // readings, low Speed needs the Scarf and low bulk needs the Vest.
+  const read = async item => {
+    const sets = [ours, [{ ...lead, item, evs: {} }, ...others]];
+    const result = await inferSpreads({ ...game, sets, known: [true, false], battleDate: '2026-12-10' });
+    assert(result.complete);
+    return result.knowledge.get('p2:0');
+  };
+  const vest = await read(lead.item), scarf = await read('Choice Scarf');
+  const slow = { spa: 4, spd: 32 }, mixed = { spa: 4 };
+  assert(containsSpread(vest, planted) && containsSpread(scarf, slow));
+  assert(!containsSpread(vest, mixed) && !containsSpread(scarf, mixed));
+  uniteKnowledge(vest, scarf);
+  assert(containsSpread(vest, planted) && containsSpread(vest, slow));
+  assert(!containsSpread(vest, mixed));
+  // An unread class has to keep the missing combination possible.
+  uniteKnowledge(vest, freshKnowledge(lead, false));
+  assert(containsSpread(vest, mixed));
 };
