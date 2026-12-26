@@ -2651,9 +2651,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
   };
+  // Whose moves one has as a turn begins: those of the Pokemon it transformed into, or its own.
+  const copiedBy = (slot, turn) => {
+    const is = (who, x) => identSide(who) === x.side && identName(who) === x.name;
+    const [, kind, , into] = (turns.slice(0, turn).flat().findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2], slot)) || '').split('|');
+    return kind === '-transform' && slots.find(x => is(into, x)) || slot;
+  };
   // The guessed moves that can get a choice refused: those beside the move it showed (Last
   // Resort), unless its item holds it to another one, and that same move guessed for a foe
-  // that knows Imprison.
+  // that knows Imprison, or for the one that foe turned into.
   const refusedFor = trial => {
     const { turn, actual, refused = [] } = difference(trial), [, kind, who, effect, stopped] = String(actual).split('|');
     // One left with nothing but Struggle was refused it as well, and so was one whose choice
@@ -2669,11 +2675,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return kind === 'cant' && tried && move.startsWith('move: ') ? [tried] : [];
       });
       return slots.map(x => {
-        const other = trial.sets[x.s][x.i], guessed = other.boxes?.standIns || [];
-        const seals = x.side !== slot.side && other.moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove);
-        return { slot: x, moves: x !== slot ? seals && guessed.some(m => shown.includes(m)) && other.moves.filter(m => !guessed.includes(m) || !shown.includes(m)) :
-          !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
-      }).filter(({ slot: x, moves }) => !x.pinned && moves?.length);
+        if (x === slot) return { slot: x, moves: !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
+        const seals = x.side !== slot.side && trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove);
+        const owner = seals && copiedBy(x, turn), { moves = [], boxes } = owner ? trial.sets[owner.s][owner.i] : {}, guessed = boxes?.standIns || [];
+        return { slot: owner, moves: owner !== slot && guessed.some(m => shown.includes(m)) && moves.filter(m => !guessed.includes(m) || !shown.includes(m)) };
+      }).filter(({ slot: x, moves }) => x && !x.pinned && moves?.length);
     });
   };
   const unhelped = new Map();
@@ -3461,7 +3467,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // stays: one of each priority, as far as there is room.
       const kept = [...required, ...optional].filter((m, k, all) => k < required.length || !all.slice(0, k).some(x => priority(x) === priority(m))).slice(0, 3);
       const kinds = new Map();
-      for (const id of optional.length ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
+      for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
         if (!has.includes(at.join()) && !kinds.has(key) &&
           (stopped ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
