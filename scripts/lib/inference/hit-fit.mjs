@@ -373,7 +373,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // gain can be that amount instead of a share of either maximum.
       // Let the earlier rolls on the donor determine it, but only
       // where the simulator handed the heal exactly that loss.
-      const lastGift = gift && last && !from.now && !from.hit && from.last?.now && line.healed?.amount === from.last.now;
+      const lastGift = gift && last && from.turn === line.turn && !from.now && !from.hit && from.last?.now &&
+        (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) { line.left = from; from.spent = line; }
       const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by || line.healed?.dealt ||
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
@@ -523,12 +524,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const { last, left, turn, index } = line, fallen = left?.last;
       const [was, is, had] = [last, line, fallen].map(x => x && behind(x));
-      const donor = left?.hit || fallen;
-      const before = left?.hit ? donor.hp : donor?.now;
-      if (!was || !is || !had || !(before > left.now) || !donor.max) continue;
+      if (!was || !is || !had) continue;
+      const before = left.hit?.hp ?? fallen.now, given = left.hit?.max ?? fallen.max;
+      if (!(before > left.now) || !given) continue;
       const gained = line.by > 0, between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
       const [from, to] = between(was, is), full = gained && FULL.test(tokenOf(line.line)), { raised } = line.healed || {};
-      const [part, of] = left.hit ? partOf(line, left.hit, gained) || [] : [1, 1], given = donor.max;
+      const [part, of] = left.hit ? partOf(line, left.hit, gained) || [] : [1, 1];
       // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
       const sharesOf = part && (hp => cutsOf(line, gained ? 1 : -1).map((cut) => {
         const share = Math.max(1, cut((hp - left.now) * part / of));
@@ -557,7 +558,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && FULL.test(tokenOf(line));
         const between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
-        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, portions.get(gift.at - 1));
+        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, gift.at && portions.get(gift.at - 1));
         if (gift.at && gained) entry.transfer = step;
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained,
           given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
