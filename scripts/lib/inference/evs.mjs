@@ -764,7 +764,8 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     if (!remaining[budget]) return;
     if ((!transfer && tags.of) || (afterMove && after.kind !== '-damage')) return;
     if (transfer) {
-      if (suggest || after.kind !== (transfer.known ? '-damage' : '-heal')) return;
+      if (suggest && (transfer.known !== 1 || suggest.at !== transfer.lines[1].at)) return;
+      if (after.kind !== (transfer.known ? '-damage' : '-heal')) return;
     } else if (effect.effectType === 'Status') {
       // The cause can name a different status. Require the exact status
       // on the HP display and the simulator's full line after the call.
@@ -801,7 +802,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       suggest.history.set(at, { transfers });
       return;
     }
-    if (suggest?.at === at) return suggest.take(path.proposal());
+    if (suggest && (suggest.at === at || transfer)) return suggest.take(path.proposal());
     if (control === undefined) return;
     return () => {
       if (tainted() || p.hp !== control || battle.log[at] !== line || battle.log.length <= at) return;
