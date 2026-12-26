@@ -5826,7 +5826,11 @@ async function reconstructOnce({
     checkedEffects.add(key);
     const changes = { ...subs, [row.i]: candidates(drawsOf([row], row.mark)[0])[0] };
     const probe = await playThrough({ ...common, why: 'the roll for a Quick Claw', subs: changes });
-    if (scoreOf(probe, t)[0] <= diff.index) return false;
+    // Fixing the order can put the right move here but still leave
+    // its [miss] tag for this turn's accuracy draw to settle.
+    const passed = scoreOf(probe, t)[0];
+    if (passed < diff.index || (passed === diff.index &&
+        (sameMoveHead(diff.expected, diff.actual) || !sameMoveHead(diff.expected, probe.diffs[0]?.actual)))) return false;
     count('stops passed by the roll for a Quick Claw');
     spent[t] = 0;
     if (subs[row.i] === undefined) forcedDraws++;
