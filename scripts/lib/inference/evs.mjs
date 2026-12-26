@@ -10,7 +10,7 @@ import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { attachSpeed } from './speed.mjs';
-import { trainingEvidence } from './evidence.mjs';
+import { EV_INPUTS, evEvidence, trainingEvidence } from './evidence.mjs';
 import { couldDisguise, identName, identSide, tagsOf } from '../reconstruct.mjs';
 import { createRequire } from 'module';
 
@@ -27,6 +27,7 @@ export function evKnowledge(training, known = false) {
 }
 
 export function intersectEVs(kn, other) {
+  if (other.axes) kn.axes = [...(kn.axes || []), ...other.axes];
   // A fresh pin can add a different link. Keep the existing link if
   // the two questions concern different stats or different inputs.
   if (!kn.link && other.link) kn.link = other.link;
@@ -55,11 +56,11 @@ export function intersectEVs(kn, other) {
 // A Pokémon has one nature for all six stats. Group natures only while
 // they have exactly the same retained IV masks at every EV investment.
 function profilesOf(kn) {
-  const groups = Object.values(kn.conditional)[0];
+  const groups = Object.values(kn.conditional)[0] || kn.axes?.[0].groups;
   const profiles = new Map();
   for (const name of groups?.flatMap(g => g.natures) || [null]) {
     const indices = STAT_IDS.map(s => kn.conditional[s]?.findIndex(g => g.natures.includes(name)) ?? -1);
-    const key = indices.join();
+    const key = indices.concat((kn.axes || []).map(a => a.groups.findIndex(g => g.natures.includes(name)))).join();
     if (!profiles.has(key)) {
       const row = statsWith((s, i) => kn.conditional[s]?.[indices[i]]?.pairs || kn.pairs[s]);
       const min = statsWith(s => row[s]?.findIndex(Boolean) ?? 0);
@@ -68,7 +69,44 @@ function profilesOf(kn) {
     }
     profiles.get(key).names.push(name);
   }
-  return [...profiles.values()].filter(p => p.cost <= kn.budget);
+  const possible = [...profiles.values()].filter(p => p.cost <= kn.budget);
+  if (!kn.axes) return possible;
+  // Share one actual HP input across all the hit tables, including the
+  // previous reader's link. Each resulting profile is again a product of
+  // independent IV masks. Forgetting the HP IV here would allow different
+  // maxima for two hits on the same defender.
+  const link = kn.link;
+  const inputs = sequence(EV_INPUTS);
+  const at = (table, v) => inputAt(table, 4 * Math.max(0, v - 31))[Math.min(31, v)];
+  const result = [];
+  for (const { names, row } of possible) {
+    const axes = kn.axes.map(({ stat, groups }) => ({ stat,
+      support: groups.find(g => g.natures.includes(names[0])).support.map(x => BigInt('0x' + x)) }));
+    if (link) {
+      const group = link.groups.find(g => g.natures.includes(names[0]));
+      const bits = inputs.map(v => storedBit(at(group, v)));
+      const support = inputs.map(h => {
+        const mask = supportAt(link, at(link.hp, h));
+        return bits.reduce((m, b, j) => mask & b ? m | storedBit(j) : m, 0n);
+      });
+      axes.push({ stat: link.stat, support });
+    }
+    const evs = sequence(kn.cap + 1);
+    for (const h of inputs) {
+      const rows = { ...row };
+      const limit = (s, mask) => {
+        const prior = rows[s];
+        rows[s] = evs.map(ev => (Number((mask >> BigInt(ev >> 2)) & 0xffffffffn) & (prior?.[ev] ?? allIVs)) >>> 0);
+      };
+      limit('hp', storedBit(h));
+      if (!rows.hp.some(Boolean)) continue;
+      for (const { stat, support } of axes) limit(stat, support[h] ?? support[0]);
+      const min = statsWith(s => rows[s]?.findIndex(Boolean) ?? 0);
+      const cost = STAT_IDS.reduce((sum, s) => sum + (min[s] < 0 ? Infinity : min[s]), 0);
+      if (cost <= kn.budget) result.push({ names, row: rows, min, cost });
+    }
+  }
+  return result;
 }
 
 // A link keeps the HP maximum and one other stored stat together.
@@ -213,7 +251,9 @@ export function evSeeds(kn, evs, preferred, ivs) {
       if (!pair) continue;
       Object.assign(values, pair);
     }
-    seeds.push({ nature, ivs: values });
+    const prior = kn.axes && seeds.find(seed => seed.nature === nature);
+    if (!prior) seeds.push({ nature, ivs: values });
+    else if (values.hp === (ivs?.hp ?? kn.ivCap)) prior.ivs = values;
   }
   return seeds.sort((a, b) => Number(b.nature === preferred) - Number(a.nature === preferred));
 }
@@ -222,16 +262,16 @@ export function evSeeds(kn, evs, preferred, ivs) {
 // it when the other five stats take their least expensive allowed EVs.
 function evDomains(kn) {
   const profiles = profilesOf(kn);
-  const masks = statsWith(() => new Uint32Array(kn.cap + 1));
+  const masks = statsWith(() => kn.axes ? Array(kn.cap + 1).fill(0n) : new Uint32Array(kn.cap + 1));
   const ivs = statsWith(() => 0);
-  const link = kn.link && linkedDomains(kn, profiles, masks, ivs);
+  const link = !kn.axes && kn.link && linkedDomains(kn, profiles, masks, ivs);
   for (const [i, { row, min, cost }] of profiles.entries()) {
     for (const s of link?.other || STAT_IDS) {
       const last = Math.min(kn.cap, kn.budget - cost + min[s]);
       for (let ev = min[s]; ev <= last; ev++) {
         const kept = row[s]?.[ev] ?? allIVs;
         if (!kept) continue;
-        masks[s][ev] |= bit(i);
+        masks[s][ev] |= kn.axes ? storedBit(i) : bit(i);
         ivs[s] |= kept;
       }
     }
@@ -251,7 +291,7 @@ export function evReach(kn, values, current) {
 function reachableEVs(kn, values, current, { masks, profiles, link }) {
   const spent = STAT_IDS.reduce((sum, s) => sum + current[s], 0);
   return statsWith(s => {
-    const compatible = STAT_IDS.reduce((mask, t) => t === s ? mask : mask & masks[t][current[t]], bit(profiles.length) - 1);
+    const compatible = STAT_IDS.reduce((mask, t) => t === s ? mask : mask & masks[t][current[t]], kn.axes ? storedBit(profiles.length) - 1n : bit(profiles.length) - 1);
     return values[s].filter(v => {
       if (spent - current[s] + v > kn.budget || !(compatible & masks[s][v])) return false;
       if (!link) return true;
@@ -271,8 +311,9 @@ export function moveEV(kn, values, current, stat, value) {
   let best = null, distance = Infinity;
   const others = (link?.other || STAT_IDS).filter(s => s !== stat);
   for (const [i, { names, min }] of profiles.entries()) {
-    if (!(masks[stat][value] & bit(i))) continue;
-    const allowed = statsWith(s => s === stat ? [value] : values[s].filter(v => masks[s][v] & bit(i)));
+    const profile = kn.axes ? storedBit(i) : bit(i);
+    if (!(masks[stat][value] & profile)) continue;
+    const allowed = statsWith(s => s === stat ? [value] : values[s].filter(v => masks[s][v] & profile));
     const nearest = (s, list) => list.reduce((a, b) =>
       Math.abs(b - current[s]) < Math.abs(a - current[s]) ? b : a);
     const start = statsWith(s => nearest(s, allowed[s]));
@@ -324,9 +365,13 @@ function evCount(kn, { profiles, masks, link }) {
   } else {
     const start = empty();
     start[0] = 1;
-    counts.set(bit(profiles.length) - 1, start);
+    counts.set(kn.axes ? storedBit(profiles.length) - 1n : bit(profiles.length) - 1, start);
   }
-  for (const s of link?.other || STAT_IDS) {
+  // For multiple HP links, process the HP investment last. Once all
+  // other masks intersect, the count only needs to know if one profile
+  // survives at this HP, regardless of how many IVs witness it.
+  const order = kn.axes ? [...STAT_IDS.filter(s => s !== 'hp'), 'hp'] : link?.other || STAT_IDS;
+  for (const s of order) {
     const next = new Map();
     for (let first = 0, end; first <= kn.cap; first = end) {
       const mask = masks[s][first];
@@ -334,8 +379,9 @@ function evCount(kn, { profiles, masks, link }) {
       while (end <= kn.cap && masks[s][end] === mask) end++;
       if (!mask) continue;
       for (const [before, ways] of counts) {
-        const after = before & mask;
-        if (!after) continue;
+        const common = before & mask;
+        if (!common) continue;
+        const after = kn.axes && s === 'hp' ? 1n : common;
         if (!next.has(after)) next.set(after, empty());
         const out = next.get(after);
         let sum = 0;
@@ -356,7 +402,7 @@ function evCount(kn, { profiles, masks, link }) {
 export function evSummary(kn) {
   const domains = evDomains(kn);
   const ivs = statsWith(s => bounds(sequence(kn.ivCap + 1).filter(iv => domains.ivs[s] & bit(iv))));
-  const natures = domains.profiles.filter(p => p.cost <= kn.budget).flatMap(p => p.names).filter(Boolean);
+  const natures = [...new Set(domains.profiles.filter(p => p.cost <= kn.budget).flatMap(p => p.names).filter(Boolean))];
   return {
     stats: statsWith(s => bounds(domains.values[s])), ivs, spreads: evCount(kn, domains),
     ...(kn.initialStats && { initialStats: { ...kn.initialStats } }),
@@ -656,6 +702,7 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
       if (tainted() || at < start || at >= end || battle.log[at] !== line) return;
       const prior = evSummary(target.kn);
       if (!path.apply()) return;
+      context.covered?.add(hit.from);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${before.token} → ${after.token}`, damage: true, cuts: [cut(target, prior)],
@@ -1255,6 +1302,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
         link?.apply();
       }
+      context.covered?.add(hit.from);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
@@ -1411,6 +1459,31 @@ function possibleTeraTypes(validator, set) {
   return dex.types.all().filter(t => t.exists && !t.isNonstandard && !validator.checkTeraType(set, t, {})).map(t => t.name);
 }
 
+// Project the shared reader's completed observations. Keep the serialized
+// tables in input coordinates. A class groups only identical support.
+function intersectHits(kn, rec) {
+  const hp = rec.keys.reduce((mask, h) => mask | storedBit(h), 0n);
+  const pairs = sequence(kn.cap + 1).map(e => Number((hp >> BigInt(e >> 2)) & 0xffffffffn));
+  intersectEVs(kn, { pairs: { hp: pairs }, conditional: {} });
+  if (!rec.natureSupport) return;
+  for (const stat of Object.keys(rec.natureSupport.values().next().value)) {
+    const groups = new Map();
+    for (const [nature, axes] of rec.natureSupport) {
+      const cells = axes[stat];
+      const support = [];
+      for (let base = 0; base < cells.length; base += EV_INPUTS) {
+        let mask = 0n;
+        for (let v = 0; v < EV_INPUTS; v++) if (cells[base + v]) mask |= storedBit(v);
+        support.push(mask.toString(16));
+      }
+      const key = support.join();
+      if (!groups.has(key)) groups.set(key, { natures: [], support });
+      groups.get(key).natures.push(nature);
+    }
+    (kn.axes ||= []).push({ stat, groups: [...groups.values()] });
+  }
+}
+
 export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
   const { formatid, known, observed, channel, pin } = options;
   const { built, picks, sets, work } = playback;
@@ -1497,11 +1570,26 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   }
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
-    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, readTraining });
+    const covered = new Set();
+    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden,
+      readTraining: context => readTraining({ ...context, covered }) });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
+      else if (channel > 0 && known[channel - 1] && !possible.size && !pin) {
+        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, covered,
+          natures: dex.natures.all().map(n => n.name) });
+        for (const rec of extra.recs) {
+          const kn = knowledge.get(rec.id);
+          if (kn.known || !rec.seen || (!rec.natureSupport && rec.keys.length === EV_INPUTS)) continue;
+          const before = evSummary(kn);
+          intersectHits(kn, rec);
+          const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before);
+          if (change.after < change.before) events.push({ turn: extra.reach,
+            what: `${change.pokemon}'s HP history`, shown: 'Stored stats and HP across observed hits', cuts: [change] });
+        }
+      }
     } else {
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
     }
@@ -1513,6 +1601,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     for (const { kn } of units) {
       delete kn.initialStats;
       delete kn.link;
+      delete kn.axes;
       Object.assign(kn, evKnowledge(training, kn.known));
     }
   }
