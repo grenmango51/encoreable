@@ -395,7 +395,7 @@ export function syncKnowledge(kn) {
       kn.ties = cloneTies(sub.ties);
       first = false;
     } else {
-      uniteSingleKnowledge(kn, sub);
+      uniteSingleKnowledge(kn, sub, false);
     }
   }
 }
@@ -678,8 +678,17 @@ function tiedBudget(keys, dom, ties, spent) {
   return { key: k => keyOkStamps[k] === stampOf, flat: FLAT.map(x => v => flatOk[x][v] === 1) };
 }
 
-function uniteSingleKnowledge(kn, other) {
+function uniteSingleKnowledge(kn, other, link = true) {
   const tied = new Set([...Object.keys(kn.ties || {}), ...Object.keys(other.ties || {})]);
+  // Joining two readings can create a tie where neither had one.
+  // A value unique to one cannot accompany a value unique to the
+  // other. The summary over natures already keeps each reading apart.
+  if (link) {
+    const exclusive = (a, b) => FLAT.filter(s => a.dom[s].some((on, i) => on && !b.dom[s][i]));
+    const left = exclusive(kn, other);
+    const right = exclusive(other, kn);
+    for (const a of left) for (const b of right) if (a !== b) tied.add(pairName(a, b));
+  }
   const ties = {};
   for (const s of [...tied].filter(n => n.includes('|'))) {
     const [a, b] = s.split('|');
@@ -1064,9 +1073,12 @@ function sums(lists) {
  * using all 66.
  */
 export function spreadCount(keys, dom, ties = {}) {
-  if (pairsOf(ties).length || ties?.[KEYED]) return pairedCount(keys, dom, ties);
+  const pairs = pairsOf(ties);
   const tied = FLAT.filter(s => ties?.[s]);
-  const flat = sums(FLAT.filter(s => !tied.includes(s)).map(s => aliveOf(dom[s])));
+  if (ties?.[KEYED] || (pairs.length && tied.length)) return pairedCount(keys, dom, ties);
+  // A flat pair alone has the same sums at every key.
+  const flat = pairs.length ? pairedSums({}, dom, pairRows(pairs))
+    : sums(FLAT.filter(s => !tied.includes(s)).map(s => aliveOf(dom[s])));
   const upTo = new Float64Array(flat.length);
   let run = 0;
   for (let t = 0; t < flat.length; t++) { run += flat[t]; upTo[t] = run; }

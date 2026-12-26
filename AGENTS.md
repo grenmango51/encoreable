@@ -101,7 +101,9 @@ Random battles and Gen 9 VGC are out of scope.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
-  The final reading unions each hit's damage and each speed across the candidates. An unresolved
+  The final reading unions each hit's damage and each speed across the candidates.
+  A pair of Attack, Special Attack or Speed investments must survive together
+  under at least one of the equipment classes read for that nature. An unresolved
   dry answer drops its dependent proof, widening its HP change or leaving a stat write unmapped
   as needed. The grade counts real sets
   outside the cut separately, including when their spreads are dropped, and so the dropped
