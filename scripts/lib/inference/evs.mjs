@@ -1201,9 +1201,11 @@ function readTraining(context) {
   return {
     state,
     spaceOf,
-    damageStarts(target) {
-      const d = healthChange(context, target, battle.log.length, true);
-      if (!d || d.after.kind !== '-damage' || d.tags.from) return;
+    damageStarts(target, knockout) {
+      const d = healthChange(context, target, battle.log.length, knockout);
+      // A raw roll can be lethal even when a Damage handler saves
+      // the target. Only abbreviate the rows for a printed knockout.
+      if (!d || d.after.kind !== '-damage' || d.tags.from || (knockout && d.after.token !== '0')) return;
       const space = spaceOf(target, 'hp');
       const starts = [];
       for (const [j, max] of space.values.entries()) {

@@ -11316,7 +11316,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!budget.rows || !budget.branches) return;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
-    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target);
+    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target, knockout);
     if (!starts?.length) return;
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
