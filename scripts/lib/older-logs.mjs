@@ -316,7 +316,7 @@ function gen3(lines) {
       const at = own.findIndex(line => WEATHER.test(line)), ability = /\[from\] ability: ([^|]*)/.exec(own[at])?.[1];
       const first = ability && entered.slice(0, k).find(([line, own]) => !own.some(line => line.includes('|0 fnt|')) &&
         Object.values(Dex.forGen(3).species.get(line.split('|')[3].split(',')[0]).abilities).every(name => name === ability));
-      if (first) first[1].push(own.splice(at, 1)[0].replace(/\|\[of\] .*$/, `|[of] ${first[0].split('|')[2]}`));
+      if (first) first[1].push(own.splice(at, 1)[0].replace(/\|\[of\] .*$/, () => `|[of] ${first[0].split('|')[2]}`));
     }
     // Until then a White Herb undid what a Baton Pass brought before the ability of the one that got it.
     const herb = sooner ? rest.findIndex((line, k) => /^\|-enditem\|[^|]*\|White Herb$/.test(line) && rest[k + 1]?.startsWith('|-clearnegativeboost|') && entered.some(([way]) => way.split('|')[2] === line.split('|')[2])) : -1;
@@ -509,7 +509,7 @@ function masked(lines) {
     const who = left && /^\|replace\|([^|]*)\|/.exec(line)?.[1];
     if (who?.slice(0, 3) === left?.slice(0, 3) && who) { seen = who; return []; }
     if (!seen) return [line];
-    return line === `|-end|${seen}|Illusion` ? [] : [line.replaceAll(`|${seen}`, `|${left}`)];
+    return line === `|-end|${seen}|Illusion` ? [] : [line.replaceAll(`|${seen}`, () => `|${left}`)];
   });
 }
 
@@ -727,7 +727,7 @@ function unheld(lines) {
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
     if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
     if ((foes[0].held || foes[0].behind) && !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
-    out[i] = line.replace('||[still]', `|${foes[0].who}`);
+    out[i] = line.replace('||[still]', () => `|${foes[0].who}`);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }
   return out;
@@ -809,7 +809,7 @@ function tookOver(lines) {
     if (kind === 'player' && name) { if (!first.has(side)) first.set(side, name); now.set(side, name); }
     if (kind === 'win') return `|win|${first.get([...now].find(([, called]) => called === side)?.[0]) ?? side}`;
     const of = /^\|-side(?:start|end)\|(p[1-4]): ([^|]*)/.exec(line);
-    return of && of[2] === now.get(of[1]) ? line.replace(`${of[1]}: ${of[2]}`, `${of[1]}: ${first.get(of[1])}`) : line;
+    return of && of[2] === now.get(of[1]) ? line.replace(`${of[1]}: ${of[2]}`, () => `${of[1]}: ${first.get(of[1])}`) : line;
   });
 }
 
