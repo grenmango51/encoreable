@@ -1903,7 +1903,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
-        if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
+        // A called move may have locked the user between choosing and
+        // acting. A failure before naming a target need not set a lock.
+        if (!from && sKey && binding.length && (p[4] || tags.still === undefined)) choseWith(sKey, dex.moves.get(p[3]));
       } else if (/^move: /.test(from) && dex.moves.get(p[3]).isZ) {
         // One that calls with the power of a crystal turns an attack into the Z-Move of its
         // type, whatever the crystal: one of its own moves of that type, where it calls those.
