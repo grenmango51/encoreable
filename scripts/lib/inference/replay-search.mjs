@@ -2380,7 +2380,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let best, earlyTrial, otherHealth, otherKO;
   let capped = false;
   const orders = options.maxTrials == null ?
-    ['guided', 'chain', 'recover', 'stats', 'finish', 'linked', 'usage', 'joint', 'local', 'trade', 'empty', 'repair', 'chain', 'fit'] : ['usage'];
+    ['guided', 'stats', 'repair'] : ['usage'];
   let retrace = true;
   let scale = options.budgetScale ?? 1;
   // The first dice of this start, and the trials spent before it.

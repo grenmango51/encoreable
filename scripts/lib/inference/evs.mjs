@@ -1996,6 +1996,13 @@ export async function evProposals(trial, source, slot, diff, observed, channel, 
       knowledge.set(pid, evKnowledge(training, pid !== id));
     }
   }
+  if (previousLog && !outgoing && !process.env.CAPTURED) {
+    const { gzipSync } = await import('node:zlib');
+    const { side, s, i } = slot;
+    const data = { built: { inputLog, rawLog, pins: trial.built.pins }, sets: trial.sets, source, slot: {side,s,i}, diff, observed, channel };
+    console.error('Snapshot', gzipSync(JSON.stringify(data)).toString('base64'));
+    process.env.CAPTURED='yes';
+  }
   let match, linked, guess;
   console.error("Reading",diff.turn,diff.expected,slot.name,!!previousLog,set.nature,JSON.stringify(set.evs),set.ivs?.hp);
   const read = context => {
