@@ -516,9 +516,10 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       if (!forced.length || !(e.noStart || e.conflict)) throw e;
       return;
     }
-    const trial = await searchReplay({ ...options, forced, unmasked, sets: teams },
+    const doubts = { stays: open.filter(stay => !stay.proved && !forced.includes(stay.at)).map(stay => ({ ...stay, line: lines[stay.at], slot: lines[stay.at].split('|')[2].slice(0, 3) })), asked: new Map() };
+    const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts },
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
-    if (trial) readings.push({ forced, trial, from, over: from && String(reach(from)) });
+    if (trial) readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });
   };
   const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
   const further = (a, b) => {
@@ -543,17 +544,19 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     const [a, b] = said.map(line => line.split('|')[3].split(' ')[0].split('/')).map(([hp, max]) => max ? hp / max : 0);
     return lines[k] === said[0] && Math.abs(a - b) > 0.02;
   };
-  // The readings a stop asks for. While its search can go on, only those of a
-  // switch-in the stop names, and not over how much HP a hit or a heal left. The
-  // HP shown can fit one switch-in or another as the Illusion user: the others first.
-  const suspects = ({ forced, trial }, more = trial.more) => {
-    const { turn, expected, actual } = trial.built.report.diffs[0];
+  // The readings a stop asks for. While its search can go on, only those of a switch-in
+  // without which the hits so far fit where no spreads fit them all, or that the stop names,
+  // and not over how much HP a hit or a heal left. The HP shown can fit one switch-in or
+  // another as the Illusion user: the others first.
+  const suspects = ({ forced, trial, doubts }, more = trial.more) => {
+    const { turn, index, expected, actual } = trial.built.report.diffs[0], doubted = doubts.asked.get(`${turn}|${index}`) || [];
     const said = [expected, actual].map(String);
     const identity = !said.every(line => /^\|-(damage|heal|sethp)\|/.test(line));
     const named = ({ slot, name }) => said.some(line => line.includes(`${slot}: ${name}`));
     const asked = open.filter(stay => !forced.includes(stay.at) && stay.turn <= turn &&
-      (!more || named(stay) && (identity || costOfEntering(stay, said))))
-      .sort((a, b) => Number(named(b)) - Number(named(a)) || b.at - a.at);
+      (!more || doubted.includes(stay.at) || named(stay) && (identity || costOfEntering(stay, said))))
+      .sort((a, b) => doubted.includes(b.at) - doubted.includes(a.at) || (doubted.includes(a.at) ? doubted.indexOf(a.at) - doubted.indexOf(b.at) :
+        Number(named(b)) - Number(named(a)) || b.at - a.at));
     return [...asked.flatMap(({ at }) => steady.filter(other => other.includes(at))),
       ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(fits)].filter(next => !tried.has(String(next)));
   };
