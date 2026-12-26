@@ -549,7 +549,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && FULL.test(tokenOf(line));
         const between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
-        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
+        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, portions.get(gift.at - 1));
+        if (gift.at && gained) entry.transfer = step;
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained,
           given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
           takes: [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
@@ -1047,6 +1048,9 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
     if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => at(face).flatMap(x => part(x))] : undefined;
+    // With both sets chosen the donor has a single maximum. The broad range
+    // in the stay allowed every donor and can give the wrong earlier rolls.
+    if (line.transfer) return [null, () => line.transfer(max(line.gift))];
     return step ? [null, () => stay.steps[step - 1](max(line))] : undefined;
   };
   return fittingRolls(lines, dice, new Set(), { max, change });
