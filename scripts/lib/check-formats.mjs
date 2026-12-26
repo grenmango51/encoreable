@@ -5530,8 +5530,7 @@ if (mine()) {
       return Object.assign(set, { ability, nature, evs, moves });
     }));
     Object.assign(sets[0][0], { ability: 'Cute Charm', item: 'Eviolite' });
-    // The first order may only try a handful of teams, so that the second one takes over there.
-    const { built, work } = await searchReplay({ ...game, sets, known: [false, false], budgetScale: 0.026 });
+    const { built, work } = await searchReplay({ ...game, sets, known: [false, false], maxTrials: 12 });
     assert(built.report.complete && work.probes <= 250, `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   }
   // What a Leech Seed took from the Corviknight gave the Forretress less than the Electrode, which had a Big Root.

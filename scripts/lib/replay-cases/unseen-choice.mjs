@@ -9,5 +9,5 @@ export const battles = [{
   lead: ['move 1', 'move 3'],
   choices: [['move 3', 'move 1'], ['move 2', 'move 2'], ['move 2', 'move 4'], ['move 2', 'move 4']],
   guess: ([, [scizor]]) => { scizor.moves = scizor.moves.filter(move => move !== 'Counter'); },
-  most: 20,
+  maxTrials: 20,
 }];

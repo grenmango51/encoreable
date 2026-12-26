@@ -46,9 +46,10 @@ function score(built, channel) {
   // The right Pokemon using the right move is nearer than another one's turn, even
   // where it hits and the replay shows a miss.
   if (sameMove(want, got)) at[1] += 0.25;
-  // What a guessed item does where the replay shows something else only says that it is another item.
+  // What a guessed item does where the replay goes on to the next move only says that it is another
+  // item. Elsewhere it can be what the guess mended before it, on the same line, had kept from showing.
   const byItem = line => line[1] === '-enditem' || tagsOf(line.join('|')).from?.startsWith('item: ');
-  if (byItem(got) && !byItem(want)) at[1] -= 0.25;
+  if (byItem(got) && want[1] === 'move') at[1] -= 0.25;
   // The HP a Rocky Helmet left is no nearer to what recoil should have.
   if (want[2] && want[2] === got[2] && want[1] === got[1] && tagsOf(expected || '').from === tagsOf(actual || '').from) {
     const exact = channel === -1 || want[2].startsWith(`p${channel}`);
