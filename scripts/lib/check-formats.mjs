@@ -3066,10 +3066,13 @@ if (mine()) {
     const choices = result.equipment.get(recipient.id);
     assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
     assert(choices.abilities.length > 1 && choices.abilities.some(v => toID(v) === toID(real.ability)));
+    const hits = result.events.filter(e => e.damage).map(e => e.what);
     if (move === 'Focus Blast') {
-      assert(!result.events.some(e => e.damage));
+      // The unresolved draw belongs to the first hit. The recipient
+      // can still reveal its own Attack when it hits back.
+      assert.deepEqual(hits, [`Snorlax's Body Slam hit ${species}`]);
     } else {
-      assert(result.events.some(e => e.damage));
+      assert(hits.includes(`${species}'s ${move} hit Snorlax`));
       assert(recipient.spreads < recipient.from);
     }
     const fresh = await playInput(result.built.inputLog);
