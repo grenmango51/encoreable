@@ -77,6 +77,22 @@ function profilesOf(kn) {
   // maxima for two hits on the same defender.
   const link = kn.link;
   const inputs = sequence(EV_INPUTS);
+  // The IVs left at each EV by a set of inputs. Many HP inputs and natures
+  // ask for the same set of the same row.
+  const made = new Map();
+  const within = (prior, mask) => {
+    if (!made.has(prior)) made.set(prior, new Map());
+    const known = made.get(prior);
+    let row = known.get(mask);
+    if (!row) {
+      known.set(mask, row = new Uint32Array(kn.cap + 1));
+      for (let ev = 0, window; ev <= kn.cap; ev++) {
+        if (ev % 4 === 0) window = Number((mask >> BigInt(ev >> 2)) & 0xffffffffn);
+        row[ev] = prior ? window & prior[ev] : window;
+      }
+    }
+    return row;
+  };
   const at = (table, v) => inputAt(table, 4 * Math.max(0, v - 31))[Math.min(31, v)];
   const result = [];
   for (const { names, row } of possible) {
@@ -91,16 +107,18 @@ function profilesOf(kn) {
       });
       axes.push({ stat: link.stat, support });
     }
-    const evs = sequence(kn.cap + 1);
+    // HP inputs that leave the other stats the same are one product.
+    const alike = new Map();
     for (const h of inputs) {
+      const key = axes.map(({ support }) => support[h] ?? support[0]).join();
+      if (!alike.has(key)) alike.set(key, { h, maxima: 0n });
+      alike.get(key).maxima |= storedBit(h);
+    }
+    for (const { h, maxima } of alike.values()) {
       const rows = { ...row };
-      const limit = (s, mask) => {
-        const prior = rows[s];
-        rows[s] = evs.map(ev => (Number((mask >> BigInt(ev >> 2)) & 0xffffffffn) & (prior?.[ev] ?? allIVs)) >>> 0);
-      };
-      limit('hp', storedBit(h));
+      rows.hp = within(rows.hp, maxima);
       if (!rows.hp.some(Boolean)) continue;
-      for (const { stat, support } of axes) limit(stat, support[h] ?? support[0]);
+      for (const { stat, support } of axes) rows[stat] = within(rows[stat], support[h] ?? support[0]);
       const min = statsWith(s => rows[s]?.findIndex(Boolean) ?? 0);
       const cost = STAT_IDS.reduce((sum, s) => sum + (min[s] < 0 ? Infinity : min[s]), 0);
       if (cost <= kn.budget) result.push({ names, row: rows, min, cost });
@@ -263,18 +281,27 @@ export function evSeeds(kn, evs, preferred, ivs) {
 function evDomains(kn) {
   const profiles = profilesOf(kn);
   const masks = statsWith(() => kn.axes ? Array(kn.cap + 1).fill(0n) : new Uint32Array(kn.cap + 1));
+  // A profile per HP input makes thousands of them. Mark those in words, and
+  // put the words of an EV together once.
+  const words = Math.ceil(profiles.length / 32);
+  const marks = kn.axes && statsWith(() => new Uint32Array((kn.cap + 1) * words));
   const ivs = statsWith(() => 0);
   const link = !kn.axes && kn.link && linkedDomains(kn, profiles, masks, ivs);
   for (const [i, { row, min, cost }] of profiles.entries()) {
     for (const s of link?.other || STAT_IDS) {
-      const last = Math.min(kn.cap, kn.budget - cost + min[s]);
+      const last = Math.min(kn.cap, kn.budget - cost + min[s]), mine = row[s];
+      const into = marks ? marks[s] : masks[s], width = marks ? words : 1, at = marks ? i >> 5 : 0;
       for (let ev = min[s]; ev <= last; ev++) {
-        const kept = row[s]?.[ev] ?? allIVs;
+        const kept = mine ? mine[ev] : allIVs;
         if (!kept) continue;
-        masks[s][ev] |= kn.axes ? storedBit(i) : bit(i);
+        into[ev * width + at] |= 1 << i;
         ivs[s] |= kept;
       }
     }
+  }
+  if (marks && words) for (const s of STAT_IDS) for (let ev = 0; ev <= kn.cap; ev++) {
+    const row = Array.from(marks[s].subarray(ev * words, (ev + 1) * words), n => n.toString(16).padStart(8, '0'));
+    masks[s][ev] = BigInt('0x' + row.reverse().join(''));
   }
   const values = statsWith(s => sequence(kn.cap + 1).filter(v => masks[s][v]));
   return { profiles, masks, ivs, values, link };
