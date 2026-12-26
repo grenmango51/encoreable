@@ -79,7 +79,7 @@ const EV_BUDGET = 1_000_000;
 const inputOf = set => Object.fromEntries(STAT_IDS.map(s =>
   [s, (set.ivs?.[s] ?? 31) + Math.floor((set.evs?.[s] ?? 0) / 4)]));
 let evReader;
-export async function evEvidence({ knowledge, natures, ...options }) {
+export async function evEvidence({ knowledge, natures, covered, ...options }) {
   const size = EV_INPUTS;
   if (!evReader) {
     const hp = Uint8Array.from({ length: size }, (_, i) => i);
@@ -96,7 +96,7 @@ export async function evEvidence({ knowledge, natures, ...options }) {
   }
   const start = eventsNow();
   const result = await evReader.evidencePass({ ...options, knowledge: inputs, cache: new Map(), simCache: new Map(),
-    record: false, natureHits: { project: true, until: start + EV_BUDGET } });
+    record: false, natureHits: { project: true, covered, until: start + EV_BUDGET } });
   count('EV shared reader events', eventsNow() - start);
   return result;
 }
@@ -10220,7 +10220,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (hit?.preparation && !hit.cutoff) {
             const prepared = preparedMoveChange(rec, hit, { ...ctx, effect });
             if (prepared) return prepared;
-            if (ev) {
+            if (ev && !natureHits.covered?.has(ctx.startAt)) {
               const support = preparedStatChange(rec, hit, ctx);
               if (support) return support;
             }
