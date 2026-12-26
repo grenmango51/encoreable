@@ -321,6 +321,15 @@ function gen3(lines) {
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
     const moved = new Set(entered.flatMap(([, own]) => own)), rest = out.slice(last, end).filter(line => !moved.has(line));
+    // On simultaneous entrances the copy used to print as soon as
+    // its holder entered. It now waits for the copied ability's drop.
+    if (entered.length === 2 && rest[0]?.includes('|[from] ability: ')) {
+      const [, , who, ability, source, from, of] = rest[0].split('|');
+      if (from === '[from] ability: ' + source && of?.startsWith('[of] ') &&
+        rest[1] === `|-ability|${of.slice(5)}|${ability}|boost` && rest[2]?.startsWith(`|-unboost|${who}|`)) {
+        rest.splice(0, 3, rest[1], rest[2], rest[0]);
+      }
+    }
     // Where two bring the same weather, the first one to enter has started it before the other.
     for (const [k, [, own]] of turn ? entered.entries() : []) {
       const at = own.findIndex(line => WEATHER.test(line)), ability = /\[from\] ability: ([^|]*)/.exec(own[at])?.[1];
