@@ -717,6 +717,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       union.set(max, (union.get(max) || 0n) | mask);
       alive[i] = 1;
       supported |= mask;
+      return mask;
     },
     apply() {
       const { maxhp, hp } = rec.pokemon;
@@ -852,7 +853,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
     const original = foe.values.indexOf(target.pokemon.maxhp);
     if (!possible.get(total)?.has(original)) return;
     const path = user.kn.known ? null : healthPath(chains, user, own, after.previous, after.at);
-    const support = new Map();
+    const support = new Map(), losses = new Set();
     const inputs = [];
     for (const [i, max] of own.values.entries()) {
       if (own.allowed && !own.allowed[i]) continue;
@@ -873,6 +874,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
       for (const [k, possibleHP] of answers.entries()) for (const last of possibleHP) {
         const dealt = totals[k];
         if (!exits.includes(last)) continue;
+        losses.add(dealt);
         if (hp === p.hp && max === p.maxhp && dealt === total && last === possibleHP[0]) control = last;
         for (const [j, mask] of possible.get(dealt)) {
           const value = foe.values[j];
@@ -887,6 +889,19 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
       if (tainted() || p.hp !== control || battle.log[after.at] !== after.line || battle.log[taken.at] !== taken.line) return;
       const before = new Map([user, target].filter(rec => !rec.kn.known).map(rec => [rec, evSummary(rec.kn)]));
       if (path && !path.apply()) return;
+      // A drain runs inside the hit, a recoil or contact response
+      // after it. In either order the same loss must explain both
+      // displays and the defender's stored stat at this maximum.
+      if (!target.kn.known && losses.size < totals.length) {
+        if (prior?.rows && chains.get(target) === prior) {
+          const narrowed = healthPath(chains, target, foe, taken.at, taken.at);
+          const rows = prior.rows.filter(([loss]) => losses.has(loss));
+          for (const [, i, last, mask] of rows) narrowed.keep(i, last, last, mask);
+          if (narrowed.apply()) chains.get(target).rows = rows;
+        } else if (drain) {
+          (context.responses ??= new Map()).set(taken.at, losses);
+        }
+      }
       if (!target.kn.known && support.size < foe.values.length) {
         project(target, 'hp', foe, foe.values.map(max => support.has(max)));
       }
@@ -1369,13 +1384,21 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
     }
     return (start, end) => {
       if (tainted() || start !== expected || lineAt >= end) return;
+      // Keep the masks after intersecting earlier hits, before
+      // coalescing distinct losses that reach the same final HP.
+      const rows = path && !context.suggest && !hit.move.drain ? [] : null;
       if (path) {
         if (context.suggest?.history && roll) {
           context.suggest.history.set(lineAt, { axis: axes[0], roll });
           return;
         }
+        const allowed = context.responses?.get(lineAt);
         for (const [loss, mask] of rolled) {
-          for (const [i, first, last] of exits.get(loss) || []) path.keep(i, first, last, mask);
+          if (allowed && !allowed.has(loss)) continue;
+          for (const [i, first, last] of exits.get(loss) || []) {
+            const kept = path.keep(i, first, last, mask);
+            if (kept && rows) rows.push([loss, i, last, kept]);
+          }
         }
         if (context.suggest?.at === lineAt) return context.suggest.take(path.proposal());
       }
@@ -1402,6 +1425,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
       if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
       if (path) {
         if (!path.apply()) return;
+        if (rows) chains.get(target).rows = rows;
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
