@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { dancedAlong, inTodaysWords } from './protocol.mjs';
 
-const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played. A server can run an older version than
@@ -826,9 +826,19 @@ function tookOver(lines) {
   return lines.map((line) => {
     const [, kind, side, name] = line.split('|');
     if (kind === 'player' && name) { if (!first.has(side)) first.set(side, name); now.set(side, name); }
-    if (kind === 'win') return `|win|${first.get([...now].find(([, called]) => called === side)?.[0]) ?? side}`;
+    if (kind === 'win') {
+      // A reconnect can change only the spelling of an account.
+      // Prefer the exact name and accept only an unambiguous ID.
+      const id = toID(side), players = [...now];
+      const exact = players.filter(([, called]) => called === side);
+      const winner = exact.length || !id ? exact : players.filter(([, called]) => toID(called) === id);
+      return winner.length === 1 ? `|win|${first.get(winner[0][0])}` : line;
+    }
     const of = /^\|-side(?:start|end)\|(p[1-4]): ([^|]*)/.exec(line);
-    return of && of[2] === now.get(of[1]) ? line.replace(`${of[1]}: ${of[2]}`, `${of[1]}: ${first.get(of[1])}`) : line;
+    if (!of || !now.has(of[1])) return line;
+    const id = toID(of[2]);
+    if (of[2] !== now.get(of[1]) && (!id || id !== toID(now.get(of[1])))) return line;
+    return line.replace(`${of[1]}: ${of[2]}`, () => `${of[1]}: ${first.get(of[1])}`);
   });
 }
 
