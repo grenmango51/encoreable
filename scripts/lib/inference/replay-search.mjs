@@ -3203,7 +3203,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // The stats of this Pokemon no hit shown before this line can have used.
+    // The stats of this Pokemon that nothing shown before this line can have used.
     const unread = (slot, d) => {
       const free = new Set(['atk', 'def', 'spa', 'spd']);
       const its = who => identSide(who) === slot.side && identName(who) === slot.name;
@@ -3212,6 +3212,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, kind, who, name] = line.split('|');
         if (kind === 'move') [by, move] = [who, validator.dex.moves.get(name)];
         if (kind === '-damage' && tagsOf(line).from === 'confusion' && its(who)) for (const s of ['atk', 'def']) free.delete(s);
+        // It was shown to be its best one (Protosynthesis).
+        if (kind === '-start' && its(who)) free.delete(/^(?:protosynthesis|quarkdrive)(\w+)/.exec(name)?.[1]);
         // What a Substitute costs is no hit.
         if (kind !== '-damage' || !move || move.category === 'Status' || tagsOf(line).from) continue;
         const physical = move.category === 'Physical';
