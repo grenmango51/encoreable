@@ -1398,7 +1398,7 @@ function missedHit({ built }, diff, turns, slots) {
 // Whether a move reached its target in only one of the two, where nothing but the HP of the
 // two decides that (Endeavor), which Showdown's own test of it tells.
 function weighsHP(dex, { turn, index, expected, actual }, turns) {
-  const refused = [expected, actual].map(line => /^\|-immune\|[^|]+$/.test(line)), hit = [expected, actual].find((_, k) => !refused[k]);
+  const refused = [expected, actual].map(line => /^\|-(?:immune|fail)\|[^|]+$/.test(line)), hit = [expected, actual].find((_, k) => !refused[k]);
   if (refused[0] === refused[1] || !/^\|-(?:damage|activate|end)\|/.test(hit)) return false;
   const used = turns[turn].slice(0, index).findLast(line => line.startsWith('|move|')), read = new Set();
   const mon = who => ({ get hp() { read.add(who); return 1; } });
@@ -5308,6 +5308,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!further() && actorsOf(difference(trial)).includes(slot)) await placed({ trial, moved: [] });
           if (further()) break experiments;
         }
+      }
+      // A refused HP comparison can need both maxima to change.
+      if (weighsHP(validator.dex, diff, turns)) {
+        await solveHits();
+        if (further()) break experiments;
       }
       // Even if only one type fits, earlier hits can fix the user's
       // Attack while the power of this move still varies with its IVs.
