@@ -617,11 +617,14 @@ function rushed(lines) {
 }
 
 // Showdown takes some signs out of a name after it has trimmed the name, which can leave blanks around
-// it. No name can be given that way again: such a Pokemon goes by the name without them.
+// it. No name can be given that way again: such a Pokemon goes by the name without them. And one named
+// like a forme of its own species goes by that species, also where the forme came out after the battle.
 function trimmed(lines) {
   const names = new Map();
   for (const line of lines) {
-    const [, side, name] = /^\|(?:switch|drag|replace)\|(p[1-4])[a-d]: ([^|]*)\|/.exec(line) || [], now = name?.replace(/\s+/g, ' ').trim();
+    const [, side, name, own] = /^\|(?:switch|drag|replace)\|(p[1-4])[a-d]: ([^|]*)\|([^|,]*)/.exec(line) || [], trim = name?.replace(/\s+/g, ' ').trim();
+    const forme = trim && Dex.species.get(trim), itself = forme?.exists && forme.name.toLowerCase() === trim.toLowerCase() && forme.baseSpecies === Dex.species.get(own).baseSpecies;
+    const now = itself ? forme.baseSpecies : trim;
     if (now && now !== name) names.set(`${side} ${name}`, now);
   }
   if (!names.size) return lines;

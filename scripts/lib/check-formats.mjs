@@ -585,6 +585,9 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // A name with blanks around it cannot be given today.
   const spaced = name => [`|switch|p1b: ${name}|Milotic, F|100/100`, `|move|p2a: G|Dragon Tail|p1b: ${name}`, `|-damage|p2a: G|80/100|[from] item: Rocky Helmet|[of] p1b: ${name}`, '|move|p1b:  G |Recover|p1b:  G '];
   assert.deepEqual([' a  > b ', ' '].map(name => inTodaysLines(spaced(name))), [spaced('a > b'), spaced(' ')]);
+  // Nor can one that has since become a forme of the species itself; another's name is no such thing.
+  const evolved = name => [`|switch|p1a: ${name}|Dragonite, F|100/100`, `|-heal|p2a: G|80/100|[from] drain|[of] p1a: ${name}`];
+  assert.deepEqual(['Dragonite-Mega', 'dragonite', 'Garchomp-Mega'].map(name => inTodaysLines(evolved(name))), ['Dragonite', 'Dragonite', 'Garchomp-Mega'].map(evolved));
   // Whoever goes after one that leaves has Pursuit, also where a confusion or paralysis stops it.
   const hunted = by => setsFromLog(['|switch|p1a: Houndoom|Houndoom, F|100/100', '|switch|p2a: Snorlax|Snorlax, F|100/100', '|turn|1', '|-activate|p2a: Snorlax|move: Pursuit', by,
     '|switch|p2a: Zapdos|Zapdos|100/100'], 'p1', 'gen3ou', { standIn: true }).boxes[0].shownMoves;
