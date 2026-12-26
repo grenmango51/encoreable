@@ -14,5 +14,5 @@ export const battles = [{
     Object.assign(tyrantrum, { ability: 'Rock Head', moves: [...tyrantrum.moves, 'Close Combat'] }).boxes.standIns = ['Close Combat'];
   },
   seed: '2,2,3,4',
-  most: 30,
+  maxTrials: 30,
 }];
