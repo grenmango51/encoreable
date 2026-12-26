@@ -2285,7 +2285,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(), trialPlan: {} };
+  const start = { ...hypotheses(options), valid: new Map(), memoStat: {cache: new Map(), by: {}, elapsed: 0}, misses: new Map(), shares: new Map(), maxed: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best, earlyTrial, otherHealth, otherKO;
@@ -2492,7 +2492,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   return run(whole());
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses, shares, maxed, turns, difference, trialPlan }, order, resume, propose) {
+async function searchOrder(options, { teams, slots, training, valid, memoStat, misses, shares, maxed, turns, difference, trialPlan }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided' || order === 'empty';
@@ -2602,6 +2602,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     }
     const wide = unshown(base);
+    const startTime = performance.now();
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced: options.forced,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
@@ -2624,6 +2625,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // this turn. Save the new team's state there on its way through.
       snapshotHint: base?.built.report.diffs?.[0]?.turn,
     });
+    {
+      const ms = performance.now() - startTime, {cache,by}=memoStat;
+      memoStat.elapsed += ms;
+      const at = (by[retry||'default'] ||= {n:0, cost:0, same:0, repeated:0, deltas:0, last128:0});
+      const key2=JSON.stringify([key,sampleSeed,retry||'',maxProbes,wide,base?.built.pins,base?.built.pins?.layouts??base?.built.layouts,base?.built.report.diffs?.[0]?.turn]);
+      at.n++; at.cost+=Math.round(ms);
+      const old=cache.get(key2);
+      const printed=JSON.stringify([built.report.diffs,built.pins,built.inputLog]);
+      if(old){at.same++;at.repeated+=Math.round(ms);if(old.printed!==printed)at.deltas++;if(old.n>=cache.size-128)at.last128+=Math.round(ms)}
+      if(memoStat.elapsed>220000){console.log("memoStat summary",JSON.stringify(by));process.exit(0)}
+      if(!old) cache.set(key2,{n:cache.size,printed});
+      if(!built.report.complete && (cache.size%500===0||ms>4000)||built.report.complete) console.log('memoStat',cache.size,Math.round(memoStat.elapsed),JSON.stringify(by));
+    }
     if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
     learnShares(shares, built.log);
     for (const [who, max] of usualMaxima(built.log)) {
