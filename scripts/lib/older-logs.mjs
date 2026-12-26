@@ -838,7 +838,25 @@ function thrown(lines) {
   });
 }
 
+// Until 14 March 2024 an Upper Hand asked whether it met anything only after its target's
+// immunity: against one that had come in or moved already it fails before that now.
+const ASKED_LATE = Date.UTC(2024, 2, 15);
+function askedFirst(lines) {
+  if (!playedBefore(lines, ASKED_LATE)) return lines;
+  const acted = new Set(), out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    const [, kind, who, what, target] = line.split('|');
+    if (kind === 'turn') acted.clear();
+    if (kind === 'move' && what === 'Upper Hand' && acted.has(target) && lines[i + 1] === `|-immune|${target}`) {
+      out[i] = `|move|${who}|Upper Hand||[still]`;
+      out[i + 1] = `|-fail|${who}`;
+    }
+    if (kind === 'move' || kind === 'switch' || kind === 'drag') acted.add(who);
+  }
+  return out;
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

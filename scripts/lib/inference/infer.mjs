@@ -439,18 +439,19 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
 
 /**
  * The readings of the fewest switch-ins as the Illusion user that leave everybody with
- * the HP they were last shown on. Nothing changes HP on the bench unseen, so a Pokemon
- * that comes back with other HP was not the same one. The names shown alone where they
- * already fit, or where no few of them do.
+ * the HP they were last shown on. Hardly anything changes HP on the bench unseen, so a
+ * Pokemon that comes back with other HP was not the same one: `told` says whose HP, and
+ * which change of it, tells. The names shown alone where they already fit, or where no
+ * few of them do.
  */
-function steadyReadings(open, unmaskedFor) {
+function steadyReadings(open, unmaskedFor, told) {
   const breakOf = (lines) => {
     const last = new Map();
     for (const [at, line] of lines.entries()) {
       const p = line.split('|'), field = HP_FIELD[p[1]];
       if (!field || !/^p[12]/.test(p[2])) continue;
       const who = `${identSide(p[2])}: ${identName(p[2])}`, hp = parseFloat(p[field]);
-      if (field === 4 && p[1] !== 'replace' && last.has(who) && last.get(who) !== hp) return { at, who };
+      if (field === 4 && p[1] !== 'replace' && last.has(who) && last.get(who) !== hp && told(who, hp > last.get(who))) return { at, who };
       last.set(who, hp);
     }
     return null;
@@ -508,7 +509,15 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1];
   };
   const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
-  const steady = steadyReadings(open, forced => linesForForced(sets, known, lines, formatid, forced));
+  // Only those in doubt count, and one that may do something as it leaves can come back healthier.
+  const dex = Dex.forFormat(formatid), doubted = new Set(open.map(({ side, name }) => `${side}: ${name}`)), leavesHealing = new Set();
+  for (const [s, team] of sets.entries()) for (const set of team) {
+    const who = `p${s + 1}: ${set.name || set.species}`, abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [set.ability];
+    if (open.some(({ side }) => side === `p${s + 1}`) && couldDisguise(dex, set)) doubted.add(who);
+    if (abilities.some(ability => dex.abilities.get(ability).onSwitchOut)) leavesHealing.add(who);
+  }
+  const steady = steadyReadings(open, forced => linesForForced(sets, known, lines, formatid, forced),
+    (who, healthier) => doubted.has(who) && !(healthier && leavesHealing.has(who)));
   // What entering costs is a share of its own HP that only who came in decides.
   const costOfEntering = ({ at }, said) => {
     let k = at + 1;
