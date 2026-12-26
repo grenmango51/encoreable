@@ -1518,6 +1518,9 @@ export function snapItems(list) {
     usedItemThisTurn: p.usedItemThisTurn,
     ateBerry: p.ateBerry,
     volatiles: { ...p.volatiles },
+    // A power callback can advance a counter in an existing volatile.
+    // The effect handler can hold its state by identity across the probe.
+    states: Object.values(p.volatiles).map(state => [state, { ...state }]),
     abilityState: { ...p.abilityState },
   }]);
 }
@@ -1535,6 +1538,7 @@ export function restoreItems(snap) {
     p.usedItemThisTurn = s.usedItemThisTurn;
     p.ateBerry = s.ateBerry;
     restoreInPlace(p.volatiles, s.volatiles);
+    for (const [state, fields] of s.states) restoreInPlace(state, fields);
     restoreInPlace(p.abilityState, s.abilityState);
   }
 }

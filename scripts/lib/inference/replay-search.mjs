@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { announcedMove, battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
 import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
@@ -1028,12 +1028,18 @@ const offDice = (b, ask) => withDice(b, STILL, ask);
 // What `ask` answers with each of these items in this Pokemon's hands, or with each of these
 // abilities. Nothing it does stays, and it moves no dice.
 function withEach(b, mon, names, ask, field = 'item') {
-  const { item, itemState, ability, abilityState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length, state = `${field}State`;
+  // A damage callback can advance a volatile even when its item
+  // does nothing. Restore the same state before each question and
+  // before letting the real hit run.
+  const saved = snapItems([...new Set([mon, ...b.getAllActive()])]);
+  const state = `${field}State`, was = mon[field], original = mon[state], lines = b.log.length;
   return offDice(b, () => names.map((name) => {
     const id = toID(name);
     Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
     try { return ask(); } finally {
-      Object.assign(mon, { item, itemState, ability, abilityState, lastItem, usedItemThisTurn, ateBerry });
+      mon[field] = was;
+      mon[state] = original;
+      restoreItems(saved);
       b.log.length = lines;
     }
   }));
