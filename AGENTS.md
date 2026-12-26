@@ -253,7 +253,9 @@ try its investment with earlier rolls for both. Recalculate entry
 hazards and delayed heals in Showdown under the trial state. A
 change to a recovery can also need a new spread on the other side.
 These guesses only propose teams and dice for a fresh replay.
-A trial can also reuse the size of an
+Where no fraction fits a named effect but it changed HP by the same
+amount at every maximum tried, the search uses that amount to order
+new guesses. A trial can also reuse the size of an
 unlabelled HP change with the rolls that reached its starting HP.
 When the same recipient takes another hit or recovers in that turn,
 private trials can also use earlier rolls on spread targets. Those

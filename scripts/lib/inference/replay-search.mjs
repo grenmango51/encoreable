@@ -1736,6 +1736,7 @@ function countCauses() {
   };
 }
 const grown = key => `${key}, more every time`;
+const constant = key => `${key}, same amount`;
 
 // Such an amount is the same share of any maximum, cut to a whole number. Read
 // off a trial's log what each cause's share can be. Every other maximum a trial
@@ -1760,6 +1761,10 @@ export function learnShares(shares, log) {
       const share = shares.get(key) || [0, 1];
       shares.set(key, Number.isInteger(amount) ? [Math.max(share[0], amount / max), Math.min(share[1], (amount + 1) / max)] : [1, 0]);
     };
+    // When no fraction fits, a named change can still have moved
+    // the same number of HP at every maximum tried on this holder.
+    const flat = constant(`${name} ${who}`);
+    shares.set(flat, !shares.has(flat) || shares.get(flat) === lost ? lost : null);
     for (const key of [name, `${name} ${who}`]) {
       narrow(key, lost);
       narrow(grown(key), lost / times);
@@ -1833,7 +1838,9 @@ export function unshownBy(formatid, set, shares, slot, turns) {
   const fractions = new Map([...new Set(names)].flatMap(name => {
     const keys = [name, `${name} ${slot.side} ${slot.name}`], all = [...keys, ...keys.map(grown)];
     const key = all.find(key => shares.get(key)?.[0] < shares.get(key)?.[1]);
-    return key ? [[name, { parts: fractionsIn(shares.get(key)), grows: !keys.includes(key) }]] : [];
+    if (key) return [[name, { parts: fractionsIn(shares.get(key)), grows: !keys.includes(key) }]];
+    const amount = shares.get(constant(keys[1]));
+    return amount ? [[name, { amount }]] : [];
   }));
   // What the one that gets it holds can change how much that is (Big Root).
   let by;
@@ -1856,7 +1863,8 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
-        const amounts = gift ? lastOf(gifts[i].last, gift).map(got) : simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
+        const amounts = gift ? lastOf(gifts[i].last, gift).map(got) : simple.amount ? [simple.amount] :
+          simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
         hidden = all.filter(hp => held.some(from => {
           const moved = (hp - from) * sign;
           return amounts.includes(moved) || hp === max && moved <= most;
