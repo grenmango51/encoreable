@@ -9,6 +9,7 @@ import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, opensMoveAct, tagsOf } from '../reconstruct.mjs';
 import { bodyOf, hpAt } from '../replay-teams.mjs';
+import { withDice } from '../rng-control.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 import { count } from './census.mjs';
 
@@ -188,8 +189,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           asked = null;
           const { prng } = this, hps = [target.hp, source.hp], [more, less] = mine.has(target) && mine.has(source) ? [[2, 1], [1, 2]].map(([one, other]) => {
             [target.hp, source.hp] = [one, other];
-            this.prng = prng.clone();
-            try { return ask(); } finally { [target.hp, source.hp] = hps; this.prng = prng; }
+            try { return withDice(this, prng.clone(), ask); } finally { [target.hp, source.hp] = hps; }
           }) : [];
           asked = outer;
           if (more !== less) weighed.push({ turn: this.turn, at, target, source, hp: target.hp, max: target.maxhp, left: source.hp, of: source.maxhp });
@@ -213,9 +213,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const mon = pokemon || effectHolder, ask = speeds.get(mon);
           if (!ask) return;
           // Two effects on one Speed are asked in an order Showdown can draw.
-          const { prng } = this;
-          this.prng = prng.clone();
-          try { const own = ask(); return { mon, own, speed, turned: own !== speed, stat: mon.storedStats.spe, species: mon.species.name }; } finally { this.prng = prng; }
+          const own = withDice(this, this.prng.clone(), ask);
+          return { mon, own, speed, turned: own !== speed, stat: mon.storedStats.spe, species: mon.species.name };
         };
         const pairOf = (first, second) => {
           if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) return;
