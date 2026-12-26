@@ -85,9 +85,21 @@ const SWAP_HINT = '|-hint|Skill Swap does not announce the abilities of the PokÃ
 const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|Supreme Overlord\|/;
 const TOLD_AGAIN = /^\|-ability\|.*\|\[from\] ability: (Mummy|Lingering Aroma|Wandering Spirit)(?:\||$)/;
 function announced(lines) {
+  // Before 6513f4b18 an ability absorbing a hit asked about just
+  // its type, missing an immunity bypass that let the move through.
+  const typeOnly = playedBefore(lines, Date.UTC(2025, 4, 31, 7, 28, 46));
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
+    const hit = typeOnly && /^\|-(?:resisted|supereffective|crit)\|(.+)$/.exec(line)?.[1];
+    if (hit) {
+      const next = i + (lines[i + 1] === `|-crit|${hit}` ? 2 : 1);
+      const prefix = `|-activate|${hit}|ability: `;
+      if (lines[next]?.startsWith(prefix) && lines[next + 1]?.startsWith(`|-damage|${hit}|`)) {
+        const ability = Dex.abilities.get(lines[next].slice(prefix.length));
+        if (ability.onEffectiveness && ability.onDamage && ability.onCriticalHit) return [];
+      }
+    }
     // Some versions of Gen 3 told both abilities a Skill Swap moved, in lines of their own.
     if (/^\|-(?:end)?ability\|.*\|\[from\] move: Skill Swap$/.test(line)) return [];
     if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target) line = `${line.replace('move: ', '')}|||[of] ${target}`;
