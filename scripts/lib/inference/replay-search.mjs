@@ -3760,6 +3760,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // A flinch is announced only when the target tries to move.
+    // Other Pokémon may have acted since the hit that caused it.
+    const hitBeforeFlinch = () => {
+      let move, hit;
+      for (const line of turns[diff.turn].slice(0, diff.index)) {
+        const parts = line.split('|');
+        if (parts[1] === 'move') move = parts;
+        if (move && parts[1] === '-damage' && parts[2] === want[2] &&
+          !tagsOf(line).from && identSide(move[2]) !== identSide(want[2])) hit = move;
+      }
+      return hit;
+    };
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
     const tryUnspared = async () => {
@@ -3779,7 +3791,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A secondary can be lost when the move is prepared or when the
       // target receives it. Changing either ability alone can leave it out.
-      const move = turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|');
+      const move = want[1] === 'cant' ? hitBeforeFlinch() :
+        turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|');
       if (move && dex.moves.get(move[3]).secondaries?.length) {
         const by = shownBy(move[2]), user = by && best.sets[by.s][by.i];
         const from = user && by !== slot && !by.pinned && dex.abilities.get(user.ability).onModifyMove ?
@@ -3868,13 +3881,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const flinches = async () => {
       const made = [];
       if (want[1] !== 'cant' || want[3] !== 'flinch' || got[1] === 'cant' && got[3] === 'flinch') return made;
-      // Whoever hit it this turn, the last one first: others can have moved since.
-      const movers = [];
-      for (const p of turns[diff.turn].slice(0, diff.index).map(line => line.split('|'))) {
-        if (p[1] === 'move') movers.unshift({ who: p[2], hit: false });
-        if (p[1] === '-damage' && p[2] === want[2] && !p.some(tag => tag.startsWith('[from]')) && movers.length) movers[0].hit = true;
-      }
-      const mover = movers.find(({ who, hit }) => hit && identSide(who) !== identSide(want[2]))?.who;
+      const mover = hitBeforeFlinch()?.[2];
       const slot = mover && slots.find(x => x.side === identSide(mover) && x.name === identName(mover)), { dex } = validator;
       if (!slot || slot.pinned) return made;
       const set = best.sets[slot.s][slot.i];
