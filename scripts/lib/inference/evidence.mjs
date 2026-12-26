@@ -4177,6 +4177,7 @@ export async function trainingEvidence({ inputLog, observed, channel, knowledge,
   const view = channelView(pre, channel);
   const prefix = verifiedPrefix(view, observed, Infinity, false);
   if (!prefix.verifiedAll) return null;
+  globalThis.evAudit=[]; globalThis.evView=view.map(e=>[e.at,e.line]).filter(([at,l])=>/^\|(?:turn|move|-damage|-heal|-sethp|switch|drag)\|/.test(l));
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache: new Map(), simCache: new Map(),
     record: true, exact: false, beforeTurn: Infinity, hidden, readTraining,
@@ -5677,7 +5678,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     try {
       for (;;) {
         const combos = product(slots.map((_, k) => ['', ...rel[k]]));
-        if (!combos) return false;
+        if (!combos) return (globalThis.diag?.('failed 5680'),false);
         let grew = false;
         for (const combo of combos) {
           if (!itemClauseOk(slots, combo)) continue;
@@ -5690,7 +5691,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared);
-              if (b === 2) {
+              if (b === 2) { globalThis.diag?.('stateful '+id);
                 // A later reading can try items with their real state from
                 // the start. Only a hint for partitioning: the original
                 // question still has no answer.
@@ -5699,7 +5700,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 if (separate) for (const other of slot.ids) {
                   if (bearing(slot, other, looked, forPrepared) === 2) separate.add(other);
                 }
-                return false;
+                return (globalThis.diag?.('failed 5702'),false);
               }
               if (b === 1) { rel[k].add(id); grew = true; }
             }
@@ -5713,7 +5714,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (rel.every(r => !r.size)) return null;
     const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id)) ? [''] : []), ...rel[k]]);
     const combos = product(choices);
-    if (!combos) return false;
+    if (!combos) return (globalThis.diag?.('failed 5716'),false);
     const legal = combos.filter(combo => itemClauseOk(slots, combo));
     return legal.length ? legal.map(combo => slots.map((sl, k) => [sl, combo[k]])) : false;
   }
@@ -7998,7 +7999,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       undo.push(override(battle.prng, 'random', function (from, to) {
         if (!rolling) return random.call(this, from, to);
         const die = expectedDice[draw++];
-        if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw UNRESOLVED_DRY;
+        if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw (globalThis.diag?.('throw 8001'),UNRESOLVED_DRY);
         return die.value;
       }));
       // A prefix that reads a stat may have been prepared differently for
@@ -8010,15 +8011,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const method of rec?.kn.known ? [] : ['calculateStat', 'getStat']) {
           const fn = p[method];
           undo.push(override(p, method, function (...args) {
-            if (reading === 'preparation' || reading === 'Damage' || (calculating && p !== source && p !== target)) throw UNRESOLVED_DRY;
+            if (reading === 'preparation' || reading === 'Damage' || (calculating && p !== source && p !== target)) throw (globalThis.diag?.('throw 8013'),UNRESOLVED_DRY);
             return fn.apply(this, args);
           }));
         }
         if (training && rec && !rec.kn.known) {
-          const reject = () => { if (!ownReads && reading === 'preparation') throw UNRESOLVED_DRY; };
+          const reject = () => { if (!ownReads && reading === 'preparation') throw (globalThis.diag?.('throw 8018'),UNRESOLVED_DRY); };
           watchTrainingFields(rec, (obj, key) => {
             const restore = watchProp(obj, key, key === 'moveSlots' && p === source ? () => {
-              if (ownReads || reading !== 'preparation') return;
+              if (ownReads || reading !== 'preparation') return globalThis.diag?.('skip 8021');
               // useMoveInner charges extra PP and ignores the result.
               // Later reads of a slot must still abort the question.
               const frames = new Error().stack?.split('\n');
@@ -8044,12 +8045,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
                   || (training && frames?.[2]?.includes('Pokemon.removeVolatile'));
-                if (reading !== 'preparation' || key !== 'hp' || !living) throw UNRESOLVED_DRY;
+                if (reading !== 'preparation' || key !== 'hp' || !living) throw (globalThis.diag?.('throw 8047'),UNRESOLVED_DRY);
               }
               return value;
             },
             set(v) {
-              if (reading === 'preparation' && !ownReads && v !== value) throw UNRESOLVED_DRY;
+              if (reading === 'preparation' && !ownReads && v !== value) throw (globalThis.diag?.('throw 8052'),UNRESOLVED_DRY);
               value = v;
             },
           });
@@ -8059,7 +8060,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const getDamage = actions.getDamage;
       undo.push(override(actions, 'getDamage', function (s, t, move, suppress) {
         if (!rolling) return getDamage.call(this, s, t, move, suppress);
-        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw (globalThis.diag?.('throw 8062'),UNRESOLVED_DRY);
         reading = null;
         const clone = cloneMove(move);
         const items = snapItems([s, t]);
@@ -8067,13 +8068,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const from = draw;
         // A hidden choice of face before the calculation must not
         // supply an unobserved variable to a stored-stat proof.
-        if (training && expectedDice.slice(0, from).some(d => !d.chance || d.from !== d.chanceNum)) throw UNRESOLVED_DRY;
+        if (training && expectedDice.slice(0, from).some(d => !d.chance || d.from !== d.chanceNum)) throw (globalThis.diag?.('throw 8070'),UNRESOLVED_DRY);
         // A different critical-hit probability can change the range of
         // this draw. Use the same observed result as the stored-stat
         // rows, only when no handler can change it after the draw.
         if (original.fixedCrit) {
           if (suppress || move.willCrit !== undefined || expectedDice[draw]?.i !== original.draws[0].i ||
-              battle.findEventHandlers(t, 'CriticalHit', null).length) throw UNRESOLVED_DRY;
+              battle.findEventHandlers(t, 'CriticalHit', null).length) throw (globalThis.diag?.('throw 8076'),UNRESOLVED_DRY);
           move.willCrit = original.crit;
           draw++;
         }
@@ -8082,7 +8083,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const draws = expectedDice.slice(from, draw);
         if (typeof raw !== 'number' || crit !== original.crit
           || draws.filter(d => d.chance).length > 1
-          || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) throw UNRESOLVED_DRY;
+          || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) throw (globalThis.diag?.('throw 8085'),UNRESOLVED_DRY);
         branch = { clone, items, hpBefore, raw, crit, draws, move };
         return raw;
       }));
@@ -8091,7 +8092,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!rolling) return spreadDamage.call(this, amounts, targets, s, effect, ...rest);
         if (!branch || s !== source || targets?.filter(Boolean).length !== 1 || !targets.includes(target)
           || amounts[targets.indexOf(target)] !== branch.raw || draw !== expectedDice.length
-          || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw UNRESOLVED_DRY;
+          || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw (globalThis.diag?.('throw 8094'),UNRESOLVED_DRY);
         rolling = false;
         const handlers = battle.findEventHandlers(target, 'Damage', source);
         const hasEvent = !!handlers.length || effect.onDamage !== undefined;
@@ -8106,10 +8107,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         count('hidden move preparation replays');
         if (start) {
           battle.singleEvent(start.event, start.effect, source.itemState, source);
-          if (!source.volatiles[start.effect.id] || draw || battle.log.length !== prep.logAt) throw UNRESOLVED_DRY;
+          if (!source.volatiles[start.effect.id] || draw || battle.log.length !== prep.logAt) throw (globalThis.diag?.('throw 8109'),UNRESOLVED_DRY);
         }
         prep.run();
-        throw UNRESOLVED_DRY;
+        throw (globalThis.diag?.('throw 8112'),UNRESOLVED_DRY);
       } catch (error) {
         if (error !== end) throw error;
         return result;
@@ -11306,36 +11307,36 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function storedAlternatives(hit) {
     const prep = prepLooked;
     const target = byPokemon.get(hit.target);
-    if (!prep?.start || !target) return;
+    if (!prep?.start || !target) return globalThis.diag?.('skip 11309');
     const fixedDamage = !!hit.move.damage;
-    if (fixedDamage && target.kn.known) return;
+    if (fixedDamage && target.kn.known) return globalThis.diag?.('skip 11311');
     const budget = fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
-    if (!budget.rows || !budget.branches) return;
+    if (!budget.rows || !budget.branches) return globalThis.diag?.('skip 11313');
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
-    if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
+    if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return globalThis.diag?.('skip 11315');
     const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target);
-    if (!starts?.length) return;
+    if (!starts?.length) return globalThis.diag?.('skip 11317');
     let input;
     const aggregate = new Map();
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     const table = (_, inputs, ask) => {
       if (fixedDamage) {
-        if (inputs.length) throw UNRESOLVED_DRY;
+        if (inputs.length) throw (globalThis.diag?.('throw 11324'),UNRESOLVED_DRY);
         return new Map([[null, ask([])]]);
       }
-      if (inputs.length !== 1 || inputs[0].rec !== participant || (input && input.stat !== inputs[0].stat)) throw UNRESOLVED_DRY;
+      if (inputs.length !== 1 || inputs[0].rec !== participant || (input && input.stat !== inputs[0].stat)) throw (globalThis.diag?.('throw 11327'),UNRESOLVED_DRY);
       input = inputs[0];
       const space = training.spaceOf(participant, input.stat);
       const rows = new Map();
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
         if (!verifying) {
-          if (!budget.rows) throw UNRESOLVED_DRY;
+          if (!budget.rows) throw (globalThis.diag?.('throw 11334'),UNRESOLVED_DRY);
           budget.rows--;
         }
         const row = ask([value]);
-        if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
+        if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw (globalThis.diag?.('throw 11338'),UNRESOLVED_DRY);
         rows.set(value, row);
       }
       return rows;
@@ -11344,14 +11345,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const fixedCrit = target.kn.known && !hit.suppress && hit.draws.length === 2 &&
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
     const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit }, ctx, ({ branch, effect, hasEvent, watchEvent, assign }) => {
-      if (effect !== branch.move) throw UNRESOLVED_DRY;
+      if (effect !== branch.move) throw (globalThis.diag?.('throw 11347'),UNRESOLVED_DRY);
       if (!verifying) {
-        if (!budget.branches) throw UNRESOLVED_DRY;
+        if (!budget.branches) throw (globalThis.diag?.('throw 11349'),UNRESOLVED_DRY);
         budget.branches--;
         if (seen) for (const [j, [, id]] of assign.entries()) seen[j].add(id);
       }
       const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table);
-      if (!rows) throw UNRESOLVED_DRY;
+      if (!rows) throw (globalThis.diag?.('throw 11354'),UNRESOLVED_DRY);
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].flat()), verifying, budget)) : null;
       for (const [value, row] of rows) {
@@ -11367,17 +11368,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
     });
-    if (!replay) return;
+    if (!replay) return globalThis.diag?.('skip 11370');
     const first = (target.kn.known || fixedDamage) && prep.firstMove === hit.source ? hit.source : null;
     const ask = assign => {
-      replay(assign, true, 1);
+      globalThis.diag?.("branch "+assign.map(x=>x[1]).join(",")); replay(assign, true, 1);
       if (first) for (const [slot, id] of assign) {
         const start = freshVolatile(slot, id, first);
         if (start?.event) replay(assign, true, 1, start);
       }
     };
     const choices = hiddenAlternatives(null, prep.slots, ask, { fixedCrit, first });
-    if (choices === false || !aggregate.size) return;
+    if (choices === false || !aggregate.size) return globalThis.diag?.('skip 11380');
     if (seen) {
       // Check even the individual alternatives the lookup recorder
       // considered inert. Verification must not spend the proof budget.
@@ -11399,7 +11400,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (fixedDamage) return training.fixedDamage(hit, aggregate.get(null));
     return training.damage(hit, [input], ([value]) => {
-      if (!aggregate.has(value)) throw UNRESOLVED_DRY;
+      if (!aggregate.has(value)) throw (globalThis.diag?.('throw 11402'),UNRESOLVED_DRY);
       return [...aggregate.get(value)];
     });
   }
@@ -11408,10 +11409,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // all possible starting HP displays. An event needing another random
   // draw or an unmodelled stat makes the entire reading unusable.
   function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget) {
-    if (!verifying && starts.length * amounts.size > budget.probes) throw UNRESOLVED_DRY;
+    if (!verifying && starts.length * amounts.size > budget.probes) throw (globalThis.diag?.('throw 11411'),UNRESOLVED_DRY);
     const changed = new Map();
     const undo = [];
-    const fail = () => { throw UNRESOLVED_DRY; };
+    const fail = () => { throw (globalThis.diag?.('throw 11414'),UNRESOLVED_DRY); };
     let chance, flipped;
     const restore = snapshot(battle);
     const query = (amount, max, hp, face) => {
@@ -11472,19 +11473,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint ||
         (move.spreadHit && !training.repeatHit) ||
         move.basePowerCallback || move.damageCallback || (move.damage && !fixedDamage) || move.ohko ||
-        move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage) return;
+        move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage) return globalThis.diag?.('skip 11475');
     const handlers = () => battle.findEventHandlers(target, 'Damage', source);
     if (!collect && hiddenSlots.length) {
       // A simple dry row starts at the prepared move and ends
       // before Damage. Use it only when neither boundary can vary.
       // Otherwise read a full table within each assignment.
-      if (!prepLooked?.trainingSlots || prepLooked.hits !== 1) return;
+      if (!prepLooked?.trainingSlots || prepLooked.hits !== 1) return globalThis.diag?.('skip 11481');
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
         return storedAlternatives(hit);
       }
-    } else if (!collect && !training.outgoing && handlers().length) return;
+    } else if (!collect && !training.outgoing && handlers().length) return globalThis.diag?.('skip 11487');
     const undo = [];
     let dependent = false;
     const readers = new Map();
@@ -11553,14 +11554,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!dependent && !readers.size && Number.isInteger(real) && real > 0 && row.every(n => n === real)) {
             return collect ? collect(hit, [], () => row) : training.fixedDamage(hit, new Set(row));
           }
-          return;
+          return globalThis.diag?.('skip 11556');
         } finally { trainingRoll = null; }
       }
       const check = rowAt([]);
-      if (!readers.size || check?.[face.value] !== real) return;
+      if (!readers.size || check?.[face.value] !== real) return globalThis.diag?.('skip 11560');
       fixed = true;
       const inputs = Array.from(readers, ([rec, stat]) => ({ rec, stat }));
-      if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
+      if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return globalThis.diag?.('skip 11563');
       return (collect || training.damage)(hit, inputs, values => {
         const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
         return rowAt(patches);
@@ -11744,7 +11745,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const hit = target && pendingHits.get(target);
         if (!hit || hit.source !== source || hit.move !== effect || hit.real !== damage[i]) continue;
         pendingHits.delete(target);
+        const attempt={at:battle.log.length,turn:battle.turn, kind:"hit", move:hit.move.id, a:byPokemon.get(hit.source)?.id,b:byPokemon.get(hit.target)?.id, log:[]};
+        globalThis.diag = x => {attempt.log.push(x)};
         const apply = independent(() => trainingRows(hit), null);
+        globalThis.diag=null;
+        attempt.ready=!!apply;
+        globalThis.evAudit?.push(attempt);
         if (apply) edits.push(apply);
       }
       const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
@@ -11757,11 +11763,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (hit && hit.source === source && hit.move === effect && hit.real === damage[0]) {
         if (prepLooked) prepLooked.spreads++;
         pendingHits.delete(target);
+        const attempt={at:battle.log.length,turn:battle.turn, kind:"hit", move:hit.move.id, a:byPokemon.get(hit.source)?.id,b:byPokemon.get(hit.target)?.id, log:[]};
+        globalThis.diag = x => {attempt.log.push(x)};
         const apply = independent(() => trainingRows(hit), null);
+        globalThis.diag=null;
+        attempt.ready=!!apply;
+        globalThis.evAudit?.push(attempt);
         const before = target.hp;
         const start = battle.log.length;
         const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
-        if (effect.recoil && !hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
+        attempt.ko=target.hp===0; attempt.line=channelView(battle.log.slice(start),channel)[0]?.line; if (effect.recoil && !hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
           hitForRecoil.set(effect, hitForRecoil.has(effect) ? null : {
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
           });
@@ -11852,7 +11863,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let apply;
       try {
         rowRun = { restore: null };
+        const attempt={turn:battle.turn, at:start,kind:"change",b:byPokemon.get(p)?.id, log:[]};
+        globalThis.diag=x=>{attempt.log.push(x)};
         apply = independent(() => read(ask), null);
+        globalThis.diag=null;
+        attempt.ready=!!apply;
+        globalThis.evAudit?.push(attempt);
       } finally {
         rowRun = previous;
         for (const restore of undo.reverse()) restore();

@@ -750,23 +750,23 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const budget = counter ? 'counter' : condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
-        p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
+        p.baseMaxhp !== p.maxhp || !remaining[budget]) return globalThis.diag?.('EV 753');
     const change = healthChange(context, rec);
-    if (!change) return;
+    if (!change) return globalThis.diag?.('EV 755');
     const { line, at, before, previous, after, tags } = change;
-    if (tags.of || afterMove && after.kind !== '-damage') return;
+    if (tags.of || afterMove && after.kind !== '-damage') return globalThis.diag?.('EV 757');
     if (effect.effectType === 'Status') {
       // The cause can name a different status. Require the exact status
       // on the HP display and the simulator's full line after the call.
       if (after.kind !== '-damage' || !line.split('|')[3]?.split(' ').includes(effect.id) ||
-          (counter ? battle.dex.conditions.get(tags.from || '').effectType !== 'Status' : tags.from !== effect.id)) return;
+          (counter ? battle.dex.conditions.get(tags.from || '').effectType !== 'Status' : tags.from !== effect.id)) return globalThis.diag?.('EV 762');
     } else {
       const from = weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
-      if (tags.from !== from) return;
+      if (tags.from !== from) return globalThis.diag?.('EV 765');
     }
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
-    if (own < 0) return;
+    if (own < 0) return globalThis.diag?.('EV 769');
     const path = healthPath(chains, rec, space, previous, at);
     const transfers = suggest?.history && [];
     let control;
@@ -777,10 +777,10 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       if (!ends) continue;
       const starts = path.starts(max, displays, before.token);
       for (const hp of starts || []) {
-        if (!remaining[budget]) return;
+        if (!remaining[budget]) return globalThis.diag?.('EV 780');
         remaining[budget]--;
         const result = ask(max, hp);
-        if (result == null) return;
+        if (result == null) return globalThis.diag?.('EV 783');
         if (!ends.includes(result)) continue;
         if (j === own && hp === p.hp) control = result;
         if (transfers) transfers.push([j, hp, result]);
@@ -789,10 +789,10 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     }
     if (transfers) {
       suggest.history.set(at, { transfers });
-      return;
+      return globalThis.diag?.('EV 792');
     }
     if (suggest?.at === at) return suggest.take(path.proposal());
-    if (control === undefined) return;
+    if (control === undefined) return globalThis.diag?.('EV 795');
     return () => {
       if (tainted() || p.hp !== control || battle.log[at] !== line || battle.log.length <= at) return;
       const prior = evSummary(rec.kn);
@@ -973,18 +973,18 @@ function damageReader(context, spaceOf, displaysFor, chains) {
   const attacks = context.suggest?.outgoing && new Map();
   return (hit, inputs, ask) => {
     const target = byPokemon.get(hit.target);
-    if (tainted() || !unchanged(target) || !remaining) return;
+    if (tainted() || !unchanged(target) || !remaining) return globalThis.diag?.('EV 976');
     const axes = [];
     for (const { rec, stat } of inputs) {
-      if (!unchanged(rec) || rec.unmapped.has(stat) || rec.deps[stat]) return;
+      if (!unchanged(rec) || rec.unmapped.has(stat) || rec.deps[stat]) return globalThis.diag?.('EV 979');
       const own = rec.pokemon.storedStats[stat];
-      if (own !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return;
+      if (own !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return globalThis.diag?.('EV 981');
       const space = spaceOf(rec, stat);
       axes.push({ rec, stat, space, own: space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
     }
     const size = axes.reduce((n, axis) => n * axis.alive.length, 1);
     if (size <= reserved) reserved -= size;
-    if (remaining <= reserved) return;
+    if (remaining <= reserved) return globalThis.diag?.('EV 987');
     // Ask while the original simulator call is still on the stack, then
     // require the anticipated line to fall inside that very call.
     const expected = battle.log.length;
@@ -1003,12 +1003,12 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       if (at < expected) { previous = hp; previousAt = at; }
       else { current = hp; lineAt = at; break; }
     }
-    if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return;
+    if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return globalThis.diag?.('EV 1006');
     const shared = previous.kind === '-sethp';
-    if (shared && context.suggest?.at !== lineAt) return;
+    if (shared && context.suggest?.at !== lineAt) return globalThis.diag?.('EV 1008');
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
     const maxima = maxHP?.values || [target.pokemon.maxhp];
-    if (maxHP && target.pokemon.maxhp !== target.pokemon.baseMaxhp) return;
+    if (maxHP && target.pokemon.maxhp !== target.pokemon.baseMaxhp) return globalThis.diag?.('EV 1011');
     const losses = new Map();
     // With just one unknown input every row is evaluated. A two-input
     // search can leave pairs unasked, so keep its marginal proof only.
@@ -1044,14 +1044,14 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     }
     const rolled = new Map();
     const hpAlive = supportDamage(axes, maxima, losses, (values, i) => {
-      if (remaining <= reserved) return;
+      if (remaining <= reserved) return globalThis.diag?.('EV 1047');
       remaining--;
       const row = ask(values);
       if (roll && (path || attacks)) roll.rows[i] = row;
       if (row && path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
       return row;
     });
-    if (!hpAlive) return;
+    if (!hpAlive) return globalThis.diag?.('EV 1054');
     if (globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS) {
       // Check the completed projection against the unabridged product.
       const width = axes[1]?.alive.length || 1;
@@ -1074,11 +1074,11 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       }
     }
     return (start, end) => {
-      if (tainted() || start !== expected || lineAt >= end) return;
+      if (tainted() || start !== expected || lineAt >= end) return globalThis.diag?.('EV 1077');
       if (path) {
         if (context.suggest?.history && roll) {
           context.suggest.history.set(lineAt, { axis: axes[0], roll });
-          return;
+          return globalThis.diag?.('EV 1081');
         }
         for (const [loss, mask] of rolled) {
           for (const [i, first, last] of exits.get(loss) || []) path.keep(i, first, last, mask);
@@ -1098,16 +1098,16 @@ function damageReader(context, spaceOf, displaysFor, chains) {
           if (context.suggest.refit === axis.rec.id && (!context.suggest.lastHit || context.suggest.at === lineAt)) {
             context.suggest.take({ axis, hits, refit: true });
           }
-          return;
+          return globalThis.diag?.('EV 1101');
         }
         if (context.suggest.at === lineAt) return context.suggest.take({ axis, hits });
         if (axis.alive[axis.own]) attacks.set(axis.space, hits);
       }
-      if (axes.some(axis => !axis.alive[axis.own]) || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return;
+      if (axes.some(axis => !axis.alive[axis.own]) || !hpAlive[maxima.indexOf(hit.target.maxhp)]) return globalThis.diag?.('EV 1106');
       const before = new Map(axes.map(({ rec }) => [rec, evSummary(rec.kn)]));
       if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
       if (path) {
-        if (!path.apply()) return;
+        if (!path.apply()) return globalThis.diag?.('EV 1110');
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
         if (maxHP) project(target, 'hp', maxHP, hpAlive);

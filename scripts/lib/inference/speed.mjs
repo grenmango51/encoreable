@@ -1343,14 +1343,17 @@ export function attachSpeed(battle, {
       }
     }
     const pushPairRule = ({ u, v, S }) => {
+      const o={kind:"order",turn:S.turn,a:byPokemon.get(u.pokemon)?.id,b:byPokemon.get(v.pokemon)?.id,reason:"unseen"};
+      globalThis.evAudit?.push(o);
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
       const pu = prioritiesIn(u, S);
       const pv = prioritiesIn(v, S);
+      o.reason=(!pu.length||!pv.length)?"unknown priority":"priority differs";
       if (!pu.length || !pv.length || Math.max(...pu) !== Math.min(...pv)) return;
       const X = byPokemon.get(u.pokemon);
       const Y = byPokemon.get(v.pokemon);
       const rule = X && Y && X !== Y ? ruleOf(X, Y, S.speeds, S.turn, `${label(X)} ${verbOf(u.action)} before ${label(Y)}`) : null;
-      if (rule) rules.push(rule);
+      o.reason=rule?"rule":"no speed"; if (rule) rules.push(rule);
     };
     const rules = [];
     for (const pair of pairs) if (!pair.atCutoff) pushPairRule(pair);

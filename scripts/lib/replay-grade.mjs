@@ -455,6 +455,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
       tail.push(String(message).slice(0, 260));
       if (tail.length > 4) tail.shift();
     } });
+    row.detail={attempts:globalThis.evAudit,view:globalThis.evView,ev:inf.events?.map(e=>[e.turn,e.what,e.cuts?.map(c=>[c.id,c.before>c.after])]),mon:inf.pokemon?.filter(p=>!p.known && p.seen).map(p=>[p.id,p.name,p.spreads===p.from,inf.equipment.get(p.id)?.items.length,inf.equipment.get(p.id)?.abilities.length]),checks:inf.checks?.slice(-4)};
     row.events = inf.work?.events;
     row.rebuildEvents = inf.census?.counts?.['rebuilds events'] ?? 0;
     row.probes = inf.work?.probes;
