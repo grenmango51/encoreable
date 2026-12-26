@@ -800,6 +800,26 @@ function stirred(lines) {
   });
 }
 
+// Before 1 October 2024 (00f3bdc3d), copying the same lasting effect
+// again did not restart it. Reuse its announcement only while neither
+// participant nor their effects have changed.
+function copiedAgain(lines) {
+  if (!playedBefore(lines, Date.UTC(2024, 9, 1, 13, 2, 22)) || !lines.some(l => l.startsWith('|-copyboost|'))) return lines;
+  let copy;
+  return lines.flatMap((line, i) => {
+    if (/^\|(?:switch|drag|replace|swap|faint|-transform|-start|-end|-clearallboost)\|/.test(line)) copy = null;
+    if (!line.startsWith('|-copyboost|')) return [line];
+    const prior = lines[i - 1];
+    if (line === copy?.line && prior === copy.move) return [copy.start, line];
+    const [, , who, , from = ''] = line.split('|'), effect = prior?.split('|')[3], move = lines[i - 2];
+    copy = null;
+    if (move?.startsWith(`|move|${who}|`) && from === `[from] move: ${move.split('|')[3]}` &&
+        effect?.startsWith('move: ') && prior === `|-start|${who}|${effect}|[silent]` &&
+        !Dex.moves.get(effect.slice(6)).condition?.duration) copy = { line, move, start: prior };
+    return [line];
+  });
+}
+
 // Someone else can take over for a player, or a player go by another name, and the lines
 // after it name that one. The side stays under its first name here.
 function tookOver(lines) {
@@ -892,5 +912,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
