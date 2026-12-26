@@ -8025,6 +8025,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         undo();
       }
     });
+    // A prepared EV event caches the whole set of outcomes, including
+    // whether it reached a chance. A single cached face cannot tell us that.
+    if (ev && ctx.preparedEvent) return run();
     // On a cache hit there is no event to dispatch. Install a hidden
     // assignment only around a fresh simulator question.
     return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`,
@@ -8258,8 +8261,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!events.has(key)) {
             if (events.size >= 8192) throw UNRESOLVED_DRY;
             const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
+            // An unshown item may toss a coin even when both outcomes
+            // print the same lines. Keep both answers to that question.
+            // A second draw makes the entire assignment unresolved.
+            let used = false;
+            const ask = face => {
+              used = false;
+              const undo = ev && override(battle, 'randomChance', () => {
+                if (used) throw UNRESOLVED_DRY;
+                used = true;
+                return face;
+              });
+              try { return damageEventShared(prepared, altCtx, T, M, h, x, face); }
+              finally { if (undo) undo(); }
+            };
             try {
-              events.set(key, [damageEventShared(prepared, altCtx, T, M, h, x, false)]);
+              const answers = [ask(false)];
+              if (used) answers.push(ask(true));
+              events.set(key, answers);
             } finally {
               noDice();
             }
