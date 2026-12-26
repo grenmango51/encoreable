@@ -1836,7 +1836,9 @@ export function unshownBy(formatid, set, shares, slot, turns) {
     return key ? [[name, { parts: fractionsIn(shares.get(key)), grows: !keys.includes(key) }]] : [];
   }));
   // What the one that gets it holds can change how much that is (Big Root).
-  const seed = battle.dex.conditions.get('leechseed'), changes = Boolean(mon.getItem().onTryHeal), got = hp => (changes ? battle.runEvent('TryHeal', mon, null, seed, hp) : hp);
+  let by;
+  mon.getItem().onTryHeal?.call({ chainModify: (x) => { by = x; } }, 1, mon, null, battle.dex.conditions.get('leechseed'));
+  const got = hp => (by ? battle.modify(hp, by) : hp);
   return (max, given) => {
     const displays = healthDisplays(mon, false, max);
     let hidden, token, wrong = 0;
