@@ -3199,6 +3199,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const fitOrder = async (model, { trial: base, moved }) => {
       const known = new Map(), pairs = [], formes = new Set();
+      // Another item can put an earlier turn out of order. The hits
+      // matched before that change still need their investments.
+      const through = difference(better(best.score, base.score) ? best : base);
       let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
@@ -3261,7 +3264,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const natures = model.dex.natures.all().filter(n => !formes.has(slot) ||
               ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
             sets = replace(sets, slot, belowSpeed(model, slot, set, heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
-              natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, difference(base))) ||
+              natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, through)) ||
               { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
