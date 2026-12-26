@@ -5651,6 +5651,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
+          // The Speeds that put them in order can have taken points that a hit before was fitted with.
+          if (step && !further() && readable(step.trial)) await solveHits(step.trial);
           if (!further() && !chaining && order !== 'chain') await tryPacers(model);
         } finally { model.destroy(); }
         if (further()) break experiments;
