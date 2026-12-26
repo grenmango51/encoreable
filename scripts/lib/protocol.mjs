@@ -326,11 +326,14 @@ export function illusionStays(lines, sheets) {
 // What leaves a Pokemon with another ability and says so with `|-activate|`.
 const GIVES_ABILITY = /^(?:(?:move: )?Skill Swap|ability: (?:Mummy|Lingering Aroma|Wandering Spirit))$/;
 
+/** One hit on its way out: Showdown leaves the Illusion of a Pokemon being called back as it is. */
+export const CALLED_BACK = /^\|-activate\|[^|]*\|move: Pursuit$/;
+
 /**
  * The switch-ins `illusionStays` lists that nothing settles, as
  * `{ at, end, turn, slot, side, name }`. A stay is the Pokemon shown when it
  * took a hit from another Pokemon's move while Illusion was unsuppressed and
- * stood, with no `|replace|` after it - a hit always breaks Illusion - used a
+ * stood, with no `|replace|` after it - a hit always breaks Illusion, but on the way out - used a
  * move only its own sheet has, triggered an ability or Mega forme the Illusion
  * user cannot have, showed its own exact max HP and one no spread of the
  * Illusion user gives, or came in while the Illusion user was seen elsewhere or
@@ -390,6 +393,7 @@ export function unsettledStays(lines, sheets) {
       || (!revived && seen.slice(0, stay.at).some(line => line.startsWith('|faint|') && zoroarkIs(line)));
     let mover = null;
     let suppressed = hasGas;
+    let leaving = false;
     let abilitySpoiled = false;
     let moveSpoiled = false;
     let end = seen.length;
@@ -421,7 +425,8 @@ export function unsettledStays(lines, sheets) {
         const ab = /\[from\] ability: ([^|]+)/.exec(seen[j]);
         if (ab && !seen[j].includes('[of]') && !zoroark.abilities.has(idOf(ab[1]))) settled = true;
       }
-      if (!settled && !suppressed && q[1] === '-damage' && !seen[j].includes('[from]') && !/^0\b/.test(q[3] || '') && mover && mover !== q[2]) settled = true;
+      if (CALLED_BACK.test(seen[j])) leaving = true;
+      if (!settled && !suppressed && !leaving && q[1] === '-damage' && !seen[j].includes('[from]') && !/^0\b/.test(q[3] || '') && mover && mover !== q[2]) settled = true;
       if (!settled && !moveSpoiled && q[1] === 'move' && !seen[j].includes('[from]')) {
         const move = idOf(q[3]);
         if (move !== 'struggle' && shown.moves.has(move) && !zoroark.moves.has(move)) settled = true;

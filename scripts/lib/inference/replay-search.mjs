@@ -1382,6 +1382,31 @@ async function changingItems(validator, trial, { s, i }, turn, events, wanted) {
   return [...changing];
 }
 
+// Which of these moves a Pokemon could not pick at the start of a turn, as it is and with each item
+// that bars some (Assault Vest).
+async function barredMoves(validator, trial, { s, i, items: free }, turn, moves) {
+  const set = trial.sets[s][i], { dex } = validator, items = free.length ? dex.items.all().filter(item => item.onDisableMove && canHold(validator, set, item)) : [];
+  const names = [set.item, ...items.map(item => item.name).filter(name => name !== set.item)];
+  let barred;
+  await playedAgain(trial, turn, (b) => {
+    const { makeRequest } = b;
+    b.makeRequest = function (...args) {
+      const mon = !barred && this.turn === turn && this.getAllActive().find(x => x.set === this.sides[s].team[i]);
+      if (mon) barred = withEach(this, mon, names, () => {
+        const { moveSlots } = mon;
+        mon.moveSlots = moves.map(name => ({ ...dex.moves.get(name), move: name, pp: 1, ...moveSlots.find(x => x.id === toID(name)), disabled: false }));
+        try {
+          this.runEvent('DisableMove', mon);
+          for (const { id } of mon.moveSlots) this.singleEvent('DisableMove', this.dex.getActiveMove(id), null, mon);
+          return mon.moveSlots.filter(x => x.disabled || x.pp <= 0).map(x => x.move);
+        } finally { mon.moveSlots = moveSlots; }
+      });
+      return makeRequest.apply(this, args);
+    };
+  });
+  return names.map((item, k) => ({ item, moves: barred?.[k] || [] }));
+}
+
 // Why no die could have made a move miss in that turn: the abilities and items without
 // which Showdown answers with a lower accuracy, and the sets that brought them. One can
 // have come to its holder in battle (Skill Swap).
@@ -4969,6 +4994,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const moves = [...new Set([...shown(foe), ...sealed.filter(Boolean)])];
           if (moves.length <= 4 && moves.length > shown(foe).length && await tryChange(foe, { moves })) return true;
         }
+      }
+      // Or an item bars all it knows (Assault Vest), or a foe did (Taunt), where it was only guessed to know another.
+      const own = shown(struggled), { species, item: held } = best.sets[struggled.s][struggled.i];
+      const pool = struggled.pinned ? [] : [...replayMovePool(validator.dex, formatid, validator.dex.species.get(species).id)].map(id => validator.dex.moves.get(id).name);
+      for (const { item, moves: barred } of pool.length ? await barredMoves(validator, best, struggled, diff.turn, [...new Set([...own, ...pool])]) : []) {
+        if (!barred.length || !own.every(move => barred.includes(move))) continue;
+        const trial = !done() && await test(replace(best.sets, struggled, { moves: own.length ? own : barred.slice(0, 1), ...item !== held && { item } }), best);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (!further() && readable(trial)) await solveHits(trial);
+        if (further()) return true;
       }
       return false;
     };
