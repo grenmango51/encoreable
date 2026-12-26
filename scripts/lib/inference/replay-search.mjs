@@ -4433,7 +4433,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, { ability }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          if (!further()) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:ability`] });
+          const step = { trial, moved: [`${slot.side}:${slot.i}:ability`] };
+          if (!further()) await inPlace(model, step);
+          // The faster actor can still be behind an ability that changed
+          // the other move's priority. Try the two abilities together.
+          if (!further() && actors[0] === slot && actorsOf(difference(trial))[0] === slot) await ranked(model, step, 1);
           if (further()) return true;
         }
         // Or the guess gave it one that it never had (Choice Scarf).

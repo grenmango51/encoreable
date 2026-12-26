@@ -221,7 +221,8 @@ When a Champions spectator sees a different knockout, the search can
 try another ability and adjust the earlier opponent's investment before
 asking for new spreads under the proposed equipment.
 A forme change by an ability modifying a move can announce its user
-before the move itself. A Speed edit can also require a second change to preserve a previous
+before the move itself. A new ability affecting Speed can still need
+another on the opponent to remove guessed priority. A Speed edit can also require a second change to preserve a previous
 order. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. When resuming a trial after team selection, a refused choice
