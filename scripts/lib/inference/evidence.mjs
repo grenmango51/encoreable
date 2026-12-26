@@ -11938,6 +11938,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         return out;
       }
+      // Some self-targeted status moves pay their cost directly in Hit.
+      // The loss itself names no cause. Require the public move, its
+      // original callback and just one line from that callback.
+      if (name === 'Hit' && !state.dry && !state.ended && effect === move && effect?.effectType === 'Move' &&
+          p === source && byPokemon.has(p) && effect.target === 'self' && effect.category === 'Status' &&
+          /\.directDamage\(/.test(effect.onHit) && battle.dex.moves.get(effect.id).onHit === effect.onHit &&
+          battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${effect.name}|${p}`)) {
+        const apply = readChange(p, run, ask => training.residual(byPokemon.get(p), effect, ask, false));
+        const out = run();
+        apply?.();
+        return out;
+      }
       // Showdown calls Eat with the item's own state before clearing
       // the slot. Require the public consumption and the same holder
       // and item. Only a single matching HP change can supply evidence.
