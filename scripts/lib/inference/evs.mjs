@@ -1202,14 +1202,14 @@ function readTraining(context) {
     state,
     spaceOf,
     damageStarts(target) {
-      const d = healthChange(context, target);
+      const d = healthChange(context, target, battle.log.length, true);
       if (!d || d.after.kind !== '-damage' || d.tags.from) return;
       const space = spaceOf(target, 'hp');
       const starts = [];
       for (const [j, max] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
         const displays = displaysFor(target, max);
-        if (!displays.has(d.after.token)) continue;
+        if (d.after.token !== '0' && !displays.has(d.after.token)) continue;
         for (const hp of displays.get(d.before.token) || []) starts.push([max, hp]);
       }
       return starts;

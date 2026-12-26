@@ -739,8 +739,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   investments count as zero in the pin and in the packed witness.
   The EV reader uses the shared simulator damage rows for direct hits that
   read at most one unresolved stored stat per participant. For an ordinary
-  knockout with no uncertain preparation or delivery, every roll reaching
-  the preceding HP fits. Stop a row when a roll reaches every possible
+  knockout every roll reaching the preceding HP fits. Under hidden
+  equipment, ask about preparation and delivery on their own budget.
+  A raw roll that already supports every starting HP needs no further
+  delivery probes. Stop a row when a roll reaches every possible
   starting HP. The same lower bound applies to fixed damage.
   For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go

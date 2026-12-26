@@ -11305,18 +11305,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A fixed hit asks one amount per assignment. Allow a second
   // preparation for the possible opening condition of a held item.
   const forFixed = preparationBudget(MAX_HIDDEN_COMBOS * 2);
-  function storedAlternatives(hit) {
+  const forKnockout = preparationBudget();
+  function storedAlternatives(hit, knockout) {
     const prep = prepLooked;
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
     const fixedDamage = !!hit.move.damage;
     if (fixedDamage && target.kn.known) return;
-    const budget = fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
+    const budget = knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
     if (!budget.rows || !budget.branches) return;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
     const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target);
     if (!starts?.length) return;
+    const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
     const seen = verifyHidden() && prep.slots.map(() => new Set());
@@ -11336,7 +11338,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!budget.rows) throw UNRESOLVED_DRY;
           budget.rows--;
         }
-        const row = ask([value]);
+        const row = ask([value], verifying ? undefined : enough);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
         rows.set(value, row);
       }
@@ -11354,13 +11356,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table);
       if (!rows) throw UNRESOLVED_DRY;
+      // We retain raw hits as well as Damage outcomes. A raw roll
+      // already covering every start needs no extra support.
+      const probe = row => verifying || !knockout || !row.some(n => n >= enough);
       const changed = hasEvent ? watchEvent(() =>
-        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].flat()), verifying, budget)) : null;
+        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
-          if ([...all].some(n => !aggregate.get(value)?.has(n))) {
+          const kept = aggregate.get(value);
+          // A knockout only asks whether some amount reaches the
+          // displayed HP. Verify that predicate with complete rows.
+          if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
+            [...all].some(n => !kept.has(n)))) {
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
@@ -11485,10 +11494,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
-        // A knockout only uses the ordinary rows, leaving the full
-        // preparation and Damage event budget for surviving targets.
-        if (knockout) return;
-        return storedAlternatives(hit);
+        return storedAlternatives(hit, knockout);
       }
     } else if (!collect && !training.outgoing && handlers().length) return;
     const undo = [];
