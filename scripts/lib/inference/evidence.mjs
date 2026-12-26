@@ -8007,7 +8007,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // A move may queue its own user's faint before calculating damage.
       // Once queued, zero is the same under every starting spread.
       let queuing = false;
-      if (training && original.move.selfdestruct) {
+      // dbf583035 to d0e3531e8 cleared the user's status here.
+      // With a status the queued user need not have today's state.
+      if (training && original.move.selfdestruct && !source.status) {
         const faint = battle.faint;
         undo.push(override(battle, 'faint', function (p, from, move) {
           if (reading !== 'preparation' || p !== source || from !== source || move !== battle.activeMove) {
