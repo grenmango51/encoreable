@@ -740,6 +740,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
+  For two unknown inputs, keep the maxima supported by each asked pair.
+  An unasked pair keeps all maxima. At the end, intersect hits that read
+  the same two stored stats and maximum, then project back through the
+  other observations and the recipient’s HP links. Private trials contribute nothing.
   When the sole unknown input is the recipient's stored stat, carry
   that stat with each possible current HP at each maximum, including
   through visible recovery. A gap loses the exact HP. For counts, slider

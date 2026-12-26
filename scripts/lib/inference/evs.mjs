@@ -8,6 +8,7 @@ import { fullEvs, STAT_IDS } from './knowledge.mjs';
 import { settledEntrances } from '../replay-source.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
+import { count } from './census.mjs';
 import { attachSpeed } from './speed.mjs';
 import { trainingEvidence } from './evidence.mjs';
 import { couldDisguise, identName, identSide, tagsOf } from '../reconstruct.mjs';
@@ -882,11 +883,106 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
   };
 }
 
+const DAMAGE_ROWS = 36_000;
+
+// A simulator row says which maxima work with a pair of stored stats.
+// Missing rows allow every maximum. Intersect only hits that read the
+// very same inputs, after their log lines have been confirmed.
+function damageLinks() {
+  const links = [];
+  let room = DAMAGE_ROWS;
+  function collect(axes, target, maximum, losses) {
+    if (!maximum || axes.length !== 2) return;
+    const side = axes.findIndex(a => a.rec === target);
+    if (side < 0) return;
+    const own = axes[side], other = axes[1 - side], width = own.alive.length;
+    const size = width * other.alive.length;
+    const prior = links.find(x => x.maximum === maximum && x.own.space === own.space && x.other.space === other.space);
+    if (!prior && size > room) return;
+    const masks = new Map();
+    for (const [n, indices] of losses) masks.set(n, indices.reduce((bits, i) => bits | storedBit(i), 0n));
+    const at = (i, j) => side ? i * width + j : j * width + i;
+    const cells = new Array(size);
+    let asked = 0;
+    return {
+      note(i, j, row) {
+        asked++;
+        let support = 0n;
+        for (const n of row) support |= masks.get(n) ?? 0n;
+        cells[at(i, j)] = support;
+      },
+      verify(i, j, k) {
+        if (!((cells[at(i, j)] ?? -1n) & storedBit(k))) throw new Error('VERIFY_ROWS lost a compatible maximum');
+      },
+      apply() {
+        const witness = cells[other.own * width + own.own] ?? -1n;
+        if (!(witness & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
+        count('EV stat pair rows retained', asked);
+        if (prior) {
+          count('EV hits joined on both stats');
+          cells.forEach((bits, i) => { prior.cells[i] = (prior.cells[i] ?? -1n) & bits; });
+        } else {
+          links.push({ maximum, own, other, cells });
+          room -= size;
+        }
+      },
+    };
+  }
+  function finish({ battle, events }) {
+    // At most a few passes. Every pass is a complete projection against
+    // the current domains. Stopping early only retains extra support.
+    for (let pass = 0; pass < 3; pass++) {
+      let changed = false;
+      for (const { maximum, own, other, cells } of links) {
+        const { rec, stat, space } = own;
+        const old = rec.links?.get(stat);
+        const cols = space.allowed, rows = other.space.allowed;
+        const hp = maximum.allowed.reduce((mask, yes, i) => yes ? mask | storedBit(i) : mask, 0n);
+        const allowed = Array(cols.length).fill(hp);
+        if (old) for (let j = 0; j < cols.length; j++) {
+          const bit = storedBit(j);
+          allowed[j] = old.support.reduce((mask, bits, k) => bits & bit ? mask | storedBit(k) : mask, 0n) & hp;
+        }
+        const byColumn = Array(cols.length).fill(0n), live = new Uint8Array(rows.length);
+        for (let i = 0; i < rows.length; i++) if (rows[i]) {
+          for (let j = 0; j < cols.length; j++) if (cols[j]) {
+            const mask = (cells[i * cols.length + j] ?? -1n) & allowed[j];
+            if (!mask) continue;
+            byColumn[j] |= mask;
+            live[i] = 1;
+          }
+        }
+        const support = maximum.values.map((_, k) => {
+          const bit = storedBit(k);
+          return byColumn.reduce((mask, bits, j) => bits & bit ? mask | storedBit(j) : mask, 0n);
+        });
+        if (byColumn.some((bits, j) => cols[j] && bits !== allowed[j])) {
+          (rec.links ??= new Map()).set(stat, { maximum, axis: own, support });
+          changed = true;
+        }
+        const before = new Map();
+        for (const [axis, retained] of [[own, byColumn], [other, live], [{ rec, stat: 'hp', space: maximum }, support]]) {
+          if (!axis.space.allowed.some((yes, i) => yes && !retained[i])) continue;
+          if (!before.has(axis.rec)) before.set(axis.rec, evSummary(axis.rec.kn));
+          project(axis.rec, axis.stat, axis.space, retained);
+          changed = true;
+        }
+        if (before.size) events.push({
+          turn: battle.turn, what: 'Linked hits', shown: `${other.rec.name} and ${rec.name}`,
+          cuts: Array.from(before, ([rec, previous]) => cut(rec, previous)),
+        });
+      }
+      if (!changed) break;
+    }
+  }
+  return { collect, finish };
+}
+
 // A row can add support to either stored stat or to the target's
 // maximum. Stop looking for a partner once the value has one. If a
 // maximum is still unsupported, ask every remaining row until it too
 // has support. Neither the order nor a sample can prove an exclusion.
-function supportDamage(axes, maxima, losses, ask) {
+function supportDamage(axes, maxima, losses, link, ask) {
   const [left, right] = axes;
   const width = right?.alive.length || 1;
   const tested = new Uint8Array(left.alive.length * width);
@@ -899,6 +995,7 @@ function supportDamage(axes, maxima, losses, ask) {
     tested[pos] = 1;
     const row = ask([left.space.values[i], right?.space.values[j] ?? null], i);
     if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return false;
+    link?.note(i, j, row);
     for (const n of row) {
       const compatible = losses.get(n);
       if (!compatible) continue;
@@ -945,10 +1042,10 @@ function supportDamage(axes, maxima, losses, ask) {
 // For a direct nonlethal hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains) {
+function damageReader(context, spaceOf, displaysFor, chains, links) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
-  let remaining = 36_000;
+  let remaining = DAMAGE_ROWS;
   // Do not spend the share of a later hit that would have fitted
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
@@ -992,8 +1089,8 @@ function damageReader(context, spaceOf, displaysFor, chains) {
     const maxima = maxHP?.values || [target.pokemon.maxhp];
     if (maxHP && target.pokemon.maxhp !== target.pokemon.baseMaxhp) return;
     const losses = new Map();
-    // With just one unknown input every row is evaluated. A two-input
-    // search can leave pairs unasked, so keep its marginal proof only.
+    // With one input every row is evaluated, so current HP can be
+    // followed too. With two inputs, keep unasked pairs open.
     const roll = context.suggest && hit.rollAt != null ? { at: hit.rollAt, rows: [] } : null;
     const path = maxHP && axes.length === 1 && axes[0].rec === target ?
       healthPath(chains, target, maxHP, previousAt, lineAt, axes[0], roll) : null;
@@ -1025,7 +1122,8 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       }
     }
     const rolled = new Map();
-    const hpAlive = supportDamage(axes, maxima, losses, (values, i) => {
+    const link = links?.collect(axes, target, maxHP, losses);
+    const hpAlive = supportDamage(axes, maxima, losses, link, (values, i) => {
       if (remaining <= reserved) return;
       remaining--;
       const row = ask(values);
@@ -1048,7 +1146,10 @@ function damageReader(context, spaceOf, displaysFor, chains) {
           if (!losses.has(n)) continue;
           ref[0][a] = 1;
           if (axes[1]) ref[1][b] = 1;
-          for (const j of losses.get(n)) ref.at(-1)[j] = 1;
+          for (const j of losses.get(n)) {
+            link?.verify(a, b, j);
+            ref.at(-1)[j] = 1;
+          }
         }
       }
       if (masks.some((m, j) => m.some((v, k) => ref[j][k] !== v))) {
@@ -1093,6 +1194,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
+        link?.apply();
       }
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
@@ -1134,6 +1236,7 @@ function readTraining(context) {
     return displays.get(key);
   };
   const chains = new Map();
+  const links = context.suggest ? null : damageLinks();
   readHP(context, spaceOf, displaysFor);
   const spaces = new Map();
   const speedInputs = (rec, read, real) => {
@@ -1197,7 +1300,7 @@ function readTraining(context) {
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
-    damage: damageReader(context, spaceOf, displaysFor, chains),
+    damage: damageReader(context, spaceOf, displaysFor, chains, links),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: recoilReader(context, spaceOf, displaysFor, chains),
@@ -1208,6 +1311,7 @@ function readTraining(context) {
       const rules = speed.rules();
       if (tainted()) return;
       speed.apply(rules);
+      links?.finish(context);
       // The sliders can represent one linked pair at a time. Keep the
       // strongest, retaining all other observations as marginals.
       for (const rec of recs) {
