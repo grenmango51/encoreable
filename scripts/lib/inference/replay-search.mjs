@@ -4042,7 +4042,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // One that went ahead only in the trial, and never acted this turn, was dragged
     // out or knocked out first, or flinched. It had chosen something that comes later than every
-    // move it is known by, and than the action shown here.
+    // move it is known by, and than the action shown here. Confusion
+    // or waking can give away that early action before the move line.
     const tryLater = async (model, base = best) => {
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|')), actors = actorsOf(d);
       const slot = actors[1], { dex } = validator;
@@ -4052,7 +4053,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       // An Encore before it acts puts another move in the place of the one it had chosen.
       const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
-      if (!last?.exists || got[1] !== 'move' || !optional.length || slot.pinned ||
+      if (!last?.exists || !optional.length || slot.pinned ||
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
