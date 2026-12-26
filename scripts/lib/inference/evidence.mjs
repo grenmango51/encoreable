@@ -5259,6 +5259,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The handler a recorded name resolves to on an effect, as the simulator
   // resolves it (`onSwitchIn` is an item's or ability's `onStart`).
   let resolveCallback = (p, effect, name) => effect[name];
+  const singleEvent = battle.singleEvent;
   const lookupsNow = () => lookups || (prepLooked && !prepLooked.frozen && !state.dry ? prepLooked.names : null);
   if (hiddenSlots.length) {
     // The simulator's own look-ups of a handler or a name, each recorded as
@@ -5306,7 +5307,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       askedOf(target, callbackName);
       return getCallback.call(this, target, effect, callbackName);
     };
-    const singleEvent = battle.singleEvent;
     battle.singleEvent = function (eventid, effect, effectState, target, ...rest) {
       const into = lookupsNow();
       if (into && target && typeof target === 'object' && (effect?.effectType === 'Item' || effect?.effectType === 'Ability')) {
@@ -8219,7 +8219,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try {
         count('hidden move preparation replays');
         if (start) {
-          battle.singleEvent(start.event, start.effect, source.itemState, source);
+          // This is the exact item we chose, not a lookup of a
+          // handler on the holder. Still record what it calls.
+          singleEvent.call(battle, start.event, start.effect, source.itemState, source);
           if (!source.volatiles[start.effect.id] || draw || battle.log.length !== prep.logAt) throw UNRESOLVED_DRY;
         }
         prep.run();
