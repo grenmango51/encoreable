@@ -172,6 +172,17 @@ function enter(source, played, channel) {
   const sets = ids.map((side, s) => known[s]
     ? Teams.unpack(alignedTeam(source, played.players[s].team, s))
     : setsFromLog(observed, side, formatid, { standIn: true, channel }).sets);
+  // Measurement only: what would be read if these fields had been shown.
+  for (const field of (process.env.ENCOREABLE_ORACLE || '').split(',').filter(Boolean)) for (const [s, team] of sets.entries()) {
+    if (known[s] || !played) continue;
+    const real = Teams.unpack(alignedTeam(source, played.players[s].team, s));
+    for (const [i, set] of team.entries()) {
+      if (!set.boxes || !real[i]) continue;
+      if (field === 'nature') { set.nature = real[i].nature; continue; }
+      if (set.boxes[field] !== 'assumed') continue;
+      set[field] = real[i][field] || ''; set.boxes[field] = 'read';
+    }
+  }
   return {
     formatid, sets, observed, playerNames: players, known, channel, sampleSeed: 1, threads: 1, battleDate, usageFormat,
     usage: expandedFormat(formatid) ? null : usageSpreads()?.spreads,
