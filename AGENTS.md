@@ -31,7 +31,10 @@ that prints no line of its own where what a set shows breaks it. It follows the 
 the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in
 `scripts/lib/older-logs.mjs` does what needs the lines around one: it puts back what an effect announces today, and
 brings what older versions printed at another time (an ability change, a stat item, the cost of Steel Beam, much of Gen 3)
-to the place it has today. A log of today passes through unchanged, and a rule needs a battle of the pinned Showdown as its test. Until November 2023 a published log stated the HP of both sides exactly: `channelOf` reads it as the omniscient view, and the printed maxima hold. From 26 April to 1 May 2026 every format rounded HP down as the Champions formats do, which the format's name then says (`hproundeddownmod`, a rule of ours for how the simulator prints). Before 1 October 2026 Safeguard could block a status on contact silently. The printing rule `silentguardmod` preserves that ambiguity. Gen 3 games from before May 2021 went through the end of a turn effect by effect instead of Pokémon by Pokémon, and Champions games from before 2 December 2026 ran on other numbers: no Showdown we have plays either, so the history leaves them out. Compare such a name with `baseFormat`. The replay entry
+to the place it has today. In Gen 3 a replacement request can publish the last move before
+a delayed miss annotates it. The reader restores that tag and the search can revisit the
+draw across the switch. A final simulator log passes through unchanged, and a rule needs
+a battle of the pinned Showdown as its test. Until November 2023 a published log stated the HP of both sides exactly: `channelOf` reads it as the omniscient view, and the printed maxima hold. From 26 April to 1 May 2026 every format rounded HP down as the Champions formats do, which the format's name then says (`hproundeddownmod`, a rule of ours for how the simulator prints). Before 1 October 2026 Safeguard could block a status on contact silently. The printing rule `silentguardmod` preserves that ambiguity. Gen 3 games from before May 2021 went through the end of a turn effect by effect instead of Pokémon by Pokémon, and Champions games from before 2 December 2026 ran on other numbers: no Showdown we have plays either, so the history leaves them out. Compare such a name with `baseFormat`. The replay entry
 points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
@@ -226,7 +229,8 @@ order. A forme change can separate natures tied on entry, so the
 search tries each even at the same initial Speed. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. A repair of the earlier order tries to keep the
-other stats used in hits matched before the item changed. When resuming a trial after team selection, a refused choice
+other stats used in hits matched before the item changed. If restoring that order disturbs a hit, refit
+it with the new item and Speeds. When resuming a trial after team selection, a refused choice
 points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
 the optional guesses removed. When the refusal names another move,
@@ -261,7 +265,9 @@ try its investment with earlier rolls for both. Recalculate entry
 hazards and delayed heals in Showdown under the trial state. A
 change to a recovery can also need a new spread on the other side.
 These guesses only propose teams and dice for a fresh replay.
-A trial can also reuse the size of an
+Where no fraction fits a named effect but it changed HP by the same
+amount at every maximum tried, the search uses that amount to order
+new guesses. A trial can also reuse the size of an
 unlabelled HP change with the rolls that reached its starting HP.
 When the same recipient takes another hit or recovers in that turn,
 private trials can also use earlier rolls on spread targets. Those
@@ -758,8 +764,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   investments count as zero in the pin and in the packed witness.
   The EV reader uses the shared simulator damage rows for direct hits that
   read at most one unresolved stored stat per participant. For an ordinary
-  knockout with no uncertain preparation or delivery, every roll reaching
-  the preceding HP fits. Stop a row when a roll reaches every possible
+  knockout every roll reaching the preceding HP fits. Under hidden
+  equipment, ask about preparation and delivery on their own budget.
+  A raw roll that already supports every starting HP needs no further
+  delivery probes. Stop a row when a roll reaches every possible
   starting HP. The same lower bound applies to fixed damage.
   For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
