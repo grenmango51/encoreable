@@ -425,6 +425,9 @@ hits used moved the other way. A heal a point off in a percentage can
 also come from the hit before it, and a maximum can move again while its heal
 comes closer. A heal that goes by another Pokémon's stat (Strength Sap) moves that stat.
 
+The census counts spread fitting separately from simulator events. It reports
+annealing steps, constraint scores, roll and HP path queries, and how often
+the final chase reduces the number of constraints left wrong.
 Where the first few steps of a chain do not mend a hit, and before any of them once
 every order has run out, the search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
 each hit. Damage goes by the first over the second, so spreads under which every
@@ -696,7 +699,9 @@ can take another snapshot there. Resume only with the same
 earlier dice and choices, including the choice layout for a nonzero
 variant. A success is always replayed from the start. Trials with no
 disguise user can share a plan for identical public lines and the same
-preview permutations. When visible targets and hidden choices share a
+preview permutations. With a disguise user, trials can reuse the entrances
+the same lines and that side's unchanged simulator sheet force, before
+applying the trial's own reading. When visible targets and hidden choices share a
 turn, try the carried choice again after the simulator reveals how many
 choices are hidden. `ENCOREABLE_VERIFY_PROBES=1` replays each reuse.
 In short doubles trials for additional formats, skip rerolling a target
@@ -790,7 +795,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   replay the callback at every HP the previous display and the surviving
   maxima permit. A self-targeted status move can supply its own HP
   cost when its original Hit callback directly spends HP and prints
-  only that change. Skip post-move effects that read a
+  only that change. For an ordinary move heal, run Showdown’s move
+  effects on each recipient separately, even if they share one move.
+  Skip post-move effects that read a
   previous damage total or hidden hit targets. For recoil after one
   direct hit, try every damage total compatible with the earlier
   displays in Showdown's recoil callback. Keep both maxima open when

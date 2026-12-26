@@ -11911,6 +11911,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return result;
     };
 
+    // At a move's ordinary heal, replay the effects on just this
+    // recipient. The same move may have already healed a teammate or
+    // failed on one at full HP. Let Showdown compute and apply the heal.
+    const heal = battle.heal;
+    battle.heal = function (amount, p, source, move) {
+      const run = () => heal.apply(this, arguments);
+      if (state.dry || state.ended || !move?.heal || move.effectType !== 'Move' || move.category !== 'Status' ||
+          !byPokemon.has(p) || !source || move !== battle.activeMove ||
+          !sameAnswer(move.heal, battle.dex.moves.get(move.id).heal) ||
+          !battle.log[battle.lastMoveLine]?.startsWith(`|move|${source}|${move.name}|`)) return run();
+      const apply = readChange(p, () => {
+        const copy = cloneMove(move);
+        actions.runMoveEffects([undefined], [p], source, copy, copy);
+      }, ask => training.residual(byPokemon.get(p), move, ask, false));
+      const out = run();
+      apply?.();
+      return out;
+    };
+
     // A visible announcement identifies the effect. Its source,
     // duration and counters can still be unknown.
     const watchState = (slot, undo, uncertain, known) => {
