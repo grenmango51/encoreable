@@ -6763,7 +6763,10 @@ async function reconstructOnce({
     const onAttacker = attacker && (backtracks % 2 === 1 || !hurt);
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
-    const hpFigure = !outlasted && /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
+    // When just the HP differs on re-entry, the die to try can be
+    // on the last hit before the switch. Start the short trial there.
+    const returning = brief && maxBacktracks > 0 && /^\|(?:switch|drag)\|/.test(line) && sameButHp(line, run.diffs[0].actual);
+    const hpFigure = !outlasted && (returning || /^\|-(damage|heal|sethp)\|/.test(String(line || '')));
     const [wanted, shown] = stopAtMismatch && hpFigure && !onAttacker ? [run.diffs[0].expected, run.diffs[0].actual].map((l) => {
       const p = String(l).split('|');
       return HP_FIELD[p[1]] && p[2] === String(line).split('|')[2] ? hpRank(String(p[HP_FIELD[p[1]]]).split(' ')[0], false)?.rank : undefined;
