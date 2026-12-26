@@ -435,8 +435,12 @@ function givenFirst(lines) {
     let end = i + 1;
     // An Eject Pack waits for both of them, and so does a White Herb.
     while (lines[end]?.startsWith('|-') && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(lines[end])) end++;
-    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
-      x.includes(`|[from] ability: ${ability}`) && x.endsWith(`|[of] ${who}`)));
+    // A copy names its holder directly. A blocked drop is part of the other
+    // ability's announcement, even when it names the one that blocked it.
+    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (
+      x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
+      x.includes(`|[from] ability: ${ability}`) && (x.startsWith(`|-copyboost|${who}|`) ||
+        !x.startsWith('|-fail|') && x.endsWith(`|[of] ${who}`))));
     const [first, second] = [startOf(user, one), startOf(target, two)];
     // What the two had before ended ahead of both.
     const begun = from(lines, i + 1, line => line === SWAP_HINT || /^\|-end\|.*\|\[silent\]$/.test(line));

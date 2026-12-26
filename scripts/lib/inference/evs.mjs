@@ -734,10 +734,12 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { knockout: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800 };
+  const remaining = { knockout: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800 };
   return (rec, effect, ask, afterMove) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
+    const cost = effect.effectType === 'Move';
+    if (cost && suggest) return;
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp) return;
@@ -745,11 +747,11 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
-    const budget = faint ? 'knockout' : condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
+    const budget = faint ? 'knockout' : cost ? 'cost' : condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
-    const from = effect.effectType === 'Status' ? effect.id :
+    const from = cost ? undefined : effect.effectType === 'Status' ? effect.id :
       weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
-    if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
+    if (tags.from !== from || tags.of || (cost || afterMove) && after.kind !== '-damage') return;
     if (!faint && effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);

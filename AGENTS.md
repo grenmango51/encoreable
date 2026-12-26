@@ -775,7 +775,9 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   conditions on entry or between turns and a held item after a move,
   replay the callback at every HP the previous display and the surviving
   maxima permit. A knockout requires the callback to leave zero HP.
-  Skip post-move effects that read a
+  A self-targeted status move can supply its own HP
+  cost when its original Hit callback directly spends HP and prints
+  only that change. Skip post-move effects that read a
   previous damage total or hidden hit targets. For recoil after one
   direct hit, try every damage total compatible with the earlier
   displays in Showdown's recoil callback. Keep both maxima open when
