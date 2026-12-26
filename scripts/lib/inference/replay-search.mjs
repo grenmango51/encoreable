@@ -3926,7 +3926,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           // Its other Speeds can take points a hit was fitted with, and then the order here
           // is still to be mended.
-          const moved = [`${slot.side}:${slot.i}:ability`], paced = !further() && await inPlace(model, { trial, moved });
+          // Losing that Speed may only restore an earlier order once
+          // the other actor's guessed priority has changed as well.
+          const moved = [`${slot.side}:${slot.i}:ability`];
+          const paced = !further() && (await inPlace(model, { trial, moved }) ||
+            !further() && await ranked(model, { trial, moved }, 1));
           const fitted = paced && !further() && await solveHits(paced.trial);
           if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
           if (further()) return true;
