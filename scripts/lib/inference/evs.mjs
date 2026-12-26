@@ -312,7 +312,7 @@ export function evSeeds(kn, evs, preferred, ivs) {
 
 // For each value, the bit set names the profiles that can still afford
 // it when the other five stats take their least expensive allowed EVs.
-function evDomains(kn) {
+function evDomains(kn, counting = false) {
   const profiles = profilesOf(kn);
   const masks = statsWith(() => kn.axes ? Array(kn.cap + 1).fill(0n) : new Uint32Array(kn.cap + 1));
   // A profile per HP input makes thousands of them. Mark those in words, and
@@ -320,15 +320,22 @@ function evDomains(kn) {
   const words = Math.ceil(profiles.length / 32);
   const marks = kn.axes && statsWith(() => new Uint32Array((kn.cap + 1) * words));
   const ivs = statsWith(() => 0);
+  // Spending already checks the total budget. With IV classes, cutting
+  // every row at the room its other five minima leave makes thousands
+  // of distinct masks for identical rows. Apply that cut to the
+  // marginal values only. A complete affordable vector meets it anyway.
+  const affordable = counting && kn.ivClasses && statsWith(() => new Uint8Array(kn.cap + 1));
   const link = !kn.axes && kn.link && linkedDomains(kn, profiles, masks, ivs);
   for (const [i, { row, min, cost }] of profiles.entries()) {
     for (const s of link?.other || STAT_IDS) {
       const last = Math.min(kn.cap, kn.budget - cost + min[s]), mine = row[s];
       const into = marks ? marks[s] : masks[s], width = marks ? words : 1, at = marks ? i >> 5 : 0;
-      for (let ev = min[s]; ev <= last; ev++) {
+      for (let ev = min[s]; ev <= (affordable ? kn.cap : last); ev++) {
         const kept = mine ? mine[ev] : allIVs;
         if (!kept) continue;
         into[ev * width + at] |= 1 << i;
+        if (ev > last) continue;
+        if (affordable) affordable[s][ev] = 1;
         ivs[s] |= kept;
       }
     }
@@ -337,7 +344,7 @@ function evDomains(kn) {
     const row = Array.from(marks[s].subarray(ev * words, (ev + 1) * words), n => n.toString(16).padStart(8, '0'));
     masks[s][ev] = BigInt('0x' + row.reverse().join(''));
   }
-  const values = statsWith(s => sequence(kn.cap + 1).filter(v => masks[s][v]));
+  const values = statsWith(s => sequence(kn.cap + 1).filter(v => affordable ? affordable[s][v] : masks[s][v]));
   return { profiles, masks, ivs, values, link };
 }
 
@@ -541,7 +548,7 @@ export function evSets(kn) {
 }
 
 export function evSummary(kn) {
-  const domains = evDomains(kn);
+  const domains = evDomains(kn, true);
   const ivs = statsWith(s => bounds(sequence(kn.ivCap + 1).filter(iv => domains.ivs[s] & bit(iv))));
   const natures = [...new Set(domains.profiles.filter(p => p.cost <= kn.budget).flatMap(p => p.names).filter(Boolean))];
   return {

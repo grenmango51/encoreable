@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { acceptsEVs, evKnowledge, evSets, evSummary, intersectEVs } from '../inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evSets, evSummary, evValues, intersectEVs } from '../inference/evs.mjs';
 
 // Two hits on one Pokémon, each a table by the same HP input. A spread counts
 // once, whatever number of natures and IVs allow it, and only where one
@@ -51,4 +51,21 @@ export default async () => {
   assert(same > 0 && same < sets);
   assert.equal(evSets(one), same);
   assert.equal(evSummary(one).spreads, spreads);
+
+  // The counter can defer checking affordability to the budget sum.
+  // Its printed EV and IV ranges must still exclude values too expensive
+  // with the cheapest partners, even where the IV itself is allowed.
+  const tight = { ...one, budget: 120, pairs: { ...one.pairs, spe: [...one.pairs.spe] } };
+  tight.pairs.spe[120] = 1;
+  const summary = evSummary(tight);
+  assert.deepEqual(summary.ivs.spe, { min: 31, max: 31, count: 1 });
+  let count = 0;
+  for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
+    count += acceptsEVs(tight, { hp, atk, def, spa: 0, spd, spe });
+  }
+  assert(count > 0 && count < spreads);
+  assert.equal(summary.spreads, count);
+  for (const [stat, values] of Object.entries(evValues(tight))) {
+    assert.deepEqual(summary.stats[stat], { min: values[0], max: values.at(-1), count: values.length });
+  }
 };
