@@ -11927,6 +11927,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     const preparations = new WeakMap();
     const counters = new WeakMap();
+    const layers = new WeakMap();
     const single = battle.singleEvent;
     battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
       const run = () => single.apply(this, arguments);
@@ -11941,6 +11942,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const apply = readChange(p, run, ask => training.residual(byPokemon.get(p), effect, ask, false));
         const out = run();
         apply?.();
+        return out;
+      }
+      // A side condition may count layers. Require the simulator's
+      // counter to agree with every announcement on this same side and
+      // state object. Neither duration nor source is public this way.
+      if ((name === 'SideStart' || name === 'SideRestart') && !state.dry && !state.ended &&
+          effect?.effectType === 'Condition' && slot && p?.sideConditions?.[effect.id] === slot) {
+        const start = battle.log.length;
+        const prior = name === 'SideStart' ? 0 : layers.get(slot);
+        const out = run();
+        const added = battle.log[start] === `|-sidestart|${p}|${effect.name}` ? 1 : 0;
+        if (battle.log.length === start + added && slot.layers === prior + added) {
+          layers.set(slot, slot.layers);
+        } else layers.delete(slot);
         return out;
       }
       // A publicly announced status can start with one unconditional
@@ -12072,8 +12087,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const afterMove = callbackName === 'onAfterMoveSecondarySelf' && effect?.effectType === 'Item';
       const weather = callbackName === 'onWeather' && effect?.effectType === 'Weather' && effectHolder === battle.field;
       const condition = effect?.effectType === 'Condition' &&
-        (callbackName === 'onResidual' || callbackName === 'onSwitchIn' ||
-          training.trialHistory && callbackName === 'onEntryHazard');
+        (callbackName === 'onResidual' || callbackName === 'onSwitchIn' || callbackName === 'onEntryHazard');
       if (state.dry || state.ended || typeof callback !== 'function' ||
           !weather && !condition && ((!afterMove && callbackName !== 'onResidual') ||
             !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(effectHolder))) return handler;
@@ -12123,7 +12137,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
           // Only proposed teams may assume the trial's condition state.
-          if (!training.trialHistory && (status || weather || condition)) watchState(handler.state, undo, uncertain, counter?.key);
+          if (!training.trialHistory && (status || weather || condition)) {
+            const count = condition && layers.get(handler.state);
+            watchState(handler.state, undo, uncertain, count && count === handler.state.layers ? 'layers' : counter?.key);
+          }
         });
         const out = run();
         if (apply?.() && counter && Number.isFinite(next) && next === handler.state[counter.key]) {
