@@ -1544,27 +1544,38 @@ function readTraining(context) {
       if (tainted()) return;
       speed.apply(rules);
       links?.finish(context);
-      // The sliders can represent one linked pair at a time. Keep the
-      // strongest, retaining all other observations as marginals.
+      // The one-link representation avoids splitting nature profiles by
+      // maximum. If several stats share a maximum, the shared reader's
+      // tables can keep them all, at the same HP input in every row.
       for (const rec of recs) {
         if (!rec.links?.size) continue;
         const { kn } = rec, width = kn.ivCap + 1;
         const before = evSummary(kn);
-        let best;
+        const names = [];
         for (const [stat, { maximum, support, axis }] of rec.links) {
-          const link = {
-            stat, hp: packedInput(maximum.sets[0].byPair, width),
-            groups: axis.space.sets.map(({ natures, byPair }) => ({ natures, ...packedInput(byPair, width) })),
-            support: support.map(bits => bits.toString(16)),
-          };
-          const spreads = evSummary({ ...kn, link }).spreads;
-          if (spreads && (!best || spreads < best.spreads)) best = { link, spreads };
+          names.push(battle.dex.stats.names[stat]);
+          if (rec.links.size === 1) {
+            kn.link = {
+              stat, hp: packedInput(maximum.sets[0].byPair, width),
+              groups: axis.space.sets.map(({ natures, byPair }) => ({ natures, ...packedInput(byPair, width) })),
+              support: support.map(bits => bits.toString(16)),
+            };
+          } else {
+            const inputs = byPair => sequence(EV_INPUTS).map(v =>
+              byPair[4 * Math.max(0, v - kn.ivCap) * width + Math.min(kn.ivCap, v)]);
+            const maxima = inputs(maximum.sets[0].byPair);
+            const groups = axis.space.sets.map(({ natures, byPair }) => {
+              const bits = inputs(byPair).map(storedBit);
+              return { natures, support: maxima.map(h => bits.reduce((m, b, j) =>
+                support[h] & b ? m | storedBit(j) : m, 0n).toString(16)) };
+            });
+            (kn.axes ||= []).push({ stat, groups });
+          }
         }
-        if (!best) continue;
-        kn.link = best.link;
-        if (best.spreads < before.spreads) events.push({
+        const change = cut(rec, before);
+        if (change.after < change.before) events.push({
           turn: battle.turn, what: `${rec.name}'s linked investments`,
-          shown: `HP and ${battle.dex.stats.names[best.link.stat]} across observed hits`, cuts: [cut(rec, before)],
+          shown: `HP and ${names.join(' and ')} across observed hits`, cuts: [change],
         });
       }
     },
