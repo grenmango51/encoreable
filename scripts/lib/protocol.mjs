@@ -82,7 +82,6 @@ const OLD_WORDING = [
   [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
-  [/^(\|-damage\|[^|]*\|0)(?: (?:brn|frz|par|psn|slp|tox))?(?=\||$)/, '$1 fnt'],
   [/^(\|-damage\|.*\|\[from\] Recoil)\|\[of\] [^|]*$/, '$1'],
   [/^(\|-damage\|[^|]*\|[^|]*\|\[from\] (?:psn|brn|Salt Cure|Spikes|Stealth Rock|Sandstorm|Hail))\|\[of\] [^|]*$/, '$1'],
   [/^(\|-start\|[^|]*\|)move: Salt Cure\|\[of\] [^|]*$/, '$1Salt Cure'],

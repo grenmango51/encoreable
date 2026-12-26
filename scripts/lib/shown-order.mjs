@@ -39,7 +39,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
   };
   const paces = options => ({ p1: pace(active.p1, options), p2: pace(active.p2, options) });
   const before = (a, b, strictly = false) => { if (a && b && a.mon !== b.mon) rules.push([a, b, strictly]); };
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', on = ''] = line.split('|'), side = who.slice(0, 2), from = /\|\[from\] ?([^|]*)/.exec(line)?.[1] || '';
     const one = active[side];
     // What the first of two replacements met as it came in stands before the other one.
@@ -80,9 +80,12 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       if (first && turn.acts.length === 1 && first.side !== side && !turn.off && turn.encored !== side && first.priority !== null &&
         start && start.mon === one?.mon && !one.changed && !one.mon.moves.has('mimic')) {
         const { moves, species } = one.mon;
-        if (moves.size === 4 ? [...moves].every(id => dex.moves.get(id).priority >= first.priority) : slowest(species) >= first.priority) {
-          before(turn.before[first.side], start);
-        }
+        // With moves still unseen, require a visible interruption:
+        // a bare faint need not be the result of the first attack.
+        const stopped = kind === 'cant' || lines[i - 1] === `|-damage|${who}|0 fnt`;
+        const certain = moves.size === 4 ? [...moves].every(id => dex.moves.get(id).priority >= first.priority) :
+          stopped && slowest(species) >= first.priority;
+        if (certain) before(turn.before[first.side], start);
       }
       if (kind === 'cant') turn.off = true;
       else {
