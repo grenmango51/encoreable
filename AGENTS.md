@@ -109,7 +109,8 @@ Random battles and Gen 9 VGC are out of scope.
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates.
   A pair of Attack, Special Attack or Speed investments must survive together
-  under at least one of the equipment classes read for that nature. An unresolved
+  under at least one equipment class for that nature. The same holds for
+  one of those investments with the HP and defence key. An unresolved
   dry answer drops its dependent proof, widening its HP change or leaving a stat write unmapped
   as needed. The grade counts real sets
   outside the cut separately, including when their spreads are dropped, and so the dropped
