@@ -11544,15 +11544,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // every branch. Leave the budget for later hits if this table
     // already needs more than remains.
     const canFit = pending => {
-      if (pending > budget.branches) {
-        count('EV preparations over the branch budget before a batch');
-        return false;
-      }
-      if (!knockout && !loss && !fixedDamage && pending * aggregate.size > budget.rows) {
+      if (pending > budget.branches) count('EV preparations over the branch budget before a batch');
+      else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > budget.rows) {
         count('EV preparations over the row budget before a batch');
-        return false;
-      }
-      return true;
+      } else return true;
+      budget.skipped = true;
+      return false;
     };
     const table = (_, inputs, ask) => {
       if (fixedDamage) {
@@ -11655,7 +11652,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return reader.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    });
+    }, budget.skipped);
   }
 
   // Keep the original amount as well as every returned amount across
