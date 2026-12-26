@@ -367,7 +367,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.healed = line.kind === '-heal' ? healed.get(line.at - 1) : undefined;
-      const apart = !last || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by || line.healed?.dealt ||
+      const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
+        String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
+      // When the preceding loss used the last HP, the following
+      // gain can be that amount instead of a share of either maximum.
+      // Let the earlier rolls on the donor determine it, but only
+      // where the simulator handed the heal exactly that loss.
+      const lastGift = gift && last && from.turn === line.turn && !from.now && !from.hit && from.last?.now &&
+        (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
+      if (lastGift) { line.left = from; from.spent = line; }
+      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by || line.healed?.dealt ||
         /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
@@ -396,8 +405,6 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // What Leech Seed takes from one Pokemon is a share of that one's maximum, and
       // the other gains as much. Such a line says how many times the one is the other,
       // read from the HP between two of them.
-      const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
-        String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
       if (gift && last && from.now && !cutAt) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
       if (lender?.max && last && !cutAt) line.gift = { who: giver, max: lender.max };
@@ -517,10 +524,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const { last, left, turn, index } = line, fallen = left?.last;
       const [was, is, had] = [last, line, fallen].map(x => x && behind(x));
-      if (!was || !is || !had || !(left.hit.hp > left.now) || !left.hit.max) continue;
+      if (!was || !is || !had) continue;
+      const before = left.hit?.hp ?? fallen.now, given = left.hit?.max ?? fallen.max;
+      if (!(before > left.now) || !given) continue;
       const gained = line.by > 0, between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
       const [from, to] = between(was, is), full = gained && FULL.test(tokenOf(line.line)), { raised } = line.healed || {};
-      const [part, of] = partOf(line, left.hit, gained) || [], given = left.hit.max;
+      const [part, of] = left.hit ? partOf(line, left.hit, gained) || [] : [1, 1];
       // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
       const sharesOf = part && (hp => cutsOf(line, gained ? 1 : -1).map((cut) => {
         const share = Math.max(1, cut((hp - left.now) * part / of));
@@ -534,7 +543,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max,
         given: { slot: holders.get(left.who), value: given },
-        top: had[1] * given * Math.abs(line.by) / (left.hit.hp - left.now), low: had[0] / had[1],
+        top: had[1] * given * Math.abs(line.by) / (before - left.now), low: had[0] / had[1],
         takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
         ...(part && { exact: { amounts, room: whole => {
           const [before, after] = [wholes(last, whole), wholes(line, whole)], room = before && after && between(before, after);
@@ -549,7 +558,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && FULL.test(tokenOf(line));
         const between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
-        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
+        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, gift.at && portions.get(gift.at - 1));
+        if (gift.at && gained) entry.transfer = step;
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained,
           given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
           takes: [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
@@ -862,7 +872,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     // The last hit used what was left. Its share and the HP it
     // changes can both vary while the earlier displays stay put.
     const previous = lines[i - 1];
-    if (!under && ofRest && left === previous && left.who !== who) {
+    if (ofRest && left === previous && left.who !== who && (!under || !left.hit)) {
       paired.set(left, { other: line, amounts: (a, b) => a === left.last.now ? [[left.now, b + line.by]] :
         ofRest.sharesOf(a).map(x => [left.now, b + Math.sign(line.by) * x]) });
     } else if (meets && !meets.first && meets.other === previous) {
@@ -1057,6 +1067,9 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
     if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => at(face).flatMap(x => part(x))] : undefined;
+    // With both sets chosen the donor has a single maximum. The broad range
+    // in the stay allowed every donor and can give the wrong earlier rolls.
+    if (line.transfer) return [null, () => line.transfer(max(line.gift))];
     return step ? [null, () => stay.steps[step - 1](max(line))] : undefined;
   };
   return fittingRolls(lines, dice, new Set(), { max, change });
