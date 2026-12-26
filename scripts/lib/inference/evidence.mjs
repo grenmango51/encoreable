@@ -8123,6 +8123,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // lands. Trust the hit only after replaying the other outcome
       // under this assignment and seeing a miss with no further draw.
       let chances = 0, chanceAt;
+      const missed = () => test?.flip && draw === chanceAt + 1 &&
+        battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'));
       if (test) {
         const chance = battle.prng.randomChance;
         undo.push(override(battle.prng, 'randomChance', function (n, d) {
@@ -8176,7 +8178,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const frames = new Error().stack?.split('\n');
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
-                  || (training && frames?.[2]?.includes('Pokemon.removeVolatile'));
+                  || (training && frames?.[2]?.includes('Pokemon.removeVolatile'))
+                  // useItem's one HP read asks only whether the user stands.
+                  || (p === source && value > 0 && p.isActive && frames?.[2]?.includes('Pokemon.useItem'))
+                  // The opposite chance missed. Its return from the move
+                  // inspects HP after the miss, outside the hit we read.
+                  || (p === source && missed() && frames?.[2]?.includes('BattleActions.useMoveInner'));
                 if (reading !== 'preparation' || key !== 'hp' || !living) throw UNRESOLVED_DRY;
               }
               return value;
@@ -8245,7 +8252,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!source.volatiles[start.effect.id] || draw || battle.log.length !== prep.logAt) throw UNRESOLVED_DRY;
         }
         prep.run();
-        if (test?.flip && draw === chanceAt + 1 && battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'))) return;
+        if (missed()) return;
         throw UNRESOLVED_DRY;
       } catch (error) {
         if (error !== end) throw error;
@@ -11514,6 +11521,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
+    // With an exact recipient there is only one printed loss to meet.
+    // Once some assignment covers it, another can add no support to
+    // this stat value. A knockout can cover every possible start too.
+    const loss = !knockout && reader.exactLoss?.(target);
+    const covered = value => {
+      const row = aggregate.get(value);
+      return row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
+    };
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     const table = (_, inputs, ask) => {
@@ -11527,6 +11542,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const rows = new Map();
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
+        if (!verifying && covered(value)) continue;
         if (!verifying) {
           if (!budget.rows) throw UNRESOLVED_DRY;
           budget.rows--;
@@ -11559,6 +11575,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
           const kept = aggregate.get(value);
+          if (covered(value)) continue;
           // A knockout only asks whether some amount reaches the
           // displayed HP. Verify that predicate with complete rows.
           if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
