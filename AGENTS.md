@@ -366,7 +366,8 @@ from the trial that got it wrong and gives all of them Speeds that fit together.
 Two that moved in either order share one Speed. An order is mended this way before
 any item is tried for it. Two that are replaced go by the Speeds of those that left,
 and two that move by those Showdown last sorted them by, after a Mega Evolution too.
-Where new Speeds for both undo an earlier hit, one of them moves alone. An item or an
+Where new Speeds for both undo an earlier hit, one of them moves alone.
+If the order of two effects makes an earlier hit differ, refit the hits at the new Speeds. An item or an
 ability that turns a wrong line into a wrong order is followed the same way. Where a
 choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
 the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
@@ -740,9 +741,12 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   without a whole-battle witness. An EV-only pin starts with compatible IVs and
   natures. A whole-set pin fixes those and the exact move variants. Missing
   investments count as zero in the pin and in the packed witness.
-  The EV reader uses the shared simulator damage rows for direct nonlethal hits that
-  read at most one unresolved stored stat per participant. Pair the rolls with
-  all HP losses the two displays allow. Once a pair can add no new support
+  The EV reader uses the shared simulator damage rows for direct hits that
+  read at most one unresolved stored stat per participant. For an ordinary
+  knockout with no uncertain preparation or delivery, every roll reaching
+  the preceding HP fits. Stop a row when a roll reaches every possible
+  starting HP. The same lower bound applies to fixed damage.
+  For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
   When the sole unknown input is the recipient's stored stat, carry
@@ -776,7 +780,8 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   For visible HP changes from items, abilities, status, weather,
   conditions on entry or between turns and a held item after a move,
   replay the callback at every HP the previous display and the surviving
-  maxima permit. A self-targeted status move can supply its own HP
+  maxima permit. A knockout requires the callback to leave zero HP.
+  A self-targeted status move can supply its own HP
   cost when its original Hit callback directly spends HP and prints
   only that change. For an ordinary move heal, run Showdown’s move
   effects on each recipient separately, even if they share one move.

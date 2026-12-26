@@ -5958,6 +5958,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (stageMemo) stageMemo.inModify = true;
             try {
               cached.push(withRoll(r, () => origModify.call(this, base, pokemon, target, move, suppress), hit.draws));
+              // One roll already supports every starting HP for this knockout.
+              if (cachedStages?.enough && cached.at(-1) >= cachedStages.enough) break;
             } finally {
               if (stageMemo) stageMemo.inModify = false;
             }
@@ -11468,7 +11470,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // requested loss. Even a hit that currently knocks the target
     // out or triggers Damage can guide a trial. It is never a proof.
     const fixedDamage = !face && !draws.length && !!move.damage && !!training.fixedDamage;
-    if ((!face && !fixedDamage) || (!collect && !training.outgoing && target.hp <= real) || hit.blockedBySub || source === target ||
+    const knockout = !collect && !training.outgoing && target.hp <= real;
+    if ((!face && !fixedDamage) || (knockout && training.proposing) || hit.blockedBySub || source === target ||
         move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint ||
         (move.spreadHit && !training.repeatHit) ||
         move.basePowerCallback || move.damageCallback || (move.damage && !fixedDamage) || move.ohko ||
@@ -11482,6 +11485,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
+        // A knockout only uses the ordinary rows, leaving the full
+        // preparation and Damage event budget for surviving targets.
+        if (knockout) return;
         return storedAlternatives(hit);
       }
     } else if (!collect && !training.outgoing && handlers().length) return;
@@ -11501,6 +11507,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const post = {
       get(base) {
         const row = cache.get(base);
+        if (row?.length < ROLLS && (!stage.enough || row.at(-1) < stage.enough)) return;
         if (row) reused = true;
         return row;
       },
@@ -11527,16 +11534,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       });
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
-      const rowAt = patches => {
+      const rowAt = (patches, enough) => {
+        stage.enough = enough;
         let n = 0;
         reused = false;
         trainingRoll = roll => { if (!roll) uncertain(); else n++; };
         try {
           const row = dryRow(hit, patches, post, stage);
-          if (dependent || n !== (reused ? 0 : ROLLS)) return null;
-          if (reused && VERIFY_ROWS) {
+          if (dependent || n !== (reused ? 0 : row.length)) return null;
+          if ((reused || row.length < ROLLS) && VERIFY_ROWS) {
+            n = 0;
             const ref = dryRow(hit, patches, new Map());
-            if (dependent || n !== ROLLS || row.some((value, i) => value !== ref[i])) {
+            if (dependent || n !== ROLLS || row.some((value, i) => value !== ref[i]) ||
+                (row.length < ROLLS && !row.some(value => value >= enough))) {
               throw new Error('VERIFY_ROWS changed a stored stat damage row');
             }
           }
@@ -11561,9 +11571,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       fixed = true;
       const inputs = Array.from(readers, ([rec, stat]) => ({ rec, stat }));
       if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
-      return (collect || training.damage)(hit, inputs, values => {
+      return (collect || training.damage)(hit, inputs, (values, enough) => {
         const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
-        return rowAt(patches);
+        return rowAt(patches, enough);
       });
     } finally {
       rowRun = previous;
@@ -11766,7 +11776,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
           });
         }
-        if (apply && (training.outgoing || result[0] === hit.real && before - target.hp === hit.real && target.hp > 0)) {
+        if (apply && (training.outgoing || result[0] === before - target.hp &&
+            (target.hp ? result[0] === hit.real : before <= hit.real))) {
           apply(start, battle.log.length);
         }
         return result;
