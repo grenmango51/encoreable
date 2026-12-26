@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { dancedAlong, inTodaysWords } from './protocol.mjs';
 
-const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex, Pokemon } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played. A server can run an older version than
@@ -705,11 +705,22 @@ const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
 // meant for. Today it says that the Ghost is immune. One in disguise does not look like a Ghost:
 // it is one where neither a Substitute nor an earlier hold explains that the move failed.
 const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|\[still\]$/;
+// The old type chart also stopped a hit from adding the volatile at
+// all. A direct hit that adds it without checking trapping immunity
+// now announces it even though the recipient can still switch.
+let trappingHits;
 function unheld(lines) {
-  if (!playedBefore(lines, HELD_ALONE) || !lines.some((line, i) => ONLY_TRAPS.test(line) && lines[i + 1]?.startsWith('|-fail|'))) return lines;
+  if (!playedBefore(lines, HELD_ALONE)) return lines;
+  trappingHits ??= new Set(Dex.moves.all().filter(m => m.category !== 'Status' &&
+    /addVolatile\(['"]trapped['"]/.test(m.onHit) && !/runTrappingImmunity/.test(m.onHit)).map(m => m.name));
+  if (!lines.some(line => line.startsWith('|move|') && (ONLY_TRAPS.test(line) || trappingHits.has(line.split('|')[3])))) return lines;
   const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)), field = new Map(), out = [...lines];
   if (!(gen >= 6)) return lines;
   const typesOf = name => Dex.species.get(name).types;
+  const canTrap = foe => Pokemon.prototype.runTrappingImmunity.call({
+    battle: { gen }, hasType: type => (foe.tera ? [foe.tera] : foe.types).includes(type),
+  });
+  const after = new Map();
   for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', to = ''] = line.split('|'), at = who.slice(0, 3), was = field.get(at);
     if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) {
@@ -724,13 +735,24 @@ function unheld(lines) {
     else if (was && kind === '-transform') was.types = field.get(what.slice(0, 3))?.types || was.types;
     else if (was && kind === '-start' && what === 'typechange') was.types = to.split('/');
     else if (was && kind === '-start' && what === 'typeadd') was.types = [...was.types, to];
+    if (kind === 'move' && trappingHits.has(what) && !line.includes('|[spread]')) {
+      const foe = field.get(to.slice(0, 3));
+      if (!foe || foe.who !== to || foe.held || foe.behind || canTrap(foe)) continue;
+      const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l));
+      const trap = `|-activate|${to}|trapped`;
+      if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
+          !lines[hit + 1]?.startsWith('|replace|')) {
+        after.set(hit, trap);
+        foe.held = true;
+      }
+    }
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
     if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
-    if ((foes[0].held || foes[0].behind) && !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
+    if ((foes[0].held || foes[0].behind) && canTrap(foes[0])) continue;
     out[i] = line.replace('||[still]', () => `|${foes[0].who}`);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }
-  return out;
+  return after.size ? out.flatMap((l, i) => after.has(i) ? [l, after.get(i)] : [l]) : out;
 }
 
 // The Magic Coat of Gen 3 and 4 used to go up without a word.
