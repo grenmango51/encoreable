@@ -3173,14 +3173,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       ...slot.extraItems(asked && new Map([[0, asked]]))]);
     // The item let go can have been what put an earlier order right (Choice Scarf).
     // With another one, an ability that changes its Speed can.
-    const repaced = async (trial, slot) => {
+    const repaced = async (model, trial, slot) => {
       if (trial.built.report.complete || !actorsOf(difference(trial)).includes(slot)) return trial;
       for (const ability of slot.abilities) {
         if (done() || !validator.dex.abilities.get(ability).onModifySpe || toID(ability) === toID(trial.sets[slot.s][slot.i].ability)) continue;
         const paced = await test(replace(trial.sets, slot, { ability }), trial);
         if (paced && better(paced.score, trial.score)) return paced;
       }
-      return trial;
+      // The former rival may simply have been slower. Keep the stats
+      // fitted to the earlier hits while trying the order again.
+      return (await inOrder(model, { trial, moved: [] }))?.trial || trial;
     };
     // The forme whose HP a slot had in the last trial.
     const bodyIn = (model, slot, set) => {
@@ -3329,7 +3331,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 if (done() || trials() >= limit) return false;
                 let edited = await test(replace(trial.sets, by, { item }), trial);
                 if (!edited) continue;
-                if (better(trial.score, edited.score)) edited = await repaced(edited, by);
+                if (better(trial.score, edited.score)) edited = await repaced(model, edited, by);
                 // One that takes the amount past what was shown leaves the rest to
                 // the stats it opens again. So does one that undoes an earlier hit.
                 const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
