@@ -5074,9 +5074,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const current = best.sets[refused.s][refused.i];
         const moves = withoutFillers(current);
         if (moves && await tryChange(refused, { moves })) return true;
+        // Something can bar all it is thought to know (a Taunt), where it still had an attack to
+        // choose. An Encore put the move of the log in its place.
+        const { dex } = validator, attacks = move => dex.moves.get(move).category !== 'Status';
+        const own = moves || (current.boxes?.standIns?.length ? [] : current.moves);
+        if (struggled && !refused.pinned && own.length < 4 && !current.moves.some(attacks)) {
+          const pool = [...replayMovePool(dex, formatid, dex.species.get(current.species).id)].map(id => dex.moves.get(id)).filter(move => attacks(move) && !move.priority && !move.flags.charge);
+          for (const { name } of pool.slice(0, 2)) if (await tryChange(refused, { moves: [...own, name] })) return true;
+        }
         // One that left while something held it there got out by an item (Shed Shell), or was
         // held by an ability only guessed for a foe (Shadow Tag, Arena Trap).
-        const { dex } = validator;
         if (turns[diff.turn]?.some(line => line.startsWith(`|switch|${refused.side}`))) {
           for (const item of refused.items.length ? dex.items.all().filter(item => item.onTrapPokemon && canHold(validator, current, item)) : []) {
             if (await tryChange(refused, { item: item.name })) return true;
