@@ -5,7 +5,8 @@
  * means all inputs remain possible. No SP grids or usage cut are involved.
  */
 import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
-import { forcedBefore, illusionEntrances } from '../replay-source.mjs';
+import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
+import { SWITCHES_TOGETHER } from '../older-logs.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
@@ -1766,8 +1767,9 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
     const covered = new Set();
+    const sideSlots = Date.parse(options.battleDate ?? battleDateOf(observed)) < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
-      readTraining: context => readTraining({ ...context, covered }) });
+      readTraining: context => readTraining({ ...context, covered, sideSlots }) });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);

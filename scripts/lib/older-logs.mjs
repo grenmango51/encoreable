@@ -139,7 +139,7 @@ function replaced(lines) {
     // Before 7bb2fd186 Trace waited for Update after suppression
     // ended. Today it runs at Start. Neither participant may be the
     // entrant whose arrival first made this copy possible.
-    if (out[i].includes('|[from] ability: Trace|') && playedBefore(lines, TOGETHER)) {
+    if (out[i].includes('|[from] ability: Trace|') && playedBefore(lines, SWITCHES_TOGETHER)) {
       const by = out[i].split('|[of] ')[1];
       let at = first;
       while (at && out[at - 1].startsWith('|faint|')) at--;
@@ -561,7 +561,7 @@ function crowned(lines) {
 // seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
 // Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy, and
 // a Berry comes last.
-const TOGETHER = Date.UTC(2025, 0, 29);
+export const SWITCHES_TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
   [1, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/],
@@ -579,7 +579,7 @@ const HANDED_ON = /^\|-activate\|[^|]*\|ability: Symbiosis\|[^|]*\|\[of\] (.*)$/
 // remained. Today it can race an ability at the same priority. Keep
 // its messages together, after those abilities in either speed order.
 const [, energy, activation] = HELD_BACK.find(([rank]) => rank === 3);
-export const delayedEnergy = lines => playedBefore(lines, TOGETHER) &&
+export const delayedEnergy = lines => playedBefore(lines, SWITCHES_TOGETHER) &&
   lines.some(line => energy.test(line)) && lines.some(line => HELD_BACK.some(([rank, first]) => rank === 2 && first.test(line)));
 export function printEnergyLast(log, at) {
   const later = [];
@@ -594,7 +594,7 @@ export function printEnergyLast(log, at) {
   log.push(...later);
 }
 function hosted(lines) {
-  if (!playedBefore(lines, TOGETHER)) return lines;
+  if (!playedBefore(lines, SWITCHES_TOGETHER)) return lines;
   const out = lines.slice();
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
