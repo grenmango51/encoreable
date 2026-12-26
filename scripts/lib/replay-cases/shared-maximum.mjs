@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { acceptsEVs, evKnowledge, evSummary, intersectEVs } from '../inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evSets, evSummary, intersectEVs } from '../inference/evs.mjs';
 
 // Two hits on one Pokémon, each a table by the same HP input. A spread counts
 // once, whatever number of natures and IVs allow it, and only where one
@@ -25,4 +25,19 @@ export default async () => {
   }
   assert(kept > 0 && kept < tried);
   assert.equal(evSummary(kn).spreads, kept);
+
+  // Whole sets count every nature and all IVs for themselves. Leave few enough
+  // of them to try each one.
+  const ivs = { hp: [0, 31], atk: [31], def: [10, 31], spa: [31], spd: [0], spe: [31] };
+  const one = { ...evKnowledge({ cap: 252, ivCap: 31, budget: 510 }), axes: kn.axes };
+  intersectEVs(one, { conditional: {}, pairs: Object.fromEntries(Object.entries(few).map(([s, evs]) => [s, Array.from({ length: 253 }, (_, ev) =>
+    evs.includes(ev) ? ivs[s].reduce((mask, iv) => (mask | (1 << iv)) >>> 0, 0) : 0)])) });
+  let sets = 0;
+  for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
+    for (const nature of plain) for (const h of ivs.hp) for (const d of ivs.def) {
+      sets += acceptsEVs(one, { hp, atk, def, spa: 0, spd, spe }, nature, { hp: h, atk: 31, def: d, spa: 31, spd: 0, spe: 31 });
+    }
+  }
+  assert(sets > 0);
+  assert.equal(evSets(one), sets);
 };
