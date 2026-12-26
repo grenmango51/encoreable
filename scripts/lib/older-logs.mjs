@@ -539,6 +539,29 @@ function masked(lines) {
   });
 }
 
+// Between Showdown 8d16eb4a1 and fd4eed59a the switch out announced
+// the new forme but the first return lost the ability message. Only
+// restore what that earlier change and the returning details both name.
+function returned(lines) {
+  if (!playedBefore(lines, Date.UTC(2023, 0, 26)) || playedBefore(lines, Date.UTC(2023, 0, 9))) return lines;
+  const waiting = new Set(), out = [];
+  for (const [i, line] of lines.entries()) {
+    out.push(line);
+    const [, kind, who, details] = line.split('|');
+    if (kind === 'poke' && details && Object.values(Dex.species.get(details.split(',')[0]).abilities).includes('Illusion')) return lines;
+    if (!who || !details || !['detailschange', 'switch', 'drag'].includes(kind)) continue;
+    const name = details.split(',')[0], key = who.replace(/^(p[12])[ab]/, '$1') + '|' + name;
+    if (kind === 'detailschange') {
+      const species = Dex.species.get(name);
+      if (species.forme && species.abilities[0] === 'Zero to Hero') waiting.add(key);
+    } else if (waiting.delete(key)) {
+      const shown = `|-activate|${who}|ability: Zero to Hero`;
+      if (!lines.includes(shown) && /^(?:\|$|\|(?:move|cant|turn|upkeep|win|tie)\|?)/.test(lines[i + 1])) out.push(shown);
+    }
+  }
+  return out;
+}
+
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. Its details did not say so yet.
 // A switch without it is someone else in disguise since then.
@@ -916,5 +939,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
