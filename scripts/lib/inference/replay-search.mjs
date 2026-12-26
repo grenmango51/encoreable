@@ -5127,7 +5127,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!struggled) return false;
       const shown = ({ s, i }) => { const { moves, boxes } = best.sets[s][i]; return moves.filter(move => !boxes?.standIns?.includes(move)); };
       const last = before.findLast(line => line.startsWith('|move|') && names(line, struggled))?.split('|')[3];
+      const { dex } = validator;
       for (const foe of slots.filter(x => x.side !== struggled.side && !x.pinned)) {
+        // A previous opponent can have taken extra PP. The user
+        // may also have been locked into that move by an unseen item.
+        for (const ability of foe.abilities) {
+          if (!dex.abilities.get(ability).onDeductPP || ability === best.sets[foe.s][foe.i].ability ||
+              !before.some(line => /^\|(?:switch|drag)\|/.test(line) && names(line, foe))) continue;
+          if (await tryChange(foe, { ability })) return true;
+          if (struggled.pinned || !struggled.items.length) continue;
+          const set = best.sets[struggled.s][struggled.i];
+          for (const item of dex.items.all()) {
+            if (item.isChoice && item.name !== set.item && canHold(validator, set, item) &&
+                await tryChange(struggled, { item: item.name }, best, { slot: foe, patch: { ability } })) return true;
+          }
+        }
         const told = before.findLast(line => /^\|(?:switch|drag)\||^\|-start\|[^|]*\|(?:move: )?Imprison$/.test(line) && names(line, foe));
         if (!told?.startsWith('|-start|')) continue;
         for (const sealed of [[last], shown(struggled)]) {
