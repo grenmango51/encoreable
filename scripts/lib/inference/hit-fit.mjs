@@ -1105,17 +1105,19 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
   const typeOf = ivs => {
     const { type, power } = model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs });
-    return type + power;
+    return `${type} ${power}`;
   };
   const raised = set => STAT_IDS.reduce((set, s) => {
     const iv = set.ivs?.[s] ?? training.ivCap, top = under && training.ivsOf?.(set, s).at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
     return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
   }, set);
-  // An event leaves only some of them to choose from, and then the nearest of those counts.
+  // An event leaves only some of them to choose from. On a typed set
+  // count down from its own IV, asking Showdown which other values
+  // leave the move unchanged. The whole set still has to replay.
   const ivAt = ({ set, legal, typed }, s, v) => {
     const top = typed ? set.ivs?.[s] ?? training.ivCap : training.ivCap;
     const iv = top + Math.min(0, v) / step;
-    if (!training.ivsOf) return typed ? top : iv;
+    if (!training.ivsOf) return iv;
     if (typed && v >= 0) return top;
     if (!legal.has(s)) {
       const all = training.ivsOf(set, s);
@@ -1129,7 +1131,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
       const locked = given.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id));
-      const set = locked ? raised(given) : given, typed = locked && typeOf(set.ivs), least = -under;
+      const set = locked ? raised(given) : given, typed = locked && typeOf(set.ivs);
+      const least = typed && !training.ivsOf ? 0 : -under;
       const invested = (s, ev) => { const less = !typed && least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
       if (held) {
