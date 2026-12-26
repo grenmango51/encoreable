@@ -337,7 +337,15 @@ function nearbyHp(formatid, set, training, most = 16) {
     if (training.evs) {
       for (const hp of training.ivsOf(set, 'hp')) {
         const ivs = { ...set.ivs, hp };
-        add(hpAt(model, species, set, investment, hp), { ivs }, 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap)));
+        const cost = 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap));
+        add(hpAt(model, species, set, investment, hp), { ivs }, cost);
+        // When an earlier hit lowered the IV as well as the investment,
+        // either change alone can miss the maximum a later transfer needs.
+        if (most === Infinity) for (const end of [0, training.cap]) {
+          const value = hpAt(model, species, set, end, hp);
+          if (value === original || candidates.has(value)) continue;
+          add(value, { ivs, evs: invest(set.evs, 'hp', end, training.budget) }, cost + Math.abs(end - investment));
+        }
       }
     }
     return [...candidates.values()].sort((a, b) => a.distance - b.distance || a.cost - b.cost)
@@ -3745,7 +3753,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const alone = (model, trial, slot, patch) => {
       const set = trial.sets[slot.s][slot.i];
       if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
-      const wanted = hpAt(model, model.dex.species.get(set.species), set, patch.evs.hp);
+      const wanted = hpAt(model, model.dex.species.get(set.species), { ...set, ...patch }, patch.evs.hp);
       return heldSpread(model, set, 'hp', wanted, options.sets[slot.s][slot.i].nature ? [set.nature] :
         model.dex.natures.all().map(n => n.name), training) || patch;
     };
