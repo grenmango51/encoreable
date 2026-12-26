@@ -271,6 +271,8 @@ the search can try its index in the array Showdown sampled. A locked
 continuation still needs a choice in the replay. Its release gives
 no further evidence about starting move slots. A choice refused over a
 lock, or a move only one log shows as locked, redraws how long the lock lasts.
+A move's BasePower handler runs inside each guarded EV damage row.
+An unmodelled stat, HP read or extra draw still discards that hit.
 An EV damage reading can reuse a successful accuracy check
 on one target. A draw inside an accuracy handler stays unresolved.
 An unannounced fractional priority can still be read when the

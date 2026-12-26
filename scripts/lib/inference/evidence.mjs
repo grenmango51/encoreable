@@ -11503,7 +11503,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint ||
         (move.spreadHit && !training.repeatHit) ||
         move.basePowerCallback || move.damageCallback || (move.damage && !fixedDamage) || move.ohko ||
-        move.onModifyMove || move.onModifyType || move.onBasePower || move.onDamage) return;
+        move.onModifyMove || move.onModifyType || move.onDamage) return;
     const handlers = () => battle.findEventHandlers(target, 'Damage', source);
     if (!collect && hiddenSlots.length) {
       // A simple dry row starts at the prepared move and ends
