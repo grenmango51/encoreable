@@ -33,7 +33,7 @@ import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
   identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
-import { forcedBefore, illusionSheetsFromLog, sameSheet, settledBefore, setsFromLog } from '../replay-source.mjs';
+import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
   BUDGET, FLAT, KEYED, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
@@ -2815,8 +2815,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // The final pass can stop before the first ambiguous entrance.
   // Never reuse an earlier order from a search under one disguise.
   const disguises = fielded.filter(({ s, i }) => couldDisguise(dex, currentSets[s][i]));
-  const finalBefore = disguises.length ? Math.min(...currentSets.flatMap((team, s) =>
-    team.map((set, i) => couldDisguise(dex, set) ? settledBefore(lines, formatid, `p${s + 1}`, i, false) : Infinity))) : Infinity;
+  const identities = disguises.length ? currentSets.flatMap((team, s) => team.flatMap((set, i) =>
+    couldDisguise(dex, set) ? [illusionEntrances(lines, formatid, `p${s + 1}`, i)] : [])) : [];
+  const finalBefore = Math.min(...identities.map(x => x.before));
   // An ability a failed rebuild announced only affects the search order.
   const searchAbilities = (s, i) => {
     const allowed = candidatesFor(s, i, 'ability');
@@ -3350,12 +3351,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = await runHypothesis(bestSets, { final: true });
   }
 
-  // Equipment refutations need the whole log under settled identities.
-  // The final stat reading can stand on its own before a doubtful entrance.
+  // The simulator follows the revealed actor back to its entrance.
+  // Equipment refutations still use raw names, so keep them out of
+  // a battle with a replacement or a switch-in as the Illusion user.
   const before = Math.min(finalBefore, forcedBefore(lines, best.built.forced));
-  const settled = !exhausted && best.complete && (!disguises.length
-    || (player && disguises.length === 1 && before === Infinity));
+  const settled = !exhausted && best.complete && (!disguises.length || before === Infinity);
   const prefix = !exhausted && best.complete && finalBefore < Infinity && before > 0;
+  const statsOnly = disguises.length && (!player || identities.length > 1 || !identities[0].previewOnly);
   if (!best.complete) limits.add('searches');
   options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : prefix ? `identified through turn ${before - 1}` : 'every spread kept'}`);
   let equipment = null;
@@ -3404,7 +3406,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         equipment.set(p.id, { items, abilities, classes: [{ items, abilities, knowledge: best.knowledge.get(p.id) }] });
       }
     }
-  } else {
+  } else if (!statsOnly) {
     // Stage 2A + 2B: Sound simulator-proved equipment refutation + per-equipment-class exact partitioning!
     const stageStartEvents = eventsNow();
     const priorEvents = stage2Question(best, stage2Least);

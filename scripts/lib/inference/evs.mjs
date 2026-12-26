@@ -5,7 +5,7 @@
  * means all inputs remain possible. No SP grids or usage cut are involved.
  */
 import { fullEvs, STAT_IDS } from './knowledge.mjs';
-import { forcedBefore, settledBefore } from '../replay-source.mjs';
+import { forcedBefore, illusionEntrances } from '../replay-source.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
@@ -1655,7 +1655,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (possible.size) {
     const lines = observed.filter(l => typeof l === 'string');
     beforeTurn = Math.min(beforeTurn, forcedBefore(lines, built.forced));
-    for (const [side, i] of possible) beforeTurn = Math.min(beforeTurn, settledBefore(lines, formatid, side, i));
+    for (const [side, i] of possible) beforeTurn = Math.min(beforeTurn, illusionEntrances(lines, formatid, side, i).before);
   }
   if (beforeTurn < Infinity) uncertain(beforeTurn, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain from here');
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');

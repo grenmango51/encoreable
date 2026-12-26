@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { inferSpreads } from '../inference/infer.mjs';
-import { settledBefore, setsFromLog } from '../replay-source.mjs';
+import { illusionEntrances, setsFromLog } from '../replay-source.mjs';
 import { maskTimestamps } from '../protocol.mjs';
 
 export default async ({ played, bench }) => {
@@ -33,7 +33,7 @@ export default async ({ played, bench }) => {
     const { observed } = game;
     const index = doubles ? 2 : 1;
     assert.deepEqual(maskTimestamps(observed), maskTimestamps(other.observed));
-    assert.equal(settledBefore(observed, formatid, 'p2', index), 2);
+    assert.equal(illusionEntrances(observed, formatid, 'p2', index).before, 2);
     assert(observed.some(l => l.startsWith('|move|p2a: Lucario|Nasty Plot')));
     assert(!observed.some(l => l.startsWith('|replace|')));
     const infer = game => inferSpreads({ ...game, battleDate: '2026-12-19', known: [true, false], maxTrials: 40,
@@ -47,7 +47,21 @@ export default async ({ played, bench }) => {
       if (i === index + 1) assert(p.seen);
       if (i === index || i === index + 1) assert.equal(p.spreads, p.from);
     }
-    if (!doubles) {
+    if (doubles) {
+      // Now the first hit displays Garchomp but breaks Illusion,
+      // and the next hits Garchomp itself under the very same name.
+      const revealed = played(formatid, [[attacker, ally, ...bench], [lead, mate, user, mask, ...back]],
+        ['team 1234', 'team 3241'], [['move 1 1, move 1', 'move 1, move 1'], ['move 1 1, move 1', 'switch 4, move 1']], 1);
+      assert.equal(revealed.observed.filter(l => l.startsWith('|-damage|p2a: Garchomp|')).length, 2);
+      assert(revealed.observed.some(l => l.startsWith('|replace|p2a: Zoroark|')));
+      const reading = await infer(revealed);
+      assert(reading.complete);
+      for (const [i, real] of revealed.sets[1].entries()) {
+        const p = reading.pokemon.find(p => p.id === `p2:${i}`);
+        assert(p.contains(real.evs, real.nature), p.species);
+        if (i === 0 || i === index) assert(p.spreads < p.from);
+      }
+    } else {
       // A settled lead, with the possible disguise on the bench, can
       // still rule out an item whose activation never happened.
       const first = await infer(played(formatid, [[attacker], [lead, user, mask]], ['team 1', 'team 123'], [['move 1', 'move 1']], 1));
