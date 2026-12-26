@@ -5731,6 +5731,36 @@ for (const [from, teams, choices, tag] of [
   }
 }
 if (mine()) {
+  // Strength Sap gives a whole number that only the target's Attack decides, also after a drop
+  // and with a Big Root: from the numbers of one battle follow those of the same with another Attack.
+  const formatid = 'gen9ou', play = atk => {
+    const teams = [
+      [{ species: 'Espeon', ability: 'Synchronize', item: '', evs: { atk }, moves: ['Psychic'] }],
+      [{ species: 'Drifblim', ability: 'Aftermath', item: 'Big Root', evs: { hp: 252 }, moves: ['Strength Sap', 'Tailwind'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } }), gave = [];
+    game.makeChoices('team 1', 'team 1');
+    const mon = game.p2.pokemon[0], { heal } = mon;
+    mon.heal = function (amount, ...args) { gave.push(amount); return heal.call(this, amount, ...args); };
+    for (const move of ['move 2', 'move 2', 'move 1', 'move 1']) game.makeChoices('move 1', move);
+    const { atk: value } = game.p1.pokemon[0].storedStats, inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { gave, value, inputLog, turns };
+  };
+  const real = play(252), guess = play(4), end = real.turns.length - 1;
+  const slots = ['Espeon', 'Drifblim'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  for (const known of [slots, slots.slice(1)]) {
+    const { hits, chains } = await readHits({ built: { inputLog: guess.inputLog } }, known, real.turns, 0, { turn: end, index: real.turns[end].length });
+    const healed = hits.filter(hit => hit.gained);
+    assert(healed.length === 2 && real.gave.length === 2 && new Set(real.gave).size > 1, real.turns.flat().join('\n'));
+    for (const [i, { exact, raises }] of healed.entries()) {
+      assert.equal(Boolean(raises), known === slots);
+      assert.deepEqual([[guess.value], [real.value]].map(stats => exact.amounts(1, stats)[0][0]), [guess, raises ? real : guess].map(({ gave }) => gave[i]));
+    }
+    assert(chains.some(({ slot, items }) => slot.name === 'Drifblim' && items.some(({ key, gain }) => gain && healed.some(hit => hit.key === key))));
+  }
+}
+if (mine()) {
   // Struggle takes a quarter of its user's own maximum. Only a move's recoil goes by the hit.
   const formatid = 'gen9ou', teams = [
     [{ species: 'Snorlax', ability: 'Thick Fat', item: 'Assault Vest', moves: ['Curse'] }],
