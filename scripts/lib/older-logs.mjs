@@ -723,9 +723,11 @@ function unheld(lines) {
   const after = new Map();
   for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', to = ''] = line.split('|'), at = who.slice(0, 3), was = field.get(at);
-    if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) {
+    const came = kind === 'switch' || kind === 'drag';
+    // Off-field forme changes after a knockout do not add another target.
+    if (came || was && ['replace', 'detailschange', '-formechange'].includes(kind)) {
       const tera = /, tera:(\w+)/.exec(what)?.[1];
-      const came = ['switch', 'drag'].includes(kind), passed = /\|\[from\] (?:Baton Pass|Shed Tail)/.test(line);
+      const passed = /\|\[from\] (?:Baton Pass|Shed Tail)/.test(line);
       field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (came ? undefined : was?.tera), held: !came && was?.held, behind: (!came || passed) && was?.behind });
       if (came) for (const [other, foe] of field) if (other[1] !== at[1]) foe.held = false;
     } else if (kind === 'faint') field.delete(at);
