@@ -1165,6 +1165,14 @@ export async function statHints(trial, slots, channel, d, earlierHits) {
             hits.push(...from.stats.map(read => ({ ...read, at, struck: hit.struck })));
             queries.push(...from.asked.map(ask => ({ ...ask, at })));
           }
+          // A hit can change when a different maximum puts its
+          // attacker on the other side of a power threshold.
+          const [user, , move] = args, slot = owners.get(user);
+          if (b.turn === d.turn && slot && !slot.pinned && !slot.max && user.hp < user.maxhp &&
+              [move?.basePowerCallback, b.dex.abilities.get(user.ability).onBasePower, b.dex.items.get(user.item).onBasePower]
+                .some(fn => /\.(?:hp|maxhp)\b/.test(String(fn)))) {
+            hits.push({ slot, stat: 'hp', at: b.log.length, calculation: true });
+          }
           if (b.turn === d.turn) for (const mon of striking.paced || []) {
             const power = powerBySpeed(b, args, mon);
             if (power) hits.push({ slot: owners.get(mon), by: owners.get(mon), stat: 'spe', at: b.log.length, struck: striking.struck, power });
