@@ -11805,10 +11805,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // The caller supplies the simulator callback and the inputs that
     // are allowed to vary. A single coin flip is harmless only when
     // both branches yield the same answer for every assignment.
-    const readChange = (p, run, read, protect = null) => {
+    const readChange = (p, run, read, protect = null, pair = null) => {
       const undo = [];
       const start = battle.log.length;
-      const single = () => channelView(battle.log.slice(start), channel).length === 1;
+      // A different number of lines or different actors is unresolved.
+      // A different exact HP on the supplied side is a completed probe
+      // incompatible with every hidden endpoint.
+      const endpoint = () => {
+        const shown = channelView(battle.log.slice(start), channel);
+        if (!pair) return shown.length === 1 ? p.hp : null;
+        if (shown.length !== 2 || !shown[0].line.startsWith(`|-damage|${pair.giver}|`) ||
+            !shown[1].line.startsWith(`|-heal|${pair.user}|`)) return null;
+        return shown[pair.known].line === pair.lines[pair.known].line ? p.hp : -1;
+      };
       let dependent = false, chance, flipped;
       const uncertain = () => { dependent = true; };
       const ask = (max, hp, totals) => {
@@ -11830,8 +11839,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           calculating++;
           try { run(total); } finally { calculating--; }
           drew ||= flipped;
-          if (dependent || p.maxhp !== max || p.baseMaxhp !== max || !single()) return null;
-          return p.hp;
+          if (dependent || p.maxhp !== max || p.baseMaxhp !== max) return null;
+          return endpoint();
         };
         // One hidden-assignment check for all totals with the same
         // starting HP. Keep every line for the comparison, then hand
@@ -11874,7 +11883,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         rowRun = previous;
         for (const restore of undo.reverse()) restore();
       }
-      return apply && (() => single() && apply());
+      return apply && (() => endpoint() === p.hp && apply());
     };
 
     // The damage total is public only through the victim's displays.
@@ -12103,6 +12112,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               counter && (counter.turn !== battle.turn || p.statusState[counter.key] !== counter.value) ||
               Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source', counter?.key].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
+        // A residual can take HP from one slot and return it to
+        // another. Both actors must be public, with one on the
+        // supplied side. Require the exact line on that side in each
+        // trial. Its counterpart can then distinguish hidden maxima.
+        if (condition && callbackName === 'onResidual' && handler.state.sourceSlot) {
+          const user = battle.getAtSlot(handler.state.sourceSlot), other = byPokemon.get(user);
+          const known = rec.exact && rec.kn.known ? 0 : other?.exact && other.kn.known ? 1 : null;
+          const i = view.findIndex(e => e.at >= battle.log.length);
+          const [loss, gain] = view.slice(i, i + 2), fields = loss?.line.split('|');
+          if (other && other.side !== rec.side && known != null && fields?.[1] === '-damage' && fields[2] === String(p) &&
+              fields[4] === '[from] ' + effect.name && fields[5] === '[of] ' + user &&
+              gain?.line.startsWith(`|-heal|${user}|`) && gain.line.endsWith('|[silent]')) {
+            const hidden = known ? rec : other, pair = { user, giver: p, known, lines: [loss, gain] };
+            const apply = readChange(hidden.pokemon, run,
+              ask => training.residual(hidden, effect, ask, false, null, pair),
+              (undo, uncertain) => watchState(handler.state, undo, uncertain, 'sourceSlot'), pair);
+            const out = run();
+            apply?.();
+            return out;
+          }
+        }
         // Do not carry a private counter from one callback into the next.
         // Every dry row and hidden assignment must write the same value.
         let next;
