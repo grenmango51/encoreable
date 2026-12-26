@@ -3462,6 +3462,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
     const stage2aEvents = eventsNow() - stageStartEvents;
     count('closed stage 2A events', stage2aEvents);
+    // Spectators have neither team sheet, so Stage 2B's per-class partition
+    // takes over half their CPU while changing almost no spread bits or
+    // equipment exclusions beyond Stage 2A. Keep Stage 2A and one final
+    // reading for spectators; run Stage 2B only when one side is known.
+    const runStage2B = known.some(Boolean);
+    if (!runStage2B) refBase.close();
 
     // With `holdsOne`, the excluded Pokemon is a class of one item: Item
     // Clause keeps that item off its teammates, so their hidden lists drop it.
@@ -3554,6 +3560,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = readRes;
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
+    if (!runStage2B) {
+      equipment = new Map(best.pokemon.filter(p => !p.known).map((p) => {
+        const items = survivingItems.get(p.id) || [''];
+        const abilities = survivingAbilities.get(p.id) || [];
+        return [p.id, {
+          items,
+          abilities,
+          classes: [{ items, abilities, knowledge: best.knowledge.get(p.id), ...(best.orders?.length ? { orders: best.orders } : {}) }],
+        }];
+      }));
+    } else {
     const priorEvents = stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B's budget starts after Stage 2A and the pruned final reading.
@@ -4037,6 +4054,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const abilities = survivingAbilities.get(pid) || [];
       const classes = equipClasses.get(pid) || [{ items, abilities, knowledge: best.knowledge.get(pid) }];
       equipment.set(pid, { items, abilities, classes });
+    }
     }
   }
   best.joints = [];
