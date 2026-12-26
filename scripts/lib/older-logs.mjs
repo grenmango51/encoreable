@@ -271,7 +271,9 @@ const FAINT_FIRST = Date.UTC(2026, 9, 19);
 const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
-  const out = lines.slice(), sooner = playedBefore(lines, FAINT_FIRST);
+  // Some servers name the setter on entry damage. Read the same
+  // wording before grouping the announcements with each switch.
+  const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
   let turn = 0, began = 0;
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
@@ -829,5 +831,5 @@ function thrown(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
