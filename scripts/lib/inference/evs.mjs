@@ -809,7 +809,7 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
-function recoilReader(context, spaceOf, displaysFor, chains) {
+function linkedHPReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted } = context;
   let remaining = 12_000;
   return (user, hit, total, ask) => {
@@ -820,7 +820,10 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
     if ([user, target].some(({ pokemon: q, startSpecies }) =>
       q.transformed || q.species !== startSpecies || q.baseMaxhp !== q.maxhp)) return;
     const after = healthChange(context, user, battle.log.length, true);
-    if (!after || after.after.kind !== '-damage' || after.tags.from !== 'Recoil') return;
+    if (!after) return;
+    if (hit.drain) {
+      if (suggest || after.after.kind !== '-heal' || after.tags.from !== 'drain' || after.tags.of !== String(target.pokemon)) return;
+    } else if (after.after.kind !== '-damage' || after.tags.from !== 'Recoil') return;
     if (suggest && (suggest.at !== after.at || target.kn.known)) return;
     const taken = healthChange(context, target, start, true);
     if (!taken || taken.at >= end || taken.after.kind !== '-damage' || taken.tags.from) return;
@@ -846,6 +849,7 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
       }
     }
     const totals = [...possible.keys()];
+    if (hit.drain && (totals.length !== 1 || totals[0] !== total)) return;
     const original = foe.values.indexOf(target.pokemon.maxhp);
     if (!possible.get(total)?.has(original)) return;
     const path = user.kn.known ? null : healthPath(chains, user, own, after.previous, after.at);
@@ -889,8 +893,8 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
       }
       const cuts = Array.from(before, ([rec, prior]) => cut(rec, prior));
       if (cuts.some(c => c.initialStats || c.narrowed.length)) events.push({
-        turn: battle.turn, what: `${user.name}'s recoil after hitting ${target.name}`,
-        shown: `${after.before.token} → ${after.after.token}`, residual: '-damage', cuts,
+        turn: battle.turn, what: `${user.name}'s ${hit.drain ? 'drain' : 'recoil'} after hitting ${target.name}`,
+        shown: `${after.before.token} → ${after.after.token}`, residual: after.after.kind, cuts,
       });
     };
   };
@@ -1526,7 +1530,7 @@ function readTraining(context) {
     damage: damageReader(context, spaceOf, displaysFor, chains, links),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
-    recoil: recoilReader(context, spaceOf, displaysFor, chains),
+    linkedHP: linkedHPReader(context, spaceOf, displaysFor, chains),
     delayed: delayedReader(context, spaceOf, displaysFor, chains),
     finish() {
       state.ended = true;
