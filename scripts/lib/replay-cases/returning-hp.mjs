@@ -24,5 +24,7 @@ export default async ({ played }) => {
   const retry = await reconstruct({ ...options, maxDieBacktracks: 1 });
   assert(retry.report.complete);
   assert.equal(retry.cost.dieBacktracks, 1);
-  assert.equal(takeCensus().counts['redraw scans for other lines'], 1);
+  // Verification runs the same trial a second time without a shared plan.
+  const { counts } = takeCensus();
+  assert.equal(counts['redraw scans for other lines'], counts['rebuild backtracks over a die']);
 };
