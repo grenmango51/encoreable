@@ -213,7 +213,9 @@ reproduced prefix. A blocked status can still produce an announcement. If the re
 lacks that line, try the other outcome of the secondary draw. A rule that refuses one
 says so in a message, which shows that the draw came up.
 When an HP figure still differs, the search can pay for an
-investment from different stats and try nearby simulator maxima. A changed
+investment from different stats and try nearby simulator maxima.
+When fitting a sequence of recoveries, try changing the HP IV and
+investment together for maxima neither change reaches alone. A changed
 announcement can trigger an earlier redraw, and a final start can leave
 optional hidden items empty. A failed trial with identical packed teams and
 input pins can guide another edit. A retry from the longest match can change
