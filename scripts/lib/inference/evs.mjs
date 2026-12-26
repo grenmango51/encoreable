@@ -349,39 +349,19 @@ export function moveEV(kn, values, current, stat, value) {
 
 // Count each EV vector once, even if several natures and IVs permit it.
 // A state is its remaining set of compatible profiles and total cost.
-// Consecutive investments with the same mask add one sliding window.
 function evCount(kn, { profiles, masks, link }) {
   const empty = () => new Float64Array(kn.budget + 1);
-  let counts = new Map();
-  if (link) {
-    for (let h = 0; h <= kn.cap; h++) {
-      for (let e = 0; e <= kn.cap; e++) {
-        const mask = link.pairs[h * (kn.cap + 1) + e];
-        if (!mask) continue;
-        if (!counts.has(mask)) counts.set(mask, empty());
-        counts.get(mask)[h + e]++;
-      }
-    }
-  } else {
-    const start = empty();
-    start[0] = 1;
-    counts.set(kn.axes ? storedBit(profiles.length) - 1n : bit(profiles.length) - 1, start);
-  }
-  // For multiple HP links, process the HP investment last. Once all
-  // other masks intersect, the count only needs to know if one profile
-  // survives at this HP, regardless of how many IVs witness it.
-  const order = kn.axes ? [...STAT_IDS.filter(s => s !== 'hp'), 'hp'] : link?.other || STAT_IDS;
-  for (const s of order) {
-    const next = new Map();
-    for (let first = 0, end; first <= kn.cap; first = end) {
-      const mask = masks[s][first];
-      end = first + 1;
-      while (end <= kn.cap && masks[s][end] === mask) end++;
-      if (!mask) continue;
-      for (const [before, ways] of counts) {
-        const common = before & mask;
-        if (!common) continue;
-        const after = kn.axes && s === 'hp' ? 1n : common;
+  // Every EV of a stat added to each state. Consecutive investments
+  // that leave a state the same profiles add one sliding window.
+  const spend = (counts, row) => {
+    const next = new Map(), classes = [];
+    for (let ev = 0; ev <= kn.cap; ev++) if (!ev || row[ev] !== row[ev - 1]) classes.push(ev);
+    for (const [before, ways] of counts) {
+      for (let i = 0; i < classes.length;) {
+        const first = classes[i], after = before & row[first];
+        do i++; while (i < classes.length && (before & row[classes[i]]) === after);
+        if (!after) continue;
+        const end = classes[i] ?? kn.cap + 1;
         if (!next.has(after)) next.set(after, empty());
         const out = next.get(after);
         let sum = 0;
@@ -392,7 +372,46 @@ function evCount(kn, { profiles, masks, link }) {
         }
       }
     }
-    counts = next;
+    return next;
+  };
+  let counts = new Map();
+  if (link) {
+    for (let h = 0; h <= kn.cap; h++) {
+      for (let e = 0; e <= kn.cap; e++) {
+        const mask = link.pairs[h * (kn.cap + 1) + e];
+        if (!mask) continue;
+        if (!counts.has(mask)) counts.set(mask, empty());
+        counts.get(mask)[h + e]++;
+      }
+    }
+    for (const s of link.other) counts = spend(counts, masks[s]);
+  } else if (!kn.axes) {
+    const start = empty();
+    start[0] = 1;
+    counts.set(bit(profiles.length) - 1, start);
+    for (const s of STAT_IDS) counts = spend(counts, masks[s]);
+  } else {
+    // Here a profile is a nature at one HP input. An HP investment leaves
+    // at most one input per IV. Fix it, spend on the stats whose hits
+    // depend on the maximum, and from there on only the nature matters.
+    const byHP = new Set(kn.axes.filter(a => a.groups.some(g => g.support.length > 1)).map(a => a.stat));
+    if (kn.link) byHP.add(kn.link.stat);
+    const starts = profiles.flatMap((p, i) => (i && p.names === profiles[i - 1].names ? [] : [i]));
+    const spans = starts.map((from, i) => ((1n << BigInt((starts[i + 1] ?? profiles.length) - from)) - 1n) << BigInt(from));
+    const natures = mask => spans.reduce((all, span, i) => (mask & span ? all | bit(i) : all), 0) >>> 0;
+    for (let first = 0, end; first <= kn.cap; first = end) {
+      const mask = masks.hp[first], ways = empty();
+      for (end = first; end <= kn.cap && masks.hp[end] === mask; end++) ways[end] = 1;
+      if (!mask) continue;
+      let states = new Map([[mask, ways]]);
+      for (const s of byHP) states = spend(states, masks[s]);
+      for (const [left, more] of states) {
+        const key = natures(left), sum = counts.get(key);
+        if (sum) for (let cost = 0; cost <= kn.budget; cost++) sum[cost] += more[cost];
+        else counts.set(key, more);
+      }
+    }
+    for (const s of STAT_IDS) if (s !== 'hp' && !byHP.has(s)) counts = spend(counts, masks[s].map(natures));
   }
   let total = 0;
   for (const ways of counts.values()) for (const count of ways) total += count;
