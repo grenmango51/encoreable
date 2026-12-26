@@ -1036,8 +1036,21 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
       formatid: rulesOf(battle), packedTeams, playerNames: battle.sides.map(side => side.name),
       observed: target, channel: 0, threads, maxProbes,
     };
-    let built = await search({ ...options, token, edited, originalTeams: original.map(team => Teams.pack(team)) });
-    checkCurrent();
+    // A replacement on the bench can shift the draw indices before the
+    // opening. Prefer the exact HP already on this branch when repairing
+    // those dice. A failed exact search says nothing about the public log.
+    const replaced = flexible.length && unpackTeams(packedTeams).some((team, side) =>
+      team.some((set, i) => set.species !== original[side][i].species));
+    let built;
+    if (replaced) {
+      const exact = historyLines(extractChannelMessages(s.log.join('\n'), [-1])[-1]);
+      built = await search({ ...options, observed: exact, channel: -1 });
+      checkCurrent();
+    }
+    if (!built?.report.complete) {
+      built = await search({ ...options, token, edited, originalTeams: original.map(team => Teams.pack(team)) });
+      checkCurrent();
+    }
     if (built.proposal) {
       opened = await tryEdit(built.proposal, battle, target, checkCurrent);
       if (!opened) {
