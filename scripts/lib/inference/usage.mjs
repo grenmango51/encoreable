@@ -24,7 +24,7 @@ export const FORMAT_USAGE_FILE = 'scripts/fixtures/usage-formats.json';
 export function formatGuesses(formatid, battleDate) {
   const id = baseFormat(formatid);
   const sources = Object.hasOwn(REPLAY_FORMATS, id) ? REPLAY_FORMATS[id] :
-    /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) ? [formatid, 'gen9championsvgc2026regmcbo3'] : null;
+    /^gen9championsvgc2026regmd(?:bo3)?$/.test(id) ? [id, 'gen9championsvgc2026regmcbo3'] : null;
   if (!sources || !battleDate || !Number.isFinite(Date.parse(battleDate))) return;
   const month = new Date(battleDate).toISOString().slice(0, 7);
   for (const id of sources) {
@@ -47,6 +47,7 @@ export function closedUsageFor(battleFormat, battleDate, usageFormat = battleFor
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
   const date = new Date(day);
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return;
+  usageFormat = baseFormat(usageFormat);
   const regulation = format => format.replace(/bo3$/, '');
   const isBo3 = format => format.endsWith('bo3');
   const eligible = history.filter(row => row.month < day.slice(0, 7));
