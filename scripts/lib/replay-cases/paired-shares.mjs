@@ -17,14 +17,17 @@ export default async ({ played }) => {
   const slots = game.sets.map(([{ name }], s) => ({ s, i: 0, side: 'p' + (s + 1), name }));
   const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
   assert(built.report.complete);
-  const index = turns[2].findIndex(x => x.startsWith('|-heal|'));
-  const line = turns[2][index];
-  const { hits } = await readHits({ built }, slots, turns, 0, { turn: 2, index, expected: line, actual: line });
-  const shares = hits.filter(hit => hit.given?.slot === slots[1] && hit.target === slots[0]);
+  const through = async turn => {
+    const index = turns[turn].findIndex(x => x.startsWith('|-heal|')), line = turns[turn][index];
+    const { hits } = await readHits({ built }, slots, turns, 0, { turn, index, expected: line, actual: line });
+    return hits.filter(hit => hit.given?.slot === slots[1] && hit.target === slots[0]);
+  };
+  const first = await through(1), shares = await through(2);
+  assert.equal(first.length, 1);
   assert.equal(shares.length, 2);
   // The last heal alone accepts a smaller maximum. The first
   // needs more HP even with every roll of the earlier hit available.
-  const fits = max => shares.map(({ exact }) => {
+  const fits = (max, hits = shares) => hits.map(({ exact }) => {
     const [low, high] = exact.room(max);
     return exact.amounts(1).flat().some(by => low <= by && by <= high);
   });
@@ -32,6 +35,8 @@ export default async ({ played }) => {
   const model = new Battle({ formatid: game.formatid });
   try {
     const set = { ...game.sets[0][0], level: 100 };
-    assert.deepEqual(fits(hpAt(model, model.dex.species.get(set.species), set, 184)), [false, true]);
+    const less = hpAt(model, model.dex.species.get(set.species), set, 184);
+    assert.deepEqual(fits(less, first), [false]);
+    assert.deepEqual(fits(less), [false, true]);
   } finally { model.destroy(); }
 };

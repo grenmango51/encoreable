@@ -472,13 +472,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // two lines say how many times the one maximum is the other.
         const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
         if (had && left && had[1] > left[0]) {
-          // When the same pair share a knockout too, the two maxima
-          // must fit both changes at once, down to a whole point of HP.
-          const again = step && lines.some(x => x.who === line.who && x.left?.who === dealt.who);
+          // At a missed share, try maxima that fit down to a whole
+          // point of HP. A later knockout can ask for both shares at once.
+          const paired = step && (turn === lastTurn && index === lastIndex ||
+            lines.some(x => x.who === line.who && x.left?.who === dealt.who));
           found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
             given: { slot: owners.get(hit.target), value: hit.max }, top: (had[1] - left[0]) * hit.max * shared.part,
             low: Math.max(0, had[0] - left[1]) / (had[1] - left[0]), takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
-            ...(again && { exact: { room, amounts: times => {
+            ...(paired && { exact: { room, amounts: times => {
               const max = Math.round(hit.max * times), [was, is] = [wholes(dealt.last, max), wholes(dealt, max)];
               if (!was || !is) return [];
               const all = [];
