@@ -1865,7 +1865,9 @@ function stopsItem(formatid, set, ability) {
 function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked }) {
   const dex = Dex.forFormat(formatid);
   const usage = formatGuesses(formatid, battleDate);
-  const maxima = maxHpFromLog(observed);
+  // A proposed disguise can give the same displayed name two
+  // distinct maxima. Seed each set from its own entrance.
+  const maxima = maxHpFromLog(unmasked ?? observed);
   const model = new Battle({ formatid });
   const current = TeamValidator.get(formatid);
   // An event or the type of a Hidden Power can fix IVs. An edit that asks for
