@@ -5547,14 +5547,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     };
   }
-  // The simulator consulted the item, but its entire callback is
+  // A listener can be inert even when consulted. Its entire callback is
   // inside one test on the move's type. Only use this when no other
   // listener could have changed the move or the event order. Record
   // every invocation across the stored-stat rows of this assignment.
   const typeGuard = /^onSourceModifyDamage\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
   function isolatedTypes(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
-    const types = damageTypes = new Set();
+    const types = new Set();
+    damageTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect) {
       if (event !== 'ModifyDamage' || onEffect || typeof amount !== 'number' || typeof move?.type !== 'string') {
         return run.apply(this, arguments);
@@ -5684,7 +5685,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // or a constant it uses as the answer (Stall's fractional priority).
       const fn = resolveCallback(slot.rec.pokemon, info.effect, name);
       if (fn !== undefined && fn !== null) {
-        if (name === 'onSourceModifyDamage' && slot.kind === 'item' && types?.size && !types.has(null)) {
+        if (name === 'onSourceModifyDamage' && slot.kind === 'item' && !info.conds.length && types?.size && !types.has(null)) {
           const guard = typeGuard.exec(String(fn));
           if (guard && !types.has(guard[2])) continue;
         }
@@ -11870,6 +11871,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // draw or an unmodelled stat makes the entire reading unusable.
   function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget) {
     const exhausted = () => {
+      // A later table can still fit. Keep the shared reader's
+      // independent HP links after an incomplete batch, too.
+      budget.skipped = true;
       count('EV preparations over the probe budget');
       throw UNRESOLVED_DRY;
     };
