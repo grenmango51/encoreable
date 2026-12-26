@@ -674,7 +674,8 @@ function trimmed(lines) {
 const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
 
 // Until 24 November 2026 a move that only traps failed on a Ghost, without a word of whom it was
-// meant for. Today it says that the Ghost is immune.
+// meant for. Today it says that the Ghost is immune. One in disguise does not look like a Ghost:
+// it is one where neither a Substitute nor an earlier hold explains that the move failed.
 const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|\[still\]$/;
 function unheld(lines) {
   if (!playedBefore(lines, HELD_ALONE) || !lines.some((line, i) => ONLY_TRAPS.test(line) && lines[i + 1]?.startsWith('|-fail|'))) return lines;
@@ -685,14 +686,19 @@ function unheld(lines) {
     const [, kind, who = '', what = '', to = ''] = line.split('|'), at = who.slice(0, 3), was = field.get(at);
     if (['switch', 'drag', 'replace', 'detailschange', '-formechange'].includes(kind)) {
       const tera = /, tera:(\w+)/.exec(what)?.[1];
-      field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (['switch', 'drag'].includes(kind) ? undefined : was?.tera) });
+      const came = ['switch', 'drag'].includes(kind), passed = /\|\[from\] (?:Baton Pass|Shed Tail)/.test(line);
+      field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (came ? undefined : was?.tera), held: !came && was?.held, behind: (!came || passed) && was?.behind });
+      if (came) for (const [other, foe] of field) if (other[1] !== at[1]) foe.held = false;
     } else if (kind === 'faint') field.delete(at);
+    else if (was && kind === '-activate' && what === 'trapped') was.held = true;
+    else if (was && ['-start', '-end'].includes(kind) && what === 'Substitute') was.behind = kind === '-start';
     else if (was && kind === '-terastallize') was.tera = what;
     else if (was && kind === '-transform') was.types = field.get(what.slice(0, 3))?.types || was.types;
     else if (was && kind === '-start' && what === 'typechange') was.types = to.split('/');
     else if (was && kind === '-start' && what === 'typeadd') was.types = [...was.types, to];
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
-    if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}` || !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
+    if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
+    if ((foes[0].held || foes[0].behind) && !(foes[0].tera ? [foes[0].tera] : foes[0].types).includes('Ghost')) continue;
     out[i] = line.replace('||[still]', `|${foes[0].who}`);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }
