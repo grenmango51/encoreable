@@ -1748,16 +1748,16 @@ export function attachSpeed(battle, {
    * each against others pass what one learns on to the other, through as
    * many orders as link them.
    */
-  function applySpeed(rules) {
+  function applySpeed(rules, refused = new Map()) {
     // One unchanged held item must support the observed orders together.
     // The opposing bound and all ability effects can still vary freely.
-    const refused = new Map();
     for (const orders of heldOrders.values()) {
       const { rec, speed } = orders[0];
       const impossible = new Set();
       const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...o.queue.groups.keys()]));
       const supported = new Uint8Array(rec.flat.spe.length);
-      for (const id of ids) {
+      const remaining = new Set(speed.ids.filter(id => !refused.get(rec.id)?.has(id)).map(id => ids.has(id) ? id : ''));
+      for (const id of remaining) {
         const alive = rec.flat.spe.slice();
         for (const { fast, speed, queue, fixed, priority } of orders) {
           const ps = queue.groups.get(id) || queue.groups.get('');
@@ -1809,7 +1809,7 @@ export function attachSpeed(battle, {
         const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
         if (cuts.length) events.push({ turn: battle.turn, what: 'the speed orders together', cuts });
       }
-      return refused;
+      return;
     }
     const speedMap = new Map();
     for (const rec of linked) {

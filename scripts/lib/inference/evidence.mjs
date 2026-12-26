@@ -11479,6 +11479,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
+    // Every prepared branch already contains the possible losses.
+    // Keep their union by initial item too, across all other gear,
+    // starting states and stats. The empty id covers inert choices.
+    const holder = training && !training.proposing && !fixedDamage && !changedItems.has(participant.pokemon)
+      ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
+    const amounts = new Map();
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     const table = (_, inputs, ask) => {
@@ -11519,11 +11525,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const probe = row => verifying || !knockout || !row.some(n => n >= enough);
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
+      const item = holder >= 0 ? assign[holder][1] : null;
+      if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Set());
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
           const kept = aggregate.get(value);
+          if (item !== null) {
+            const recorded = amounts.get(item) || amounts.get('');
+            if (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...recorded) :
+              [...all].some(n => !recorded.has(n))) throw new Error('VERIFY_HIDDEN changed a held item damage answer');
+          }
           // A knockout only asks whether some amount reaches the
           // displayed HP. Verify that predicate with complete rows.
           if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
@@ -11531,6 +11544,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
+          if (item !== null) for (const n of all) amounts.get(item).add(n);
           if (!aggregate.has(value)) aggregate.set(value, all);
           else for (const n of all) aggregate.get(value).add(n);
         }
@@ -11570,7 +11584,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return training.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    });
+    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null);
   }
 
   // Keep the original amount as well as every returned amount across

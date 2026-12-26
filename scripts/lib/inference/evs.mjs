@@ -1228,7 +1228,7 @@ function supportDamage(axes, maxima, losses, link, ask) {
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains, links) {
+function damageReader(context, spaceOf, displaysFor, chains, links, refused) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   // Knockouts have their own allowance so a new proof never displaces
@@ -1238,7 +1238,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, ask) => {
+  return (hit, inputs, ask, held) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1398,6 +1398,22 @@ function damageReader(context, spaceOf, displaysFor, chains, links) {
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
         link?.apply();
       }
+      if (held) {
+        // Only a completed projection and a damage line inside this
+        // simulator call can exclude a class. Test the same losses as
+        // the stat projection, including every compatible HP maximum.
+        const { amounts, slot } = held;
+        const possible = new Set();
+        const min = faint && Math.min(...starts);
+        for (const [item, rows] of amounts) {
+          if ([...rows].some(n => faint ? n >= min : losses.has(n))) possible.add(item);
+        }
+        const lost = slot.ids.filter(id => !possible.has(amounts.has(id) ? id : ''));
+        if (lost.length && !lost.includes(toID(slot.rec.pokemon.set.item))) {
+          if (!refused.has(slot.rec.id)) refused.set(slot.rec.id, new Set());
+          for (const id of lost) refused.get(slot.rec.id).add(id);
+        }
+      }
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
@@ -1473,7 +1489,7 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
-  let refused;
+  const refused = new Map();
   const speed = attachSpeed(battle, {
     ...context, sync() {}, frames: null, unmaskedAfter: () => false, speedInputs,
     measure: rec => rec.flat.spe.slice(),
@@ -1524,7 +1540,7 @@ function readTraining(context) {
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
-    damage: damageReader(context, spaceOf, displaysFor, chains, links),
+    damage: damageReader(context, spaceOf, displaysFor, chains, links, refused),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: recoilReader(context, spaceOf, displaysFor, chains),
@@ -1534,7 +1550,7 @@ function readTraining(context) {
       context.suggest?.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
-      refused = speed.apply(rules);
+      speed.apply(rules, refused);
       links?.finish(context);
       // The sliders can represent one linked pair at a time. Keep the
       // strongest, retaining all other observations as marginals.
@@ -1715,6 +1731,8 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, fullEvs(used.evs), used.nature, used.ivs))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
+    // Discard the item reading that used those same stat rows.
+    for (const [id, choices] of equipment) choices.items = survivingItems.get(id);
     for (const { kn } of units) {
       delete kn.initialStats;
       delete kn.link;
