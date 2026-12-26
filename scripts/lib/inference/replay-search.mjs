@@ -31,10 +31,13 @@ const better = (x, y) => {
   return false;
 };
 
+// Both stop at the same line, as near to it.
+const level = (x, y) => [0, 1, 2].every(i => x[i] === y[i]);
+
 const sameMove = (want, got) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]);
 
 function score(built, channel) {
-  if (built.report.complete) return [Infinity, Infinity, 0];
+  if (built.report.complete) return [Infinity, Infinity, 0, 0];
   const d = built.report.diffs[0];
   // Resolving a refused request is progress even when the first move
   // then plays in a different order, and so is getting another slot's choice
@@ -46,10 +49,6 @@ function score(built, channel) {
   // The right Pokemon using the right move is nearer than another one's turn, even
   // where it hits and the replay shows a miss.
   if (sameMove(want, got)) at[1] += 0.25;
-  // What a guessed item does where the replay goes on to the next move only says that it is another
-  // item. Elsewhere it can be what the guess mended before it, on the same line, had kept from showing.
-  const byItem = line => line[1] === '-enditem' || tagsOf(line.join('|')).from?.startsWith('item: ');
-  if (byItem(got) && want[1] === 'move') at[1] -= 0.25;
   // The HP a Rocky Helmet left is no nearer to what recoil should have.
   if (want[2] && want[2] === got[2] && want[1] === got[1] && tagsOf(expected || '').from === tagsOf(actual || '').from) {
     const exact = channel === -1 || want[2].startsWith(`p${channel}`);
@@ -57,9 +56,11 @@ function score(built, channel) {
     const a = value(want), b = value(got);
     // Behind a knockout there is no HP to compare, only how far the hit went past it.
     const past = (d.over || 0) * (exact ? a?.max || 0 : 200);
-    if (a && b) return [...at, -Math.abs(a.rank - b.rank) - past];
+    if (a && b) return [...at, -Math.abs(a.rank - b.rank) - past, 0];
   }
-  return [...at, -Infinity];
+  // Where a guessed item gives itself away, a team without it that stops at the same line is nearer.
+  const byItem = line => line[1] === '-enditem' || tagsOf(line.join('|')).from?.startsWith('item: ');
+  return [...at, -Infinity, byItem(got) && !byItem(want) ? -1 : 0];
 }
 
 // The same line but for the stat it names.
@@ -2074,7 +2075,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       // Repeating the very same disagreement with other dice is a
       // reason to widen the team search. Keep trying dice for amounts,
       // rejected requests and different lines at the same position.
-      if (start.training.evs && current.score[2] === -Infinity && current.score.every((v, i) => v === previous.score[i])) {
+      if (start.training.evs && current.score[2] === -Infinity && level(current.score, previous.score)) {
         const [a, b] = [previous, current].map(t => t.built.report.diffs[0]);
         if (a.index >= 0 && b.index === a.index && a.expected === b.expected && a.actual === b.actual) break;
       }
@@ -2414,7 +2415,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // And those that stop at the same line with something else in its place.
     const turned = [];
     const noteTurned = (slot, trial, patch) => {
-      if (trial.score.every((v, k) => v === best.score[k]) && difference(trial).actual !== diff.actual) turned.push({ slot, trial, patch });
+      if (level(trial.score, best.score) && difference(trial).actual !== diff.actual) turned.push({ slot, trial, patch });
     };
     // The first kind again, off the team a refused item was taken from.
     let freed = null;
@@ -3725,7 +3726,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further() || chaining && !readable(trial) && await solveWithout(trial, by)) return true;
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(by, trial, patch);
-        if (solved.score.some((v, k) => v !== base.score[k]) || difference(solved).actual === d.actual) continue;
+        if (!level(solved.score, base.score) || difference(solved).actual === d.actual) continue;
         const moved = [...before, id];
         if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set([...before.flatMap(id => [`${id}:item`, `${id}:ability`]), ...Object.keys(patch).map(field => `${by.side}:${by.i}:${field}`)]))) return true;
       }
@@ -4215,7 +4216,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) return [];
         if (kept) made.push(kept);
         // Kept away, it can uncover an ability that the holder doesn't have either.
-        else if (trial.score.every((v, k) => v === best.score[k]) && difference(trial).actual !== diff.actual &&
+        else if (level(trial.score, best.score) && difference(trial).actual !== diff.actual &&
           await tryAnnouncement(trial, new Set(step.moved), made)) return [];
       }
       return made;
