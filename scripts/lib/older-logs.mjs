@@ -628,7 +628,7 @@ function trimmed(lines) {
   return lines.map(line => line.split('|').map(part => part.replace(/^((?:\[of\] )?(p[1-4])[a-d]?: )(.*)$/, (all, head, side, name) => (names.has(`${side} ${name}`) ? head + names.get(`${side} ${name}`) : all))).join('|'));
 }
 
-const danced = lines => lines.map((line, i) => dancedAlong(line, lines[i - 1]));
+const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
 
 // Until 24 November 2026 a move that only traps failed on a Ghost, without a word of whom it was
 // meant for. Today it says that the Ghost is immune.

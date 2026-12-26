@@ -799,6 +799,11 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   const dance = ['|-activate|p2a: O|ability: Dancer', '|move|p2a: O|Fiery Dance||[still]', '|-fail|p2a: O', '|move|p2a: O|Taunt||[still]'];
   const copied = dance.with(1, `${dance[1]}|[from] ability: Dancer`);
   assert.deepEqual([dance, copied].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [copied, copied, copied, copied]);
+  // Its confusion comes between the ability and the move.
+  const dizzy = [dance[0], '|-end|p2a: O|confusion', '|move|p2a: O|Revelation Dance||[still]', '|-fail|p2a: O'], spun = dizzy.with(2, `${dizzy[2]}|[from] ability: Dancer`);
+  assert.deepEqual([dizzy, spun].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [spun, spun, spun, spun]);
+  // A preview said who holds an item.
+  assert.deepEqual(inTodaysLines(['|poke|p1|Cacturne, M|item', '|poke|p1|Jirachi|']), ['|poke|p1|Cacturne, M|', '|poke|p1|Jirachi|']);
   // Nor is one that a Taunt kept it from.
   const refused = [dance[0], '|cant|p2a: O|move: Taunt|Dragon Dance', '|move|p2a: O|Air Cutter|p1a: T'], kept = refused.with(1, `${refused[1]}|[from] ability: Dancer`);
   assert.deepEqual([refused, kept].flatMap(lines => [inTodaysLines(lines), battleLines(lines)]), [kept, kept, kept, kept]);
@@ -5134,6 +5139,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
           { species: 'Great Tusk', ability: 'Protosynthesis', item: 'Booster Energy', nature: 'Jolly', evs: { hp: 4, spe: 252 }, moves: ['Bulk Up'] }],
       ],
       guess: ([[garchomp], [breloom]]) => { garchomp.item = breloom.item = ''; } },
+    // Without the recoil that a Rock Head spares it, the Life Orb shows: another item made its hit a knockout.
+    { formatid: 'gen9nationaldex', lead: ['team 1', 'team 12'], choices: [['move 1', 'move 1'], ['', 'switch 2'], ['move 1', 'move 1']], most: 20,
+      teams: [
+        [{ species: 'Steelix', ability: 'Rock Head', item: 'Choice Band', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Head Smash'] }],
+        [{ species: 'Alakazam', ability: 'Inner Focus', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Calm Mind'] }, { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Protect'] }],
+      ],
+      guess: ([[steelix]]) => Object.assign(steelix, { ability: 'Sturdy', item: 'Life Orb', nature: 'Adamant', evs: { hp: 252, atk: 252, def: 4 } }) },
     // The Big Root that explains the first heal takes too much with the Leech Seed: the Venusaur has fewer HP.
     { formatid: 'gen9ou', lead: ['team 1', 'team 12'], choices: [['move 1', 'move 1'], ['move 2', 'switch 2'], ['move 3', 'move 1']], most: 40,
       teams: [

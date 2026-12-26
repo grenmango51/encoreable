@@ -4215,7 +4215,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (base === best) noteTurned(slot, trial, patch);
         if (solved.score.some((v, k) => v !== base.score[k]) || difference(solved).actual === d.actual) continue;
         const moved = [...before, id];
-        if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set(moved.flatMap(id => [`${id}:item`, `${id}:ability`])))) return true;
+        if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set([...before.flatMap(id => [`${id}:item`, `${id}:ability`]), ...Object.keys(patch).map(field => `${id}:${field}`)]))) return true;
       }
       return false;
     };

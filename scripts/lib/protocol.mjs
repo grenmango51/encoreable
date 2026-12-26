@@ -91,6 +91,7 @@ const OLD_WORDING = [
   [/\|\[from\] move: (?=Pursuit$)/, '|[from] '],
   [/^(\|move\|.*\|\[from\] )(?=(?:Assist|Copycat|Instruct|Metronome|Mirror Move|Nature Power|Sleep Talk)(?:\||$))/, '$1move: '],
   [/^(\|-side(?:start|end)\|[^|]*\|)(?=Light Screen$)/, '$1move: '],
+  [/^(\|poke\|[^|]*\|[^|]*\|)item$/, '$1'],
 ];
 // A format's rules and hints, which upstream spelled "Pokémon" until October 2026 and
 // mostly "Pokemon" since: both sides are brought to the plain spelling.
@@ -131,10 +132,14 @@ function headed(lines) {
 
 // A dance that Dancer copied fails without a word of where it came from for a Pokemon
 // locked into another move, and so does one that something else keeps it from (Taunt).
+// What its confusion does comes between the two.
 const COPIES = /^\|-activate\|([^|]*)\|ability: Dancer$/;
-export function dancedAlong(line, before) {
-  const who = COPIES.exec(before)?.[1];
-  return who && (line.endsWith('||[still]') && line.startsWith(`|move|${who}|`) || line.startsWith(`|cant|${who}|`) && !line.endsWith('|[from] ability: Dancer')) ? `${line}|[from] ability: Dancer` : line;
+export function dancedAlong(lines, i) {
+  const line = lines[i], who = /^\|(?:move|cant)\|([^|]*)\|/.exec(line)?.[1];
+  if (!who || !(line.startsWith('|move|') ? line.endsWith('||[still]') : !line.endsWith('|[from] ability: Dancer'))) return line;
+  let at = i - 1;
+  while ([`|-activate|${who}|confusion`, `|-end|${who}|confusion`].includes(lines[at])) at--;
+  return COPIES.exec(lines[at])?.[1] === who ? `${line}|[from] ability: Dancer` : line;
 }
 
 /**
@@ -153,7 +158,7 @@ export function battleLines(log, { keepPlayerMetadata = false } = {}) {
     // the server appends a rating field to |player| that the sim does not
     if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
     if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    line = inTodaysWords(dancedAlong(line, all[i - 1]));
+    line = inTodaysWords(dancedAlong(all, i));
     return !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
   });
 }
