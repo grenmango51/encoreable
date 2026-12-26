@@ -4052,6 +4052,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (patch) await tryChange(slot, patch);
             }
           }
+          // A guessed item may have paid for an earlier hit. Trade
+          // it for investment in the stat now being compared.
+          if (!further()) for (const { slot, stat } of reads.amounts) {
+            const set = best.sets[slot.s][slot.i];
+            if (!set.item || !slot.items.includes('')) continue;
+            const fixed = options.sets[slot.s][slot.i].nature;
+            for (const patch of levels(set, stat, model.dex, fixed, training)) {
+              if (done() || await tryChange(slot, { ...patch, item: '' })) return further();
+            }
+          }
         } finally { model.destroy(); }
         if (further()) return true;
       }
