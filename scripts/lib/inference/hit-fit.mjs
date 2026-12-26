@@ -1128,7 +1128,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return [...kinds.values()].find(({ signs }) => STAT_IDS.every(s => signs[s] === (plus === minus ? 0 : (plus === s) - (minus === s))));
   };
   // Four EVs do as much for a stat as one IV, so a lower IV counts as less than nothing invested.
-  // The type of a Hidden Power goes by the IVs, which then stay.
+  // The type of a Hidden Power goes by whether each of them is odd (through Gen 6), which then stays.
   const under = training.evs ? step * training.ivCap : 0, spent = evs => STAT_IDS.reduce((sum, s) => sum + Math.max(0, evs[s]), -training.budget);
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
@@ -1141,7 +1141,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const ivAt = ({ set, legal }, s, v) => {
     const iv = training.ivCap + Math.min(0, v) / step;
     if (!training.ivsOf) return iv;
-    if (!legal.has(s)) legal.set(s, training.ivsOf(set, s));
+    if (!legal.has(s)) {
+      const typed = model.gen < 7 && set.moves?.some(move => model.dex.moves.get(move).id.startsWith('hiddenpower')), own = set.ivs?.[s] ?? training.ivCap;
+      legal.set(s, training.ivsOf(set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
+    }
     return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
   };
   const states = new Map(), linked = [];
@@ -1149,8 +1152,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!slot || slot.pinned) return null;
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
-      const least = given.moves?.some(move => /^hiddenpower/.test(model.dex.moves.get(move).id)) ? 0 : -under, set = least ? given : raised(given);
-      const invested = (s, ev) => { const less = least ? training.ivCap - (set.ivs?.[s] ?? training.ivCap) : 0; return less ? ev - ev % step - less * step : ev; };
+      const least = -under, set = raised(given);
+      // The highest that the type allows takes nothing off.
+      const invested = (s, ev) => {
+        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== training.ivsOf?.(set, s).at(-1) ? training.ivCap - iv : 0;
+        return less ? ev - ev % step - less * step : ev;
+      };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };
       if (held) {
         evs.hp = invested('hp', maxima.get(slot));
