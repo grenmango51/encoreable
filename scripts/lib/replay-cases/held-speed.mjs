@@ -13,25 +13,29 @@ export default async ({ played }) => {
     const hidden = setsFromLog(game.observed, 'p2', game.formatid, { standIn: true, channel: 1 });
     const result = await inferSpreads({ ...game, sets: [game.sets[0], hidden.sets], known: [true, false] });
     assert(result.complete);
-    assert(result.equipment.get('p2:0').items.length > 1);
-    return result.pokemon.find(p => p.id === 'p2:0');
+    const items = result.equipment.get('p2:0').items;
+    assert(items.length > 1);
+    return { p: result.pokemon.find(p => p.id === 'p2:0'), items };
   };
-  const p = await read(game);
+  const { p, items } = await read(game);
   const visible = g => g.observed.filter(l => !l.startsWith('|t:|'));
   for (const other of [game, race(60, 30, 'Heavy-Duty Boots')]) {
     assert.deepEqual(visible(game), visible(other));
     const set = other.sets[1][0];
+    assert(items.includes(set.item || ''));
     assert(p.contains(set.evs, set.nature, set.ivs));
   }
   assert.equal(p.initialStats?.spe.count, 1);
+  assert(!items.includes('Power Anklet'));
 
   // The same change of order after a boost needs no tie. Very
   // different investments and two items can both explain it.
   const boosted = race(4, 31, '', 'Agility');
-  const q = await read(boosted);
+  const { p: q, items: boostedItems } = await read(boosted);
   for (const other of [boosted, race(252, 31, 'Power Anklet', 'Agility')]) {
     assert.deepEqual(visible(boosted), visible(other));
     const set = other.sets[1][0];
+    assert(boostedItems.includes(set.item || ''));
     assert(q.contains(set.evs, set.nature, set.ivs));
   }
 };

@@ -1473,6 +1473,7 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
+  let refused;
   const speed = attachSpeed(battle, {
     ...context, sync() {}, frames: null, unmaskedAfter: () => false, speedInputs,
     measure: rec => rec.flat.spe.slice(),
@@ -1533,7 +1534,7 @@ function readTraining(context) {
       context.suggest?.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
-      speed.apply(rules);
+      refused = speed.apply(rules);
       links?.finish(context);
       // The sliders can represent one linked pair at a time. Keep the
       // strongest, retaining all other observations as marginals.
@@ -1559,7 +1560,7 @@ function readTraining(context) {
         });
       }
     },
-    result: () => ({ checks, events, hiddenTaint: tainted() }),
+    result: () => ({ checks, events, refused, hiddenTaint: tainted() }),
   };
 }
 
@@ -1689,6 +1690,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
       else if (channel > 0 && known[channel - 1] && !possible.size && !pin) {
+        for (const [id, excluded] of answer.refused || []) {
+          const choices = equipment.get(id);
+          const items = choices.items.filter(item => !excluded.has(toID(item)));
+          if (items.length) choices.items = items;
+        }
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden,
           natures: dex.natures.all().map(n => n.name) });
         for (const rec of extra.recs) {

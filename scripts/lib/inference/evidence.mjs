@@ -5206,6 +5206,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // state it builds up as the battle goes, or that adds a condition with such
   // a handler, cannot be asked dry: its state here would be a fresh one.
   const hiddenSlots = [];
+  // An entry creates a new itemState even when the item never changed.
+  // Stop attributing an order to the initial item after any real write.
+  const changedItems = new WeakSet();
   for (const rec of recs) {
     const h = hidden?.[rec.id];
     if (!h) continue;
@@ -5339,7 +5342,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (!dispatching && !ownReads && lookupsNow() && !readHere(get)) asked(this, `#${kind}:*`);
               return cur;
             },
-            set(v) { cur = v; },
+            set(v) {
+              if (kind === 'item' && !state.dry && !ownReads && !hiddenSafe) changedItems.add(p);
+              cur = v;
+            },
           });
         }
         p.ignoringItem = dispatch(p.ignoringItem);
@@ -5904,18 +5910,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The empty id covers every item the question never looked up.
   // A change of item state breaks the link between two readings.
   const heldRows = (alts, rows, id) => {
-    if (!readTraining) return;
+    if (!readTraining || battle.gen <= 3) return; // the silent priority draw can change on each turn
     const k = alts[0].findIndex(([slot]) => slot.kind === 'item' && slot.rec.id === id);
     if (k < 0) return;
+    const [slot] = alts[0][k];
+    const p = slot.rec.pokemon;
+    if (changedItems.has(p)) return;
     const groups = new Map();
     for (const [j, alt] of alts.entries()) {
       const item = alt[k][1];
       if (!groups.has(item)) groups.set(item, []);
       groups.get(item).push(rows[j]);
     }
-    return { state: alts[0][k][0].rec.pokemon.itemState, groups };
+    return { state: p.itemState, groups, ids: slot.ids, actual: p.item };
   };
   const hiddenForSpeed = !hiddenSlots.length ? null : {
+    // An HP-dependent priority cannot be tied to a hidden holder's
+    // item on the strength of the rebuild's current HP alone.
+    watchHP(p, fn, uncertain) {
+      const undo = ['hp', 'maxhp', 'baseMaxhp'].map(key =>
+        watchProp(p, key, () => { if (!livenessDepth) uncertain(); }));
+      try { return fn(); } finally { for (const restore of undo) restore?.(); }
+    },
     // Whether an item or ability the log never showed is on `p` right now.
     live: p => liveSlots().some(slot => slot.rec.pokemon === p),
     // The speeds `compute` gives under each, as the highest and the lowest at

@@ -15,7 +15,8 @@ export default async ({ played }) => {
     const p = result.pokemon.find(p => p.id === 'p2:0');
     const real = game.sets[1][0];
     assert(p.contains(real.evs, real.nature, real.ivs));
-    if (game === original) assert(result.equipment.get('p2:0').items.length > 1);
+    // The item did not print. Only one can reach the displayed order.
+    if (game === original) assert.deepEqual(result.equipment.get('p2:0').items, ['Choice Scarf']);
     return p;
   };
   const p = await read(original);

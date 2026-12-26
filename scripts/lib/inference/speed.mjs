@@ -395,7 +395,10 @@ export function attachSpeed(battle, {
         return { id, priority: asked.priority || 0, fractionalPriority };
       });
     });
-    const each = hidden.each(() => guarded(askEach));
+    let independentHP = true;
+    const askPriority = offered?.held ?
+      () => hidden.watchHP(a.pokemon, askEach, () => { independentHP = false; }) : askEach;
+    const each = hidden.each(() => guarded(askPriority));
     if (!each || !each.every(Array.isArray)) return null;
     const seen = new Set();
     const all = each.flat();
@@ -405,7 +408,7 @@ export function attachSpeed(battle, {
     // answers that needed a different ability or other hidden gear.
     const id = a.move?.id;
     const k = offered?.held ? offered.ids.indexOf(id) : -1;
-    if (k >= 0 && !(a.fractionalPriority > 0)) {
+    if (independentHP && k >= 0 && !(a.fractionalPriority > 0)) {
       const groups = new Map();
       for (const [item, rows] of offered.held.groups) {
         const possible = all.filter(m => m.id === id && rows.some(r => r[k] === m.fractionalPriority));
@@ -1748,9 +1751,10 @@ export function attachSpeed(battle, {
   function applySpeed(rules) {
     // One unchanged held item must support the observed orders together.
     // The opposing bound and all ability effects can still vary freely.
+    const refused = new Map();
     for (const orders of heldOrders.values()) {
-      if (orders.length < 2) continue;
-      const { rec } = orders[0];
+      const { rec, speed } = orders[0];
+      const impossible = new Set();
       const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...o.queue.groups.keys()]));
       const supported = new Uint8Array(rec.flat.spe.length);
       for (const id of ids) {
@@ -1766,9 +1770,18 @@ export function attachSpeed(battle, {
             if (alive[i] && rows.every(r => fast ? outOfOrder(r.table[i], fixed) : outOfOrder(fixed, r.table[i]))) alive[i] = 0;
           }
         }
-        for (let i = 0; i < alive.length; i++) supported[i] |= alive[i];
+        if (!alive.some(Boolean)) impossible.add(id);
+        else for (let i = 0; i < alive.length; i++) supported[i] |= alive[i];
       }
-      if (!supported.some(Boolean)) continue;
+      // A holder in the default class was inert on every order.
+      // Refuse the class only if no stored Speed supports it. A
+      // disagreement with the actual rebuild abandons this proof.
+      const lost = new Set(speed.ids.filter(id => impossible.has(ids.has(id) ? id : '')));
+      if (!supported.some(Boolean) || lost.has(speed.actual)) continue;
+      if (lost.size) {
+        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
+        for (const id of lost) refused.get(rec.id).add(id);
+      }
       const before = measure(rec);
       rec.flat.spe.set(supported);
       const cut = cutOf(rec, before);
@@ -1796,7 +1809,7 @@ export function attachSpeed(battle, {
         const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
         if (cuts.length) events.push({ turn: battle.turn, what: 'the speed orders together', cuts });
       }
-      return;
+      return refused;
     }
     const speedMap = new Map();
     for (const rec of linked) {
