@@ -7981,7 +7981,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const end = {};
     const realLines = shownLines(battle.log.slice(prep.logAt, ctx.startAt));
     const expectedDice = prep.dice().filter(d => d.i < ctx.drawAt);
-    return (assign, read, assignments, start = null) => guarded(() => {
+    const run = (assign, read, assignments, start, test) => guarded(() => {
       // The rewind cuts the log and hint set. Give it its own copies so the
       // suspended real move still has the lines and hints it already wrote.
       const log = battle.log;
@@ -8007,6 +8007,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // another spread even with the same equipment. Its snapshot is usable
       // only where preparation did not read an unmodelled candidate value.
       let reading = 'preparation';
+      // A single chance before damage may decide whether the move
+      // lands. Trust the hit only after replaying the other outcome
+      // under this assignment and seeing a miss with no further draw.
+      let chances = 0, chanceAt;
+      if (training) {
+        const chance = battle.prng.randomChance;
+        undo.push(override(battle.prng, 'randomChance', function (n, d) {
+          const at = draw, result = chance.call(this, n, d);
+          if (!rolling || reading !== 'preparation') return result;
+          if (at !== chances++ || draw !== at + 1 || !expectedDice[at]?.chance) throw UNRESOLVED_DRY;
+          if (n === d) return result;
+          if (chanceAt !== undefined) throw UNRESOLVED_DRY;
+          chanceAt = at;
+          if (test.flip) return !result;
+          test.check = true;
+          return result;
+        }));
+      }
       for (const p of prep.pokemon) {
         const rec = byPokemon.get(p);
         for (const method of rec?.kn.known ? [] : ['calculateStat', 'getStat']) {
@@ -8069,7 +8087,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const from = draw;
         // A hidden choice of face before the calculation must not
         // supply an unobserved variable to a stored-stat proof.
-        if (training && expectedDice.slice(0, from).some(d => !d.chance || d.from !== d.chanceNum)) throw UNRESOLVED_DRY;
+        if (training && (test.flip || from !== chances)) throw UNRESOLVED_DRY;
         // A different critical-hit probability can change the range of
         // this draw. Use the same observed result as the stored-stat
         // rows, only when no handler can change it after the draw.
@@ -8111,6 +8129,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!source.volatiles[start.effect.id] || draw || battle.log.length !== prep.logAt) throw UNRESOLVED_DRY;
         }
         prep.run();
+        if (test?.flip && draw === chanceAt + 1 && battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'))) return;
         throw UNRESOLVED_DRY;
       } catch (error) {
         if (error !== end) throw error;
@@ -8122,6 +8141,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (active && activeCopy) restoreMove(active, activeCopy);
       }
     }, prep.pokemon);
+    return (assign, read, assignments, start = null) => {
+      const test = training ? {} : null;
+      const result = run(assign, read, assignments, start, test);
+      if (test?.check) run(assign, read, assignments, start, { flip: true });
+      return result;
+    };
   }
 
   function preparedMoveChange(T, original, ctx) {
@@ -11305,18 +11330,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A fixed hit asks one amount per assignment. Allow a second
   // preparation for the possible opening condition of a held item.
   const forFixed = preparationBudget(MAX_HIDDEN_COMBOS * 2);
-  function storedAlternatives(hit) {
+  const forKnockout = preparationBudget();
+  function storedAlternatives(hit, knockout) {
     const prep = prepLooked;
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
     const fixedDamage = !!hit.move.damage;
     if (fixedDamage && target.kn.known) return;
-    const budget = fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
+    const budget = knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
     if (!budget.rows || !budget.branches) return;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
-    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target);
+    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : training.damageStarts(target, knockout);
     if (!starts?.length) return;
+    const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
     const seen = verifyHidden() && prep.slots.map(() => new Set());
@@ -11336,7 +11363,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!budget.rows) throw UNRESOLVED_DRY;
           budget.rows--;
         }
-        const row = ask([value]);
+        const row = ask([value], verifying ? undefined : enough);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
         rows.set(value, row);
       }
@@ -11354,13 +11381,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table);
       if (!rows) throw UNRESOLVED_DRY;
+      // We retain raw hits as well as Damage outcomes. A raw roll
+      // already covering every start needs no extra support.
+      const probe = row => verifying || !knockout || !row.some(n => n >= enough);
       const changed = hasEvent ? watchEvent(() =>
-        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].flat()), verifying, budget)) : null;
+        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
-          if ([...all].some(n => !aggregate.get(value)?.has(n))) {
+          const kept = aggregate.get(value);
+          // A knockout only asks whether some amount reaches the
+          // displayed HP. Verify that predicate with complete rows.
+          if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
+            [...all].some(n => !kept.has(n)))) {
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
@@ -11485,10 +11519,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
-        // A knockout only uses the ordinary rows, leaving the full
-        // preparation and Damage event budget for surviving targets.
-        if (knockout) return;
-        return storedAlternatives(hit);
+        return storedAlternatives(hit, knockout);
       }
     } else if (!collect && !training.outgoing && handlers().length) return;
     const undo = [];
