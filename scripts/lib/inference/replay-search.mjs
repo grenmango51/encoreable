@@ -4898,7 +4898,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Or a move that nothing showed, which now comes too soon.
         if (base === best && actorsOf(other).length) {
           const model = new Battle({ formatid });
-          try { if (await tryLater(model, trial)) return true; } finally { model.destroy(); }
+          try {
+            if (await tryLater(model, trial)) return true;
+            // Taking off a guessed item can expose a wrong order at the
+            // very same line. Try the empty slot with the right Speed
+            // before a different item locks its holder into this move.
+            if (!value) {
+              await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+              if (further()) return true;
+            }
+          } finally { model.destroy(); }
         }
         // The announced item can prevent a different effect from asking
         // about equipment. Consult the questions from the empty slot too.
