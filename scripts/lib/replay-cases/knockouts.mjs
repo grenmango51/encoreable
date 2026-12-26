@@ -22,6 +22,19 @@ export default async ({ played, readOff }) => {
   assert(!accepts(bulky));
   assert(result.events.some(e => e.damage && e.shown.endsWith('→ 0')));
 
+  // Both of these sets show 7% after the hit. With the same IVs
+  // only one can then lose its last HP to the weather.
+  const storm = play(100), survives = play(104);
+  for (const battle of [storm, survives]) assert(battle.observed.includes('|-damage|p2a: Zapdos|7/100'));
+  const knockout = '|-damage|p2a: Zapdos|0 fnt|[from] Sandstorm';
+  assert(storm.observed.includes(knockout) && !survives.observed.includes(knockout));
+  const weather = await inferSpreads({ ...storm, sets: [storm.sets[0], readOff(storm)[1]], known: [true, false] });
+  assert(weather.complete && !weather.warnings.length);
+  const zapdos = weather.pokemon.find(p => p.id === 'p2:0');
+  const possible = ({ sets: [, [set]] }) => zapdos.contains(set.evs, set.nature, { hp: 31, def: 31 });
+  assert(possible(storm) && !possible(survives));
+  assert(zapdos.contains(survives.sets[1][0].evs, 'Serious'));
+
   // With both sides hidden the same line must allow every combination
   // of attack and defence for which some roll can finish the job.
   const publicGame = play(4, 0, 'Serious', 0);

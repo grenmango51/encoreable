@@ -11471,7 +11471,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // out or triggers Damage can guide a trial. It is never a proof.
     const fixedDamage = !face && !draws.length && !!move.damage && !!training.fixedDamage;
     const knockout = !collect && !training.outgoing && target.hp <= real;
-    if ((!face && !fixedDamage) || (knockout && (fixedDamage || training.proposing)) || hit.blockedBySub || source === target ||
+    if ((!face && !fixedDamage) || (knockout && training.proposing) || hit.blockedBySub || source === target ||
         move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint ||
         (move.spreadHit && !training.repeatHit) ||
         move.basePowerCallback || move.damageCallback || (move.damage && !fixedDamage) || move.ohko ||

@@ -608,18 +608,20 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
     const p = hit.target;
     if (tainted() || !target || target.kn.known || p.transformed ||
         p.species !== target.startSpecies || p.baseMaxhp !== p.maxhp) return;
-    const change = healthChange(context, target);
+    const change = healthChange(context, target, battle.log.length, true);
     if (!change || change.after.kind !== '-damage' || change.tags.from) return;
     const { line, at, before, previous, after } = change;
+    const faint = after.token === '0';
+    const limit = faint && Math.max(...amounts);
     const space = spaceOf(target, 'hp');
     const path = healthPath(chains, target, space, previous, at);
     for (const [j, max] of space.values.entries()) {
       if (space.allowed && !space.allowed[j]) continue;
       const displays = displaysFor(target, max);
-      const exits = displays.get(after.token);
+      const exits = faint ? [0] : displays.get(after.token);
       if (!exits) continue;
       for (const first of path.starts(max, displays, before.token) || []) {
-        for (const last of exits) if (amounts.has(first - last)) path.keep(j, first, last);
+        for (const last of exits) if (faint ? first <= limit : amounts.has(first - last)) path.keep(j, first, last);
       }
     }
     return (start, end) => {
@@ -732,21 +734,23 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { residual: 4800, move: 4800, weather: 4800, condition: 4800 };
+  const remaining = { knockout: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800 };
   return (rec, effect, ask, afterMove) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
-    const budget = condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
-        p.baseMaxhp !== p.maxhp || !remaining[budget]) return;
-    const change = healthChange(context, rec);
+        p.baseMaxhp !== p.maxhp) return;
+    const change = healthChange(context, rec, battle.log.length, !suggest);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
+    const faint = after.token === '0';
+    const budget = faint ? 'knockout' : condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
+    if (!remaining[budget]) return;
     const from = effect.effectType === 'Status' ? effect.id :
       weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
     if (tags.from !== from || tags.of || afterMove && after.kind !== '-damage') return;
-    if (effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
+    if (!faint && effect.effectType === 'Status' && !line.split('|')[3]?.split(' ').includes(effect.id)) return;
     const space = spaceOf(rec, 'hp');
     const own = space.values.indexOf(p.maxhp);
     if (own < 0) return;
@@ -756,7 +760,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     for (const [j, max] of space.values.entries()) {
       if (space.allowed && !space.allowed[j]) continue;
       const displays = displaysFor(rec, max);
-      const ends = displays.get(after.token);
+      const ends = faint ? [0] : displays.get(after.token);
       if (!ends) continue;
       const starts = path.starts(max, displays, before.token);
       for (const hp of starts || []) {
