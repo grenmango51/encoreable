@@ -982,8 +982,8 @@ async function paces(trial, turn, { ended = false, moves = false, closing = fals
 // The highest IV it can have there: the type of a Hidden Power can rule out 31.
 const topIv = (training, set, stat) => training.ivsOf(set, stat).at(-1);
 
-/** Every Speed a spread can give this set, with one way to get it. */
-export function speedsOf(battle, set, fixedNature, training) {
+/** One way to get each Speed, per nature when the forme can change. */
+export function speedsOf(battle, set, fixedNature, training, changesForm = false) {
   set = training.settled?.(set) ?? set;
   const { baseStats } = battle.dex.species.get(set.species);
   const natures = fixedNature ? [set.nature] : new Set([set.nature, 'Serious',
@@ -994,7 +994,9 @@ export function speedsOf(battle, set, fixedNature, training) {
       for (let v = 0; v <= training.cap; v += training.evs ? 4 : 1) {
         const evs = { ...set.evs, spe: v }, ivs = training.evs ? { ...set.ivs, spe: iv } : set.ivs;
         const value = battle.statModify(baseStats, { ...set, nature, evs, ivs: ivs || {} }, 'spe');
-        if (!found.has(value)) found.set(value, { value, v, set: { nature, evs, ivs: ivs || {} } });
+        // Equal on entry need not mean equal after a forme change.
+        const key = changesForm ? `${value}|${nature}` : value;
+        if (!found.has(key)) found.set(key, { value, v, set: { nature, evs, ivs: ivs || {} } });
       }
     }
   }
@@ -3185,10 +3187,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // One that was shown to have its Speed for its best stat (Quark Drive) keeps the others below it.
     const swiftest = new Set(turns.flat().map(line => /^\|-start\|(p[12])[a-d]: ([^|]*)\|(?:protosynthesis|quarkdrive)spe/.exec(line)?.slice(1).join(': ')));
     // Without a boost since it came in, only a Speed that the others can stay below under some nature goes with that.
-    const unaided = new Set(), boosted = new Set();
+    const unaided = new Set(), boosted = new Set(), changesForm = new Set();
     for (const line of turns.flat()) {
       const [, kind, who = '', what = ''] = line.split('|'), id = `${identSide(who)}: ${identName(who)}`;
-      if (kind === 'switch' || kind === 'drag') boosted.delete(id);
+      if (kind === 'detailschange' || kind === '-formechange') changesForm.add(id);
+      else if (kind === 'switch' || kind === 'drag') boosted.delete(id);
       else if (/^-(?:boost|unboost|setboost|swapboost|copyboost|invertboost)$/.test(kind)) boosted.add(id);
       else if (kind === '-start' && /^(?:protosynthesis|quarkdrive)spe/.test(what) && !boosted.has(id)) unaided.add(id);
     }
@@ -3206,10 +3209,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const fitOrder = async (model, { trial: base, moved }) => {
       const known = new Map(), pairs = [], formes = new Set();
+      // Another item can put an earlier turn out of order. The hits
+      // matched before that change still need their investments.
+      const through = difference(better(best.score, base.score) ? best : base);
       let trial = base, reached;
       while (pairs.length < 10 && !done()) {
         const d = difference(trial);
-        const lines = [d.expected, d.actual].map(String), who = lines.map(holderOf);
+        const lines = arriving(d) || [d.expected, d.actual].map(String), who = lines.map(holderOf);
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
@@ -3227,7 +3233,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!known.has(slot)) {
             const set = base.sets[slot.s][slot.i];
             const now = model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
-            const fixed = options.sets[slot.s][slot.i].nature, all = speedsOf(model, set, fixed, training), alike = nature => (fixed ? [model.dex.natures.get(nature)] : model.dex.natures.all())
+            const fixed = options.sets[slot.s][slot.i].nature;
+            const all = speedsOf(model, set, fixed, training, changesForm.has(`${slot.side}: ${slot.name}`));
+            const alike = nature => (fixed ? [model.dex.natures.get(nature)] : model.dex.natures.all())
               .filter(n => ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
             const best = all.filter(x => alike(x.set.nature).some(n => staysBest(model, slot, set, n.name, x.value)));
             known.set(slot, { now, speeds: best.length ? best : all });
@@ -3259,14 +3267,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = [];
           if (!speeds && !held) for (const slot of known.keys()) crossed.add(slot);
           for (const [slot, { value, v, set: { nature, ivs } }] of speeds || []) {
-            if (value === known.get(slot).now) continue;
             const set = base.sets[slot.s][slot.i];
+            if (value === known.get(slot).now && (!formes.has(slot) || set.nature === nature)) continue;
             changed.push(`${slot.side}:${slot.i}:spe`);
             // Two natures that give one Speed give another forme two.
             const natures = model.dex.natures.all().filter(n => !formes.has(slot) ||
               ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
             sets = replace(sets, slot, belowSpeed(model, slot, set, heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
-              natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, difference(base))) ||
+              natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, through)) ||
               { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
@@ -4563,7 +4571,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const trial = !done() && await test(replace(best.sets, slot, { item: '' }), best);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
-      const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved: [`${slot.side}:${slot.i}:item`] };
+      const moved = [`${slot.side}:${slot.i}:item`];
+      if (!further() && arriving(difference(trial))) await placed({ trial, moved });
+      const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved };
       // With other moves to choose from it can have been the slower one.
       if (step && !further() && !readable(fitted)) await placed(step);
       // What it held can still have made its hits larger.
@@ -5617,9 +5627,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Two effects of two Pokemon that came in together.
     const arriving = d => {
-      const lines = [d.expected, d.actual].map(String), [first, second] = lines.map(holderOf), before = turns[d.turn].slice(0, d.index), came = new Set();
+      if (!String(d.expected).startsWith('|-')) return;
+      const before = turns[d.turn].slice(0, d.index), came = new Set();
       for (let k = before.findLastIndex(line => /^\|(?:switch|move)\|/.test(line)); before[k]?.startsWith('|switch|'); k--) came.add(before[k].split('|')[2]);
-      return lines.every(line => line.startsWith('|-')) && first !== second && came.has(first) && came.has(second) && isLater(d);
+      if (came.size < 2) return;
+      // The second effect can be silent if it ran first, before the
+      // other changed the field. Try the order of the two in the log.
+      const previous = before.at(-1);
+      const lines = String(d.actual).startsWith('|-') && isLater(d) ? [d.expected, d.actual]
+        : previous?.split('|')[1] === d.expected.split('|')[1] && [previous, d.expected];
+      if (!lines) return;
+      const [first, second] = lines.map(holderOf);
+      if (first !== second && came.has(first) && came.has(second)) return lines;
     };
     // Two that switch in, where nothing but the Speeds of those they relieve decides who is first.
     const relieving = d => {

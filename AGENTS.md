@@ -104,7 +104,9 @@ Random battles and Gen 9 VGC are out of scope.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
-  The final reading unions each hit's damage and each speed across the candidates. An unresolved
+  The final reading unions each hit's damage and each speed across the candidates.
+  A pair of Attack, Special Attack or Speed investments must survive together
+  under at least one of the equipment classes read for that nature. An unresolved
   dry answer drops its dependent proof, widening its HP change or leaving a stat write unmapped
   as needed. The grade counts real sets
   outside the cut separately, including when their spreads are dropped, and so the dropped
@@ -203,6 +205,8 @@ the first entrance. Prefer guesses whose gender still matches the
 preview after validation. Guessed moves can be dropped to pass a team rule.
 Different opening announcements can suggest an order for the leads.
 When a third lead announces first after a trial change, try moving it too.
+When two replacements change the field in succession, the second
+announcement can be missing if the trial ran that effect first.
 The additional formats retry legal teams in several orders, retaining the longest
 reproduced prefix. A blocked status can still produce an announcement. If the recording
 lacks that line, try the other outcome of the secondary draw. A rule that refuses one
@@ -218,9 +222,11 @@ When a Champions spectator sees a different knockout, the search can
 try another ability and adjust the earlier opponent's investment before
 asking for new spreads under the proposed equipment.
 A Speed edit can also require a second change to preserve a previous
-order. At a different order the search can pair a change of
+order. A forme change can separate natures tied on entry, so the
+search tries each even at the same initial Speed. At a different order the search can pair a change of
 item, guided by Showdown's Speed reads, with another Pokémon's investment
-or an earlier order. When resuming a trial after team selection, a refused choice
+or an earlier order. A repair of the earlier order tries to keep the
+other stats used in hits matched before the item changed. When resuming a trial after team selection, a refused choice
 points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
 the optional guesses removed. When the refusal names another move,
@@ -440,6 +446,8 @@ one gets no further; the smallest changes are tried before spreads from anywhere
 and a maximum that cannot print the HP shown counts against them. The rolls are chosen together too: the fewest changes
 that leave every Pokémon with a whole number of HP that prints all its lines. A roll that also sets a drain or a recoil has
 to suit both Pokémon, and one a play refused is not asked for again.
+When the last hit took what HP was left, the search can change the
+earlier rolls of both Pokémon together to match the share it gave.
 The Speeds stay as they are at first. Where a hit still does not fit, its points can come out of Speed, or go into it, as far as
 every pair that only Speed put in order stays in that order. Where no spreads fit every hit, another item can be missing in the
 hands of a Pokémon that has no part in the missed line: Showdown says how many times larger each item it consulted makes each
