@@ -1505,9 +1505,10 @@ function levels(set, stat, dex, fixedNature, training) {
 function otherLength(diff) {
   if (diff.locked) return true;
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
-  return want[2] && want[2] === got[2] && want[3] && want[3] === got[3] &&
-    (want[1] !== got[1] || want[1] === '-end' && want.includes('[silent]') !== got.includes('[silent]') ||
-      want[1] === 'move' && want.includes('[from] lockedmove') !== got.includes('[from] lockedmove'));
+  if (!want[2] || want[2] !== got[2]) return false;
+  // Once it has ended its user can choose another move.
+  if (want[1] === 'move' && got[1] === 'move') return want.includes('[from] lockedmove') !== got.includes('[from] lockedmove');
+  return want[3] && want[3] === got[3] && (want[1] !== got[1] || want[1] === '-end' && want.includes('[silent]') !== got.includes('[silent]'));
 }
 
 // Whether the same move only landed on other targets than the replay shows. Two
