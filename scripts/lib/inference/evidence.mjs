@@ -11468,7 +11468,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // requested loss. Even a hit that currently knocks the target
     // out or triggers Damage can guide a trial. It is never a proof.
     const fixedDamage = !face && !draws.length && !!move.damage && !!training.fixedDamage;
-    if ((!face && !fixedDamage) || (!collect && !training.outgoing && target.hp <= real) || hit.blockedBySub || source === target ||
+    const knockout = !collect && !training.outgoing && target.hp <= real;
+    if ((!face && !fixedDamage) || (knockout && (fixedDamage || training.proposing)) || hit.blockedBySub || source === target ||
         move.isZ || move.isMax || (move.multihit && !training.outgoing) || move.noFaint ||
         (move.spreadHit && !training.repeatHit) ||
         move.basePowerCallback || move.damageCallback || (move.damage && !fixedDamage) || move.ohko ||
@@ -11482,6 +11483,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
+        // A knockout only uses the ordinary rows, leaving the full
+        // preparation and Damage event budget for surviving targets.
+        if (knockout) return;
         return storedAlternatives(hit);
       }
     } else if (!collect && !training.outgoing && handlers().length) return;
@@ -11766,7 +11770,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
           });
         }
-        if (apply && (training.outgoing || result[0] === hit.real && before - target.hp === hit.real && target.hp > 0)) {
+        if (apply && (training.outgoing || result[0] === before - target.hp &&
+            (target.hp ? result[0] === hit.real : before <= hit.real))) {
           apply(start, battle.log.length);
         }
         return result;

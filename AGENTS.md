@@ -730,8 +730,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   without a whole-battle witness. An EV-only pin starts with compatible IVs and
   natures. A whole-set pin fixes those and the exact move variants. Missing
   investments count as zero in the pin and in the packed witness.
-  The EV reader uses the shared simulator damage rows for direct nonlethal hits that
-  read at most one unresolved stored stat per participant. Pair the rolls with
+  The EV reader uses the shared simulator damage rows for direct hits that
+  read at most one unresolved stored stat per participant. For an ordinary
+  knockout with no uncertain preparation or delivery, every roll reaching
+  the preceding HP fits. Otherwise pair the rolls with
   all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.

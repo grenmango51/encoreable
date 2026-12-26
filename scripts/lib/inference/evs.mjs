@@ -898,7 +898,7 @@ function supportDamage(axes, maxima, losses, ask) {
     if (tested[pos]) return true;
     tested[pos] = 1;
     const row = ask([left.space.values[i], right?.space.values[j] ?? null], i);
-    if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return false;
+    if (!row) return false;
     for (const n of row) {
       const compatible = losses.get(n);
       if (!compatible) continue;
@@ -942,20 +942,23 @@ function supportDamage(axes, maxima, losses, ask) {
   return hpAlive;
 }
 
-// For a direct nonlethal hit, pair the simulator's rolls with every
+// For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
 function damageReader(context, spaceOf, displaysFor, chains) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
-  let remaining = 36_000;
+  // Knockouts have their own allowance so a new proof never displaces
+  // a later nonlethal hit.
+  let remaining = 36_000, knockouts = 36_000;
   // Do not spend the share of a later hit that would have fitted
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
   return (hit, inputs, ask) => {
     const target = byPokemon.get(hit.target);
-    if (tainted() || !unchanged(target) || !remaining) return;
+    const faint = !context.suggest && hit.target.hp <= hit.real;
+    if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
     const axes = [];
     for (const { rec, stat } of inputs) {
       if (!unchanged(rec) || rec.unmapped.has(stat) || rec.deps[stat]) return;
@@ -965,8 +968,10 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       axes.push({ rec, stat, space, own: space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
     }
     const size = axes.reduce((n, axis) => n * axis.alive.length, 1);
-    if (size <= reserved) reserved -= size;
-    if (remaining <= reserved) return;
+    if (!faint) {
+      if (size <= reserved) reserved -= size;
+      if (remaining <= reserved) return;
+    }
     // Ask while the original simulator call is still on the stack, then
     // require the anticipated line to fall inside that very call.
     const expected = battle.log.length;
@@ -985,7 +990,8 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       if (at < expected) { previous = hp; previousAt = at; }
       else { current = hp; lineAt = at; break; }
     }
-    if (current?.kind !== '-damage' || !previous?.token.includes('/') || !current.token.includes('/')) return;
+    if (current?.kind !== '-damage' || !previous?.token.includes('/') ||
+        (faint ? current.token !== '0' : !current.token.includes('/'))) return;
     const shared = previous.kind === '-sethp';
     if (shared && context.suggest?.at !== lineAt) return;
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
@@ -1012,7 +1018,7 @@ function damageReader(context, spaceOf, displaysFor, chains) {
       const starts = shared ? [target.pokemon.hp] :
         path ? path.starts(max, displays, previous.token) : displays.get(previous.token);
       for (const first of starts || []) {
-        for (const last of displays.get(current.token) || []) {
+        for (const last of faint ? [0] : displays.get(current.token) || []) {
           const loss = first - last;
           if (preferred && first === oldStart && (!Number.isInteger(oldEnd) || last === oldEnd)) preferred.add(loss);
           if (!losses.has(loss)) losses.set(loss, []);
@@ -1024,13 +1030,22 @@ function damageReader(context, spaceOf, displaysFor, chains) {
         }
       }
     }
+    // A knockout gives a lower bound. Every starting HP at or below
+    // some simulator roll fits, including rolls beyond the last HP.
+    const starts = faint && [...losses.keys()];
     const rolled = new Map();
     const hpAlive = supportDamage(axes, maxima, losses, (values, i) => {
-      if (remaining <= reserved) return;
-      remaining--;
-      const row = ask(values);
+      if (faint ? !knockouts : remaining <= reserved) return;
+      if (faint) knockouts--;
+      else remaining--;
+      let row = ask(values);
+      if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
+      if (faint) {
+        const most = Math.max(...row);
+        row = starts.filter(hp => hp <= most);
+      }
       if (roll && (path || attacks)) roll.rows[i] = row;
-      if (row && path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
+      if (path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
       return row;
     });
     if (!hpAlive) return;
@@ -1044,8 +1059,8 @@ function damageReader(context, spaceOf, displaysFor, chains) {
         if ((axes[0].space.allowed && !axes[0].space.allowed[a]) || (axes[1]?.space.allowed && !axes[1].space.allowed[b])) continue;
         const row = ask([axes[0].space.values[a], axes[1]?.space.values[b] ?? null]);
         if (!row?.length) throw new Error('VERIFY_ROWS could not read a stored stat pair');
-        for (const n of row) {
-          if (!losses.has(n)) continue;
+        for (const n of faint ? starts : row) {
+          if (!losses.has(n) || faint && !row.some(amount => amount >= n)) continue;
           ref[0][a] = 1;
           if (axes[1]) ref[1][b] = 1;
           for (const j of losses.get(n)) ref.at(-1)[j] = 1;
@@ -1194,6 +1209,7 @@ function readTraining(context) {
       }
       return starts;
     },
+    proposing: !!context.suggest,
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
