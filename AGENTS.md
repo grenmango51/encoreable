@@ -109,7 +109,8 @@ Random battles and Gen 9 VGC are out of scope.
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates.
   A pair of Attack, Special Attack or Speed investments must survive together
-  under at least one of the equipment classes read for that nature. An unresolved
+  under at least one equipment class for that nature. The same holds for
+  one of those investments with the HP and defence key. An unresolved
   dry answer drops its dependent proof, widening its HP change or leaving a stat write unmapped
   as needed. The grade counts real sets
   outside the cut separately, including when their spreads are dropped, and so the dropped
@@ -772,6 +773,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
+  For two unknown inputs, keep the maxima supported by each asked pair.
+  An unasked pair keeps all maxima. At the end, intersect hits that read
+  the same two stored stats and maximum, then project back through the
+  other observations and the recipient’s HP links. Private trials contribute nothing.
   When the sole unknown input is the recipient's stored stat, carry
   that stat with each possible current HP at each maximum, including
   through visible recovery. A gap loses the exact HP. A change of form

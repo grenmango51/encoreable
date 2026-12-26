@@ -680,6 +680,21 @@ function uniteSingleKnowledge(kn, other, link = true) {
     const left = exclusive(kn, other);
     const right = exclusive(other, kn);
     for (const a of left) for (const b of right) if (a !== b) tied.add(pairName(a, b));
+    // The same holds for a flat value and a key. Only build a
+    // table if the budget would allow the two together.
+    const linkKeys = (a, b, stats) => {
+      if (!stats.length) return;
+      let room = -1;
+      for (let k = 0; k < KEYS; k++) if (b.keys[k] && !a.keys[k]) room = Math.max(room, BUDGET - KEY_SUM[k]);
+      if (room < 0) return;
+      for (const s of stats) {
+        let cost = a.dom[s].findIndex((on, i) => on && !b.dom[s][i]);
+        for (const t of FLAT) if (t !== s) cost += a.dom[t].findIndex((on, i) => on || b.dom[t][i]);
+        if (cost <= room) tied.add(s);
+      }
+    };
+    linkKeys(kn, other, left);
+    linkKeys(other, kn, right);
   }
   const ties = {};
   for (const s of [...tied].filter(n => n.includes('|'))) {

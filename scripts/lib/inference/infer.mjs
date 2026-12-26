@@ -3671,8 +3671,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const entry = { pid, items, abilities, beforeSp: spreadsLeft(prunedBaseKn.get(pid)), surviving: [], budgetHit: false, events: 0 };
       splitPokemon.push(entry);
       const { surviving } = entry;
-      const dbg2 = (cls, why) => globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG
-        && process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
+      const dbg2 = !globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG ? null : (cls, why) =>
+        process.stderr.write(`[closed 2B] ${pid} class ${cls.repItem || '(none)'}/${cls.repAbil} (${cls.items.length}i ${cls.abilities.length}a): ${why}\n`);
       queued.push({ s, i, pid, baseItem, baseAbil, entry, surviving, dbg2, classes: rawClasses });
     }
     // Each Pokemon's classes are read in turn with the others', its own
@@ -3684,7 +3684,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const cls = classes[round];
         if (cls.unread || !withinStage2()) {
           if (!cls.unread) {
-            dbg2(cls, 'budget');
+            dbg2?.(cls, 'budget');
             count('closed 2B classes kept unread at the budget');
           }
           entry.budgetHit = true;
@@ -3714,7 +3714,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         entry.events += eventsNow() - preEv;
         if (pre.empty && withinStage2()) {
           count('closed equipment class refuted by prefix evidence');
-          dbg2(cls, 'refuted by prefix evidence');
+          dbg2?.(cls, 'refuted by prefix evidence');
           continue;
         }
         // Check if swapLog already reproduces observed verbatim (0 rebuilds needed!).
@@ -3743,14 +3743,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             count('closed 2B class probes, refuted events', eventsNow() - probeEv);
             entry.events += eventsNow() - probeEv;
             count('closed equipment class refuted by simulator');
-            dbg2(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
+            dbg2?.(cls, `refuted by its probe (${JSON.stringify(probe.expected)} -> ${JSON.stringify(probe.actual)})`);
             continue;
           }
         }
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
         if (complete) {
-          dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${[...pre.focusKn.natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n)}${pre.cutShort ? ', nature passes cut short' : ''})`);
+          if (dbg2) {
+            const { natures } = pre.focusKn;
+            const names = natures ? [...natures].filter(([, sub]) => !isEmptiedKn(sub)).map(([n]) => n) : candSets[s][i].nature;
+            dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${names}${pre.cutShort ? ', nature passes cut short' : ''})`);
+          }
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
@@ -3761,7 +3765,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         // Shown otherwise before the replay's end, and not refuted: a rebuild
         // pinned to the class seldom finished, and one that stopped proved
         // nothing, so the class keeps what its read left.
-        dbg2(cls, 'diverges, kept on its read');
+        dbg2?.(cls, 'diverges, kept on its read');
         entry.budgetHit = true;
         surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
       }
