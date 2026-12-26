@@ -8,11 +8,7 @@ import { fitHits, readHits } from '../inference/hit-fit.mjs';
 
 const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
-export default async ({ played }) => {
-  const game = played('gen9ou', [
-    [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Iron Head'], evs: { atk: 252 } }],
-    [{ species: 'Corviknight', ability: 'Pressure', moves: ['Drill Peck'] }],
-  ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0);
+async function measure(game, steps) {
   const { formatid, sets } = game;
   const built = await reconstruct({ ...game, packedTeams: sets.map(t => Teams.pack(t)) });
   assert(built.report.complete);
@@ -21,14 +17,37 @@ export default async ({ played }) => {
   const { hits, chains } = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
   const model = new Battle({ formatid }), training = trainingFor(formatid);
   for (const [set] of sets) set.level = 100;
+  let calls = 0;
+  for (const { exact } of hits) if (exact?.amounts) {
+    const amounts = exact.amounts;
+    exact.amounts = (...args) => { calls++; return amounts(...args); };
+  }
   clearCensus();
   try {
-    fitHits(model, hits, sets, { training, fixed: () => false, health: true, chains, steps: 256 });
+    fitHits(model, hits, sets, { training, fixed: () => false, health: true, chains, steps });
   } finally { model.destroy(); }
   const { counts } = takeCensus();
+  return { counts, calls };
+}
+
+export default async ({ played }) => {
+  const game = played('gen9ou', [
+    [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Iron Head'], evs: { atk: 252 } }],
+    [{ species: 'Corviknight', ability: 'Pressure', moves: ['Drill Peck'] }],
+  ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1']], 0);
+  const { counts } = await measure(game, 256);
   assert.equal(counts['hit fits'], 1);
   assert.equal(counts['hit fit annealing steps'], 256);
   assert(counts['hit fit constraint scores'] > 0);
   assert(counts['hit fit roll queries'] > counts['hit fit roll cache misses']);
   assert(counts['hit fit HP path queries'] > counts['hit fit HP chains scanned']);
+
+  // The damage and the recovery both need the same roll. Even
+  // with several such pairs, their HP paths can reuse the rows.
+  const paired = played('gen3ou', [
+    [{ species: 'Celebi', ability: 'Natural Cure', moves: ['Giga Drain'], evs: { hp: 252 } }],
+    [{ species: 'Snorlax', ability: 'Immunity', moves: ['Body Slam'] }],
+  ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']], 0);
+  const { calls } = await measure(paired, 512);
+  assert(calls > 0 && calls < 3500, `${calls} damage tables for the linked hits`);
 };
