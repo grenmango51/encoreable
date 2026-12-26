@@ -1071,7 +1071,34 @@ function dice(seed) {
  * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
+import { Session } from 'node:inspector';
+const session = new Session();
+session.connect();
+session.post('Profiler.enable');
+session.post('Profiler.setSamplingInterval', {interval:500});
+let span=0,profs=0;
+export function fitHits(...args) {
+  const started=performance.now();
+  if(profs>0) return oldFit(...args);
+  session.post('Profiler.start');
+  const answer=oldFit(...args);
+  const dur=performance.now()-started;
+  span+=dur;
+  session.post('Profiler.stop',{},(err,{profile:{nodes}})=>{
+    const map=new Map(),path=new Map();
+    for(const n of nodes){
+      const f=n.callFrame, id=(f.functionName||'?')+'@'+f.url.split('/').at(-1)+':'+(f.lineNumber+1);
+      const full=id+' '+(path.get(n.id)||'').slice(0,115);
+      for(const kid of n.children||[])path.set(kid,full);
+      if(!n.hitCount)continue;
+      map.set(full,(map.get(full)||0)+n.hitCount)
+    }
+    if(dur>=200)console.log('FITCOST',Math.round(dur),Math.round(span),args[1].length, JSON.stringify([...map].sort((a,b)=>b[1]-a[1]).slice(0,11)));
+    if(span>30000){profs++;process.exit(0);}
+  });
+  return answer;
+}
+function oldFit(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
