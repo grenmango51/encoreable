@@ -1324,27 +1324,59 @@ function withEach(b, mon, names, ask, field = 'item') {
 
 // The same for each of its hits, up to a turn or in that one alone.
 export async function itemTimes(trial, slot, items, turn, wanted) {
-  return (await timesOf(trial, [{ slot, field: 'item', names: [...items] }], turn, wanted))[0];
+  const asked = { slot, field: 'item', names: [...items] };
+  const [hits] = await timesOf(trial, [asked], turn, wanted);
+  // A condition installed on entry can remember earlier attacks. Putting
+  // the item in the holder's hands at getDamage cannot recreate that
+  // history. Replay the same choices with it from the start, using a
+  // change only as a hint for the same hit at the same place.
+  for (const item of asked.history || []) {
+    const prefix = `>player p${slot.s + 1} `;
+    const inputLog = trial.built.inputLog.map(line => {
+      if (!line.startsWith(prefix)) return line;
+      const player = JSON.parse(line.slice(prefix.length));
+      if (!player.team) return line;
+      const team = Teams.unpack(player.team);
+      team[slot.i].item = item;
+      return prefix + JSON.stringify({ ...player, team: Teams.pack(team) });
+    });
+    const [other] = await timesOf({ built: { inputLog } }, [{ slot, field: 'item', names: [] }], turn, wanted);
+    for (const [j, hit] of hits.entries()) {
+      const next = other[j];
+      if (next?.turn !== hit.turn || next.at !== hit.at || next.target !== hit.target || next.move !== hit.move) continue;
+      if (next.held !== hit.held) hit.weights.set(item, next.held / hit.held);
+    }
+  }
+  return hits;
 }
 
 // For each of these slots, how many times larger the hits get with each of these items or
 // abilities: its own hits, and with an ability all those dealt while it was there.
 async function timesOf(trial, asked, turn, wanted) {
   const all = asked.map(() => []);
-  let setOf;
+  const attacked = new Map();
   await playedAgain(trial, turn, (b) => {
-    setOf = new Map(b.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`])));
+    const setOf = new Map(b.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`])));
     const { getDamage } = b.actions;
     b.actions.getDamage = function (source, target, move, ...rest) {
+      const id = toID(move);
+      const previous = attacked.get(source);
+      attacked.set(source, id);
       for (const [k, { slot: { s, i }, field, names }] of !wanted || b.turn === turn && wanted(b.log.length) ? asked.entries() : []) {
         const mon = (field === 'item' ? [source, target] : b.getAllActive()).find(x => x?.set === b.sides[s].team[i]);
         if (!mon) continue;
+        if (field === 'item' && mon === source && id && previous === id && !asked[k].history) {
+          asked[k].history = names.filter(name => {
+            const item = b.dex.items.get(name);
+            return item.onStart && item.condition?.onTryMove && item.id !== mon.item;
+          });
+        }
         // A move can use up a list of its own when it is asked (Beat Up's allies).
         const fresh = () => typeof move !== 'object' ? move :
           Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]));
         const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, fresh(), true)), field);
         const weights = names.map((name, k) => [name, others[k] / held]).filter(([, times]) => times >= 0 && times !== 1);
-        if (held > 0) all[k].push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), weights: new Map(weights) });
+        if (held > 0) all[k].push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), move: id, held, weights: new Map(weights) });
       }
       return getDamage.call(this, source, target, move, ...rest);
     };
