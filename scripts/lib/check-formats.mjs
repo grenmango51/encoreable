@@ -3163,7 +3163,10 @@ if (mine()) {
     const real = teams[1][slot], source = result.pokemon.find(p => p.id === 'p2:' + slot);
     assert(source.contains(fullEvs(real.evs), real.nature, real.ivs));
     const choices = result.equipment.get(source.id);
-    assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
+    // Only the Band reaches these larger losses. The critical hit
+    // and the item with an opening counter still have alternatives.
+    if (item === 'Choice Band') assert.deepEqual(choices.items, [item]);
+    else assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
     assert(choices.abilities.some(v => toID(v) === toID(real.ability)));
     const bounds = source.initialStats?.atk;
     assert(bounds && bounds.min <= attack && attack <= bounds.max);
