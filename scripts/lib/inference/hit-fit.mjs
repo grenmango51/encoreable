@@ -291,7 +291,20 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.getStat = function (stat, ...args) {
           const value = getStat.call(this, stat, ...args);
-          if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
+          if (!current && b.activeMove) {
+            read = { move: b.activeMove, of: this, stat, value, stored: this.storedStats[stat], species: this.species.name };
+            // An unmodified read runs no further handlers. Keep the boosts
+            // as they were before the move changed them, for trying the
+            // same read at another stored stat even after this battle ends.
+            if (args[1] && b.activeMove.flags?.heal) {
+              const saved = { boosts: { ...this.boosts }, storedStats: { ...this.storedStats },
+                battle: { field: { pseudoWeather: { ...b.field.pseudoWeather } }, format: b.format } };
+              read.at = other => {
+                saved.storedStats[stat] = other;
+                return getStat.call(saved, stat, ...args);
+              };
+            }
+          }
           if (!current && b.event && b.effect?.id) {
             const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
             if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, event: b.event.id, read: [] });
@@ -532,31 +545,25 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return room && [room[0], full ? Infinity : room[1]];
         } } }) });
     }
+    // A heal can come from another maximum or from a stat the move
+    // just read. In either case it has to fit both whole HP displays.
     for (const entry of lines) {
       const { turn, index, last, own, gift, who, now, max, line, healed, kind } = entry;
-      const was = gift && behind(last.own), is = gift && behind(own);
-      // Shown at full HP it can have been any more.
-      if (was && is) {
-        const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && FULL.test(tokenOf(line));
-        const between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]), takes = between(was, is);
-        // Both shares can lie within what the lines show where no whole number of HP does.
-        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
-        found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained,
-          given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
-          takes: [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
-          exact: { room: whole => {
-            const [before, after] = [wholes(last, whole), wholes(entry, whole)], room = before && after && between(before, after);
-            return room && [room[0], full ? Infinity : room[1]];
-          }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
-      }
-    }
-    // A heal by a stat says how that one compares with the maximum.
-    for (const { turn, index, last, own, who, max, line, healed: { by, amount } = {} } of lines) {
-      const was = by && last && behind(last.own), is = by && behind(own), slot = by && (by.of.transformed && copied.get(by.of) || owners.get(by.of));
-      if (!was || !is || !slot) continue;
-      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true,
-        raises: { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name }, top: amount, low: 1,
-        takes: [is[0] - was[1] - 1 / max, /^(\d+)\/\1$/.test(tokenOf(line)) ? Infinity : is[1] - was[0] + 1 / max] });
+      const by = !gift && healed?.by, slot = by && (by.of.transformed && copied.get(by.of) || owners.get(by.of));
+      if (!last || !gift && !slot) continue;
+      const was = behind(last.own), is = behind(own);
+      if (!was || !is) continue;
+      const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift?.max ?? by.stored, full = gained && FULL.test(tokenOf(line));
+      const between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]), takes = between(was, is);
+      const step = by ? by.at : gift.amounts || raisedStep(healed?.raised, given, dealt, portions.get((gift.at ?? entry.at) - 1)?.share);
+      const input = by ? { raises: { slot, stat: by.stat, value: given, species: by.species } } : { given: { slot: holders.get(gift.who), value: given } };
+      if (by && step) entry.recover = { ...input.raises, step };
+      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained, ...input, top: dealt, low: 1,
+        takes: [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
+        exact: step && { room: whole => {
+          const [before, after] = [wholes(last, whole), wholes(entry, whole)], room = before && after && between(before, after);
+          return room && [room[0], full ? Infinity : room[1]];
+        }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
     for (const hit of hits) {
@@ -1034,6 +1041,7 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
   };
   const change = line => {
     const { back, stay, step } = line, hit = !back && line.hit, shared = back || line.shared, part = back?.step || line.part;
+    if (line.recover) return [null, () => line.recover.step(now(line.recover))];
     if (hit?.asked?.size) return line.portion && [null, (face, hp) => line.portion(hp)];
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
