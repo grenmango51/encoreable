@@ -4034,6 +4034,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A move can take the larger of two stats of its user (Tera Blast), and what it sets off tells
     // which one (Weak Armor). Where that went the other way in the trial, the user was trained for it.
     const tryTurned = async () => {
+      // The move line itself can show which comparison won. The target's
+      // stats can matter just as much as the user's, even on a called move.
+      if (sameMove(want, got) && want[4] === got[4] && tagsOf(diff.expected).anim !== tagsOf(diff.actual).anim) {
+        reads ??= await inspectStats(best);
+        const model = new Battle({ formatid });
+        try {
+          for (const { slot, stat } of reads.amounts) {
+            const set = best.sets[slot.s][slot.i];
+            const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
+            const free = unread(slot, diff);
+            // Two changes can both fix the animation. Prefer the one
+            // that also fits the damage that follows.
+            for (const most of [true, false]) {
+              if (done() || next.built.report.complete) return further();
+              const patch = heldEnd(model, set, stat, most, natures, training, free);
+              if (patch) await tryChange(slot, patch);
+            }
+          }
+        } finally { model.destroy(); }
+        if (further()) return true;
+      }
       const { dex } = validator, line = [...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))].findLast(l => opensMoveAct(l));
       const [, kind, who, name] = String(line).split('|'), move = kind === 'move' && dex.moves.get(name);
       if (!move || !['atk', 'spa'].every(stat => new RegExp(`getStat\\(["']${stat}["']`).test(String(move.onModifyMove)))) return false;
