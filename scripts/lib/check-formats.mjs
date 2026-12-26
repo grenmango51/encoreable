@@ -5277,7 +5277,7 @@ if (mine()) {
       guess: ([[sableye]]) => { sableye.moves = ['Recover', 'Encore', 'Imprison']; } },
     // Whimsicott flinched with a choice its Prankster does not bring forward, unlike all it is known
     // by, and it was faster than the Glimmora beside it.
-    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1 1, move 1'], ['move 2, move 1', 'move 2, move 1'], ['move 3, move 1', 'move 2, move 1']], most: 30,
+    { formatid: 'gen9doublesou', lead: ['team 12', 'team 12'], choices: [['move 1 1, move 1', 'move 1 1, move 1'], ['move 2, move 1', 'move 2, move 1'], ['move 3, move 1', 'move 2, move 1']], maxTrials: 30,
       teams: [
         [{ species: 'Whimsicott', ability: 'Prankster', nature: 'Jolly', evs: { hp: 252, spe: 252 }, moves: ['Moonblast', 'Tailwind', 'Cotton Guard'] },
           { species: 'Glimmora', ability: 'Corrosion', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Spikes'] }],
@@ -5494,7 +5494,7 @@ if (mine()) {
       [{ species: 'Latios', ability: 'Levitate', item: 'Leftovers', nature: 'Timid', evs: { hp: 4, spe: 252 }, moves: ['Psychic'] }, { species: 'Blissey', ability: 'Natural Cure', item: 'Leftovers', moves: ['Protect'] }],
       [{ species: 'Kartana', ability: 'Beast Boost', item: 'Leftovers', nature: 'Timid', evs: { hp: 252, spe: 252 }, ivs: { atk: 0 }, moves: ['Night Slash', 'Protect'] }],
     ], lead: ['team 12', 'team 1'], choices: [['move 1', 'move 1'], ['move 1', 'move 1'], ['switch 2', ''], ['move 1', 'move 2']],
-    guess: sets => { for (const team of sets) Object.assign(team[0], { nature: '', evs: {} }); }, most: 400 },
+    guess: sets => { for (const team of sets) Object.assign(team[0], { nature: '', evs: {} }); }, maxTrials: 400 },
   ]) {
     const game = played(formatid, teams, lead, choices, 0, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
       const { ability, nature, evs, moves } = game.sets[s][i];
