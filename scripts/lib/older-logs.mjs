@@ -274,6 +274,17 @@ function gen3(lines) {
   // Some servers name the setter on entry damage. Read the same
   // wording before grouping the announcements with each switch.
   const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
+  // An entry ability used to leave a stat lowered until after the
+  // residuals. Only move the restoration up if nobody acted in between.
+  if (sooner) for (const [i, line] of out.entries()) {
+    const holder = /^\|-enditem\|([^|]*)\|White Herb$/.exec(line)?.[1];
+    if (!holder || out[i + 1] !== `|-clearnegativeboost|${holder}|[silent]`) continue;
+    const drop = out.findLastIndex((l, k) => k < i && (l.startsWith('|-unboost|') || l !== '|' && NEXT_ACTION.test(l)));
+    if (drop >= 2 && drop + 1 < i && out[drop].startsWith(`|-unboost|${holder}|`) &&
+        /^\|-ability\|[^|]*\|[^|]*\|boost$/.test(out[drop - 1]) && out[drop - 2]?.startsWith('|switch|')) {
+      out.splice(drop + 1, 0, ...out.splice(i, 2));
+    }
+  }
   let turn = 0, began = 0;
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
