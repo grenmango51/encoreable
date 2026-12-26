@@ -2029,9 +2029,11 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const work = searchWork();
   let best;
   let capped = false;
-  // With our team and their preview known, try common sets before linked edits.
+  // A known team anchors the first guesses. In EV doubles, even with
+  // both teams hidden, try common sets before fitting linked hits.
   const common = ORDERS.slice(1);
-  const commonFirst = options.known.some(Boolean) && options.observed.some(l => typeof l === 'string' && l.startsWith('|poke|'));
+  const commonFirst = options.known.some(Boolean) && options.observed.some(l => typeof l === 'string' && l.startsWith('|poke|')) ||
+    start.training.evs && options.observed.includes('|gametype|doubles');
   const orders = options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS;
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.

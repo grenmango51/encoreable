@@ -3440,7 +3440,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const readFirst = Boolean(playback && expandedFormat(formatid));
     if (readFirst) await readPlayback();
     const stageStartEvents = eventsNow();
-    const stage2aPrior = readFirst ? stage2Question(best, stage2Least) :
+    const stage2aPrior = readFirst ? Math.ceil(stage2Question(best, stage2Least) * 4 / 3) :
       Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
     // A VGC spectator can reach this point without any reading. Let the
