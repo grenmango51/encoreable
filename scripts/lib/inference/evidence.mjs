@@ -6700,6 +6700,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const u = !byPokemon.get(p)?.kn.known && watchProp(p, 'happiness', () => { if (calculating) happy = true; });
         if (u) undo.push(u);
       }
+      // Nor which move an attacking Z-Move was made from, whose power and
+      // category it takes on, unless a sheet leaves only one.
+      const based = (move.isZ || move.isMax) && !settledBase(source, move);
       const runShape = (patches) => {
         stage = 'pre';
         enteredMod = false;
@@ -6884,7 +6887,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && dims.every(x => !x.preBp);
       return {
         off, offOwner: offVar?.owner ?? null, extras,
-        def, readers, supported: supported && !carried && !backBlocked && !happy, carried, natureUnion, happy,
+        def, readers, supported: supported && !carried && !backBlocked && !happy && !based, carried, natureUnion, happy, based,
         moved: [...moved], unresolvedNature: [...unresolvedNature], targetHp, sourceHp, back: backBlocked,
         backSlot, backSets, backKnown, backClosed, backProps, backGroupMasks, backShifted, bpOnly,
         usesModify, sHasAtk, sPurePre, modReadsSourceOrStat, tOnlyMod, tPureBp,
@@ -6924,6 +6927,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (hit.unresolvedNature.length && !hit.supported) deferNature();
     if (hit.back) note(what, 'its power was read off a Pokemon in the back of the party, whose place there the replay does not show, so it was not used');
     if (hit.happy) note(what, 'its power goes by a happiness the replay does not show, so it was not used');
+    if (hit.based) note(what, 'its power goes by the move it was made from, which the replay does not show, so it was not used');
     if (!hit.supported) return hit;
 
     // An item or ability the log never showed, on a Pokemon on the field: the
@@ -11568,6 +11572,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
 
   // ------------------------------------------------------------ the hooks
+
+  // Whether the power and category of a Z-Move are its own (one of a single
+  // species), or a supplied sheet has just one move it can be made from.
+  function settledBase(user, move) {
+    const own = battle.dex.moves.get(move.id);
+    if (own.basePower === move.basePower && own.category === move.category) return true;
+    if (move.isMax || !byPokemon.get(user)?.kn.known || user.transformed) return false;
+    ownReads++;
+    try {
+      return user.moveSlots.filter(slot => battle.actions.getZMove(battle.dex.moves.get(slot.id), user, true) === own.name).length === 1;
+    } finally { ownReads--; }
+  }
 
   // The damage and residual readers only know how to vary the inputs
   // they enumerate. Any other unresolved stat, HP or set read aborts
