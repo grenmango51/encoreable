@@ -1505,6 +1505,13 @@ function readTraining(context) {
       const who = line.split('|')[2];
       return recs.find(rec => rec.pokemon.isActive && rec.pokemon !== holder && String(rec.pokemon) === who);
     },
+    exactLoss(target) {
+      if (!target.kn.known || !target.exact || context.suggest) return;
+      const d = healthChange(context, target);
+      if (d?.after.kind === '-damage' && !d.tags.from) {
+        return Number(d.before.token.split('/')[0]) - Number(d.after.token.split('/')[0]);
+      }
+    },
     damageStarts(target, knockout) {
       const d = healthChange(context, target, battle.log.length, knockout);
       // A raw roll can be lethal even when a Damage handler saves

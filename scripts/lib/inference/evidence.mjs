@@ -11499,6 +11499,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
+    // With an exact recipient there is only one printed loss to meet.
+    // Once some assignment covers it, another can add no support to
+    // this stat value. A knockout can cover every possible start too.
+    const loss = !knockout && reader.exactLoss?.(target);
+    const covered = value => {
+      const row = aggregate.get(value);
+      return row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
+    };
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     const table = (_, inputs, ask) => {
@@ -11512,6 +11520,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const rows = new Map();
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
+        if (!verifying && covered(value)) continue;
         if (!verifying) {
           if (!budget.rows) throw UNRESOLVED_DRY;
           budget.rows--;
@@ -11544,6 +11553,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
           const kept = aggregate.get(value);
+          if (covered(value)) continue;
           // A knockout only asks whether some amount reaches the
           // displayed HP. Verify that predicate with complete rows.
           if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
