@@ -185,6 +185,24 @@ function beforeEating(lines, at) {
   return first;
 }
 const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
+// Since 7bb2fd186 an item used on receipt can act before the transfer is
+// announced. A swap can name either recipient first, a theft its donor first.
+function onReceipt(out, lines, end, holder, item) {
+  const receipt = `|-item|${holder}|${item}|[from] `;
+  const transfer = line => /^\|-(?:item\|[^|]*\|[^|]*|enditem\|[^|]*\|[^|]*\|\[silent\])\|\[from\] /.test(line);
+  if (lines[end]?.startsWith(receipt) || transfer(lines[end]) && lines[end + 1]?.startsWith(receipt)) return out.length;
+  let start = out.length;
+  while (transfer(out[start - 1])) start--;
+  let at = start;
+  while (at < out.length && !out[at].startsWith(receipt)) at++;
+  if (at === out.length) return -1;
+  const [cause, donor] = out[at].slice(receipt.length).split('|');
+  if (donor?.startsWith('[of] ')) {
+    const loss = `|-enditem|${donor.slice(5)}|${item}|[silent]|[from] ${cause}`;
+    return out[at - 1]?.startsWith(loss) ? at - 1 : at;
+  }
+  return out[start - 1]?.startsWith('|-activate|') && out[start - 1].includes(`|${cause}|[of] `) ? at : -1;
+}
 function waited(lines) {
   const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
   if (!waiting.length) return lines;
@@ -206,6 +224,13 @@ function waited(lines) {
     if (use) {
       const end = from(lines, i + 1, line => use.then(line, holder)), told = lines.slice(i, end);
       i = end - 1;
+      if (Dex.items.get(item).onStart) {
+        const at = onReceipt(out, lines, end, holder, item);
+        if (at >= 0) {
+          out.splice(at, 0, ...told);
+          continue;
+        }
+      }
       // One picked up as the turn ended was used after the last of that, and is now a part of it.
       const ending = out.lastIndexOf('|upkeep');
       if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
