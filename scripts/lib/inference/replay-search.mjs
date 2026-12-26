@@ -5170,7 +5170,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const otherRolls = async (trial, reach) => {
       let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
       const refused = new Set();
-      for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
+      for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && ((globalThis.stuckAt = [], rolls = fittingRolls(read.lines, trial.built.dice, refused)), console.log('   ROLLS at', trial.score.join(), rolls ? JSON.stringify(rolls.subs) : rolls, 'refused', refused.size, 'stuck', globalThis.stuckAt.join(' ;; ')), rolls);) {
         const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
         const start = { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } };
         let again = await test(trial.sets, start, 'rolls');
@@ -5320,7 +5320,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const lowered = patches.filter(({ slot: { s }, patch }) => patch.ivs && !pack(sets[s], s));
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
             const { pins } = trial.built;
+            globalThis.stuckAt = [];
             const rolls = pins && rollsFor(model, read, trial.built.dice, sets, trial.sets, training);
+            console.log('   ROLLSFOR', rolls ? 'some' : rolls, 'unfit', patches.unfit, 'stuck', globalThis.stuckAt.join(' ;; '));
             let played = await test(sets, rolls ? { ...trial, pinsKey: undefined, built: { ...trial.built, pins: { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } } } } : best, crossed && 'speeds');
             if (!played) break;
             // The hit before a heal that is off can have been any roll that printed

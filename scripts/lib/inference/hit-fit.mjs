@@ -942,7 +942,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           }
         }
       }
-      if (!next.size) return;
+      if (!next.size) {
+        if (all.length === 1 && !given.size) (globalThis.stuckAt ||= []).push(`${line.who} ${line.turn}|${line.index} ${line.line} played ${line.last?.now}->${line.now}/${line.max} at max ${max} from ${states ? [...states.values()].map(x => x.hps[k]).sort((a, b) => a - b).join() : '-'} ${changeAt(line) ? (changeAt(line)[0] ? 'die ' + changeAt(line)[0].i + '=' + changeAt(line)[0].value : 'no die') + ' takes ' + Array.from({ length: changeAt(line)[0] ? 16 : 1 }, (_, f) => [changeAt(line)[1](f, last?.now)].flat().join('/')).join(' ') : 'nothing known'} held ${line.held} step ${line.step} shown ${room}`);
+        return;
+      }
       if (next.size > most) return null;
       states = next;
     }
