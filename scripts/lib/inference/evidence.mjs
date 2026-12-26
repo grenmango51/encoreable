@@ -5949,7 +5949,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (state.dry) return use.apply(this, args);
       const was = unknownInput;
       const undo = [];
-      const mark = () => { if (!state.dry) unknownInput = true; };
+      const mark = () => { if (!state.dry && !ownReads) unknownInput = true; };
       for (const { pokemon, kn } of recs) {
         if (kn.known || !pokemon.isActive) continue;
         for (const field of ['hpType', 'hpPower', 'happiness']) {
