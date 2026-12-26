@@ -437,6 +437,23 @@ function disguisedStays({ formatid, sets, known, observed, channel }, lines) {
   })];
 }
 
+/** The share of its HP that a Pokemon with this ability gets back as it leaves, as the simulator has it (Regenerator). */
+function healedLeaving(formatid, { species, level }, ability) {
+  const dex = Dex.forFormat(formatid);
+  if (!dex.abilities.get(ability).onSwitchOut) return 0;
+  const team = [{ name: species, species, level, item: '', ability, moves: ['splash'], nature: 'Serious', evs: {}, ivs: {} }];
+  const battle = new Battle({ formatid, p1: { name: 'A', team }, p2: { name: 'B', team } });
+  try {
+    const [pokemon] = battle.sides[0].pokemon;
+    pokemon.isActive = true;
+    pokemon.hp = 1;
+    battle.singleEvent('SwitchOut', pokemon.getAbility(), pokemon.abilityState, pokemon);
+    return (pokemon.hp - 1) / pokemon.maxhp;
+  } finally {
+    battle.destroy();
+  }
+}
+
 /**
  * The readings of the fewest switch-ins as the Illusion user that leave everybody with
  * the HP they were last shown on. Hardly anything changes HP on the bench unseen, so a
@@ -450,8 +467,8 @@ function steadyReadings(open, unmaskedFor, told) {
     for (const [at, line] of lines.entries()) {
       const p = line.split('|'), field = HP_FIELD[p[1]];
       if (!field || !/^p[12]/.test(p[2])) continue;
-      const who = `${identSide(p[2])}: ${identName(p[2])}`, hp = parseFloat(p[field]);
-      if (field === 4 && p[1] !== 'replace' && last.has(who) && last.get(who) !== hp && told(who, hp > last.get(who))) return { at, who };
+      const who = `${identSide(p[2])}: ${identName(p[2])}`, [hp, max] = String(p[field]).split('/').map(parseFloat);
+      if (field === 4 && p[1] !== 'replace' && last.has(who) && told(who, last.get(who), hp, max)) return { at, who };
       last.set(who, hp);
     }
     return null;
@@ -509,15 +526,16 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1];
   };
   const furthest = list => list.reduce((a, b) => (further(b, a) ? b : a));
-  // Only those in doubt count, and one that may do something as it leaves can come back healthier.
-  const dex = Dex.forFormat(formatid), doubted = new Set(open.map(({ side, name }) => `${side}: ${name}`)), leavesHealing = new Set();
+  // Only those in doubt count, and one can come back healthier by what its ability does as it leaves.
+  const doubted = new Map();
   for (const [s, team] of sets.entries()) for (const set of team) {
-    const who = `p${s + 1}: ${set.name || set.species}`, abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [set.ability];
-    if (open.some(({ side }) => side === `p${s + 1}`) && couldDisguise(dex, set)) doubted.add(who);
-    if (abilities.some(ability => dex.abilities.get(ability).onSwitchOut)) leavesHealing.add(who);
+    const side = `p${s + 1}`, name = set.name || set.species, dex = Dex.forFormat(formatid);
+    if (!open.some(stay => stay.side === side && (stay.name === name || couldDisguise(dex, set)))) continue;
+    const abilities = set.boxes?.ability === 'assumed' ? shownAbilities(dex, set.species) : [set.ability];
+    doubted.set(`${side}: ${name}`, [...new Set([0, ...abilities.map(ability => healedLeaving(formatid, set, ability))])]);
   }
   const steady = steadyReadings(open, forced => linesForForced(sets, known, lines, formatid, forced),
-    (who, healthier) => doubted.has(who) && !(healthier && leavesHealing.has(who)));
+    (who, was, hp, max) => doubted.has(who) && !doubted.get(who).some(share => Math.abs(Math.min(max, was + share * max) - hp) <= (share && max / 50)));
   // What entering costs is a share of its own HP that only who came in decides.
   const costOfEntering = ({ at }, said) => {
     let k = at + 1;

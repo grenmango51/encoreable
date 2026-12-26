@@ -4584,7 +4584,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A nominally slower choice can be disabled. Use the priorities
       // Showdown gave the moves available at this request.
       const actor = `${slot.side}:${identSlot(got[2])}`;
-      const lowest = base.built.variantsTried?.hidden.find(p => p.key === actor)?.lowest;
+      const lowestOf = trial => trial.built.variantsTried?.hidden.find(p => p.key === actor)?.lowest;
+      const lowest = lowestOf(base);
       if (lowest == null) return false;
       const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
@@ -4593,11 +4594,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];
-        const trial = !done() && await test(replace(base.sets, slot, { moves }), base);
-        if (!trial) continue;
-        if (better(trial.score, next.score)) next = trial;
-        if (!further()) await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
-        if (further()) return true;
+        // What it is only guessed to hold can keep it from choosing that (Assault Vest).
+        for (const item of slot.items.length && set.item ? [set.item, ''] : [set.item]) {
+          const trial = !done() && await test(replace(base.sets, slot, { moves, item }), base);
+          if (!trial) break;
+          if (better(trial.score, next.score)) next = trial;
+          const moved = [`${slot.side}:${slot.i}:swap`, ...(item === set.item ? [] : [`${slot.side}:${slot.i}:item`])];
+          if (!further()) await inPlace(model, { trial, moved });
+          if (further()) return true;
+          if (lowestOf(trial) <= place(move)) break;
+        }
       }
       return false;
     };
