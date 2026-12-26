@@ -667,11 +667,13 @@ if (mine()) {
   // One that charges in the sun is shown that way today.
   const charged = ['|move|p1a: M|Solar Beam||[still]', '|-prepare|p1a: M|Solar Beam', '|-anim|p1a: M|Solar Beam|p2a: S', bugged[1]];
   assert.deepEqual(inTodaysLines(charged), charged);
-  // A Block failed on a Ghost, which is immune today, as it does on one held already.
+  // A Block failed on a Ghost, which is immune today, as it does on one held already or behind
+  // a Substitute. Where neither explains it, a Ghost was there in disguise.
   const blocks = (day, foe, ...after) => ['|gen|9', `|t:|${Date.UTC(2026, 10, day) / 1000}`, `|switch|p2a: X|${foe}|100/100`, '|switch|p1a: P|Pyukumuku, F|100/100', ...after];
-  const failed = ['|move|p1a: P|Block||[still]', '|-fail|p1a: P'], immune = ['|move|p1a: P|Block|p2a: X', '|-immune|p2a: X'], tera = '|-terastallize|p2a: X|';
-  for (const [day, foe, before, now] of [[20, 'Aegislash, F', [], immune], [28, 'Aegislash, F', [], failed], [20, 'Snorlax, M', [], failed],
-    [20, 'Snorlax, M', [`${tera}Ghost`], immune], [20, 'Aegislash, F', [`${tera}Fire`], failed], [20, 'Snorlax, M, tera:Ghost', [], immune]]) {
+  const failed = ['|move|p1a: P|Block||[still]', '|-fail|p1a: P'], immune = ['|move|p1a: P|Block|p2a: X', '|-immune|p2a: X'], tera = '|-terastallize|p2a: X|', held = '|-activate|p2a: X|trapped', behind = '|-start|p2a: X|Substitute';
+  for (const [day, foe, before, now] of [[20, 'Aegislash, F', [], immune], [28, 'Aegislash, F', [], failed], [20, 'Snorlax, M', [held], failed], [20, 'Snorlax, M', [behind], failed], [20, 'Slaking, M', [], immune],
+    [20, 'Slaking, M', [behind, '|-end|p2a: X|Substitute'], immune], [20, 'Slaking, M', [held, '|switch|p1a: P|Pyukumuku, F|100/100'], immune], [20, 'Aegislash, F', [behind], immune],
+    [20, 'Snorlax, M', [held, `${tera}Ghost`], immune], [20, 'Aegislash, F', [`${tera}Fire`, held], failed], [20, 'Snorlax, M, tera:Ghost', [], immune]]) {
     assert.deepEqual(inTodaysLines(blocks(day, foe, ...before, ...failed)), blocks(day, foe, ...before, ...now), `${day} ${foe}`);
   }
   // A Court Change with nothing on either side said both that it swapped and that it failed.
@@ -3537,8 +3539,8 @@ if (mine()) {
   console.log('PASS: HP follows side and volatile conditions without assuming their hidden counters.');
 }
 // On this hit Showdown throws two dice with sixteen faces. Only the
-// one thrown by randomizer is the damage roll. A revealed item permits
-// an investment reading. The same move with an unshown item does not.
+// one thrown by randomizer is the damage roll. The first item is
+// revealed directly. Only the second can reach the larger loss.
 if (mine()) {
   for (const item of ['Leftovers', 'Magnet']) {
     const teams = [
@@ -3559,8 +3561,7 @@ if (mine()) {
     assert(inf.complete && zapdos.contains(real.evs, real.nature, real.ivs));
     assert(inf.events.some(e => e.damage));
     assert(zapdos.stats.spa.min > 0);
-    assert(inf.equipment.get('p1:0').items.some(value => toID(value) === toID(item)));
-    assert.equal(inf.equipment.get('p1:0').items.length === 1, item === 'Leftovers');
+    assert.deepEqual(inf.equipment.get('p1:0').items, [item]);
   }
   console.log('PASS: Gen 3 damage and critical draws with the same range.');
 }
@@ -5686,6 +5687,20 @@ for (const real of [[252, 4], [4, 252]]) {
   const allowed = ([user, target]) => { const most = hit.top * user / hit.given.value / target; return hit.takes[0] <= most && hit.takes[1] >= most * hit.low; };
   assert.deepEqual([maxima, guess.maxima].map(allowed), [true, false], JSON.stringify([hit, maxima, guess.maxima]));
 }
+// A Grass type is immune to Leech Seed whatever HP the two have, though Showdown reads
+// everyone's as it asks for the type.
+if (mine()) {
+  const formatid = 'gen3ou', packed = sides.map(side => Teams.pack(checkedTeam(formatid, [{ species: 'Celebi', nature: 'Serious', evs: { hp: side === 'p1' ? 4 : 252 }, item: '', ability: 'Natural Cure', moves: ['Leech Seed'] }], side)));
+  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: packed[0] }, p2: { name: 'B', team: packed[1] } });
+  if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
+  game.makeChoices('move 1', 'move 1');
+  const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+  game.destroy();
+  assert.equal(turns[1].filter(line => line.startsWith('|-immune|')).length, 2, turns[1].join('\n'));
+  const slots = sides.map((side, s) => ({ s, i: 0, side, name: 'Celebi', max: null }));
+  const { hits } = await readHits({ built: { inputLog } }, slots, turns, 0, { turn: 1, index: turns[1].length });
+  assert.deepEqual(hits, []);
+}
 // A Wish heals by the maximum of the one that made it, Strength Sap by the target's Attack.
 for (const [from, teams, choices, tag] of [
   ['given', evs => [
@@ -5715,6 +5730,36 @@ for (const [from, teams, choices, tag] of [
   for (const { key, [from]: { slot, stat = 'hp', value }, target, top, takes } of healed) {
     const share = top * real.stats[slot.s][slot.i][stat] / value / real.stats[target.s][target.i].hp;
     assert(takes[0] <= share && takes[1] >= share, `${tag} ${key} ${takes} ${share}`);
+  }
+}
+if (mine()) {
+  // Strength Sap gives a whole number that only the target's Attack decides, also after a drop
+  // and with a Big Root: from the numbers of one battle follow those of the same with another Attack.
+  const formatid = 'gen9ou', play = atk => {
+    const teams = [
+      [{ species: 'Espeon', ability: 'Synchronize', item: '', evs: { atk }, moves: ['Psychic'] }],
+      [{ species: 'Drifblim', ability: 'Aftermath', item: 'Big Root', evs: { hp: 252 }, moves: ['Strength Sap', 'Tailwind'] }],
+    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', ...set })), sides[s])));
+    const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } }), gave = [];
+    game.makeChoices('team 1', 'team 1');
+    const mon = game.p2.pokemon[0], { heal } = mon;
+    mon.heal = function (amount, ...args) { gave.push(amount); return heal.call(this, amount, ...args); };
+    for (const move of ['move 2', 'move 2', 'move 1', 'move 1']) game.makeChoices('move 1', move);
+    const { atk: value } = game.p1.pokemon[0].storedStats, inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
+    game.destroy();
+    return { gave, value, inputLog, turns };
+  };
+  const real = play(252), guess = play(4), end = real.turns.length - 1;
+  const slots = ['Espeon', 'Drifblim'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
+  for (const known of [slots, slots.slice(1)]) {
+    const { hits, chains } = await readHits({ built: { inputLog: guess.inputLog } }, known, real.turns, 0, { turn: end, index: real.turns[end].length });
+    const healed = hits.filter(hit => hit.gained);
+    assert(healed.length === 2 && real.gave.length === 2 && new Set(real.gave).size > 1, real.turns.flat().join('\n'));
+    for (const [i, { exact, raises }] of healed.entries()) {
+      assert.equal(Boolean(raises), known === slots);
+      assert.deepEqual([[guess.value], [real.value]].map(stats => exact.amounts(1, stats)[0][0]), [guess, raises ? real : guess].map(({ gave }) => gave[i]));
+    }
+    assert(chains.some(({ slot, items }) => slot.name === 'Drifblim' && items.some(({ key, gain }) => gain && healed.some(hit => hit.key === key))));
   }
 }
 if (mine()) {
