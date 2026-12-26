@@ -25,7 +25,9 @@ stops the reader before it applies the standard validator. Their bans change, so
 replay can be older than one: `formatWhenPlayed` lifts the ban on a species of the
 preview (or of an entrance, where no preview names it), a Mega Evolution, a chosen move, an ability or item a line
 shows (or the only ability a species has) or an item that made a weather, terrain or screen last longer, and a clause
-that prints no line of its own where what a set shows breaks it. It follows the clauses the log itself lists, in the format's own name
+that prints no line of its own where what a set shows breaks it. In Gen 3,
+an order that needs a formerly legal silent item can include a pair
+of voluntary switches, read by the two leaving the field. It follows the clauses the log itself lists, in the format's own name
 (`gen9ou@@@+pokemon:roaringmoon`), which Showdown's validator and battles read. Nothing else is lifted.
 `battleLines` brings an older log to today's header order and wording (`OLD_WORDING`), and leaves out
 the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in
@@ -767,9 +769,11 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   read at most one unresolved stored stat per participant. For an ordinary
   knockout every roll reaching the preceding HP fits. Under hidden
   equipment, ask about preparation and delivery on their own budget.
-  A raw roll that already supports every starting HP needs no further
-  delivery probes. Stop a row when a roll reaches every possible
-  starting HP. The same lower bound applies to fixed damage.
+  A single uncertain chance before the calculation is usable when
+  replaying its other outcome under each assignment gives a miss
+  without another draw. Stop a row when a raw roll reaches every
+  possible starting HP. It needs no further delivery probes.
+  The same lower bound applies to fixed damage.
   For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
