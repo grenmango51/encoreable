@@ -21,6 +21,8 @@ export default async ({ played, bench, spare }) => {
   assert.deepEqual(inTodaysLines(once), once);
   const twice = silent.toSpliced(once.length, 0, ...once.slice(once.indexOf('|turn|1')));
   assert.deepEqual(inTodaysLines(twice), twice);
+  const again = silent.toSpliced(once.length, 0, silent.find(l => l.startsWith('|switch|p2b: ')));
+  assert.deepEqual(inTodaysLines(again), again);
   const recent = silent.map(l => l.startsWith('|t:|') ? '|t:|1796500000' : l);
   assert.deepEqual(inTodaysLines(recent), recent);
 };

@@ -367,21 +367,17 @@ function ignited(lines) {
     const [, who] = /^\|-immune\|(p[12][ab]: [^|]+)\|\[from\] ability: Flash Fire$/.exec(line) || [];
     if (!who || !out[i - 1]?.startsWith('|move|')) continue;
     const slot = who.slice(0, 3), start = `|-start|${who}|ability: Flash Fire`;
-    const at = out.findLastIndex((l, j) => j < i && (l.startsWith(`|switch|${who}|`) || l.startsWith(`|drag|${who}|`)));
-    if (at < 0) continue;
+    const at = out.findLastIndex((l, j) => j < i && (l.startsWith(`|switch|${slot}:`) || l.startsWith(`|drag|${slot}:`)));
+    if (at < 0 || out[at].split('|')[2] !== who || out[at].includes('|[from]')) continue;
     const stay = out.slice(at + 1, i - 1);
     if (stay.some(l => l === start || /^\|(?:swap|replace)\|/.test(l))) continue;
+    const possible = stay.filter(l => l.startsWith('|move|') && !l.startsWith(`|move|${who}|`)
+      && (l.split('|')[4] === who || l.includes('|[spread] ')));
     const attack = out[i - 1].split('|').slice(0, 4).join('|') + '|';
-    const possible = stay.flatMap((l, j) => {
-      if (!l.startsWith('|move|') || l.split('|')[2] === who) return [];
-      const spread = l.split('|').find(p => p.startsWith('[spread] '));
-      if (spread ? spread.includes(slot) : l.split('|')[4] !== who) return [];
-      const end = from(stay, j + 1, m => !NEXT_ACTION.test(m));
-      return stay.slice(j + 1, end).some(m => m.includes(who)) ? [] : [j];
-    });
-    if (possible.length === 1 && stay[possible[0]].startsWith(attack) && stay[possible[0]].includes('|[spread] ')) {
-      out.splice(at + 2 + possible[0], 0, start);
-    }
+    if (possible.length !== 1 || !possible[0].startsWith(attack) || !possible[0].includes('|[spread] ')) continue;
+    const first = stay.indexOf(possible[0]), end = from(stay, first + 1, m => !NEXT_ACTION.test(m));
+    if (possible[0].split('[spread] ')[1].includes(slot) || stay.slice(first + 1, end).some(m => m.includes(who))) continue;
+    out.splice(at + 2 + first, 0, start);
   }
   return out;
 }
