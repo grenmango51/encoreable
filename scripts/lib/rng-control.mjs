@@ -32,6 +32,17 @@ export const { OUTCOME_WORDS, snapshot, install, traceOn, markDraws, atLine, kee
 export { freshSeed };
 
 /**
+ * What `ask` answers with another generator in the battle's hands. A controlled battle takes one
+ * that is assigned to it for a reseed: it pins that generator's draws and counts them, so that
+ * every later pin lands on the wrong draw.
+ */
+export function withDice(battle, prng, ask) {
+  const holder = battle.__rng || battle, own = holder.prng;
+  holder.prng = prng;
+  try { return ask(); } finally { holder.prng = own; }
+}
+
+/**
  * Splits `<outcome> <subject> [move] [target]` and validates the outcome word.
  * The Pokemon are resolved inside the battle, where the teams are.
  */

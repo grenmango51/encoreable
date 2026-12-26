@@ -18,7 +18,7 @@ import {
 } from './knowledge.mjs';
 import { applyJoints, indexJoints } from './joints.mjs';
 import { evProposals, healthDisplays } from './evs.mjs';
-import { atLine } from '../rng-control.mjs';
+import { atLine, withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass, replayRaw } from './evidence.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor, wished } from './hit-fit.mjs';
@@ -1074,8 +1074,7 @@ function powerBySpeed(battle, [source, target, move], mon) {
   const at = (times) => {
     mon.getStat = function (stat, ...args) { return getStat.call(this, stat, ...args) * (stat === 'spe' ? times : 1); };
     // Two effects on one Speed are asked in an order Showdown can draw.
-    battle.prng = prng.clone();
-    try { return move.basePowerCallback.call(battle, source, target, move); } finally { Object.assign(mon, { getStat }); battle.prng = prng; }
+    try { return withDice(battle, prng.clone(), () => move.basePowerCallback.call(battle, source, target, move)); } finally { Object.assign(mon, { getStat }); }
   };
   const now = at(1);
   if (!(now > 0) || at(4) === at(1 / 4)) return;
@@ -1302,11 +1301,7 @@ async function playedAgain(trial, turn, hook) {
 // What `ask` answers while the battle's dice stay where they are: every roll is the highest and
 // nothing is a critical hit. Handlers that tie in Speed are shuffled by the generator itself.
 const STILL = { random: () => 0, randomChance: () => false, sample: list => list[0], shuffle: () => {} };
-function offDice(b, ask) {
-  const { prng } = b;
-  b.prng = STILL;
-  try { return ask(); } finally { b.prng = prng; }
-}
+const offDice = (b, ask) => withDice(b, STILL, ask);
 
 // What `ask` answers with each of these items in this Pokemon's hands, or with each of these
 // abilities. Nothing it does stays, and it moves no dice.
