@@ -721,6 +721,10 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // The Mega Evolution of whoever used Pursuit came with it, after the switch it caught.
   const [mega, chase] = [['|detailschange|p2a: T|Tyranitar-Mega, M', '|-mega|p2a: T|Tyranitar|Tyranitarite'], '|move|p2a: T|Pursuit|p1a: C|[from] Pursuit'];
   assert.deepEqual(inTodaysLines(['|turn|2', ...mega, chase]), ['|turn|2', '|-activate|p1a: C|move: Pursuit', ...mega, chase]);
+  // One that its own confusion knocks out as it goes after a Pokemon that leaves faints before the next one is in.
+  const hunt = (...lines) => [stamp('2024-11-05'), '|turn|9', '|-activate|p2a: P|move: Pursuit', '|-activate|p1a: H|confusion', '|-damage|p1a: H|0 fnt|[from] confusion', ...lines, '|switch|p1a: R|Regice|19/100'];
+  const [entrance, falls] = ['|switch|p2a: B|Raging Bolt|100/100', '|faint|p1a: H'];
+  assert.deepEqual(inTodaysLines(hunt(entrance, falls)), hunt(falls, entrance));
   // What ends as the next one leaves its place is that one's.
   const gone = visit('2024-05-22', [], '|-activate|p1a: O|ability: Protosynthesis', '|-start|p1a: O|protosynthesisspa', '|-end|p2b: W|Protosynthesis|[silent]', '|switch|p2b: R|Rillaboom, F|100/100');
   assert.deepEqual(inTodaysLines(gone), gone);

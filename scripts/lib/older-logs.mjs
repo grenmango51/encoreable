@@ -770,7 +770,21 @@ function switchedAlone(lines) {
   });
 }
 
+// Until 18 October 2026 one that knocked itself out going after another that left (by its confusion,
+// by what it touched) fainted once the one in its place had come in.
+function chasedOut(lines) {
+  if (!playedBefore(lines, FAINT_FIRST)) return lines;
+  const out = lines.slice();
+  for (let i = 1; i < out.length; i++) {
+    const [, kind, who = ''] = out[i].split('|'), fell = /^\|faint\|(.*)$/.exec(out[i + 1] || '')?.[1];
+    if (kind !== 'switch' || !fell || fell.slice(0, 2) === who.slice(0, 2)) continue;
+    const began = out.findLastIndex((line, k) => k < i && /^\|(?:-activate\|[^|]*\|move: Pursuit$|turn\||switch\|)/.test(line));
+    if (out[began]?.startsWith(`|-activate|${who.slice(0, 3)}`) && out.slice(began, i).some(line => line.startsWith(`|-damage|${fell}|0 fnt`))) out.splice(i, 2, out[i + 1], out[i]);
+  }
+  return out;
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
