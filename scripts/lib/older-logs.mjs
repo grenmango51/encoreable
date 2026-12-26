@@ -188,15 +188,15 @@ const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-tera
 // Since 7bb2fd186 an item used on receipt can act before the transfer is
 // announced. A swap can name either recipient first, a theft its donor first.
 function onReceipt(out, lines, end, holder, item) {
-  const receipt = `|-item|${holder}|${item}|[from] `;
+  const receipt = line => line?.startsWith(`|-item|${holder}|${item}|[from] `) && !line.includes('|[from] ability: Frisk|');
   const transfer = line => /^\|-(?:item\|[^|]*\|[^|]*|enditem\|[^|]*\|[^|]*\|\[silent\])\|\[from\] /.test(line);
-  if (lines[end]?.startsWith(receipt) || transfer(lines[end]) && lines[end + 1]?.startsWith(receipt)) return out.length;
+  if (receipt(lines[end]) || transfer(lines[end]) && receipt(lines[end + 1])) return out.length;
   let start = out.length;
   while (transfer(out[start - 1])) start--;
   let at = start;
-  while (at < out.length && !out[at].startsWith(receipt)) at++;
+  while (at < out.length && !receipt(out[at])) at++;
   if (at === out.length) return -1;
-  const [cause, donor] = out[at].slice(receipt.length).split('|');
+  const [, , , , source, donor] = out[at].split('|'), cause = source.slice(7);
   if (donor?.startsWith('[of] ')) {
     const loss = `|-enditem|${donor.slice(5)}|${item}|[silent]|[from] ${cause}`;
     return out[at - 1]?.startsWith(loss) ? at - 1 : at;
