@@ -164,7 +164,7 @@ function planSegment(segment, dex, readAnnouncements) {
   const announced = new Map();
   if (readAnnouncements) {
     for (const [i, line] of segment.entries()) {
-      if (!/^\|(move|-singleturn)\|/.test(line)) continue;
+      if (!/^\|(move|-singleturn|-prepare)\|/.test(line)) continue;
       const hint = announcedMove(dex, line.split('|'), tagsOf(line).from);
       if (hint) announced.set(i, hint.id);
     }

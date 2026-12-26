@@ -14,8 +14,12 @@ const TIMESTAMP = 't:';
 // as its [from] tag. The second kind orders guesses and proves no move slot:
 // Showdown must still offer the choice and reproduce the log.
 export function announcedMove(dex, parts, from) {
-  if (parts[1] === '-singleturn' && parts[3]?.startsWith('move: ')) {
-    const move = dex.moves.get(parts[3].slice(6));
+  // A preparation can be followed by a refusal that omits the
+  // move. Keep the announcement as a guess even in that case.
+  const name = parts[1] === '-prepare' && parts.includes('[premajor]') ? parts[3] :
+    parts[1] === '-singleturn' && parts[3]?.startsWith('move: ') && parts[3].slice(6);
+  if (name) {
+    const move = dex.moves.get(name);
     if (move.beforeTurnCallback || move.priorityChargeCallback) return move;
   }
   if (parts[1] === 'move' && from) {
