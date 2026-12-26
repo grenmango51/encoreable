@@ -354,6 +354,38 @@ function gen3(lines) {
   return out;
 }
 
+// During the December 2 Champions rollout the first Flash Fire activation
+// printed nothing (412331b93 restored its start). A repeated immunity proves
+// there was a start. Restore it only on a single earlier use of the same
+// spread attack that left this slot out, with no other line for the slot.
+function ignited(lines) {
+  if (!lines.some(line => line.endsWith('|[from] ability: Flash Fire')) ||
+      !lines.some(line => line.startsWith('|tier|[Gen 9 Champions]')) ||
+      !playedBefore(lines, Date.UTC(2026, 11, 3, 5)) || playedBefore(lines, Date.UTC(2026, 11, 2))) return lines;
+  const out = lines.slice();
+  for (const [i, line] of out.entries()) {
+    const [, who] = /^\|-immune\|(p[12][ab]: [^|]+)\|\[from\] ability: Flash Fire$/.exec(line) || [];
+    if (!who || !out[i - 1]?.startsWith('|move|')) continue;
+    const slot = who.slice(0, 3), start = `|-start|${who}|ability: Flash Fire`;
+    const at = out.findLastIndex((l, j) => j < i && (l.startsWith(`|switch|${who}|`) || l.startsWith(`|drag|${who}|`)));
+    if (at < 0) continue;
+    const stay = out.slice(at + 1, i - 1);
+    if (stay.some(l => l === start || /^\|(?:swap|replace)\|/.test(l))) continue;
+    const attack = out[i - 1].split('|').slice(0, 4).join('|') + '|';
+    const possible = stay.flatMap((l, j) => {
+      if (!l.startsWith('|move|') || l.split('|')[2] === who) return [];
+      const spread = l.split('|').find(p => p.startsWith('[spread] '));
+      if (spread ? spread.includes(slot) : l.split('|')[4] !== who) return [];
+      const end = from(stay, j + 1, m => !NEXT_ACTION.test(m));
+      return stay.slice(j + 1, end).some(m => m.includes(who)) ? [] : [j];
+    });
+    if (possible.length === 1 && stay[possible[0]].startsWith(attack) && stay[possible[0]].includes('|[spread] ')) {
+      out.splice(at + 2 + possible[0], 0, start);
+    }
+  }
+  return out;
+}
+
 // The team preview of the Champions formats shows who is shiny, since 18 April 2026.
 const SHOWN_SHINY = Date.UTC(2026, 3, 19);
 function shone(lines) {
@@ -858,5 +890,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
