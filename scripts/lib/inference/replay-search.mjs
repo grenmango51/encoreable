@@ -5201,6 +5201,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return Math.sign(by - 1) === way ? [[slot, item, by]] : [];
       }));
     };
+    // Where no spreads fit all the hits, one of them can be the work of another one: note each time
+    // in the field that could have been an Illusion, and without which they fit (`doubts.asked`, by
+    // the line it stops at). They always do without the one it stops in, so that one goes last.
+    const doubtStays = (trial, { hits, chains }, fits) => {
+      const { stays, asked } = options.doubts || {}, { turn, index } = trial.built.report.diffs[0], key = `${turn}|${index}`;
+      if (!stays?.length || asked.has(key)) return;
+      const found = [];
+      for (const { at, side, name, slot, turn: came, line } of stays) {
+        const from = turns[came]?.indexOf(line);
+        if (!(from >= 0)) continue;
+        const leaves = (x, i) => /^\|(?:switch|drag)\|/.test(x) && x.split('|')[2].startsWith(slot) && i;
+        const left = turns.findIndex((lines, t) => t >= came && lines.some((x, i) => (t > came || i > from) && leaves(x, i + 1)));
+        const until = left < 0 ? null : [left, turns[left].findIndex((x, i) => (left > came || i > from) && leaves(x, i + 1))];
+        const during = (t, i) => (t > came || t === came && i > from) && (!until || t < until[0] || t === until[0] && i < until[1]);
+        const its = one => one && one.side === side && one.name === name;
+        const others = hits.filter(hit => !(during(hit.turn, hit.index) && [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot].some(its)));
+        if (others.length === hits.length) continue;
+        const rest = chains.map(chain => (its(chain.slot) ? { ...chain, items: chain.items.filter(({ place }) => !during(...place.split('|').map(Number))) } : chain));
+        if (fits(others, rest)) found.push({ at, now: during(turn, index), less: hits.length - others.length });
+      }
+      asked.set(key, found.sort((a, b) => a.now - b.now || a.less - b.less).map(({ at }) => at));
+    };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
@@ -5313,6 +5335,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               for (const [key, pace] of were) paces.set(key, pace);
             }
             ({ unfit } = patches);
+            if (unfit && health && !round) {
+              doubtStays(trial, { hits: asked, chains: [...chains.values()] }, (hits, chains) => !fitHits(model, hits, trial.sets, { training,
+                fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near, unshown, ranks: read.ranks, chains, splits: read.splits, seed: 1 }).unfit);
+            }
             if (!patches.length) break;
             // The rolls that print every line so far at those spreads, as far as they can be told.
             let sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
