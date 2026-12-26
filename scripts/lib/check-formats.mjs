@@ -901,7 +901,10 @@ if (mine()) {
     allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first))), allowed(met(['Ninjask', 'Aerodactyl'], sped, sung(second, first), sped, sung(second, first))),
     // Whatever a Ninjask had chosen before the Encore would have come first. A Gengar can have chosen a Focus Punch.
     ...['Ninjask', 'Gengar'].map(other => allowed(met(['Torkoal', other], acts([first, 'Encore'], [second, 'Protect']).toSpliced(1, 0, '|-start|p2a: B|Encore')))),
-  ], [false, false, false, false, false, false, true, false, false, false, true, true, true, true, false, true, false, false, true, true, false]);
+    // One that fell before it could act had chosen one of its moves: once all four are known, that has a place too.
+    ...[['Surf', 'Recover', 'Psychic', 'Ice Beam'], ['Surf', 'Recover', 'Psychic'], ['Surf', 'Recover', 'Psychic', 'Focus Punch']].map(moves =>
+      allowed(met(['Torkoal', 'Starmie'], ...moves.map(move => acts([second, move])), [`|move|${first}|Toxic|`, `|faint|${second}`]))),
+  ], [false, false, false, false, false, false, true, false, false, false, true, true, true, true, false, true, false, false, true, true, false, true, false, false]);
   console.log('PASS: an order that no usual Speeds give tells of a Quick Claw where one was allowed.');
 }
 
@@ -4677,6 +4680,15 @@ if (mine()) {
     const [lead, ...rest] = game.sets[0];
     const mine = alignedTeam({ formatid: game.formatid, lines: game.observed }, Teams.pack([lead, ...rest.reverse()]), 0);
     assert.deepEqual(Teams.unpack(mine).map(set => set.species), party);
+    // Several can deal one of the hits, and only one order deals all of them: the last here is Articuno's.
+    const called = { Charizard: 'Blaze', Skarmory: 'Keen Eye', Magneton: 'Magnet Pull', Slaking: 'Truant', Lickitung: 'Oblivious', Articuno: 'Pressure' }, six = Object.keys(called);
+    const lines = ['|gen|3', '|tier|[Gen 3] OU', '|teamsize|p1|1', '|teamsize|p2|6', '|start', '|switch|p1a: Gengar|Gengar, F|100/100', '|switch|p2a: Charizard|Charizard, F|100/100', '|turn|1',
+      '|move|p2a: Charizard|Beat Up|p1a: Gengar', ...[96, 92, 88, 80, 77, 72].map(hp => `|-damage|p1a: Gengar|${hp}/100`), '|-hitcount|p1a: Gengar|6'];
+    for (const back of [[1, 5, 3, 2, 4], [4, 5, 2, 1, 3], [5, 4, 3, 2, 1]]) {
+      const packed = Teams.pack([0, ...back].map(i => ({ name: six[i], species: six[i], ability: called[six[i]], item: '', moves: [i ? 'Protect' : 'Beat Up'], nature: 'Serious', evs: { hp: 4 } })));
+      const last = Teams.unpack(alignedTeam({ formatid: 'gen3ou', lines }, packed, 1)).map(set => set.species);
+      assert.deepEqual([last[3], ...[last[1], last[5]].sort()], ['Slaking', 'Articuno', 'Skarmory'], last.join());
+    }
   }
   {
     // Whole percentages leave each hit of a Beat Up open, but what they come to together

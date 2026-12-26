@@ -1363,7 +1363,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
     for (const [i, hit] of hits.entries()) {
       const x = calls[i], next = [];
       if (!hit || !x) continue;
-      key += `|${x.mon ? x.mon.name : hidden.indexOf(x)}`;
+      key += `|${x.mon ? attack(x.mon) : `unseen ${hidden.indexOf(x)}`}`;
       if (through.has(key)) { ways = through.get(key); continue; }
       for (const way of ways) {
         const alike = new Map(), among = x.mon ? [attack(x.mon)] : way.behind.get(hidden.indexOf(x)) || [...usual.keys()];
@@ -1479,8 +1479,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     byName.set(who.name, mon);
   }
   // So do the hits of a Beat Up that names nobody, and what those not seen are like.
-  let gaps = [];
+  let gaps = [], party;
   if (hiddenRoster && lines.some(line => line.startsWith(`|move|${side}a: `) && line.split('|')[3] === 'Beat Up')) {
+    party = team => beatUpOrder(formatid, dex, team, teamSize, lines, side).map(({ mon }) => mon);
     const order = beatUpOrder(formatid, dex, mons, teamSize, lines, side);
     mons.splice(0, mons.length, ...order.filter(x => x.mon).map(x => x.mon));
     gaps = order.flatMap((x, at) => x.mon ? [] : [{ at, likely: x.likely }]);
@@ -2222,7 +2223,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       })),
     };
   }
-  return { sets, assumed, boxes, gaps };
+  return { sets, assumed, boxes, gaps, party };
 }
 
 /**
@@ -2353,8 +2354,8 @@ export function alignedTeam(source, packed, i, supplied = true) {
   if (size && !source.lines.some(l => l.startsWith(`|poke|${side}|`)) && Teams.unpack(packed).length !== Number(size.split('|')[3])) {
     throw new Error(`${side}: the replay announces a team of ${size.split('|')[3]} Pokémon. Supply the entire roster.`);
   }
-  const { sets, gaps } = setsFromLog(source.lines, side, source.formatid);
-  return teamInLogOrder(source.formatid, packed, sets, side, gaps);
+  const { sets, party } = setsFromLog(source.lines, side, source.formatid);
+  return teamInLogOrder(source.formatid, packed, sets, side, party);
 }
 
 /**
