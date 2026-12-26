@@ -3384,7 +3384,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const slot = pacedBy(name, d, turns, slots);
           if (!slot || slot.pinned) return { side: identSide(name), name: identName(name) };
           if (!known.has(slot)) {
-            const set = base.sets[slot.s][slot.i];
+            const set = training.settled(base.sets[slot.s][slot.i]);
             const now = model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
             const fixed = options.sets[slot.s][slot.i].nature;
             const all = speedsOf(model, set, fixed, training, changesForm.has(`${slot.side}: ${slot.name}`));
