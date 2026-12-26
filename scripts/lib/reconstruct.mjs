@@ -914,10 +914,36 @@ function analyseIllusion(lines, sheets) {
   };
 }
 
-function unmaskWithSheet(lines, sheets = null, forced = null) {
+// A trial often changes only an investment or the opposing team. Enumerating
+// the possible disguises reads just the public lines and one side's sheet.
+// Save the forced entrances alone, before applying this trial's choices.
+function unmaskWithSheet(lines, sheets, forced, trialPlan) {
   if (!sheets) return unmaskIllusion(lines, null, forced);
-  const analysis = analyseIllusion(lines, sheets);
-  const fullForced = new Set([...(forced || []), ...analysis.autoForced]);
+  const fullForced = new Set(forced);
+  let prior = trialPlan?.disguises;
+  if (trialPlan && (!prior || prior.lines.length !== lines.length || !prior.lines.every((l, i) => lines[i] === l))) {
+    prior = trialPlan.disguises = { lines, entries: new Map() };
+  }
+  for (const side of ['p1', 'p2']) {
+    const sheet = sheets[side];
+    if (!sheet?.members.some(m => m.illusion)) continue;
+    const key = prior && JSON.stringify([side, sheet], (_, v) => v instanceof Set ? [...v] : v);
+    let ats = prior?.entries.get(key);
+    if (ats) {
+      count('trial disguise analyses reused');
+      if (globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES &&
+          ats.join() !== analyseIllusionSide(lines, sheets, side).autoForced.join()) {
+        throw new ProbeVerificationError(`VERIFY_PROBES changed forced entrances for ${side}`);
+      }
+    } else {
+      ats = analyseIllusionSide(lines, sheets, side).autoForced;
+      if (prior) {
+        if (prior.entries.size >= 16) prior.entries.delete(prior.entries.keys().next().value);
+        prior.entries.set(key, ats);
+      }
+    }
+    for (const at of ats) fullForced.add(at);
+  }
   return unmaskIllusion(lines, sheets, fullForced);
 }
 
@@ -5340,7 +5366,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   // Who was really sent in, and who really acted, is planned from the log with
   // every Illusion seen through; the turns are still compared as shown.
   const sheets = plain ? null : sheetsOf(formatid, packedTeams, channel, guessed);
-  const unmasked = unmaskWithSheet(lines, sheets, forced);
+  const unmasked = unmaskWithSheet(lines, sheets, forced, trialPlan);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
   recoverChargeTargets(fullPlans);
   recoverRepeatedTargets(fullPlans, splitTurns(unmasked.lines));
