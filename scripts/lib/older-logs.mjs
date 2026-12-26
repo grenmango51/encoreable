@@ -298,10 +298,20 @@ function gen3(lines) {
       const end = from(out, i + 3, line => !NEXT_ACTION.test(line));
       out.splice(i, end - i, ...out.slice(i + 2, end), out[i + 1]);
     }
-    const next = /^\|faint\|(.*)$/.exec(out[i + 1])?.[1];
-    if (next && (out[i] === LATE_SWITCH)) out.splice(i, 2, out[i + 1], out[i]);
-    const fell = /^\|faint\|(.*)$/.exec(out[i])?.[1];
-    if (fell && (out[i + 1] === `|-activate|${fell}|move: Destiny Bond` || /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[i + 1]))) out.splice(i, 2, out[i + 1], out[i]);
+    // The hint follows the entire faint sequence, including an
+    // activation that can take the attacker down as well.
+    const late = out[i] === LATE_SWITCH;
+    const at = late ? i + 1 : i;
+    const fell = /^\|faint\|(.*)$/.exec(out[at])?.[1];
+    if (fell) {
+      const active = out[at + 1] === `|-activate|${fell}|move: Destiny Bond` ||
+        /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[at + 1]);
+      if (active) out.splice(at, 2, out[at + 1], out[at]);
+      if (late) {
+        out.splice(i, 1);
+        out.splice(from(out, active ? i + 1 : i, line => line.startsWith('|faint|')), 0, LATE_SWITCH);
+      }
+    }
     if (!/^\|(?:switch|drag)\|/.test(out[i])) continue;
     const last = from(out, i, line => /^\|(?:switch|drag)\|/.test(line)), end = from(out, last, line => !NEXT_ACTION.test(line));
     const entered = [];
