@@ -204,9 +204,15 @@ function roundedDown(dex, lines, server) {
   return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? during(...ROUNDED[server] || []);
 }
 
-// Until 25 June 2025 a few whole percentages were printed as the next one. Only a log with one of those needs to know.
-const SHARED_FIRST = Date.UTC(2025, 5, 26), NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
-const sharedFirst = (dex, lines) => Date.parse(battleDateOf(lines)) < SHARED_FIRST && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
+// 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
+// next one. The main server still printed the old way at 11:47:05 UTC
+// the following day. Keep the previous cutoff for other servers.
+const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
+function sharedFirst(dex, lines, server) {
+  const date = Date.parse(battleDateOf(lines));
+  const old = server ? date < Date.UTC(2025, 5, 26) : date <= Date.UTC(2025, 5, 26, 11, 47, 5);
+  return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
+}
 
 // Gen 3 OU allowed Quick Claw until 12 June 2026.
 const CLAWS_GONE = Date.UTC(2026, 5, 13);
@@ -227,12 +233,13 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
   // A tournament can put everyone at one level.
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
+  const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
   const lifted = [
     ...clausesThen(dex, rules, lines),
-    ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
+    ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
-    ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
+    ...(sharedFirst(dex, lines, server) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
