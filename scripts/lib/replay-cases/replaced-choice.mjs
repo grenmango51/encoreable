@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 // The imposed move masks a choice between the priorities already
 // present in the guessed set. Changing Speed alone cannot put it there.

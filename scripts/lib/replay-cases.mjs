@@ -6,7 +6,7 @@
  * misleading start into the sets read off the log, which otherwise get their true ability, nature, EVs and
  * moves. `most` is how many rebuilds the search may take, and `maxTrials`
  * in its place how many the order that starts from common sets may take alone. */
-import assert from 'node:assert/strict';
+import assert from './soft-assert.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';

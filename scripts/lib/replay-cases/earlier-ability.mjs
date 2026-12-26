@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, searchReplay, bench }) => {
   // Garchomp has to move after Talonflame but before Sneasler.

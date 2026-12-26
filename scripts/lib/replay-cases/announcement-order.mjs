@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, searchReplay, bench }) => {
   // The berry the trial guessed hides a second disagreement on the

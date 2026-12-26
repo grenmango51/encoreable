@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, readOff, searchReplay }) => {
   // Both replacements are in one runSwitch action. The entry HP and

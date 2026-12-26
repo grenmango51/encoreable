@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, readOff, searchReplay }) => {
   // The earlier hit fits a low HP IV. The amount transferred from a

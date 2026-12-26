@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { createRequire } from 'node:module';
 import { evEvidence, EV_INPUTS } from '../inference/evidence.mjs';
 import { verifiedReplay } from '../reconstruct.mjs';

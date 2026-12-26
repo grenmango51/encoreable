@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, readOff, searchReplay }) => {
   // Priority hides the Speed order until both heal. Paying for Speed

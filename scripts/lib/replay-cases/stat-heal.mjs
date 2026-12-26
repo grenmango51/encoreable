@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, readOff, searchReplay }) => {
   // The disguise never breaks. The move is legal for either of them, never for the one shown.

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, searchReplay, bench }) => {
   // Before evolving Lucario must outrun Gyarados. After evolving

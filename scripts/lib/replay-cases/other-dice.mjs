@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 // No roll can make the supplied team announce an item it lacks. Two
 // different seeds should agree on the stop and move on to wider trials.

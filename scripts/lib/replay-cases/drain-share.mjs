@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inferEVs } from '../inference/evs.mjs';
 import { battleLines } from '../protocol.mjs';
 

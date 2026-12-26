@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inTodaysLines } from '../older-logs.mjs';
 
 // The one that is blown out had chosen something still slower, which the item it is guessed

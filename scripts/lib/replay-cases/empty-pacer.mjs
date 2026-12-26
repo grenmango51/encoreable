@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, searchReplay }) => {
   // Priority hides the first turn's Speed order. The guessed Iron Ball

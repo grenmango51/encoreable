@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inferSpreads } from '../inference/infer.mjs';
 import { packedSpread } from '../inference/knowledge.mjs';
 import { verifiedReplay } from '../reconstruct.mjs';

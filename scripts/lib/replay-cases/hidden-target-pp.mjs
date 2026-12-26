@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 // Two targets fail alike, but only one leaves enough PP for every use.
 export default async ({ played, searchReplay }) => {

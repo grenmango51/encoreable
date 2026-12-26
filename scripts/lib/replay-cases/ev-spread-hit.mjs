@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inferSpreads } from '../inference/infer.mjs';
 
 // A move that hits two targets says something of the attacker's stat in an

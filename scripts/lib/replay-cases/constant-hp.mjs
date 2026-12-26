@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { learnShares, unshownBy } from '../inference/replay-search.mjs';
 
 export default ({ played }) => {

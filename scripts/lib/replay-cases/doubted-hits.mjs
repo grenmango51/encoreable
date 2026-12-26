@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { searchReadings } from '../inference/infer.mjs';
 
 export default async ({ played, readOff }) => {

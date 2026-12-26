@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { formatWhenPlayed } from '../replay-source.mjs';
 import { battleLines } from '../protocol.mjs';
 

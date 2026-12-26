@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, readOff, searchReplay }) => {
   const mon = (species, ability) => ({ species, ability, item: 'Leftovers', moves: ['Substitute'], evs: { hp: 252, spe: 100 } });

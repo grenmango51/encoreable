@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { createRequire } from 'node:module';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, splitTurns } from '../reconstruct.mjs';

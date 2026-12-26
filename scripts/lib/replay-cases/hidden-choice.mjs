@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, readOff, searchReplay, bench }) => {
   // Before Farigiraf can move, it is knocked out. The only two slow

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { opensMoveAct } from '../reconstruct.mjs';
 
 export default async ({ played, readOff, searchReplay }) => {

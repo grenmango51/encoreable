@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { acceptsEVs, evKnowledge, evSets, evSummary, intersectEVs } from '../inference/evs.mjs';
 
 // Two hits on one Pokémon, each a table by the same HP input. A spread counts

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { createRequire } from 'node:module';
 import { trainingFor } from '../replay-teams.mjs';
 import { rollsFor, readHits } from '../inference/hit-fit.mjs';

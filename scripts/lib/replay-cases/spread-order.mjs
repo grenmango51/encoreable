@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, searchReplay }) => {
   // Cresselia moves before its ally but still takes the spread hit.

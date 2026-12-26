@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inferSpreads } from '../inference/infer.mjs';
 import { setsFromLog, settledEntrances } from '../replay-source.mjs';
 

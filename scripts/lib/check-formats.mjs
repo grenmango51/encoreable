@@ -4,7 +4,7 @@
  * --players also infers both exact player views of each witness.
  * --share runs the i-th of n shares of the checks that stand on their own, for processes side by side.
  * What later checks build on runs in every share. */
-import assert from 'node:assert/strict';
+import assert from './soft-assert.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

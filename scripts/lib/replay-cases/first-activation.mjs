@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inTodaysLines } from '../older-logs.mjs';
 
 export default async ({ played, bench, spare }) => {

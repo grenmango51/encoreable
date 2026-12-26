@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inTodaysLines } from '../older-logs.mjs';
 
 // Each entrant used to finish before the next. Today only the

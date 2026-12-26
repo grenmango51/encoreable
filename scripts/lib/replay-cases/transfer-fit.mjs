@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { setsFromLog } from '../replay-source.mjs';
 
 export default async ({ played, searchReplay }) => {

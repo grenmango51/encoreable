@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, searchReplay, bench }) => {
   // A Scarf puts the second turn's switches in order, but now

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 // The attacker's set is supplied. Both defences can change the
 // animation. Only one of the first changes also fits the damage.

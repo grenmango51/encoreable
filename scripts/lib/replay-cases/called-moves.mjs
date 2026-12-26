@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 
 export default async ({ played, readOff, searchReplay }) => {
   // A paralysis that stops a dance that Dancer copied leaves its holder's own move alone, and the die is read off its line.

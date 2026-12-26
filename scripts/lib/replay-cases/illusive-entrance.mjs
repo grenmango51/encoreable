@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import assert from '../soft-assert.mjs';
 import { inferSpreads } from '../inference/infer.mjs';
 import { illusionEntrances, setsFromLog } from '../replay-source.mjs';
 import { maskTimestamps } from '../protocol.mjs';
