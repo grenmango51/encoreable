@@ -12197,24 +12197,35 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const handler = resolve.call(this, h, callbackName);
       const { effect, effectHolder, callback } = handler;
       const afterMove = callbackName === 'onAfterMoveSecondarySelf' && effect?.effectType === 'Item';
+      const hit = callbackName === 'onDamagingHit';
+      const other = (callbackName === 'onSwitchIn' || hit) && ['Item', 'Ability'].includes(effect?.effectType);
       const weather = callbackName === 'onWeather' && effect?.effectType === 'Weather' && effectHolder === battle.field;
       const condition = effect?.effectType === 'Condition' &&
         (callbackName === 'onResidual' || callbackName === 'onSwitchIn' ||
           training.trialHistory && callbackName === 'onEntryHazard');
       if (state.dry || state.ended || typeof callback !== 'function' ||
-          !weather && !condition && ((!afterMove && callbackName !== 'onResidual') ||
+          !weather && !condition && ((!other && !afterMove && callbackName !== 'onResidual') ||
             !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(effectHolder))) return handler;
       const status = effect.effectType === 'Status';
       handler.callback = function (...args) {
         const run = () => callback.apply(this, args);
         // A public status can identify the handler, but it doesn't
         // supply a hidden counter or any other history-dependent state.
-        const p = args[0];
-        const rec = byPokemon.get(p);
-        if (state.dry || state.ended || !rec) return run();
+        if (state.dry || state.ended) return run();
+        const holder = other ? effectHolder : undefined;
+        if (hit && (!Number.isInteger(args[0]) || args[1] !== holder)) return run();
+        const rec = holder ? training.recipient(holder, hit ? args[0] : undefined) : byPokemon.get(args[0]);
+        if (!rec) return run();
+        const p = rec.pokemon;
+        if (holder) {
+          if (hit ? args[2] !== p : args[0] !== holder) return run();
+          if (liveSlots().some(s => s.rec.pokemon === holder && s.kind === effect.effectType.toLowerCase())) return run();
+        }
         const counter = status && counters.get(handler.state);
         if (counter) counters.delete(handler.state);
-        if (weather) {
+        if (holder) {
+          // checked above
+        } else if (weather) {
           if (handler.state !== battle.field.weatherState || handler.state.id !== effect.id) return run();
         } else if (condition) {
           // A side condition on entry can be dispatched with the
@@ -12239,13 +12250,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           next ??= value;
           if (!Number.isFinite(value) || next !== value) next = NaN;
         } : run;
-        const apply = readChange(p, trial, ask => training.residual(rec, effect, ask, afterMove, counter), (undo, uncertain) => {
-          if (afterMove) {
-            // The public move does not supply the exact damage it
-            // inflicted. A handler that reads that hit cannot project
-            // the holder's maximum from the two displays alone.
+        const apply = readChange(p, trial, ask => training.residual(rec, effect, ask, afterMove, { counter, holder }), (undo, uncertain) => {
+          if (holder) watchState(handler.state, undo, uncertain);
+          if (afterMove || hit) {
+            // Even an exact loss on one target need not give the total.
+            const move = args[hit ? 3 : 2];
             for (const key of ['totalDamage', 'hitTargets']) {
-              const restore = args[2] && watchProp(args[2], key, () => { if (calculating) uncertain(); });
+              const restore = move && watchProp(move, key, () => { if (calculating) uncertain(); });
               if (restore) undo.push(restore);
             }
           }

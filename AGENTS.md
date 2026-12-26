@@ -266,6 +266,8 @@ A teammate whose hit no longer fits can also drop a guessed item.
 The next loss after a direct hit can need different rolls for the
 first recipient and a new investment for the second.
 A different knockout can change the lines that follow that hit.
+For a recovery by a move, private trials can run the same callback
+used for evidence on the recipient after its earlier hit.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. When two recipients share an attacker,
 try its investment with earlier rolls for both. Recalculate entry
@@ -431,7 +433,9 @@ Recoil off a knockout, like a drain, is a share of the HP the target had left.
 Outside VGC a search that no order gets further starts over from other dice
 (`FRESH_STARTS`) before it tries more teams from where it stopped: every order goes on
 from the spreads the first hits suggested, and those hang on the dice they were tried
-with.
+with. In EV formats, if another seed stops on exactly the same pair of
+lines without a comparable amount, go straight to the wider search.
+A refused choice still gets every seed.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves,

@@ -854,12 +854,12 @@ function recoilReader(context, spaceOf, displaysFor, chains) {
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800 };
-  return (rec, effect, ask, afterMove, counter) => {
+  const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800, other: 4800 };
+  return (rec, effect, ask, afterMove, { counter, holder } = {}) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
-    if (move && suggest) return;
+    if (move && suggest?.outgoing) return;
     const healing = move && (effect.heal || /\.heal\(/.test(effect.onHit));
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
@@ -868,10 +868,10 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
-    const budget = faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
+    const budget = holder ? 'other' : faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
       condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
-    if (tags.of || afterMove && after.kind !== '-damage') return;
+    if (tags.of !== (holder && String(holder)) || afterMove && after.kind !== '-damage') return;
     if (effect.effectType === 'Status') {
       // The cause can name a different status. Require the exact status
       // on the HP display and the simulator's full line after the call.
@@ -916,7 +916,8 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       if (!path.apply()) return;
       const change = cut(rec, prior);
       if (change.initialStats || change.narrowed.length) events.push({
-        turn: battle.turn, what: healing ? `${effect.name} healed ${rec.name}` : `${rec.name}'s ${effect.name}`,
+        turn: battle.turn, what: holder ? `${holder.name}'s ${effect.name} affected ${rec.name}` :
+          healing ? `${effect.name} healed ${rec.name}` : `${rec.name}'s ${effect.name}`,
         shown: `${before.token} → ${after.token}`,
         residual: after.kind, cuts: [change],
       });
@@ -1435,6 +1436,24 @@ function readTraining(context) {
   return {
     state,
     spaceOf,
+    // A public effect can act on someone other than its holder. For
+    // DamagingHit the callback also gets the previous damage as input.
+    // Require that exact amount from the preceding pair of displays.
+    recipient(holder, damage) {
+      if (context.suggest) return;
+      const i = context.view.findIndex(e => e.at >= battle.log.length);
+      const line = context.view[i]?.line;
+      if (!line || tagsOf(line).of !== String(holder)) return;
+      if (damage !== undefined) {
+        const owner = context.byPokemon.get(holder);
+        if (!owner?.exact || !owner.kn.known || i < 1) return;
+        const hit = healthChange(context, owner, context.view[i - 1].at);
+        if (hit?.after.kind !== '-damage' || hit.tags.from ||
+            Number(hit.before.token.split('/')[0]) - Number(hit.after.token.split('/')[0]) !== damage) return;
+      }
+      const who = line.split('|')[2];
+      return recs.find(rec => rec.pokemon.isActive && rec.pokemon !== holder && String(rec.pokemon) === who);
+    },
     damageStarts(target, knockout) {
       const d = healthChange(context, target, battle.log.length, knockout);
       // A raw roll can be lethal even when a Damage handler saves

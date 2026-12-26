@@ -2454,9 +2454,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       yield;
     }
   };
+  const furthest = () => earlyTrial && better(earlyTrial.resume.score, best.resume.score) ? earlyTrial : best;
   const outcome = () => {
-    const kept = earlyTrial && better(earlyTrial.resume.score, best.resume.score) ? earlyTrial : best;
-    const { resume, beforeProposal, ...result } = kept;
+    const { resume, beforeProposal, ...result } = furthest();
     return { ...result, work, capped };
   };
   // Which spreads the first hits suggest hangs on the dice they were tried with,
@@ -2464,6 +2464,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   // no further team from the same start explains.
   const afresh = async function* () {
     for (let n = 1; n <= FRESH_STARTS && !best.built.report.complete && Date.now() < (options.deadline ?? Infinity); n++) {
+      const previous = furthest().resume;
       const kept = [best, earlyTrial, otherHealth, otherKO];
       best = earlyTrial = otherHealth = otherKO = undefined;
       retrace = true;
@@ -2472,7 +2473,18 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       searchedOnce = true;
       options.onProgress?.('Starting the replay over from other dice.');
       yield* advance(orders);
+      const current = furthest().resume;
       if (!better(best.resume.score, kept[0].resume.score)) [best, earlyTrial, otherHealth, otherKO] = kept;
+      // Repeating the very same disagreement with other dice is a
+      // reason to widen the team search. Keep trying dice for amounts,
+      // rejected requests and different lines at the same position.
+      if (start.training.evs && current.score[2] === -Infinity && current.score.every((v, i) => v === previous.score[i])) {
+        const [a, b] = [previous, current].map(t => t.built.report.diffs[0]);
+        if (a.index >= 0 && b.index === a.index && a.expected === b.expected && a.actual === b.actual) {
+          firstSeed = (options.sampleSeed ?? 1) + FRESH_STARTS * FRESH_SEED;
+          break;
+        }
+      }
     }
   };
   const whole = async function* (first = orders) {
@@ -3315,7 +3327,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // all: one of each other priority is enough to find its place.
     const tryStopped = async (base, lines, actors) => {
       const d = difference(base), hurt = tagsOf(turns[d.turn]?.[d.index + 1] || '').from === 'confusion';
-      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && !l[4] || i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion');
+      // A choice replaced before execution is invisible too. The
+      // observed move need not have the priority of the chosen one.
+      const actions = trialPlan.plain?.plans[d.turn]?.actions;
+      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && !l[4] ||
+        i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion' ||
+        l[1] === 'move' && actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]));
       const slot = actors[stopped];
       if (!slot || slot.pinned) return false;
       const set = base.sets[slot.s][slot.i];
@@ -6064,8 +6081,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (partner) break;
         }
       }
-      const followHits = order === 'guided' && training.evs && (known.some(Boolean) || partner) &&
-        want[1] === '-heal' && diff.turn >= 3 && best.score[2] >= -2;
+      const followHits = order === 'guided' && training.evs && want[1] === '-heal' &&
+        diff.turn >= 3 && best.score[2] >= -2 && (known.some(Boolean) || partner ||
+          !tagsOf(diff.expected).from && turn.slice(0, diff.index).some(l => l.startsWith(`|-damage|${want[2]}|`)));
       // A supplied team's exact loss can instead suggest a change
       // to the opposing attacker, including the rolls on earlier hits.
       const outgoing = training.evs && known[channel - 1] && want[1] === '-damage' &&
