@@ -53,8 +53,34 @@ Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
   onBegin() { roundDown(this); },
 };
 
+// Before Showdown a9042fb1a, a status inflicted by contact with a
+// protecting move named its condition as source. Safeguard still stopped
+// it, silently. Only change the printing: an absent line doesn't prove
+// that the attack made contact or even that the status was attempted.
+export const SILENT_GUARD = 'Silent Guard Mod';
+const namedGuards = new Set(['Baneful Bunker', 'Burning Bulwark']);
+export function guardWasSilent(lines, date) {
+  return date < Date.UTC(2026, 9, 1, 7, 29, 24) &&
+    lines.some(line => /^\|-sidestart\|[^|]*\|Safeguard(?:\||$)/.test(line)) &&
+    lines.some(line => line.startsWith('|move|') && namedGuards.has(line.split('|')[3]));
+}
+function silentGuard(battle) {
+  const { add } = battle;
+  battle.add = function (...parts) {
+    if (parts[0] === '-activate' && parts[2] === 'move: Safeguard' && this.event.id === 'SetStatus' &&
+        namedGuards.has(this.event.effect?.name)) return;
+    return add.apply(this, parts);
+  };
+}
+
+Dex.data.Rulesets[toID(SILENT_GUARD)] = {
+  effectType: 'Rule', name: SILENT_GUARD, desc: 'Omits the Safeguard announcement on contact with a protecting move',
+  onBegin() { silentGuard(this); },
+};
+
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
-export function printHpAsBefore(battle) {
+export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
   if (battle.ruleTable.has(toID(SHARE_FIRST))) shareFirst(battle);
 }
