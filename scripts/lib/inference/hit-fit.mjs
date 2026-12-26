@@ -460,7 +460,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const holders = new Map([...owners].map(([mon, slot]) => [`${mon.side.id} ${mon.name}`, slot]));
     // Half of an even hit is the same however a half is cut. Another drain or recoil says how
     // it is, also one of another trial.
-    const cutting = sign => halves[sign] ??= cutsIn(stream.battle)[sign];
+    // Asked for later too, when this battle has been cleared away.
+    const { format, dex, p1: { team: [{ species }] } } = stream.battle;
+    const cutting = sign => halves[sign] ??= cutsIn({ format, dex, species })[sign];
     const partOf = (line, hit, gained) => line.healed?.dealt || (gained ? hit.drain : hit.recoil);
     const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(sign));
     for (const { by, healed, shared, left } of lines) {
@@ -719,9 +721,9 @@ const CUTS = [Math.floor, x => Math.floor(x + 0.5), x => Math.ceil(x - 0.5)];
 // The ways left to cut a drain (1) and a recoil (-1) in the generation of a battle: Showdown
 // is asked once what hits of a few amounts give, on Pokemon with nothing to change them.
 const CUTS_OF = new Map();
-function cutsIn({ format, dex, p1 }) {
+function cutsIn({ format, dex, species }) {
   if (!CUTS_OF.has(dex.currentMod)) {
-    const team = [{ species: p1.team[0].species, ability: 'No Ability', item: '', moves: ['tackle'], evs: {}, ivs: {}, level: 100 }];
+    const team = [{ species, ability: 'No Ability', item: '', moves: ['tackle'], evs: {}, ivs: {}, level: 100 }];
     const model = new Battle({ format, formatid: format.id, p1: { name: 'A', team }, p2: { name: 'B', team } });
     try {
       const [target, source] = [model.p1, model.p2].map(side => Object.assign(side.pokemon[0], { isActive: true }));

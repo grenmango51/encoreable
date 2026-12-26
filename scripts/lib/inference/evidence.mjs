@@ -5474,6 +5474,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         priorAttacks.add(pokemon);
       }
       if (readTraining && !outer) prep.trainingSlots = liveSlots();
+      if (hiddenSlots.length) prep.unshown = liveSlots();
       prepLooked = prep;
       try {
         const probe = prep.trainingSlots?.length && (byPokemon.get(pokemon)?.kn.known ||
@@ -6856,7 +6857,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const readied = hitPrep || new Map();
       // Any Pokemon's, not only the user's or the target's: a third one's
       // ability can decide the weather Weather Ball is readied in.
-      const preparedBy = liveSlots().find(slot => [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)]
+      // Also the one that the move used up before it hit (Natural Gift): nobody holds it any more.
+      const preparedBy = [...prepLooked?.unshown || [], ...liveSlots()].find(slot => [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)]
         .some(id => bearing(slot, id, readied, true)));
       if (preparedBy) {
         hit.supported = false;
