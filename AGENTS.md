@@ -409,10 +409,10 @@ Helmet left is no nearer to what recoil should have. HP that two Pokémon share 
 is printed out of both maxima, so the two lines say how many times one is the other.
 Recoil off a knockout, like a drain, is a share of the HP the target had left.
 
-Outside VGC a search that no order gets further starts over from other dice
-(`FRESH_STARTS`) before it tries more teams from where it stopped: every order goes on
-from the spreads the first hits suggested, and those hang on the dice they were tried
-with. In EV formats, if another seed stops on exactly the same pair of
+Outside VGC a search that no order gets further starts over (`FRESH_STARTS`), by turns
+from common sets and from other dice, before it tries more teams from where it stopped:
+every order goes on from the spreads and equipment the first hits suggested, and those
+hang on where it began and on the dice. In EV formats, if another seed stops on exactly the same pair of
 lines without a comparable amount, go straight to the wider search.
 A refused choice still gets every seed.
 
