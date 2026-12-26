@@ -277,6 +277,20 @@ function gen3(lines) {
   // Some servers name the setter on entry damage. Read the same
   // wording before grouping the announcements with each switch.
   const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
+  // Until 7bb2fd186 a slot's delayed heal belonged to the side and two
+  // were shuffled. Today the recipients give the order. The same two
+  // taking status damage immediately after show a compatible order,
+  // even where a tie could have put either heal first.
+  if (playedBefore(lines, Date.UTC(2025, 0, 28, 22, 51, 17))) {
+    const recipient = line => /^\|-heal\|(p[12]a: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
+    const hurt = line => /^\|-damage\|(p[12]a: [^|]+)\|[^|]*\|\[from\] (?:brn|psn)$/.exec(line)?.[1];
+    for (const [i, line] of out.entries()) {
+      const first = recipient(line), second = first && recipient(out[i + 1]);
+      if (!second || first.slice(0, 2) === second.slice(0, 2)) continue;
+      const at = i + (/^\|-weather\|[^|]*\|\[upkeep\]$/.test(out[i + 2]) ? 3 : 2);
+      if (hurt(out[at]) === second && hurt(out[at + 1]) === first) [out[i], out[i + 1]] = [out[i + 1], line];
+    }
+  }
   // An entry ability used to leave a stat lowered until after the
   // residuals. Only move the restoration up if nobody acted in between.
   if (sooner) for (const [i, line] of out.entries()) {
