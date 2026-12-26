@@ -4454,7 +4454,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (both && !further()) await inPlace(model, { trial: both, moved: [...moved, `${slot.side}:${slot.i}:ability`] });
           }
           // An earlier hit can have been fitted with the item this one takes the place of.
-          const fitted = !further() && readable(trial) && await solveHits(trial);
+          const ordered = placed?.trial || trial;
+          const fitted = !further() && readable(ordered) && await solveHits(ordered);
           if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
           // Or with the ability that went with that item.
           if (fitted && !further()) await solveHolding(fitted, undefined, moved);
