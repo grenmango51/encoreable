@@ -441,6 +441,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       }
       return least <= most ? [least, most] : null;
     };
+    const stopped = lines.findLast(x => x.turn === lastTurn && x.index === lastIndex);
     const holders = new Map([...owners].map(([mon, slot]) => [`${mon.side.id} ${mon.name}`, slot]));
     // Half of an even hit is the same however a half is cut. Another drain or recoil says how
     // it is, also one of another trial.
@@ -472,9 +473,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // two lines say how many times the one maximum is the other.
         const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
         if (had && left && had[1] > left[0]) {
-          // At a missed share, try maxima that fit down to a whole
-          // point of HP. A later knockout can ask for both shares at once.
-          const paired = step && (turn === lastTurn && index === lastIndex ||
+          // A drain or recoil and the costs that follow it can fit only
+          // a few pairs of maxima. A later knockout of the same target
+          // can ask for the first share and the last one together.
+          const paired = step && (line.stay === stopped?.stay || dealt.stay === stopped?.stay ||
             lines.some(x => x.who === line.who && x.left?.who === dealt.who));
           found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
             given: { slot: owners.get(hit.target), value: hit.max }, top: (had[1] - left[0]) * hit.max * shared.part,
