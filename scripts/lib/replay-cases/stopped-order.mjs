@@ -22,7 +22,7 @@ export default async ({ played, bench }) => {
     ['|cant|p1a: Kingambit|flinch', '|cant|p1b: Armarouge|flinch']);
   const built = await reconstruct({
     ...game, packedTeams: game.sets.map(team => Teams.pack(team)), guessed: ['p1'],
-    maxVariants: 24, maxProbes: 32, maxBacktracks: 0, maxDieBacktracks: 0,
+    maxVariants: 4, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0,
     stopAtMismatch: true, fixedReadings: true, directed: 0.03,
   });
   assert(built.report.complete);

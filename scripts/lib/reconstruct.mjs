@@ -6000,14 +6000,14 @@ async function reconstructOnce({
     // In a short closed trial, the first hidden slot's moves and
     // targets can exhaust the budget before a later slot changes
     // priority. Use the same sampling as the open-sheet search.
-    const sampleChoices = samplePriorities || (!openSheet && stopAtMismatch && !maxBacktracks &&
-      allVariants > variantBudget && slotDigits?.filter(d => d.hidden).length > 1);
-    const orderFirst = sampleChoices && !maxBacktracks && differentActors(run.diffs[0]);
+    const crowded = !openSheet && stopAtMismatch && !maxBacktracks &&
+      allVariants > variantBudget && slotDigits?.filter(d => d.hidden).length > 1;
+    const orderFirst = crowded || (samplePriorities && !maxBacktracks && differentActors(run.diffs[0]));
     // A choice the replay never showed often matters only by where it
     // sorted. In early rounds try one of each simulator priority with
     // each visible target choice. This orders guesses, never excludes a
     // move. The full search and the check of a handed proof stay separate.
-    if (sampleChoices && hasHidden && slotDigits) {
+    if ((samplePriorities || crowded) && hasHidden && slotDigits) {
       // Form the product directly. A hidden slot's first choice at a
       // different priority can lie beyond the entire linear probe budget,
       // and the usual radix is still in effect on smaller turns.
@@ -6051,7 +6051,9 @@ async function reconstructOnce({
         sampled = next;
       }
       if (sampled.length < allVariants) {
-        turnVariants = sampled;
+        // Try the other priorities even when the initial dice stopped
+        // earlier. Fill the rest of a short trial with its usual choices.
+        turnVariants = crowded ? [...new Set([...sampled, ...turnVariants])].slice(0, turnVariants.length) : sampled;
         count('turns sampled by invisible choice priority');
       }
     }
