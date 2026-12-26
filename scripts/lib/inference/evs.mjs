@@ -909,7 +909,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
   const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800, other: 4800 };
-  return (rec, effect, ask, afterMove, { counter, holder } = {}) => {
+  return (rec, effect, ask, afterMove, { counter, holder, transfer } = {}) => {
     const weather = effect.effectType === 'Weather';
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
@@ -918,15 +918,17 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const p = rec.pokemon;
     if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
         p.baseMaxhp !== p.maxhp) return;
-    const change = healthChange(context, rec, battle.log.length, !suggest);
+    const change = healthChange(context, rec, transfer ? transfer.lines[1 - transfer.known].at : battle.log.length, !suggest);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
     const budget = holder ? 'other' : faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
       condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
-    if (tags.of !== (holder && String(holder)) || afterMove && after.kind !== '-damage') return;
-    if (effect.effectType === 'Status') {
+    if ((!transfer && tags.of !== (holder && String(holder))) || (afterMove && after.kind !== '-damage')) return;
+    if (transfer) {
+      if (suggest || after.kind !== (transfer.known ? '-damage' : '-heal')) return;
+    } else if (effect.effectType === 'Status') {
       // The cause can name a different status. Require the exact status
       // on the HP display and the simulator's full line after the call.
       if (after.kind !== '-damage' || !faint && !line.split('|')[3]?.split(' ').includes(effect.id) ||
