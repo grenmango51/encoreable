@@ -2752,10 +2752,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const d = difference(base), hurt = tagsOf(turns[d.turn]?.[d.index + 1] || '').from === 'confusion';
       // A choice replaced before execution is invisible too. The
       // observed move need not have the priority of the chosen one.
-      const actions = trialPlan.plain?.plans[d.turn]?.actions;
-      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && !l[4] ||
+      const plan = trialPlan.plain?.plans[d.turn];
+      const replaced = (who, move) => plan?.order.some(a => a.kind === 'cant' && !a.chosen &&
+        a.side === identSide(who) && a.slot === identSlot(who) && a.tried === toID(move));
+      const stopped = lines.findIndex((l, i) => l[1] === 'cant' && (!l[4] || replaced(l[2], l[4])) ||
         i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion' ||
-        l[1] === 'move' && actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]));
+        l[1] === 'move' && plan?.actions[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]));
       const slot = actors[stopped];
       if (!slot || slot.pinned) return false;
       const set = base.sets[slot.s][slot.i];
@@ -2764,14 +2766,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const priority = m => validator.dex.moves.get(m).priority;
       // An ability can move some of them forward (Gale Wings).
       const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, set)]; };
-      const has = set.moves.map(m => places(m).join()), known = set.moves.flatMap(places);
+      // The refused replacement might not have been selectable. Try
+      // another move of its priority even if the set already shows it.
+      const refused = lines[stopped][1] === 'cant' && lines[stopped][4];
+      const has = set.moves.filter(m => m !== refused).map(m => places(m).join()), known = set.moves.flatMap(places);
       // A guess can also be what put its place on an earlier turn right, and
       // stays: one of each priority, as far as there is room.
       const kept = [...required, ...optional].filter((m, k, all) => k < required.length || !all.slice(0, k).some(x => priority(x) === priority(m))).slice(0, 3);
       const kinds = new Map();
       for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
-        if (!has.includes(at.join()) && !kinds.has(key) &&
+        if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
           (stopped ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
       const locked = slot.items.length && validator.dex.items.get(set.item).isChoice;
