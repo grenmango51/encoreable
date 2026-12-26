@@ -5,7 +5,7 @@
  * means all inputs remain possible. No SP grids or usage cut are involved.
  */
 import { fullEvs, STAT_IDS } from './knowledge.mjs';
-import { settledEntrances } from '../replay-source.mjs';
+import { forcedBefore, settledBefore } from '../replay-source.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
@@ -1418,6 +1418,10 @@ function readTraining(context) {
     const lines = unmaskIllusion(context.view.map(e => e.line)).lines;
     context = { ...context, view: context.view.map((e, i) => ({ ...e, line: lines[i] })) };
   }
+  // readHP scans the view before the simulator walks the inputs. A
+  // later reveal may name a prior actor, but no later HP is evidence.
+  const cutoff = context.prefix?.cutoffAt;
+  if (cutoff < Infinity) context = { ...context, view: context.view.filter(e => e.at < cutoff) };
   const { battle, recs, state, events, checks, tainted } = context;
   const inputs = new Map();
   const spaceOf = (rec, stat) => {
@@ -1616,10 +1620,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   const seen = new Set(fielded.map(({ s, i }) => `p${s + 1}:${i}`));
   const witness = built.inputLog.filter(l => /^>player p[12] /.test(l))
     .map(l => JSON.parse(l.slice(l.indexOf('{'))).team).filter(Boolean).map(t => Teams.unpack(t));
-  let disguised = false;
+  let beforeTurn = Infinity;
   const possible = new Map();
   const addUser = (side, i) => {
-    if (possible.has(side) && possible.get(side) !== i) disguised = true;
+    if (possible.has(side) && possible.get(side) !== i) beforeTurn = 0;
     possible.set(side, i);
   };
   for (const [s, team] of sets.entries()) {
@@ -1634,7 +1638,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       }
       const name = set.name || set.species;
       if (couldDisguise(dex, set)) addUser(side, i);
-      if (names.has(name)) disguised = true;
+      if (names.has(name)) beforeTurn = 0;
       names.add(name);
       knowledge.set(id, kn);
       units.push({ s, i, id, side, name, set, kn, used: witness[s][i] });
@@ -1646,18 +1650,19 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       survivingAbilities.set(id, abilities);
     }
   }
-  if (observed.some(l => l.startsWith('|replace|') && !possible.has(l.split('|')[2]?.slice(0, 2)))) disguised = true;
-  for (const [side, i] of possible) {
-    if (built.forced?.length || !settledEntrances(observed, formatid, side, i)) disguised = true;
+  const replaced = observed.filter(l => l.startsWith('|replace|'));
+  if (replaced.some(l => !possible.has(l.split('|')[2]?.slice(0, 2)))) beforeTurn = 0;
+  if (possible.size) {
+    const lines = observed.filter(l => typeof l === 'string');
+    beforeTurn = Math.min(beforeTurn, forcedBefore(lines, built.forced));
+    for (const [side, i] of possible) beforeTurn = Math.min(beforeTurn, settledBefore(lines, formatid, side, i));
   }
-  // With unresolved identities, even a correct playback cannot establish
-  // which slot incurred a hit or moved first.
-  if (disguised) uncertain(0, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain');
+  if (beforeTurn < Infinity) uncertain(beforeTurn, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain from here');
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
-  const read = complete && !disguised;
-  // The equipment refuter reads raw identities, so a resolved
-  // replacement still leaves the full equipment lists in play.
-  if (read && fielded.length && !possible.size) {
+  const read = complete && beforeTurn > 0;
+  // Only trainingEvidence follows public replacements. A refutation
+  // also needs every entrance settled through the end of the replay.
+  if (read && fielded.length && beforeTurn === Infinity && !replaced.length) {
     const proof = refute({
       formatid, dex, built, bestSets: sets, observed, channel, known, fielded, survivingItems, survivingAbilities,
       itemClause, eventCap: 350_000, deadline: Infinity,
@@ -1683,13 +1688,13 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   }
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
-    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, readTraining });
+    const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, readTraining, beforeTurn });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
-      else if (channel > 0 && known[channel - 1] && !possible.size && !pin) {
-        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden,
+      else if (channel > 0 && known[channel - 1] && !replaced.length && !pin) {
+        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
           natures: dex.natures.all().map(n => n.name) });
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);

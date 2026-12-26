@@ -33,7 +33,7 @@ import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
   identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
-import { illusionSheetsFromLog, previewDisguiseRuledOut, sameSheet, setsFromLog } from '../replay-source.mjs';
+import { forcedBefore, illusionSheetsFromLog, sameSheet, settledBefore, setsFromLog } from '../replay-source.mjs';
 import {
   BUDGET, FLAT, KEYED, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
@@ -2812,6 +2812,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   if (playback && trainingFor(formatid).evs) {
     return inferEVs(options, playback, { candidatesFor, fielded, refute: refuteClosedEquipment, itemClause });
   }
+  // The final pass can stop before the first ambiguous entrance.
+  // Never reuse an earlier order from a search under one disguise.
+  const disguises = fielded.filter(({ s, i }) => couldDisguise(dex, currentSets[s][i]));
+  const finalBefore = disguises.length ? Math.min(...currentSets.flatMap((team, s) =>
+    team.map((set, i) => couldDisguise(dex, set) ? settledBefore(lines, formatid, `p${s + 1}`, i, false) : Infinity))) : Infinity;
   // An ability a failed rebuild announced only affects the search order.
   const searchAbilities = (s, i) => {
     const allowed = candidatesFor(s, i, 'ability');
@@ -2862,7 +2867,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       // the one the climb ends on (`final`): a restart joins its reading in.
       finalIfRebuilt: extra.noRestarts !== false && !extra.final,
       spend: freshSpend,
-      hidden: hiddenOf(candSets),
+      hidden: hiddenOf(candSets), finalBefore,
       joints: false,
       pauseAt: pause,
     }));
@@ -2973,7 +2978,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const readPlayback = async () => {
     best = absorb(await inferSpreads({
       ...options, sets: bestSets, playback, forced: playback.built.forced, hypotheses: false, noRestarts: true, readings: false,
-      finalIfRebuilt: true, hidden: hiddenOf(bestSets), joints: false,
+      finalIfRebuilt: true, hidden: hiddenOf(bestSets), finalBefore, joints: false,
     }));
     // The team replays whatever its bench holds, and a slot the usage cut
     // leaves nothing for still makes the reading partial.
@@ -3345,21 +3350,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     best = await runHypothesis(bestSets, { final: true });
   }
 
-  // The rebuild's evidence was read under the in-cut items and abilities
-  // (`hiddenOf`). A Pokemon that took the field could
-  // have been another in disguise: then a hit or a speed it read may have been
-  // another Pokemon's, and every inferred Pokemon keeps every spread and
-  // nature. A rebuild that did not reproduce the log, with readings left
-  // untried, narrows nothing either. A cross-Pokemon link was read under the
-  // rebuild's own sets only, and is never handed on.
-  const disguises = fielded.filter(({ s, i }) => couldDisguise(dex, bestSets[s][i]));
+  // Equipment refutations need the whole log under settled identities.
+  // The final stat reading can stand on its own before a doubtful entrance.
+  const before = Math.min(finalBefore, forcedBefore(lines, best.built.forced));
   const settled = !exhausted && best.complete && (!disguises.length
-    || (player && disguises.length === 1 && !best.built.forced?.length
-      && previewDisguiseRuledOut(lines, formatid, `p${disguises[0].s + 1}`, disguises[0].i)));
+    || (player && disguises.length === 1 && before === Infinity));
+  const prefix = !exhausted && best.complete && finalBefore < Infinity && before > 0;
   if (!best.complete) limits.add('searches');
-  options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : 'every spread kept'}`);
+  options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : prefix ? `identified through turn ${before - 1}` : 'every spread kept'}`);
   let equipment = null;
-  if (!settled) {
+  if (prefix) {
+    best.checks.push({ turn: before, what: 'Identities', reason: 'a possible disguise makes attribution uncertain from here' });
+  } else if (!settled) {
     for (const p of best.pokemon) {
       if (p.known) continue;
       const kn = best.knowledge.get(p.id);
@@ -4153,6 +4155,7 @@ async function inferOnce({
   // keeps nothing but where a rebuild that did not stopped (the closed
   // climb's guesses) spares the pass.
   finalIfRebuilt = false,
+  finalBefore = Infinity,
 }) {
   if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
   // Restarts and alternate readings return their evidence to this caller.
@@ -7672,7 +7675,10 @@ async function inferOnce({
   // With items or abilities the log never showed, the rounds read the evidence
   // under the sets given only: the final reading starts from nothing, reads
   // under every alternative (`hidden`), and takes no order the rounds read.
-  hidden = hiddenFinal;
+  // No order or spread read during search can cross this boundary,
+  // even when all equipment was shown and hiddenFinal is null.
+  const before = finalBefore < Infinity ? Math.min(finalBefore, forcedBefore(lines, built.forced)) : Infinity;
+  hidden = hiddenFinal || (before < Infinity ? {} : null);
   // With `sources` it starts from nothing too, so that every line that proves
   // something is recorded, whichever round first read it.
   const final = cloneKnowledge(hidden || sources ? blank : knowledge);
@@ -7682,10 +7688,10 @@ async function inferOnce({
   // belongs to that input alone, even after proving the new witness.
   const finalCache = pinScaffold?.cache ?? passCache(built);
   const finalInput = pinScaffold?.inputLog ?? built.inputLog;
-  const skipFinal = !built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget()));
+  const skipFinal = before === 0 || (!built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget())));
   const result = skipFinal
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }
-    : await settle(finalInput, final, finalCache, !focusId && !pinPrior, false, [], Infinity, 'final');
+    : await settle(finalInput, final, finalCache, !focusId && !pinPrior, false, [], before, 'final');
   const finalOrderMap = new Map([...(hidden ? [] : orders.values()), ...(result.orders || [])].map(o => [orderKey(o), o]));
   let finalOrders = [...finalOrderMap.values()];
   orderSpeeds(final, finalOrders);
@@ -7715,6 +7721,17 @@ async function inferOnce({
     }
   }
 
+  // The display and audit still need names that appear beyond the
+  // evidence boundary, even though those names cannot settle a hit.
+  if (before < Infinity && built.report.complete) {
+    for (const line of lines) {
+      const [, kind, actor] = line.split('|');
+      if (!['switch', 'drag', 'replace'].includes(kind)) continue;
+      const side = identSide(actor);
+      const i = sets[Number(side[1]) - 1]?.findIndex(set => (set.name || set.species) === identName(actor));
+      if (i >= 0) result.seen.add(`${side}:${i}`);
+    }
+  }
   const pokemon = [];
   for (const [s, team] of sets.entries()) {
     for (const [i, set] of team.entries()) {
@@ -7896,7 +7913,9 @@ async function inferOnce({
   async function spareDisguises(res, memo = new Map()) {
     // The readings below add to `limits`, which `res` carries a copy of.
     const done = () => Object.assign(res, { limits: [...limits].sort() });
-    if (!readings) return done();
+    // A closed prefix ends before the identities branch. Alternate
+    // readings can still help a search that has not rebuilt the log.
+    if (!readings || (res.complete && finalBefore < Infinity)) return done();
     const packed = packOf(picks);
     const given = [...(forced || [])];
     const base = res.built.forced || [];
