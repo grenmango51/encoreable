@@ -228,10 +228,11 @@ function withBoxes(set, patch) {
   const next = { ...set, ...patch };
   if (set.boxes) {
     const boxes = patch.moves ? { ...set.boxes, standIns: patch.moves.filter((m, j) => {
-      // When dropping fillers, an ambiguous but observed move can shift
-      // into a slot that used to hold a filler. Keep its original status.
-      if (patch.moves.length < set.moves.length || patch.moves.every(m => set.moves.includes(m))) return !set.moves.includes(m) || set.boxes.standIns?.includes(m);
-      return set.boxes.standIns?.includes(set.moves[j]);
+      // A move still on the set keeps its status when slots shift. A single
+      // replacement takes the status of the move it displaced.
+      if (set.moves.includes(m)) return set.boxes.standIns?.includes(m);
+      const gone = set.moves.filter(old => !patch.moves.includes(old));
+      return patch.moves.length < set.moves.length || set.boxes.standIns?.includes(gone.length === 1 ? gone[0] : set.moves[j]);
     }) } : set.boxes;
     Object.defineProperty(next, 'boxes', { value: boxes });
   }
@@ -254,8 +255,12 @@ function* alternateBases(set) {
   const j = set.moves.findIndex(m => standIns.includes(m) && bases.includes(m));
   const at = j >= 0 ? j : set.moves.findIndex(m => standIns.includes(m));
   if (at < 0) return;
+  // A short trial can stop after the first matching slot misses an HP
+  // display. Put the candidate ahead of earlier moves with the same offer.
+  const rest = set.moves.toSpliced(at, 1);
+  const first = rest.findIndex(m => bases.includes(m));
   for (const move of bases) {
-    if (!set.moves.includes(move)) yield { moves: set.moves.with(at, move) };
+    if (!set.moves.includes(move)) yield { moves: rest.toSpliced(first < 0 ? at : Math.min(first, at), 0, move) };
   }
 }
 
@@ -2563,11 +2568,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const struggled = (kind === '-activate' && effect === 'move: Struggle' || kind === 'cant' && effect.startsWith('move: ') && stopped) && slots.find(x => x.side === identSide(who) && x.name === identName(who));
     return (struggled ? [struggled] : slots.filter(x => refused.includes(`${x.side}:${x.i}`))).flatMap(slot => {
       const set = trial.sets[slot.s][slot.i];
-      const shown = (turns[turn] || []).map(line => line.split('|'))
-        .filter(([, kind, who]) => kind === 'move' && identSide(who) === slot.side && identName(who) === slot.name).map(([, , , move]) => move);
+      // Even a refused move had to be selectable before the turn began.
+      const shown = (turns[turn] || []).flatMap(line => {
+        const [, kind, who, move, tried] = line.split('|');
+        if (identSide(who) !== slot.side || identName(who) !== slot.name) return [];
+        if (kind === 'move') return [move];
+        return kind === 'cant' && tried && move.startsWith('move: ') ? [tried] : [];
+      });
       return slots.map(x => {
         const other = trial.sets[x.s][x.i], guessed = other.boxes?.standIns || [];
-        const seals = x.side !== slot.side && other.moves.some(m => toID(m) === 'imprison');
+        const seals = x.side !== slot.side && other.moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove);
         return { slot: x, moves: x !== slot ? seals && guessed.some(m => shown.includes(m)) && other.moves.filter(m => !guessed.includes(m) || !shown.includes(m)) :
           !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
       }).filter(({ slot: x, moves }) => !x.pinned && moves?.length);
@@ -5651,6 +5661,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         try {
           const step = await allInOrder(model, { trial: best, moved: [] });
           if (step && better(step.trial.score, next.score)) next = step.trial;
+          // The Speeds that put them in order can have taken points that a hit before was fitted with.
+          if (step && !further() && readable(step.trial)) await solveHits(step.trial);
           if (!further() && !chaining && order !== 'chain') await tryPacers(model);
         } finally { model.destroy(); }
         if (further()) break experiments;

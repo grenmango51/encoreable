@@ -271,7 +271,9 @@ const FAINT_FIRST = Date.UTC(2026, 9, 19);
 const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
-  const out = lines.slice(), sooner = playedBefore(lines, FAINT_FIRST);
+  // Some servers name the setter on entry damage. Read the same
+  // wording before grouping the announcements with each switch.
+  const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
   let turn = 0, began = 0;
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
@@ -424,8 +426,12 @@ function givenFirst(lines) {
     let end = i + 1;
     // An Eject Pack waits for both of them, and so does a White Herb.
     while (lines[end]?.startsWith('|-') && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(lines[end])) end++;
-    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
-      x.includes(`|[from] ability: ${ability}`) && x.endsWith(`|[of] ${who}`)));
+    // A copy names its holder directly. A blocked drop is part of the other
+    // ability's announcement, even when it names the one that blocked it.
+    const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (
+      x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
+      x.includes(`|[from] ability: ${ability}`) && (x.startsWith(`|-copyboost|${who}|`) ||
+        !x.startsWith('|-fail|') && x.endsWith(`|[of] ${who}`))));
     const [first, second] = [startOf(user, one), startOf(target, two)];
     // What the two had before ended ahead of both.
     const begun = from(lines, i + 1, line => line === SWAP_HINT || /^\|-end\|.*\|\[silent\]$/.test(line));
@@ -802,5 +808,5 @@ function thrown(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

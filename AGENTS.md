@@ -93,10 +93,13 @@ Random battles and Gen 9 VGC are out of scope.
   empty slot, remain candidates for each possible origin until the log settles it. An
   unresolved item change carries through switches. For the additional formats, a move shown
   under an unsettled disguise is offered to both candidate sets where legal. It cannot
-  be required on both. Illusion in preview allows a complete
+  be required on both. With several possible Illusion users the search
+  tries a set covering the moves of the whole stay, leaving their
+  ownership open. Illusion in preview allows a complete
   closed player reading only if every entrance is settled, with the simulator's
   full move pools for all possible formes and no forced disguise. In EV formats
-  a public replacement can settle the actor back to its entrance. Unresolved
+  a public replacement can settle the actor back to its entrance. A revealed
+  Illusion user cannot switch in for itself. A swap clears that evidence. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
   A possible disguise still skips the EV equipment refuter. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
@@ -220,7 +223,9 @@ item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. When resuming a trial after team selection, a refused choice
 points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
-the optional guesses removed. A guessed move that acts too early can
+the optional guesses removed. When the refusal names another move,
+try removing a guess that let a foe disable the recorded choice.
+A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
@@ -361,7 +366,8 @@ from the trial that got it wrong and gives all of them Speeds that fit together.
 Two that moved in either order share one Speed. An order is mended this way before
 any item is tried for it. Two that are replaced go by the Speeds of those that left,
 and two that move by those Showdown last sorted them by, after a Mega Evolution too.
-Where new Speeds for both undo an earlier hit, one of them moves alone. An item or an
+Where new Speeds for both undo an earlier hit, one of them moves alone.
+If the order of two effects makes an earlier hit differ, refit the hits at the new Speeds. An item or an
 ability that turns a wrong line into a wrong order is followed the same way. Where a
 choice nothing showed only moves a wrong order one line on, the Speeds are fitted from
 the trial before that choice as well. A Pokémon dragged out or knocked out before it acted
@@ -403,6 +409,9 @@ hits used moved the other way. A heal a point off in a percentage can
 also come from the hit before it, and a maximum can move again while its heal
 comes closer. A heal that goes by another Pokémon's stat (Strength Sap) moves that stat.
 
+The census counts spread fitting separately from simulator events. It reports
+annealing steps, constraint scores, roll and HP path queries, and how often
+the final chase reduces the number of constraints left wrong.
 Where the first few steps of a chain do not mend a hit, and before any of them once
 every order has run out, the search solves all hits so far at once (`hit-fit.mjs`). One more play of the trial says which two stats Showdown read for
 each hit. Damage goes by the first over the second, so spreads under which every
@@ -674,7 +683,9 @@ can take another snapshot there. Resume only with the same
 earlier dice and choices, including the choice layout for a nonzero
 variant. A success is always replayed from the start. Trials with no
 disguise user can share a plan for identical public lines and the same
-preview permutations. When visible targets and hidden choices share a
+preview permutations. With a disguise user, trials can reuse the entrances
+the same lines and that side's unchanged simulator sheet force, before
+applying the trial's own reading. When visible targets and hidden choices share a
 turn, try the carried choice again after the simulator reveals how many
 choices are hidden. `ENCOREABLE_VERIFY_PROBES=1` replays each reuse.
 In short doubles trials for additional formats, skip rerolling a target
@@ -730,14 +741,19 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   without a whole-battle witness. An EV-only pin starts with compatible IVs and
   natures. A whole-set pin fixes those and the exact move variants. Missing
   investments count as zero in the pin and in the packed witness.
-  The EV reader uses the shared simulator damage rows for direct nonlethal hits that
-  read at most one unresolved stored stat per participant. Pair the rolls with
-  all HP losses the two displays allow. Once a pair can add no new support
+  The EV reader uses the shared simulator damage rows for direct hits that
+  read at most one unresolved stored stat per participant. For an ordinary
+  knockout with no uncertain preparation or delivery, every roll reaching
+  the preceding HP fits. Stop a row when a roll reaches every possible
+  starting HP. The same lower bound applies to fixed damage.
+  For a surviving target pair the rolls with all HP losses the two displays allow. Once a pair can add no new support
   to either stat or any maximum, the reader can skip it. The saved rows go
   to later hits without spending what their full products would have had.
   When the sole unknown input is the recipient's stored stat, carry
   that stat with each possible current HP at each maximum, including
-  through visible recovery. A gap loses the exact HP. For counts, slider
+  through visible recovery. A gap loses the exact HP. A change of form
+  interrupts that history only for its identified actor, or for everyone
+  if the actor is unknown. For counts, slider
   edits and pins, keep the strongest of those stat links to HP on each
   Pokémon. Other links still contribute their individual stat bounds.
   Showdown's randomizer distinguishes damage from other dice of the same size.
@@ -764,7 +780,12 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
   For visible HP changes from items, abilities, status, weather,
   conditions on entry or between turns and a held item after a move,
   replay the callback at every HP the previous display and the surviving
-  maxima permit. Skip post-move effects that read a
+  maxima permit. A knockout requires the callback to leave zero HP.
+  A self-targeted status move can supply its own HP
+  cost when its original Hit callback directly spends HP and prints
+  only that change. For an ordinary move heal, run Showdown’s move
+  effects on each recipient separately, even if they share one move.
+  Skip post-move effects that read a
   previous damage total or hidden hit targets. For recoil after one
   direct hit, try every damage total compatible with the earlier
   displays in Showdown's recoil callback. Keep both maxima open when
@@ -784,7 +805,10 @@ scratchpad and get deleted. Only a battle worth keeping goes to `recordings/loca
 - **Choices and turns:** read legal choices from `side.activeRequest`, never from scraped
   protocol. An executed move may name a fainted ally without its position.
   Try legal targets on that side first. A Z-Move's displayed name can match multiple base moves. Check Showdown's
-  `canZMove` options and keep unobserved bases as guesses. A queued move may
+  `canZMove` options and keep unobserved bases as guesses. When a type
+  change names the base of a powered move, match its original slot even
+  if the attack changes name. A trial of another possible base puts
+  it ahead of slots offering the same attack. A queued move may
   announce itself before its user acts or execute during a switch. Use the Dex's
   callback and that announcement to order guesses. Turn boundaries cannot be
   found by counting lines, so replay one line at a time.
