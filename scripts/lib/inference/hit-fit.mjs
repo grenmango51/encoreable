@@ -461,19 +461,30 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = partOf(line, hit, shared.sign > 0), full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
         const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit);
+        const room = max => {
+          const [was, is] = [wholes(last, max), wholes(line, max)];
+          return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
+        };
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
-          ...(amounts && is[1] > 0 && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
-            const [was, is] = [wholes(last, max), wholes(line, max)];
-            return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
-          }, amounts: (...at) => amounts(...at).map(x => [step(x)].flat().map(Math.abs)) } }) });
+          ...(amounts && is[1] > 0 && { exact: { of: `${dealt.turn}|${dealt.index}`, room, amounts: (...at) => amounts(...at).map(x => [step(x)].flat().map(Math.abs)) } }) });
         // It is a share of the same roll the hit had, so whatever that one was, the
         // two lines say how many times the one maximum is the other.
         const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
         if (had && left && had[1] > left[0]) {
+          // When the same pair share a knockout too, the two maxima
+          // must fit both changes at once, down to a whole point of HP.
+          const again = step && lines.some(x => x.who === line.who && x.left?.who === dealt.who);
           found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
             given: { slot: owners.get(hit.target), value: hit.max }, top: (had[1] - left[0]) * hit.max * shared.part,
-            low: Math.max(0, had[0] - left[1]) / (had[1] - left[0]), takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max] });
+            low: Math.max(0, had[0] - left[1]) / (had[1] - left[0]), takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
+            ...(again && { exact: { room, amounts: times => {
+              const max = Math.round(hit.max * times), [was, is] = [wholes(dealt.last, max), wholes(dealt, max)];
+              if (!was || !is) return [];
+              const all = [];
+              for (let by = Math.max(1, was[0] - is[1]); by <= was[1] - is[0]; by++) all.push(...[step(by)].flat().map(Math.abs));
+              return [all];
+            } } }) });
         }
         continue;
       }
