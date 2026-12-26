@@ -1032,13 +1032,12 @@ function withEach(b, mon, names, ask, field = 'item') {
   // does nothing. Restore the same state before each question and
   // before letting the real hit run.
   const saved = snapItems([...new Set([mon, ...b.getAllActive()])]);
-  const state = `${field}State`, was = mon[field], original = mon[state], lines = b.log.length;
+  const { itemState, ability, abilityState } = mon, state = `${field}State`, lines = b.log.length;
   return offDice(b, () => names.map((name) => {
     const id = toID(name);
     Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
     try { return ask(); } finally {
-      mon[field] = was;
-      mon[state] = original;
+      Object.assign(mon, { itemState, ability, abilityState });
       restoreItems(saved);
       b.log.length = lines;
     }
