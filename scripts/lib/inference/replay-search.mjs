@@ -1157,6 +1157,13 @@ export async function statHints(trial, slots, channel, d, earlierHits) {
         const hit = striking = { struck: owners.get(args[1]), reads: 0, asked: [], stats: [] };
         readingHit = earlierHits && b.turn < d.turn && { source: args[0], target: striking.struck };
         try {
+          // A passed volatile takes damage with the current holder's
+          // defences but may have got its HP from the one that left.
+          const effect = b.effectState;
+          if (b.turn === d.turn && effect?.target === args[1] && Number.isFinite(effect.hp)) {
+            const slot = owners.get(effect.source);
+            if (slot && !slot.pinned && !slot.max && slot !== hit.struck) hits.push({ slot, stat: 'hp', at: b.log.length });
+          }
           const dealt = damage.apply(this, args);
           if (b.turn < d.turn && args[2]?.flags?.futuremove && hit.stats.length) waiting.push({ ...hit, dealt });
           const from = b.turn === d.turn && !hit.reads && typeof args[2]?.damage === 'number' && waiting.findLast(x => x.dealt === args[2].damage);
