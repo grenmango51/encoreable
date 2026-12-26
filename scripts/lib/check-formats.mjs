@@ -22,7 +22,7 @@ import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs'
 import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { heldSpread, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, statHints, typedSpread, unshownBy } from './inference/replay-search.mjs';
+import { heldSpread, itemTimes, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, statHints, typedSpread, unshownBy } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -1565,6 +1565,12 @@ if (mine()) {
   const beaten = await itemWeights(trialOf(['Weavile', 'Pressure', ['Swords Dance', 'Beat Up'], 'Leftovers'], heatran),
     { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Life Orb']);
   assert.deepEqual([...beaten.keys()], ['Choice Band', 'Life Orb']);
+  // Asking moves no dice, also where the generator orders the abilities of two equally fast Pokemon.
+  const wary = trialOf(['Clefable', 'Unaware', ['Focus Blast'], 'Leftovers'], ['Clefable', 'Unaware', ['Focus Blast'], 'Leftovers']).built.inputLog;
+  const [p1, p2] = wary.slice(1, 3).map(line => JSON.parse(line.slice('>player p1 '.length))), game = new Battle({ formatid, seed: '1,2,3,4', p1, p2 });
+  for (const choice of ['team 1', ...Array(4).fill('move 1')]) game.makeChoices(choice, choice);
+  const blows = await itemTimes({ built: { inputLog: game.inputLog } }, { s: 0, i: 0 }, ['Life Orb'], 4);
+  assert.deepEqual(blows.map(hit => hit.at - 1), game.log.flatMap((line, at) => (line.startsWith('|move|') && !game.log[at + 1].startsWith('|-miss|') ? [at] : [])));
   console.log('PASS: the damage Showdown deals tells which items change a missed hit, and by how much.');
 }
 

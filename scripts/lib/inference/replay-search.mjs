@@ -1297,26 +1297,27 @@ async function playedAgain(trial, turn, hook) {
   } finally { stream.destroy(); await drain; }
 }
 
+// What `ask` answers while the battle's dice stay where they are: every roll is the highest and
+// nothing is a critical hit. Handlers that tie in Speed are shuffled by the generator itself.
+const STILL = { random: () => 0, randomChance: () => false, sample: list => list[0], shuffle: () => {} };
+function offDice(b, ask) {
+  const { prng } = b;
+  b.prng = STILL;
+  try { return ask(); } finally { b.prng = prng; }
+}
+
 // What `ask` answers with each of these items in this Pokemon's hands, or with each of these
 // abilities. Nothing it does stays, and it moves no dice.
 function withEach(b, mon, names, ask, field = 'item') {
   const { item, itemState, ability, abilityState, lastItem, usedItemThisTurn, ateBerry } = mon, lines = b.log.length, state = `${field}State`;
-  const still = { random: () => 0, randomChance: () => false, sample: list => list[0] };
-  const own = Object.keys(still).filter(k => Object.hasOwn(b, k)).map(k => [k, b[k]]);
-  Object.assign(b, still);
-  try {
-    return names.map((name) => {
-      const id = toID(name);
-      Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
-      try { return ask(); } finally {
-        Object.assign(mon, { item, itemState, ability, abilityState, lastItem, usedItemThisTurn, ateBerry });
-        b.log.length = lines;
-      }
-    });
-  } finally {
-    for (const k of Object.keys(still)) delete b[k];
-    Object.assign(b, Object.fromEntries(own));
-  }
+  return offDice(b, () => names.map((name) => {
+    const id = toID(name);
+    Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
+    try { return ask(); } finally {
+      Object.assign(mon, { item, itemState, ability, abilityState, lastItem, usedItemThisTurn, ateBerry });
+      b.log.length = lines;
+    }
+  }));
 }
 
 // The same for each of its hits, up to a turn or in that one alone.
@@ -1394,7 +1395,7 @@ async function sureOf(trial, turn, who) {
         source.side.id === identSide(who) && source.name === identName(who) && !source.volatiles.micleberry) {
         asking = true;
         const ask = () => {
-          const left = runEvent.call(this, id, target, source, effect, relay, ...rest);
+          const left = offDice(b, () => runEvent.call(this, id, target, source, effect, relay, ...rest));
           return left === true ? Infinity : Number(left);
         };
         const now = ask();
