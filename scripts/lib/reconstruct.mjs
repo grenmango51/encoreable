@@ -6763,10 +6763,7 @@ async function reconstructOnce({
     const onAttacker = attacker && (backtracks % 2 === 1 || !hurt);
     const line = onAttacker ? `|-damage|${attacker}|` : run.diffs[0]?.expected;
     const stuck = identName(String(line || '').split('|')[2]);
-    // When just the HP differs on re-entry, the die to try can be
-    // on the last hit before the switch. Start the short trial there.
-    const returning = brief && maxBacktracks > 0 && /^\|(?:switch|drag)\|/.test(line) && sameButHp(line, run.diffs[0].actual);
-    const hpFigure = !outlasted && (returning || /^\|-(damage|heal|sethp)\|/.test(String(line || '')));
+    const hpFigure = !outlasted && /^\|-(damage|heal|sethp)\|/.test(String(line || ''));
     const [wanted, shown] = stopAtMismatch && hpFigure && !onAttacker ? [run.diffs[0].expected, run.diffs[0].actual].map((l) => {
       const p = String(l).split('|');
       return HP_FIELD[p[1]] && p[2] === String(line).split('|')[2] ? hpRank(String(p[HP_FIELD[p[1]]]).split(' ')[0], false)?.rank : undefined;
@@ -6784,7 +6781,11 @@ async function reconstructOnce({
       stop = 'stuck';
       break;
     }
-    let back = t - 1;
+    // On re-entry an HP discrepancy can come from the hit before
+    // the switch. Try that turn first, still scoring each candidate
+    // through the return so a different hidden choice cannot slip in.
+    const returning = brief && /^\|(?:switch|drag)\|/.test(line) && sameButHp(line, run.diffs[0].actual);
+    let back = returning ? blameTurns(segments, t, line)[0] : t - 1;
     if (hpFigure) {
       const turns = blameTurns(segments, t, line);
       const key = `${t}|${line}`;
