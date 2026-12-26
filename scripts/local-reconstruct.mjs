@@ -88,7 +88,7 @@ import { closedPlayerView, closedUsageFor, formatGuesses, likelySpreads, outside
 import { usageSpreads } from './lib/mimic.mjs';
 import { reconstruct, suppliedHpProblems, unpackTeams, verifiedReplay } from './lib/reconstruct.mjs';
 import {
-  alignedTeam, bestOfFromLog, channelOf, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
+  alignedTeam, bestOfFromLog, channelOf, chosenMoveLines, chosenMovesMissing, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, sameSpecies, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, unreplayableChoices, withLogIdentity,
 } from './lib/replay-source.mjs';
 
@@ -456,11 +456,12 @@ async function runOne({
     for (const [key, count] of Object.entries(inference.work)) inferenceWork[key] = (inferenceWork[key] || 0) + count;
     inferenceWarnings.push(...inference.warnings);
     for (const l of inference.limits) inferenceLimits.add(l);
+    const choices = gradeRevealed ? chosenMoveLines(observed, source.formatid) : null;
     for (const i of [0, 1]) {
       if (!reads[i]) continue;
       say(`  p${i + 1}'s sets are read off the log${closed ? ', its team sheet withheld' : ' - it published no team sheet'}:`);
       const report = setReport(reads[i], truthSets[i] || publishedSheets[i], source.formatid, `p${i + 1}`,
-        inference, gradeRevealed ? observed : null);
+        inference, choices);
       for (const line of report.lines) say(line);
       setReports.push(report);
     }

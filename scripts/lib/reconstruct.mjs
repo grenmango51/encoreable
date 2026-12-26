@@ -5997,12 +5997,17 @@ async function reconstructOnce({
       const b = /^\|(move|cant)\|(p[12][a-d]):/.exec(diff?.actual);
       return a && b && a[2] !== b[2];
     };
-    const orderFirst = samplePriorities && !maxBacktracks && differentActors(run.diffs[0]);
+    // In a short closed trial, the first hidden slot's moves and
+    // targets can exhaust the budget before a later slot changes
+    // priority. Use the same sampling as the open-sheet search.
+    const sampleChoices = samplePriorities || (!openSheet && stopAtMismatch && !maxBacktracks &&
+      allVariants > variantBudget && slotDigits?.filter(d => d.hidden).length > 1);
+    const orderFirst = sampleChoices && !maxBacktracks && differentActors(run.diffs[0]);
     // A choice the replay never showed often matters only by where it
     // sorted. In early rounds try one of each simulator priority with
     // each visible target choice. This orders guesses, never excludes a
     // move. The full search and the check of a handed proof stay separate.
-    if (samplePriorities && hasHidden && slotDigits) {
+    if (sampleChoices && hasHidden && slotDigits) {
       // Form the product directly. A hidden slot's first choice at a
       // different priority can lie beyond the entire linear probe budget,
       // and the usual radix is still in effect on smaller turns.

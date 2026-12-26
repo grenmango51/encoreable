@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { battleLines } from './protocol.mjs';
 import { baseFormat, expandedFormat } from './formats.mjs';
-import { alignedTeam, channelOf, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
+import { alignedTeam, channelOf, chosenMoveLines, chosenMovesMissing, loadSource, playerOptionsFromInputLog, replaySource, setsFromLog } from './replay-source.mjs';
 import { hash, readRows, withheldIds } from './replay-corpus.mjs';
 import { verifiedReplay } from './reconstruct.mjs';
 import { mimicRecipe, playMimic, readIntents, usageSpreads } from './mimic.mjs';
@@ -232,7 +232,7 @@ const includes = (values, value) => values.some(v => toID(v) === toID(value));
 
 /** Check what the log reader attributed separately from what a completion
  * has to assume. A guessed move, ability or species isn't a conclusion. */
-function checkSet({ observed, dex, p, initial, read, real, eq }) {
+function checkSet({ choices, dex, p, initial, read, real, eq }) {
   const misread = [], removed = [];
   const [evs, nature, ivs] = packedSpread(real);
   const unresolved = initial.boxes?.species === 'assumed';
@@ -247,12 +247,12 @@ function checkSet({ observed, dex, p, initial, read, real, eq }) {
       (initial.boxes.ability !== 'assumed' || includes(c.abilities, real.ability)) && containsSpread(c.knowledge, evs, real.nature));
     if (!valid) removed.push('equipment/spread combination');
   }
-  for (const move of chosenMovesMissing(observed, p.side, real, read, dex, initial)) misread.push(`move ${move}`);
+  for (const move of chosenMovesMissing(choices, p.side, real, read, dex, initial)) misread.push(`move ${move}`);
   return { misread, removed };
 }
 
 function gradeEvidence(inf, inputs, truth, witness) {
-  const { formatid, battleDate, usageFormat, observed, channel, known, sets } = inputs;
+  const { formatid, battleDate, usageFormat, choices, channel, known, sets } = inputs;
   const dex = Dex.forFormat(formatid);
   const snapshot = channel > 0 && closedUsageFor(formatid, battleDate, usageFormat);
   const { cap, evs } = trainingFor(formatid);
@@ -275,7 +275,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
       const read = inf.sets?.[s]?.[i] || initial;
       const before = misread.length + removed.length;
       if (truth) {
-        const check = checkSet({ observed, dex, p, initial, read, real, eq });
+        const check = checkSet({ choices, dex, p, initial, read, real, eq });
         misread.push(...check.misread.map(f => `${id} ${real.species} ${f}`));
         removed.push(...check.removed.map(f => `${id} ${real.species} ${f}`));
         if (snapshot) outside.push(...outsideUsageFields(snapshot, dex, initial, real).map(f => `${id} ${f}`));
@@ -337,7 +337,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
 // same commands produces the same channel in a new simulator. A miss
 // with these particular commands says nothing about other choices.
 async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
-  const { known, sets, observed, channel, formatid, battleDate, usageFormat } = inputs;
+  const { known, sets, observed, choices, channel, formatid, battleDate, usageFormat } = inputs;
   const snapshot = channel > 0 && closedUsageFor(formatid, battleDate, usageFormat);
   const validator = TeamValidator.get(formatid);
   const { dex } = validator, training = trainingFor(formatid);
@@ -404,7 +404,7 @@ async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
     // run out. No simulator verdict can be inferred from being in either list.
     for (const x of list) {
       const { p, trial, initial, read, eq } = x;
-      const check = checkSet({ observed, dex, p, initial, read, real: trial, eq });
+      const check = checkSet({ choices, dex, p, initial, read, real: trial, eq });
       x.rejected = !!(check.removed.length || check.misread.length);
     }
     for (const x of list.sort((a, b) => Number(b.rejected) - Number(a.rejected) || a.order - b.order)) {
@@ -416,7 +416,7 @@ async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
       if (snapshot && outsideUsageFields(snapshot, dex, initial, real).length) continue;
       const player = { ...played.players[s], team: Teams.pack(team) };
       if (player.team === played.players[s].team) continue;
-      const check = checkSet({ observed, dex, p, initial, read, real, eq });
+      const check = checkSet({ choices, dex, p, initial, read, real, eq });
       if (links && !linksAllow(links, new Map(teams.flatMap((side, t) =>
         side.map((set, j) => [`p${t + 1}:${j}`, fullEvs(s === t && i === j ? real.evs : set.evs)]))))) check.removed.push('link');
       const reasons = [...check.removed, ...check.misread];
@@ -495,6 +495,9 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     }
     const truth = played?.players.map((p, s) => Teams.unpack(alignedTeam(source, p.team, s)));
     const witness = row.complete ? fresh.players.map(p => Teams.unpack(p.team)) : null;
+    // Choice ownership can be settled after the move. Keep the log
+    // itself intact for playback of each alternative.
+    inputs.choices = chosenMoveLines(observed, inputs.formatid);
     const { pokemon, ...evidence } = gradeEvidence(inf, inputs, truth, witness);
     Object.assign(row, evidence);
     detail?.({ inf, pokemon });

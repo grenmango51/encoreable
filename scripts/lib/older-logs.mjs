@@ -354,32 +354,25 @@ function gen3(lines) {
   return out;
 }
 
-// During the December 2 Champions rollout the first Flash Fire activation
-// printed nothing (412331b93 restored its start). A repeated immunity proves
-// there was a start. Restore it only on a single earlier use of the same
-// spread attack that left this slot out, with no other line for the slot.
-function ignited(lines) {
-  if (!lines.some(line => line.endsWith('|[from] ability: Flash Fire')) ||
+// Before 239efba02, Champions still reported the attempt to raise a
+// stat after the commanding partner fainted. Only a printed zero can
+// disappear without changing what happened in the battle.
+function commanded(lines) {
+  if (!lines.some(line => line.includes('|ability: Commander|')) ||
       !lines.some(line => line.startsWith('|tier|[Gen 9 Champions]')) ||
-      !playedBefore(lines, Date.UTC(2026, 11, 3, 5)) || playedBefore(lines, Date.UTC(2026, 11, 2))) return lines;
-  const out = lines.slice();
-  for (const [i, line] of out.entries()) {
-    const [, who] = /^\|-immune\|(p[12][ab]: [^|]+)\|\[from\] ability: Flash Fire$/.exec(line) || [];
-    if (!who || !out[i - 1]?.startsWith('|move|')) continue;
-    const slot = who.slice(0, 3), start = `|-start|${who}|ability: Flash Fire`;
-    const at = out.findLastIndex((l, j) => j < i && (l.startsWith(`|switch|${slot}:`) || l.startsWith(`|drag|${slot}:`)));
-    if (at < 0 || out[at].split('|')[2] !== who || out[at].includes('|[from]')) continue;
-    const stay = out.slice(at + 1, i - 1);
-    if (stay.some(l => l === start || /^\|(?:swap|replace)\|/.test(l))) continue;
-    const possible = stay.filter(l => l.startsWith('|move|') && !l.startsWith(`|move|${who}|`)
-      && (l.split('|')[4] === who || l.includes('|[spread] ')));
-    const attack = out[i - 1].split('|').slice(0, 4).join('|') + '|';
-    if (possible.length !== 1 || !possible[0].startsWith(attack) || !possible[0].includes('|[spread] ')) continue;
-    const first = stay.indexOf(possible[0]), end = from(stay, first + 1, m => !NEXT_ACTION.test(m));
-    if (possible[0].split('[spread] ')[1].includes(slot) || stay.slice(first + 1, end).some(m => m.includes(who))) continue;
-    out.splice(at + 2 + first, 0, start);
-  }
-  return out;
+      !playedBefore(lines, Date.UTC(2026, 11, 3, 5, 0, 41))) return lines;
+  const partners = new Map();
+  let user;
+  return lines.filter(line => {
+    const [, kind, who, what, of] = line.split('|');
+    if (kind === '-activate' && what === 'ability: Commander' && of?.startsWith('[of] ')) partners.set(of.slice(5), who);
+    if (kind === 'faint') for (const [out, by] of partners) if (by === who) partners.set(out, null);
+    if (kind === 'switch' || kind === 'drag') partners.delete(who);
+    if (NEXT_ACTION.test(line) && kind !== 'faint') {
+      user = kind === 'move' && what === 'Order Up' && partners.get(who) === null ? who : null;
+    }
+    return !(user && who === user && kind === '-boost' && /\|(?:atk|def|spe)\|0$/.test(line));
+  });
 }
 
 // The team preview of the Champions formats shows who is shiny, since 18 April 2026.
@@ -892,5 +885,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, ignited, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
