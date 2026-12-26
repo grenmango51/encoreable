@@ -46,10 +46,19 @@ export function replayMovePool(dex, formatid, speciesid) {
   return other.length ? new Set([...pool].filter(move => !other.includes(move))) : pool;
 }
 
+// On the move immediately following its own -zpower, a type change
+// can name the base move as the source. The request still uses that
+// slot even when its Z-Move has a different name at execution.
+export function poweredBase(dex, shown, from) {
+  if (!from?.startsWith('move: ') || !dex.moves.get(shown).isZ || broughtForward(from)) return;
+  const move = dex.moves.get(from.slice(6));
+  if (move.onModifyType) return move.id;
+}
+
 // The public name of an attacking Z-Move usually hides its base move.
 // Ask the request generator about every slot together. The probe itself
 // is never played. The ordinary set and team checks apply to its answers.
-export function zMoveOptions(formatid, species, shown) {
+export function zMoveOptions(formatid, species, shown, base = null) {
   const { dex } = TeamValidator.get(formatid);
   const moves = [...replayMovePool(dex, formatid, dex.species.get(species).id)];
   if (!moves.length) return [];
@@ -66,7 +75,7 @@ export function zMoveOptions(formatid, species, shown) {
       const offered = battle.actions.canZMove(mon);
       if (!offered) continue;
       for (const [i, choice] of offered.entries()) {
-        if (choice && toID(choice.move) === toID(shown)) {
+        if (choice && (base ? moves[i] === base : toID(choice.move) === toID(shown))) {
           options.push({ item: item.name, move: mon.moveSlots[i].move });
         }
       }

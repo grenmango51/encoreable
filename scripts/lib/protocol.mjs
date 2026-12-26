@@ -360,7 +360,7 @@ export function unsettledStays(lines, sheets) {
       if (!who || who[2] !== side) continue;
       if (q[1] === 'faint') active.delete(who[1]);
       else if (q[1] === 'swap') active.clear();
-      else if (['switch', 'drag', 'replace'].includes(q[1])) active.set(who[1], who[3]);
+      else if (['switch', 'drag', 'replace'].includes(q[1])) active.set(who[1], { name: who[3], revealed: q[1] === 'replace' });
     }
     return active;
   };
@@ -384,7 +384,9 @@ export function unsettledStays(lines, sheets) {
     const shownCould = n => (shown.hpSpan ? n >= shown.hpSpan[0] && n <= shown.hpSpan[1] : n === shown.maxhp);
     const active = activeAt(stay.at, side);
     let settled = !!(sheets[side].exact && hp && shownCould(Number(hp[1])) && !zoroarkCould(Number(hp[1])))
-      || [...active.entries()].some(([s, n]) => s !== slot && n === zoroark.name)
+      // A publicly unmasked user cannot come in for itself. Do not rely
+      // on a guessed identity in this slot. A swap clears the assignment.
+      || [...active.entries()].some(([s, actor]) => actor.name === zoroark.name && (s !== slot || actor.revealed))
       || (!revived && seen.slice(0, stay.at).some(line => line.startsWith('|faint|') && zoroarkIs(line)));
     let mover = null;
     let suppressed = hasGas;
@@ -446,15 +448,19 @@ function rename(out, slot, who, as, from, to) {
  */
 function unmaskBySheet(out, side, sheet, disguises, forced) {
   const users = (sheet?.members || []).filter(m => m.illusion);
-  if (users.length !== 1) return;
-  const zoroark = users[0];
+  if (!users.length) return;
+  const single = users.length === 1 ? users[0] : null;
   const byName = new Map(sheet.members.map(m => [m.name, m]));
   const stays = new Map();
   const close = (slot, end) => {
     const stay = stays.get(slot);
     stays.delete(slot);
     if (!stay || !stay.proved || stay.spoiled) return;
-    rename(out, slot, stay.name, zoroark.name, stay.at, end);
+    // With several users, try one whose trial set covers the whole stay.
+    // This is a choice for playback only. No preview sheet settles it.
+    const actor = single || users.find(user => stay.moves.every(move => user.moves.has(move)));
+    if (!actor) return;
+    rename(out, slot, stay.name, actor.name, stay.at, end);
     if (disguises[side] && !disguises[side].includes(stay.name)) disguises[side].push(stay.name);
   };
   for (let i = 0; i < out.length; i++) {
@@ -466,7 +472,7 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
     if (kind === 'switch' || kind === 'drag' || kind === 'replace') {
       close(slot, i);
       const shown = byName.get(name);
-      if (kind === 'replace' || name === zoroark.name || !shown) continue;
+      if (kind === 'replace' || name === single?.name || !shown) continue;
       const hp = /^\d+\/(\d+)/.exec(parts[4] || '');
       const max = hp ? Number(hp[1]) : null;
       // A max HP proves the disguise only when no spread of the Pokemon shown
@@ -474,7 +480,8 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
       const could = (who, n) => (who.hpSpan ? n >= who.hpSpan[0] && n <= who.hpSpan[1] : n === who.maxhp);
       stays.set(slot, {
         at: i, name, spoiled: false,
-        proved: !!forced?.has(i) || !!(sheet.exact && max && !could(shown, max) && could(zoroark, max)),
+        moves: single ? null : [],
+        proved: single && (forced?.has(i) || sheet.exact && max && !could(shown, max) && could(single, max)),
       });
       continue;
     }
@@ -485,7 +492,9 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
     if (kind === 'move' && !out[i].includes('[from]')) {
       const move = idOf(parts[3]);
       const shown = byName.get(stay.name);
-      if (move !== 'struggle' && !shown.moves.has(move) && zoroark.moves.has(move)) stay.proved = true;
+      if (move === 'struggle') continue;
+      stay.moves?.push(move);
+      if (!shown.moves.has(move) && (!single || single.moves.has(move))) stay.proved = true;
     }
   }
   for (const slot of [...stays.keys()]) close(slot, out.length);
