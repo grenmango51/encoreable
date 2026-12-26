@@ -11892,10 +11892,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return real;
   };
 
-  let draining;
+  const draining = training && new WeakMap();
   const hitForResponse = training && new WeakMap();
   const origSpread = battle.spreadDamage;
   battle.spreadDamage = function (damage, targetArray, source, effect, instafaint) {
+    // Showdown heals inside spreadDamage once per damaged target.
+    // Remember each separate input before any of the callbacks run.
+    if (training && !state.dry && !state.ended && effect?.drain && !effect.multihit && targetArray) {
+      for (const [i, target] of targetArray.entries()) {
+        const hit = target && pendingHits.get(target);
+        if (!hit || hit.blockedBySub || hit.source !== source || hit.move !== effect || hit.real !== damage[i]) continue;
+        draining.set(target, { source, effect, before: target.hp, start: battle.log.length });
+      }
+    }
     // When fitting successive HP lines, ask about each participant
     // before applying the spread hit. Its targets can interact during
     // Damage, so these rows only suggest edits for a fresh replay.
@@ -11922,12 +11931,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const apply = independent(() => trainingRows(hit), null);
         const before = target.hp;
         const start = battle.log.length;
-        // Drain happens inside spreadDamage, before it returns the actual loss.
-        const outer = draining;
-        draining = effect?.drain && !hit.blockedBySub && { source, target, effect, before, start };
-        let result;
-        try { result = origSpread.call(this, damage, targetArray, source, effect, instafaint); }
-        finally { draining = outer; }
+        const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
         if (!hit.blockedBySub && result[0] > 0 && result[0] === before - target.hp) {
           hitForResponse.set(effect, hitForResponse.has(effect) ? null : {
             source, rec: byPokemon.get(target), amount: result[0], start, end: battle.log.length,
@@ -12061,14 +12065,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // then run that heal at the real call site under every compatible HP.
     // The dry loss must be exactly the one asked for, even on a knockout.
     const readDrain = (p, target, raw) => {
-      const { effect: move, before, start } = draining;
+      const { effect: move, before, start } = draining.get(target);
+      draining.delete(target);
       const rec = byPokemon.get(p), victim = byPokemon.get(target);
       const total = before - target.hp;
-      if (!rec || !victim || !total || total !== p.lastDamage || move !== battle.activeMove ||
-          move.multihit || move.spreadHit || move.isZ || move.isMax ||
+      const end = battle.log.length, last = view.findLast(e => e.at < end);
+      if (!rec || !victim || !last || last.at < start || total <= 0 || total !== p.lastDamage ||
+          move !== battle.activeMove || move.isZ || move.isMax ||
           !sameAnswer(move.drain, battle.dex.moves.get(move.id).drain) ||
           !battle.log[battle.lastMoveLine]?.startsWith(`|move|${p}|${move.name}|`)) return;
-      const hit = { rec: victim, start, end: battle.log.length };
+      const hit = { rec: victim, start: last.at, end };
       const amountFor = d => guarded(() => {
         const calls = [];
         const restore = override(battle, 'heal', (value, to, from, cause) => {
@@ -12097,7 +12103,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const heal = battle.heal;
     battle.heal = function (amount, p, source, move) {
       const run = () => heal.apply(this, arguments);
-      if (!state.dry && !state.ended && move === 'drain' && draining && draining.source === p && draining.target === source) {
+      if (!state.dry && !state.ended && move === 'drain' && p && draining.get(source)?.source === p) {
         const apply = readDrain(p, source, amount);
         const result = run();
         apply?.();

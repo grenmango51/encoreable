@@ -41,6 +41,30 @@ export default async ({ played, searchReplay }) => {
   }
   assert.equal(losses.size, 2);
 
+  // One spread move heals twice. Each loss must come from the right
+  // target, and the second heal starts at the HP the first one left.
+  const mon = (species, ability, moves, hp, item = 'Leftovers') => ({ species, ability, moves, item, evs: { hp, def: 4 } });
+  const spread = (channel, hp) => played('gen9doublesou', [
+    [mon('Sinistcha', 'Heatproof', ['Substitute', 'Matcha Gotcha'], hp), mon('Slowking', 'Regenerator', ['Calm Mind'], 252, '')],
+    [mon('Hydreigon', 'Levitate', ['Nasty Plot'], 252), mon('Gholdengo', 'Good as Gold', ['Nasty Plot'], 252)],
+  ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1'], ['move 2, move 1', 'move 1, move 1']], channel);
+  for (const channel of [1, 2]) {
+    const game = spread(channel, 252);
+    const result = await read(game);
+    assert(result.complete);
+    assert.deepEqual(result.warnings, []);
+    const cuts = result.events.filter(e => e.what.includes('drain after')).flatMap(e => e.cuts);
+    assert.deepEqual(cuts.map(c => c.id), channel === 1 ? ['p2:0', 'p2:1'] : ['p1:0', 'p1:0']);
+    if (channel === 1) continue;
+    assert(cuts[1].initialStats.hp.count < cuts[0].initialStats.hp.count);
+    for (let hp = 252; hp >= 180; hp -= 4) {
+      const other = spread(channel, hp);
+      if (battleLines(other.observed).join('\n') !== battleLines(game.observed).join('\n')) continue;
+      const set = other.sets[0][0];
+      assert(result.pokemon[0].contains(set.evs, set.nature, set.ivs));
+    }
+  }
+
   // The unshown item changes the heal. Both combinations of item
   // and maximum must survive even when the witness uses no item.
   const plain = play(2, 12, 252, 4, ''), root = play(2, 252, 252, 4, 'Big Root');
