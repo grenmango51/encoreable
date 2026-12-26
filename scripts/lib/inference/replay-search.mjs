@@ -4702,11 +4702,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // Where neither alone is enough, a team made for it can have given both such an item (Trick Room).
-      for (const { trial, moved, rival } of pairs) for (const other of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
-        const both = !done() && await test(replace(trial.sets, rival, { item: other }), trial);
+      // A new item can also put its holder ahead of a different rival on
+      // an earlier turn. That rival could have gone first by an ability.
+      for (const { trial, moved, rival } of pairs) for (const patch of [
+        ...rival.abilities.filter(a => a !== trial.sets[rival.s][rival.i].ability && dex.abilities.get(a).onModifySpe).map(ability => ({ ability })),
+        ...Array.from(pacingItems(rival, trial.sets[rival.s][rival.i]).values(), item => ({ item })),
+      ]) {
+        const both = !done() && await test(replace(trial.sets, rival, patch), trial);
         if (!both) continue;
         if (better(both.score, next.score)) next = both;
-        const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:item`] };
+        const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:${patch.ability ? 'ability' : 'item'}`] };
         const paced = further() || readable(both) ? step : await inPlace(model, step);
         const fitted = !further() && paced && readable(paced.trial) && await solveHits(paced.trial);
         if (fitted && !further()) await inPlace(model, { trial: fitted, moved: step.moved });
