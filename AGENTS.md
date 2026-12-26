@@ -395,7 +395,9 @@ Recoil off a knockout, like a drain, is a share of the HP the target had left.
 Outside VGC a search that no order gets further starts over from other dice
 (`FRESH_STARTS`) before it tries more teams from where it stopped: every order goes on
 from the spreads the first hits suggested, and those hang on the dice they were tried
-with.
+with. In EV formats, if another seed stops on exactly the same pair of
+lines without a comparable amount, go straight to the wider search.
+A refused choice still gets every seed.
 
 An amount that follows from the maximum HP alone first tries the maxima that can
 print the most of the percentages shown. What share of a maximum an effect moves,

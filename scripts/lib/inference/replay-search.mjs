@@ -2435,9 +2435,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       yield;
     }
   };
+  const furthest = () => earlyTrial && better(earlyTrial.resume.score, best.resume.score) ? earlyTrial : best;
   const outcome = () => {
-    const kept = earlyTrial && better(earlyTrial.resume.score, best.resume.score) ? earlyTrial : best;
-    const { resume, beforeProposal, ...result } = kept;
+    const { resume, beforeProposal, ...result } = furthest();
     return { ...result, work, capped };
   };
   // Which spreads the first hits suggest hangs on the dice they were tried with,
@@ -2445,6 +2445,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   // no further team from the same start explains.
   const afresh = async function* () {
     for (let n = 1; n <= FRESH_STARTS && !best.built.report.complete && Date.now() < (options.deadline ?? Infinity); n++) {
+      const previous = furthest().resume;
       const kept = [best, earlyTrial, otherHealth, otherKO];
       best = earlyTrial = otherHealth = otherKO = undefined;
       retrace = true;
@@ -2453,7 +2454,18 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       searchedOnce = true;
       options.onProgress?.('Starting the replay over from other dice.');
       yield* advance(orders);
+      const current = furthest().resume;
       if (!better(best.resume.score, kept[0].resume.score)) [best, earlyTrial, otherHealth, otherKO] = kept;
+      // Repeating the very same disagreement with other dice is a
+      // reason to widen the team search. Keep trying dice for amounts,
+      // rejected requests and different lines at the same position.
+      if (start.training.evs && current.score[2] === -Infinity && current.score.every((v, i) => v === previous.score[i])) {
+        const [a, b] = [previous, current].map(t => t.built.report.diffs[0]);
+        if (a.index >= 0 && b.index === a.index && a.expected === b.expected && a.actual === b.actual) {
+          firstSeed = (options.sampleSeed ?? 1) + FRESH_STARTS * FRESH_SEED;
+          break;
+        }
+      }
     }
   };
   const whole = async function* (first = orders) {
