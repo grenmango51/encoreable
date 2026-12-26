@@ -2568,11 +2568,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const struggled = (kind === '-activate' && effect === 'move: Struggle' || kind === 'cant' && effect.startsWith('move: ') && stopped) && slots.find(x => x.side === identSide(who) && x.name === identName(who));
     return (struggled ? [struggled] : slots.filter(x => refused.includes(`${x.side}:${x.i}`))).flatMap(slot => {
       const set = trial.sets[slot.s][slot.i];
-      const shown = (turns[turn] || []).map(line => line.split('|'))
-        .filter(([, kind, who]) => kind === 'move' && identSide(who) === slot.side && identName(who) === slot.name).map(([, , , move]) => move);
+      // Even a refused move had to be selectable before the turn began.
+      const shown = (turns[turn] || []).flatMap(line => {
+        const [, kind, who, move, tried] = line.split('|');
+        if (identSide(who) !== slot.side || identName(who) !== slot.name) return [];
+        if (kind === 'move') return [move];
+        return kind === 'cant' && tried && move.startsWith('move: ') ? [tried] : [];
+      });
       return slots.map(x => {
         const other = trial.sets[x.s][x.i], guessed = other.boxes?.standIns || [];
-        const seals = x.side !== slot.side && other.moves.some(m => toID(m) === 'imprison');
+        const seals = x.side !== slot.side && other.moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove);
         return { slot: x, moves: x !== slot ? seals && guessed.some(m => shown.includes(m)) && other.moves.filter(m => !guessed.includes(m) || !shown.includes(m)) :
           !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
       }).filter(({ slot: x, moves }) => !x.pinned && moves?.length);

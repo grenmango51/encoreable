@@ -223,7 +223,9 @@ item, guided by Showdown's Speed reads, with another Pokémon's investment
 or an earlier order. When resuming a trial after team selection, a refused choice
 points back to the original preview slot. If the simulator did not offer the observed move,
 the search also tries another item and a shorter legal move list with
-the optional guesses removed. A guessed move that acts too early can
+the optional guesses removed. When the refusal names another move,
+try removing a guess that let a foe disable the recorded choice.
+A guessed move that acts too early can
 give way to a lower-priority alternative from the species' move pool.
 For a field announcement in either log the search can revisit
 the item Showdown checked earlier and refit the holder's hit under that item.
