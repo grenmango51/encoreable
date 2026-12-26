@@ -443,7 +443,8 @@ async function main() {
   console.log('The control row carries a "Play from here" button from turn 1 to the last turn.');
 
   if (!flag('--no-open')) {
-    spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+    spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' })
+      .on('error', () => console.log('There is no Windows here to open it.')).unref();
     console.log('Opening in your default browser.');
   }
 }

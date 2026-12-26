@@ -10,12 +10,14 @@ export default async ({ played, readOff }) => {
     [{ species: 'Kadabra', gender: 'M', ability: 'Synchronize', level: 40,
       moves: ['Calm Mind'], item, evs: { hp } }],
   ], ['move 1', 'move 1'], [], 1);
-  const rolled = (hp, item, spd = 0, nature = 'Serious') => played('gen3ou', [
-    [{ species: 'Tyranitar', gender: 'M', ability: 'Sand Stream', moves: ['Ice Beam'],
-      nature: 'Modest', evs: { spa: 252, spe: 252 } }],
+  const rolled = (move, natureOfSource, spa) => (hp, item, spd = 0, nature = 'Serious') => played('gen3ou', [
+    [{ species: 'Tyranitar', gender: 'M', ability: 'Sand Stream', moves: [move],
+      nature: natureOfSource, evs: { spa, spe: 252 } }],
     [{ species: 'Dragonite', ability: 'Inner Focus', moves: ['Agility'], item, evs: { hp, spd }, nature }],
   ], ['move 1', 'move 1'], [], 1);
-  for (const play of [fixed, rolled]) {
+  // The last hit also has a chance to miss. Its other outcome
+  // cannot account for either of the identical knockouts.
+  for (const play of [fixed, rolled('Ice Beam', 'Modest', 252), rolled('Blizzard', 'Serious', 4)]) {
     const game = play(4, ''), other = play(8, 'Focus Band'), survives = play(252, '', 252, 'Calm');
     assert(verifiedReplay(game.observed, other.observed).match);
     assert(!survives.observed.some(l => l.endsWith('|0 fnt')));

@@ -19,6 +19,14 @@ export default async ({ played, readOff, searchReplay }) => {
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 
   // After another teammate comes in, the user could be back in disguise.
-  const later = readOff(play(true))[0];
-  assert.equal(later[2].boxes.item, 'assumed');
+  const uncertain = play(true);
+  const guesses = readOff(uncertain);
+  for (const i of [0, 2]) {
+    const candidate = guesses[0][i];
+    assert.equal(candidate.boxes.item, 'assumed');
+    assert(candidate.boxes.zOptions?.some(o => o.item === 'Fightinium Z' && candidate.moves.includes(o.move)));
+    assert(candidate.boxes.shownMoves.every(move => move === 'Nasty Plot'));
+  }
+  const trial = await searchReplay({ ...uncertain, sets: guesses, known: [false, false], maxTrials: 30 });
+  assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs[0]));
 };
