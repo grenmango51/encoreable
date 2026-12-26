@@ -787,7 +787,18 @@ function chasedOut(lines) {
   return out;
 }
 
+// Who threw a Berry that heals whomever it hits is told since 7 September 2025.
+const THROWN = Date.UTC(2025, 8, 8);
+function thrown(lines) {
+  if (!playedBefore(lines, THROWN)) return lines;
+  return lines.map((line, i) => {
+    const [, eater, berry] = /^\|-heal\|([^|]*)\|[^|]*\|\[from\] item: ([^|]* Berry)$/.exec(line) || [];
+    const thrower = eater && new RegExp(`^\\|-enditem\\|([^|]*)\\|${berry}\\|\\[from\\] move: Fling`).exec(lines.slice(i + 1, i + 4).find(line => line.startsWith('|-enditem|')) || '')?.[1];
+    return thrower && thrower !== eater ? `${line}|[of] ${thrower}` : line;
+  });
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, shed, danced, rushed, freed, fallen].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

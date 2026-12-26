@@ -724,6 +724,9 @@ console.log('PASS: the types of a Hidden Power that its hits allow.');
   // The Mega Evolution of whoever used Pursuit came with it, after the switch it caught.
   const [mega, chase] = [['|detailschange|p2a: T|Tyranitar-Mega, M', '|-mega|p2a: T|Tyranitar|Tyranitarite'], '|move|p2a: T|Pursuit|p1a: C|[from] Pursuit'];
   assert.deepEqual(inTodaysLines(['|turn|2', ...mega, chase]), ['|turn|2', '|-activate|p1a: C|move: Pursuit', ...mega, chase]);
+  // A Berry that was thrown at a Pokemon did not say who threw it.
+  const thrown = (day, ...of) => [stamp(day), '|move|p2a: A|Fling|p1a: D|[from] move: Metronome', '|-damage|p1a: D|5/100', ['|-heal|p1a: D|30/100|[from] item: Sitrus Berry', ...of].join('|'), '|-enditem|p2a: A|Sitrus Berry|[from] move: Fling'];
+  assert.deepEqual(['2025-03-11', '2025-10-01'].map(day => inTodaysLines(thrown(day))), [thrown('2025-03-11', '[of] p2a: A'), thrown('2025-10-01')]);
   // One that its own confusion knocks out as it goes after a Pokemon that leaves faints before the next one is in.
   const hunt = (...lines) => [stamp('2024-11-05'), '|turn|9', '|-activate|p2a: P|move: Pursuit', '|-activate|p1a: H|confusion', '|-damage|p1a: H|0 fnt|[from] confusion', ...lines, '|switch|p1a: R|Regice|19/100'];
   const [entrance, falls] = ['|switch|p2a: B|Raging Bolt|100/100', '|faint|p1a: H'];
@@ -4868,6 +4871,13 @@ console.log('PASS: a move drawn in by an ability was chosen for another target.'
     assert.deepEqual(barred(['Psychic', 'Calm Mind'], ['move 2', 'move 2']), ['Assault Vest']);
     assert.deepEqual(barred(['Psychic', 'Mystical Fire'], ['move 1', 'move 2']).sort(), choice);
     assert.deepEqual(barred(['Psychic', 'Mystical Fire'], ['move 1', 'switch 2', 'switch 2', 'move 2']), undefined);
+    // One that readies a Focus Punch chose it, also where it is knocked out before it can throw it.
+    const charging = played('gen3ou', [
+      [{ species: 'Heracross', ability: 'Swarm', item: 'Leftovers', evs: { hp: 4 }, moves: ['Rock Slide', 'Focus Punch'] }],
+      [{ species: 'Skarmory', ability: 'Keen Eye', item: 'Leftovers', nature: 'Adamant', evs: { atk: 252 }, moves: ['Protect', 'Drill Peck'] }],
+    ], ['move 1', 'move 1'], [['move 2', 'move 2']], 0);
+    assert(charging.observed.includes('|faint|p1a: Heracross') && !charging.observed.some(line => line.startsWith('|move|p1a: Heracross|Focus Punch')));
+    assert.deepEqual(readOff(charging)[0][0].boxes.barredItems?.sort(), choice);
     // What comes back with a Trick is another one's.
     assert.deepEqual(barred(['Trick', 'Mystical Fire'], ['move 1', 'move 2']), undefined);
     // Neither is it one that would have spared it what a sandstorm or the rocks on its side did to it.

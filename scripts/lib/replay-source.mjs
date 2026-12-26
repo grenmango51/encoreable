@@ -1803,6 +1803,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     // One that charges (Focus Punch) says that its user chose it, also where it never comes to use it.
     const announced = sKey && announcedMove(dex, p, from);
     if (announced && (kind === '-singleturn' || expandedFormat(formatid))) addMove(movesetOf(sKey), announced.name, kind !== '-singleturn');
+    if (announced && kind === '-singleturn' && binding.length) choseWith(sKey, announced);
     if (expandedFormat(formatid) && sKey) {
       if (sKey === lastMover && p[4] && (kind === '-start' || kind === '-activate')) {
         const acquired = acquiredMove(dex, formatid, lastMove, p);
