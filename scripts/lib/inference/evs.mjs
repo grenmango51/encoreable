@@ -1533,6 +1533,7 @@ function readTraining(context) {
       context.suggest?.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
+      for (const {fast,slow,turn,what} of rules) globalThis.research?.push([turn,fast.id,slow.id,what]);
       speed.apply(rules);
       links?.finish(context);
       // The sliders can represent one linked pair at a time. Keep the

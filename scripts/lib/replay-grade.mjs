@@ -453,6 +453,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     row.battle = battle || fingerprint(observed);
     if (played) Object.assign(row, { ended, cap, followed, slots });
     const tail = [];
+    globalThis.research = [];
     const inf = await inferSpreads({ ...inputs, budgetScale, onProgress(message) {
       // A worker's console waits for an event loop the search seldom reaches.
       if (trace) fs.writeSync(2, `${message}\n`);
@@ -497,6 +498,17 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     const witness = row.complete ? fresh.players.map(p => Teams.unpack(p.team)) : null;
     const { pokemon, ...evidence } = gradeEvidence(inf, inputs, truth, witness);
     Object.assign(row, evidence);
+    row.audit3 = {
+      observations: observed.filter(l => /^\|(turn|switch|drag|move|cant|-damage|-heal|-sethp|-miss|-immune|-fail|faint)\|/.test(l)),
+      pokemon: pokemon.map(p => {
+        const {id} = p;
+        const rec = inf.pokemon.find(o => o.id === id);
+        return {...p, name:rec.name, stats:rec.initialStats, items: inf.equipment?.get(id)?.items.length};
+      }),
+      events:inf.events.map(({turn,what,cuts}) => [turn,what,cuts?.map(c => [c.id,c.pokemon])]),
+      checks:inf.checks, research:globalThis.research,
+      whole:evSets(evKnowledge(trainingFor(inputs.formatid))),
+    };
     detail?.({ inf, pokemon });
     if (truth && spec.audit && !row.outside.length && !incompatible) {
       row.alternatives = await alternatives(inf, inputs, truth, played, inputLog, spec.audit, spec.id);
