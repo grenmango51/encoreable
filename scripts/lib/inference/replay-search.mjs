@@ -4253,8 +4253,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const usual of [true, false]) {
           const fits = fitting.filter(move => !move.priority === usual);
           if (fits.some(move => set.moves.includes(move.name))) continue;
+          const { isChoice, onDisableMove } = slot.items.length ? dex.items.get(set.item) : {};
           for (const move of fits.slice(0, 4)) {
-            if (await tryChange(slot, { moves: [...required, move.name] })) return true;
+            const moves = [...required, move.name];
+            if (await tryChange(slot, { moves })) return true;
+            // What it is only guessed to hold can keep it from choosing that (Assault Vest, a Choice item),
+            // and its hits then need something else.
+            if (!isChoice && !(onDisableMove && move.category === 'Status')) continue;
+            const bare = !done() && await test(replace(best.sets, slot, { moves, item: '' }), best);
+            if (!bare) continue;
+            if (better(bare.score, next.score)) next = bare;
+            const fitted = !further() && readable(bare) && await solveHits(bare);
+            if (fitted && !further()) await solveHolding(fitted);
+            if (further()) return true;
           }
         }
       }
