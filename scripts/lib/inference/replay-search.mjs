@@ -4726,7 +4726,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       // An Encore before it acts puts another move in the place of the one it had chosen.
       const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
-      if (!last?.exists || got[1] !== 'move' || !optional.length || slot.pinned ||
+      // A check before execution can open the trial action before the move itself.
+      if (!last?.exists || !opensMoveAct(d.actual) || !optional.length || slot.pinned ||
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
