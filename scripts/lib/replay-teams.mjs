@@ -332,7 +332,12 @@ function rejectedShown(validator, set, hidden, legal) {
   const banned = kind => id => ruleTable.isBanned(`${kind}:${toID(id)}`);
   const abilities = boxes.ability === 'read' ? [set.ability] : shownAbilities(dex, set.species);
   if (abilities.length && abilities.every(banned('ability'))) return { rule: `+ability:${toID(abilities[0])}`, reason: `${abilities[0]} is banned.` };
-  if (boxes.item === 'read' && set.item && banned('item')(set.item)) return { rule: `+item:${toID(set.item)}`, reason: `${set.item} is banned.` };
+  // A named forme can require a single item. A tag ban can reject it
+  // even when the item itself does not appear on the ban list.
+  const required = !boxes.maskedForm && dex.species.get(set.species).requiredItems;
+  const item = dex.items.get(boxes.item === 'read' ? set.item : required?.length === 1 ? required[0] : '');
+  const reason = item.exists && validator.checkItem(set, item, {});
+  if (reason) return { rule: `+item:${item.id}`, reason };
   // The validator itself holds what an event Pokemon has to be (a Terapagos could be female).
   for (const id of [...ruleTable.keys()].filter(id => id !== 'obtainablemisc').concat(ruleTable.has('obtainablemisc') ? 'obtainablemisc' : [])) {
     const { onBegin, onValidateSet, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
