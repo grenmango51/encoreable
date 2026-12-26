@@ -397,13 +397,11 @@ function planSegment(segment, dex, readAnnouncements) {
  * moves it, so the charge turn keeps its other targets as variants, and
  * `carriedInto` names the turn they show on.
  */
-function recoverChargeTargets(plans, dex) {
+function recoverChargeTargets(plans) {
   for (const [k, plan] of plans.entries()) {
     for (const side of ['p1', 'p2']) {
       for (const [slot, action] of plan.actions[side].entries()) {
-        // A failure can hide the target too. A later use is then
-        // a fresh choice, which can even have a different PP cost.
-        if (!action || action.target || !action.needsTarget || !dex.moves.get(action.moveid).flags.charge) continue;
+        if (!action || action.target || !action.needsTarget) continue;
         // The stored choice follows its user through position swaps. The
         // next request names the slot it occupied at the end of this turn.
         let current = slot;
@@ -1064,13 +1062,6 @@ function targetOptions(side, actorSlot, moveTarget, observedLoc = null) {
   for (let i = 0; i < Math.max(1, live.length); i++) {
     if (!live.length || live[i]) options.push(` +${i + 1}`);
   }
-  // Two targets can give the same failure line but leave different
-  // PP for a later choice. Try foes without a deduction handler first
-  // when the log gives no target. Keep every choice for the simulator.
-  if (!preferred && options.length > 1) {
-    const charges = suffix => Number(!!side.foe.active[Number(suffix) - 1].getAbility().onDeductPP);
-    options.sort((a, b) => charges(a) - charges(b));
-  }
   if (!options.length) options.push(' +1');
 
   // `normal` and `any` reach an adjacent ALLY too - `>p2 move memento -2` is a
@@ -1421,6 +1412,16 @@ function choiceFor(side, plan, state, notes) {
       // make the player's choice different, so try that slot first.
       const loc = action.target ? targetLoc(side, action.aimed || action.target) : null;
       const options = targetOptions(side, i, moveTarget, loc);
+      // Failed choices can look alike but leave different PP. Prefer a
+      // foe without a deduction handler over a guess from a later use.
+      const guess = action.landsOn && !action.aimed && !side.battle.dex.moves.get(action.moveid).flags.charge;
+      if ((!action.target || guess) && options.length > 1) {
+        const extra = suffix => side.foe.active[Number(suffix) - 1]?.getAbility().onDeductPP;
+        if (extra(options[0])) {
+          const free = options.findIndex(s => Number(s) > 0 && !extra(s));
+          if (free > 0) options.unshift(...options.splice(free, 1));
+        }
+      }
       if (action.redirected && options[0] === ` ${loc > 0 ? '+' : ''}${loc}`) options.push(options.shift());
       // A fainted target can lose the letter of its position but
       // still name the ally's side. Prefer a legal choice on that side.
@@ -5394,7 +5395,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   const sheets = plain ? null : sheetsOf(formatid, packedTeams, channel, guessed);
   const unmasked = unmaskWithSheet(lines, sheets, forced, trialPlan);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
-  recoverChargeTargets(fullPlans, dex);
+  recoverChargeTargets(fullPlans);
   recoverRepeatedTargets(fullPlans, splitTurns(unmasked.lines));
   const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
   const segments = fullSegments.slice(0, segLimit);
