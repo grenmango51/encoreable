@@ -9,7 +9,7 @@ const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 export default async ({ played }) => {
   // A preparation can change the incoming amount. Some of these
   // amounts are lethal for only part of the target's HP range.
-  for (const item of ['', 'Focus Sash']) {
+  for (const item of ['', 'Focus Sash', 'Focus Band']) {
     const game = played('gen9championsnationaldex', [
       [{ species: 'Feraligatr', ability: 'Torrent', evs: { spa: 32, spe: 32 }, moves: ['Ice Beam'] }],
       [{ species: 'Garchomp', ability: 'Rough Skin', item, evs: { hp: 32, spd: 32 }, moves: ['Swords Dance'] }],
@@ -25,6 +25,7 @@ export default async ({ played }) => {
     });
     assert.equal(pass.cutoff, null);
     const { counts } = takeCensus();
+    assert.equal(Boolean(counts['prepared Damage events read with both chance outcomes']), item === 'Focus Band');
     assert(counts['hits read under alternate move preparations']);
     assert.equal(Boolean(counts['Damage events shared without handlers or different dice']), !item);
     assert(pass.recs[0].flat.spa[32]);
