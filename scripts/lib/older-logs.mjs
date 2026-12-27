@@ -1010,7 +1010,17 @@ function stirred(lines) {
       mon.activeTurns++;
       ability.onResidual.call(context, mon);
     }
-    if (said === `|-end|${who}|Slow Start`) lines = lines.toSpliced(i, 1).toSpliced(end, 0, said);
+    if (said !== `|-end|${who}|Slow Start`) continue;
+    lines = lines.toSpliced(i, 1).toSpliced(end, 0, said);
+    // Expiring a volatile skipped the faint queue until after upkeep.
+    // The ability callback resolves it immediately, ending some battles.
+    if (lines[end + 1] === '|upkeep') {
+      let after = end + 2;
+      while (lines[after]?.startsWith('|faint|')) after++;
+      const won = /^\|(?:win\||tie$)/.test(lines[after] === '|' ? lines[after + 1] : lines[after]);
+      if (!won) lines.splice(after, 0, '|upkeep');
+      lines.splice(end + 1, 1);
+    }
   }
   return lines.flatMap((line, i) => {
     if (!/^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(line)) return [line];
