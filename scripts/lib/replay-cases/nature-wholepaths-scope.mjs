@@ -61,6 +61,41 @@ export default async ({ played, bench }) => {
       `wholePaths scoping for ${targetId} (${nat}) must match unscoped pass identically`);
   }
 
+  // Sharing `cache` between an unscoped pass and a `focusSet` pass that skips
+  // earlier hits must keep `hitOrdinal`/`changeOrdinal` aligned under VERIFY_ROWS.
+  const prevRowsShared = process.env.ENCOREABLE_VERIFY_ROWS;
+  process.env.ENCOREABLE_VERIFY_ROWS = '1';
+  try {
+    const sharedC = new Map(), sharedS = new Map();
+    const knBase = makeSpecKn();
+    const pBase = await evidencePass({
+      inputLog: coupledGame.inputLog, observed: coupledGame.observed, channel: 0,
+      knowledge: knBase, cache: sharedC, simCache: sharedS, record: false, joints: false,
+    });
+    const knSub = makeSpecKn('p1:2', 'Impish');
+    const pSub = await evidencePass({
+      inputLog: coupledGame.inputLog, observed: coupledGame.observed, channel: 0,
+      knowledge: knSub, cache: sharedC, simCache: sharedS, record: false, joints: false,
+      natureOf: 'p1:2', focusSet: new Set(['p1:2', 'p2:1']),
+    });
+    const knRef = makeSpecKn('p1:2', 'Impish');
+    const pRef = await evidencePass({
+      inputLog: coupledGame.inputLog, observed: coupledGame.observed, channel: 0,
+      knowledge: knRef, cache: new Map(), simCache: new Map(), record: false, joints: false,
+      natureOf: 'p1:2',
+    });
+    const rSub = pSub.recs.find(r => r.id === 'p1:2');
+    const rRef = pRef.recs.find(r => r.id === 'p1:2');
+    intersectKnowledge(knSub.get('p1:2'), rSub.keys, rSub.flat, rSub.ties);
+    intersectKnowledge(knRef.get('p1:2'), rRef.keys, rRef.flat, rRef.ties);
+    assert.equal(spreadsLeft(knSub.get('p1:2')), spreadsLeft(knRef.get('p1:2')),
+      'shared-cache focusSet pass must match fresh unscoped pass identically');
+    assert(pBase.recs.find(r => r.id === 'p1:2'), 'base pass must keep p1:2');
+  } finally {
+    if (prevRowsShared === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
+    else process.env.ENCOREABLE_VERIFY_ROWS = prevRowsShared;
+  }
+
   // Full spectator inference with subFocusSetFor + wholeScope must keep every
   // real spread and narrow both the Wish/recoil component and the disjoint one.
   const specRes = await inferSpreads({ ...coupledGame, known: [false, false], battleDate: '2026-12-20' });

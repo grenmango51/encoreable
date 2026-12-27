@@ -10708,6 +10708,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     sync();
     if (state.ended) return;
     if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) {
+      changeOrdinal++;
       if (kind === 'damage') {
         damageContext.delete(rec.pokemon);
         damageDice.delete(rec.pokemon);
@@ -12413,6 +12414,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       Trec.hitPartners.add(Srec.id);
     }
     if (activeFocus && !blockedBySub && !activeFocus.has(Srec?.id) && !activeFocus.has(Trec?.id)) {
+      hitOrdinal++;
       pendingHits.delete(target);
       return real;
     }
@@ -13584,12 +13586,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!statReadHandlers.has(fn)) statReadHandlers.set(fn, /\b(getStat|calculateStat)\b/.test(String(fn)));
     return statReadHandlers.get(fn);
   };
-  let residualHealOrdinal = 0;
   let statStartOrdinal = 0;
   function runResidualHealGate(effect, fn, args, runFramed) {
     const target = args[0];
     const rec = target && typeof target === 'object' ? byPokemon.get(target) : null;
     if (!rec || rec.exact || !rec.chain || !target.hp || state.dry || state.ended) return runFramed();
+    if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return runFramed();
     if (lenient && prefix.hpOnly.size) return runFramed();
     if (couldBeDisguised(target)
       || (effect?.effectType === 'Item' && liveSlots().some(s => s.rec === rec && s.kind === 'item'))
@@ -13621,8 +13623,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       if (alreadyFull && prefix.cutoffAt === Infinity) return out;
     }
-    const ord = residualHealOrdinal++;
-    const probe = independent(() => natureMemo(`resheal|${ord}|${rec.id}|${M0}${passKey}`, () => {
+    const probe = independent(() => natureMemo(`resheal|${from}|${effect?.id || ''}|${rec.id}|${M0}${passKey}`, () => {
       const dry = (h) => guarded(() => {
         const undo = patchAll([{ pokemon: target, maxhp: M0, hp: h }]);
         let thrown = false;
@@ -13902,7 +13903,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // the log, and as the observing channel shows them.
   const damageDice = new Map();
   const damageLines = new Map();
-  let itemChecks = 0;
   let updateBatch = null;
   function settleUpdateGate({ rec, gate, name, ate, from, to, sampleLine }, batchTo) {
     const expected = sampleLine ? battleLines([sampleLine])[0] : null;
@@ -13958,12 +13958,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!rec || rec.exact || !rec.moved || rec.checked === rec.moved || !target.item || !target.getItem().onUpdate) {
       return origUpdate.call(this, eventid, target, ...rest);
     }
+    if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return origUpdate.call(this, eventid, target, ...rest);
     const itemHidden = liveSlots().some(slot => slot.rec === rec && slot.kind === 'item');
     const hiddenKey = itemHidden ? `${rec.moved}|${target.item}` : null;
     if (itemHidden && rec.checkedHidden === hiddenKey) return origUpdate.call(this, eventid, target, ...rest);
     sync();
     if (state.ended || awaited || critAwait) return origUpdate.call(this, eventid, target, ...rest);
-    const ord = itemChecks++;
+    const edgeAt = `${battle.log.length}|${target.item}`;
     // The edge is found between 1 HP and the whole bar. A Pokemon knocked out
     // is on neither side of it: what its item does at no HP is asked as well.
     const probes = independent(() => sameStart(() => {
@@ -13974,7 +13975,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const k of rec.chain ? rec.chain.keys() : rec.knKeys) {
         const M = maxHp(rec, KEY_HP[k]);
         if (edge.has(M)) continue;
-        const found = memo(`edge|${ord}|${rec.id}|${M}`, () => {
+        const found = memo(`edge|${edgeAt}|${rec.id}|${M}`, () => {
           const value = fireEdge(rec, M, near);
           if (VERIFY_ROWS && near && !sameAnswer(value, fireEdge(rec, M))) {
             throw new Error(`VERIFY_ROWS item threshold differs at ${rec.id}, max HP ${M}`);
@@ -13984,7 +13985,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!hiddenSlots.length) near = found.edge;
         edge.set(M, found.edge);
         sampleLine ||= found.line;
-        out.set(M, memo(`edge0|${ord}|${rec.id}|${M}`, () => itemProbe(rec, M, 0) !== null));
+        out.set(M, memo(`edge0|${edgeAt}|${rec.id}|${M}`, () => itemProbe(rec, M, 0) !== null));
       }
       return { edge, out, sampleLine };
     }), null);
