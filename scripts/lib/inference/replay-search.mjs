@@ -5355,11 +5355,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (validator.dex.gen < 6 && want[1] === '-damage' && Number.isFinite(best.score[2]) && !tagsOf(diff.expected).from) {
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const slot = shownBy(who), set = slot && !slot.pinned && best.sets[slot.s][slot.i];
-        const typed = set && set.moves.find(move => move.startsWith(`${name} `) && validator.dex.moves.get(move).id === toID(name));
-        if (typed && turns.slice(0, diff.turn).some(lines => lines.some(line => {
+        const selected = set && set.moves.find(move => move.startsWith(`${name} `) && validator.dex.moves.get(move).id === toID(name));
+        // Another type can change which attacking stat Showdown reads.
+        // Try the user's other abilities with that change before fitting IVs.
+        if (selected && slot.abilities.length > 1) {
+          const index = set.moves.indexOf(selected);
+          for (const patch of typed(slot)) {
+            if (!patch.moves || validator.dex.moves.get(patch.moves[index]).category === validator.dex.moves.get(selected).category) continue;
+            for (const ability of slot.abilities) {
+              if (ability !== set.ability && await tryChange(slot, { ...patch, ability })) break experiments;
+            }
+          }
+        }
+        if (selected && turns.slice(0, diff.turn).some(lines => lines.some(line => {
           if (!line.startsWith(`|move|${who}|`)) return false;
           const move = line.split('|')[3];
-          return move !== name && validator.dex.moves.get(move).category === validator.dex.moves.get(typed).category;
+          return move !== name && validator.dex.moves.get(move).category === validator.dex.moves.get(selected).category;
         }))) {
           const own = TeamValidator.fillStats(training.settled(set).ivs, training.ivCap);
           for (const stat of STAT_IDS) {
