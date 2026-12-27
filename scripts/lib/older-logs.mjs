@@ -382,11 +382,17 @@ function gen3(lines) {
     }
   }
   // An entry ability used to leave a stat lowered until after the
-  // residuals. Only move the restoration up if nobody acted in between.
+  // residuals, or even the first hit after an end-of-turn replacement.
   if (sooner) for (const [i, line] of out.entries()) {
     const holder = /^\|-enditem\|([^|]*)\|White Herb$/.exec(line)?.[1];
     if (!holder || out[i + 1] !== `|-clearnegativeboost|${holder}|[silent]`) continue;
-    const drop = out.findLastIndex((l, k) => k < i && (l.startsWith('|-unboost|') || l !== '|' && NEXT_ACTION.test(l)));
+    let drop = out.findLastIndex((l, k) => k < i && (l.startsWith('|-unboost|') || l !== '|' && NEXT_ACTION.test(l)));
+    // A hit with no further drop can have triggered the overdue update.
+    if (out[drop]?.startsWith('|move|') && out[drop].split('|')[4] === holder &&
+        out[i - 1].startsWith(`|-damage|${holder}|`) && out.slice(drop + 1, i - 1).every(l => /^\|-(?:supereffective|resisted|crit)\|/.test(l))) {
+      const turn = out.findLastIndex((l, k) => k < drop && l !== '|' && NEXT_ACTION.test(l));
+      if (out[turn]?.startsWith('|turn|')) drop = turn - 1;
+    }
     if (drop >= 2 && drop + 1 < i && out[drop].startsWith(`|-unboost|${holder}|`) &&
         /^\|-ability\|[^|]*\|[^|]*\|boost$/.test(out[drop - 1]) && out[drop - 2]?.startsWith('|switch|')) {
       out.splice(drop + 1, 0, ...out.splice(i, 2));
