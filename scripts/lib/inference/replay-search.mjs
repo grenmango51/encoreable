@@ -222,7 +222,9 @@ function weatherAt(diff, turns, dex) {
 // (Hidden Power), and with that whom to change first: its user, not the one it hit.
 // So does how much, in a weather that goes by the type.
 function mistypedBy(diff, turns, slots, dex) {
-  if (!weatherAt(diff, turns, dex) && (diff.index < 0 ||
+  // An ability can absorb the guessed type and heal instead of showing an immunity.
+  const absorbed = /^\|-heal\|.*\|\[from\] ability: .*\|\[of\] /.test(diff.actual);
+  if (!absorbed && !weatherAt(diff, turns, dex) && (diff.index < 0 ||
     ![diff.expected, diff.actual].some(line => /^\|-(?:supereffective|resisted|immune)\|/.test(line)))) return;
   const [, , who = '', name] = (turns[diff.turn] || []).slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|') || [];
   return slots.find(x => x.side === identSide(who) && x.name === identName(who) && x.variants.some(v => v.name.startsWith(`${name} `)));
