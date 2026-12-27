@@ -340,8 +340,10 @@ function rejectedShown(validator, set, hidden, legal) {
   if (reason) return { rule: `+item:${item.id}`, reason };
   // The validator itself holds what an event Pokemon has to be (a Terapagos could be female).
   for (const id of [...ruleTable.keys()].filter(id => id !== 'obtainablemisc').concat(ruleTable.has('obtainablemisc') ? 'obtainablemisc' : [])) {
+    // Showdown checks a nickname against other species inside validateSet.
+    // The clause's callback only checks duplicates across the team.
     const { onBegin, onValidateSet, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
-    if (onBegin || !onValidateSet && id !== 'obtainablemisc') continue;
+    if (onBegin || !onValidateSet && id !== 'obtainablemisc' && id !== 'nicknameclause') continue;
     const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
     if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
   }
