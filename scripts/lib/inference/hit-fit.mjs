@@ -1875,6 +1875,17 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!gifts.has(from)) gifts.set(from, new Map());
     gifts.get(from).set(to, [...gifts.get(from).get(to) || [], part]);
   }
+  // Several shares can also go to the same Pokemon. Try its maximum
+  // with all of theirs together, leaving each pair available alone.
+  const received = new Map();
+  for (const [from, others] of gifts) for (const [to, given] of others) {
+    if (!received.has(to)) received.set(to, new Map());
+    received.get(to).set(from, given);
+  }
+  for (const [to, others] of received) if (others.size > 1) {
+    if (!gifts.has(to)) gifts.set(to, new Map());
+    for (const [from, given] of others) gifts.get(to).set(from, [...gifts.get(to).get(from) || [], ...given]);
+  }
   // The maxima of those it gave some that go best with one of its own, and how many lines those still miss.
   const taking = (from, hp) => {
     from.taking ??= new Map();
