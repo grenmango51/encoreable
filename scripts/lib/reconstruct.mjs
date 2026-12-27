@@ -39,7 +39,7 @@ import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
-import { delayedOrder } from './older-logs.mjs';
+import { delayedOrder, delayedTarget } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
 
 const require = createRequire(import.meta.url);
@@ -5478,6 +5478,20 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   }
   const lines = observed.filter(l => typeof l === 'string');
   const fullSegments = splitTurns(lines);
+  // A delayed miss can annotate the preceding turn's last move.
+  // Compare each turn as it was printed at that request. The miss
+  // itself is still required when the delayed attack lands.
+  if (dex.gen === 3 && lines.some(line => line.startsWith('|-miss|'))) {
+    let last;
+    for (const segment of fullSegments) for (const [i, line] of segment.entries()) {
+      if (/^\|(?:move|-anim)\|/.test(line)) last = { segment, i };
+      if (!last || last.segment === segment || !line.startsWith('|-miss|')) continue;
+      const target = delayedTarget(segment[i - 1]);
+      if (target && target === line.split('|')[3]) {
+        last.segment[last.i] = last.segment[last.i].replace(/\|\[miss\]$/, '');
+      }
+    }
+  }
   if (fullSegments.length < 2) throw new Error('observed log has no complete turn');
 
   // Who was really sent in, and who really acted, is planned from the log with

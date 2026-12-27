@@ -386,6 +386,11 @@ const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after
 // charge, a recharge or a Perish Song as well.
 const FAINT_FIRST = Date.UTC(2026, 9, 19);
 const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
+export function delayedTarget(line) {
+  const end = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(line);
+  return end && Dex.forGen(3).moves.get(end[2]).flags?.futuremove && end[1];
+}
+
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
   // Some servers name the setter on entry damage. Read the same
@@ -430,13 +435,13 @@ function gen3(lines) {
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
     if (out[i].startsWith('|turn|')) { turn++; began = i; }
-    const delayed = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(out[i]);
-    if (delayed && Dex.forGen(3).moves.get(delayed[2]).flags?.futuremove) {
-      // A replacement request can publish the last move before the
+    const delayed = delayedTarget(out[i]);
+    if (delayed) {
+      // A turn boundary or replacement request can publish the last move before the
       // simulator appends the delayed attack's miss to it.
-      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed[1]) {
-        const last = out.findLastIndex((line, j) => j < i && j > began && /^\|(?:move|-anim)\|/.test(line));
-        if (last >= 0 && !out[last].includes('|[miss]') && out.slice(last + 1, i).some(line => line.startsWith('|switch|'))) {
+      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed) {
+        const last = out.findLastIndex((line, j) => j < i && /^\|(?:move|-anim)\|/.test(line));
+        if (last >= 0 && !out[last].includes('|[miss]') && (last < began || out.slice(last + 1, i).some(line => line.startsWith('|switch|')))) {
           out[last] += '|[miss]';
         }
       }
