@@ -689,6 +689,7 @@ export function delayedOrder(header, lines) {
   function hit(i) {
     const [, who, move] = /^\|-end\|(p[12]a: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
+    if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
     let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
     if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
     end++;

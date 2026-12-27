@@ -32,6 +32,21 @@ export default async ({ played, searchReplay }) => {
     }
   }
 
+  // One side takes no damage. The other faints before that immunity in the old log.
+  const safe = { species: 'Weavile', ability: 'Pressure', moves: ['Swords Dance'] };
+  const target = { species: 'Mankey', ability: 'Vital Spirit', moves: ['Bulk Up'] };
+  const pair = played('gen9ou', [[...team(0), safe], [...team(252), target]], ['team 12', 'team 12'],
+    [['move 1', 'move 1'], ['switch 2', 'switch 2'], ['move 1', 'move 1']], 0);
+  const old = pair.observed.map(l => l.startsWith('|t:|') ? '|t:|1708267708' : l);
+  const at = old.indexOf('|-immune|p1a: Weavile') - 1;
+  assert(at > 0 && old[at + 5] === '|faint|p2a: Mankey');
+  old.splice(at, 0, ...old.splice(at + 2, 4));
+  assert(verifiedReplay(old, pair.observed).match);
+  assert(!verifiedReplay(old.with(at + 5, '|-immune|p2a: Mankey'), pair.observed).match);
+  const swapped = await searchReplay({ ...pair, observed: old, known: [true, true], maxTrials: 1 });
+  assert(swapped.built.report.complete);
+  assert.equal(swapped.built.report.reorderedSlots, 3);
+
   // The actor who moved second can be the first to receive a hit.
   const mew = spe => [{ species: 'Mew', ability: 'Synchronize', moves: ['Future Sight', 'Calm Mind', 'Agility'], evs: { hp: 252, spe } }];
   const game = played('gen9nationaldex', [mew(0), mew(80)], ['team 1', 'team 1'],
