@@ -4031,12 +4031,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A chosen move can reach its original target because the user
       // is immune to what would have drawn it away.
       const redirected = differentTarget(want, got) && aimedMove(validator.dex, want[3]);
-      if (!activated && !redirected && (!hurt && (from || !effect) || same)) return false;
-      const set = base.sets[slot.s][slot.i], events = redirected ? ['Immunity'] : activated ? [] : [...SPARING, ...hurt ? ['Damage'] : []];
+      // A guessed item can cancel the ability announced on an immunity
+      // line. Removing it can also upset an earlier order.
+      const set = base.sets[slot.s][slot.i];
+      const immune = want[1] === '-immune' && want[2] === got[2] && got[1] === '-damage' &&
+        tagsOf(d.expected).from === `ability: ${set.ability}` && set.item;
+      if (!activated && !redirected && !immune && (!hurt && (from || !effect) || same)) return false;
+      const events = redirected ? ['Immunity'] : activated || immune ? [] : [...SPARING, ...hurt ? ['Damage'] : []];
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
       const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
-      const items = !slot.items.length ? [] : redirected ? await sparingItems(validator, base, slot, d.turn, events) :
+      const items = !slot.items.length ? [] : immune ? [''] : redirected ? await sparingItems(validator, base, slot, d.turn, events) :
         [...await askedByName(base, slot), ...activated || hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)];
       const spared = [];
       for (const { by, patch } of [...[...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability, '')).map(ability => ({ ability }))].map(patch => ({ by: slot, patch })), ...allies]) {
