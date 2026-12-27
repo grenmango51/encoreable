@@ -3439,6 +3439,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const model = new Battle({ formatid });
       try { return await inPlace(model, step); } finally { model.destroy(); }
     };
+    // Guesses on the bench can supply a move when the replay found none.
+    // Ask the callback about one move at a time, then replay the whole team.
+    const tryBench = async () => {
+      if (!failedOnlyIn(want, got)) return false;
+      const { dex } = validator, { onHit } = dex.moves.get(want[3]);
+      if (!/\.side\.pokemon\b[^]*\.moveSlots\b/.test(String(onHit))) return false;
+      const unused = id => onHit.call({ dex, field: { pseudoWeather: {} }, sample: a => a[0], actions: { useMove() {} } },
+        { side: { pokemon: [{ moveSlots: [{ id }] }] }, volatiles: {} }) === false;
+      const edits = [];
+      for (const slot of slots) {
+        if (slot.pinned || slot.side !== identSide(want[2]) || slot.name === identName(want[2])) continue;
+        const set = best.sets[slot.s][slot.i], optional = set.boxes?.standIns || [];
+        if (!optional.length) continue;
+        const moves = set.moves.filter(m => !optional.includes(m));
+        if (!moves.length) {
+          const pool = replayMovePool(dex, formatid, dex.species.get(set.species).id);
+          const move = pool && [...pool].find(unused);
+          if (!move) return false;
+          moves.push(dex.moves.get(move).name);
+        }
+        edits.push({ slot, patch: { moves } });
+      }
+      const first = edits.shift();
+      return first && tryChange(first.slot, first.patch, best, edits);
+    };
     // A move that failed only in the trial can go by every move its user knows (Last
     // Resort): the guesses for the ones not shown are what it failed for.
     const tryFewer = async () => {
@@ -5275,7 +5300,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      if (await tryFewer() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      if (await tryFewer() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
