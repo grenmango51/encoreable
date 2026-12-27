@@ -8713,7 +8713,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Damage event), all that changes above the largest amount is the
       // starting HP. Keep the order, tags, chosen faces and duplicates of
       // that path. Never extrapolate across its lethal boundary.
-      const translations = !modified && !hit.natureUnion && !support ? new Map() : null;
+      // A union over natures has the same property. Only the projection
+      // back to a particular stat needs more than these aligned arrays.
+      const translations = !modified && !support ? new Map() : null;
       for (const [g, [hp, d, h]] of groups) {
         const hitCached = prior?.get(g);
         if (hitCached) {
@@ -8753,7 +8755,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           count('damage tables shifted within a class');
           if (!VERIFY_ROWS) {
-            keep(g, translated);
+            if (hit.natureUnion) {
+              natureHpEntries += translated.pairs.length;
+              natureOutcomesDecoded += source.decoded;
+              byClass.set(key, { ...translated, decoded: source.decoded });
+            } else keep(g, translated);
             table.set(g, translated.pairs);
             rolls.set(g, translated.rs);
             lethal.set(g, translated.fatal);
@@ -8908,7 +8914,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (translated && (!sameRow(entry.pairs, translated.pairs) || !sameRow(entry.rs, translated.rs) || !sameRow(entry.fatal, translated.fatal))) {
           throw new Error(`a shifted damage table differs from the original on hit ${hit.ord}`);
         }
-        if (translations && !source && n && Number.isFinite(max)) translations.set(group, { h, max, entry });
+        if (translations && !source && n && Number.isFinite(max)) translations.set(group, { h, max, entry, decoded: natureOutcomesDecoded - decodedBefore });
         if (hit.natureUnion) natureHpEntries += n;
         else keep(g, entry);
         table.set(g, entry.pairs);
