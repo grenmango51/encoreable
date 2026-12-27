@@ -2000,6 +2000,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   for (const row of Object.values(usage?.sets || {})) {
     for (const item of row.items) popular.set(item, (popular.get(item) || 0) + 1);
   }
+  const struggled = observed.filter(line => /^\|move\|[^|]+\|Struggle\|/.test(line)).map(line => line.split('|')[2]);
   const teams = sets.map((team, s) => team.map((set, i) => {
     if (known[s]) return set;
     // What its teammates are known to hold can be all that the clause lets the team have of it.
@@ -2102,6 +2103,13 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     const variants = moveVariants(dex, set, prior, observed, side);
     slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants,
       working: abilities.filter(ability => !stopsItem(formatid, set, ability)) });
+    // A forced move late in a stay may reveal an item needed for
+    // earlier damage. Try the lock before fitting those hits.
+    if (!pinned && items.length && !clause && struggled.some(who => identSide(who) === side && identName(who) === name)) {
+      const choice = item => item.isChoice && canHold(current, set, item);
+      const item = items.map(name => dex.items.get(name)).find(choice) || dex.items.all().find(choice);
+      if (item) return withBoxes(set, { ...guesses[0], item: item.name });
+    }
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();

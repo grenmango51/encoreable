@@ -10,6 +10,6 @@ export default async ({ played, readOff, searchReplay }) => {
   assert(game.observed.includes('|move|p1a: Machop|Struggle|p2a: Snorlax'));
   const [ours] = readOff(game);
   Object.assign(ours[0], game.sets[0][0], { item: '' });
-  const result = await searchReplay({ ...game, sets: [ours, game.sets[1]], known: [false, true], maxTrials: 16 });
+  const result = await searchReplay({ ...game, sets: [ours, game.sets[1]], known: [false, true], maxTrials: 8 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 };
