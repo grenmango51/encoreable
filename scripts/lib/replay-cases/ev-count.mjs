@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { evKnowledge, evSets } from '../inference/evs.mjs';
+import { evKnowledge, evSets, evSummary } from '../inference/evs.mjs';
 
 // Count a small set of explicit EV/IV pairs independently. Adjacent
 // investments can have the same number of IVs but different masks.
@@ -20,9 +20,13 @@ export default async () => {
       .reduce((mask, iv) => (mask | (1 << iv)) >>> 0, 0));
   }
   kn.conditional.atk = [{ natures: ['Hardy'], pairs: kn.pairs.atk }];
+  // Adding a table that allows every input takes the other counting
+  // path. The budget must still bound every EV and IV in the summary.
+  const axes = [{ stat: 'def', groups: [{ natures: ['Hardy'], support: ['1ffffffff'] }] }];
   let count = 0;
   for (const [budget, ways] of totals.entries()) {
     count += ways;
     assert.equal(evSets({ ...kn, budget }), count);
+    assert.deepEqual(evSummary({ ...kn, budget, axes }), evSummary({ ...kn, budget }));
   }
 };

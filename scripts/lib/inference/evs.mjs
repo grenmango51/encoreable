@@ -354,23 +354,29 @@ export function evSeeds(kn, evs, preferred, ivs) {
 
 // For each value, the bit set names the profiles that can still afford
 // it when the other five stats take their least expensive allowed EVs.
-function evDomains(kn) {
+function evDomains(kn, counting = false) {
   const profiles = profilesOf(kn);
   const masks = statsWith(() => kn.axes ? Array(kn.cap + 1).fill(0n) : new Uint32Array(kn.cap + 1));
   // A profile per HP input makes thousands of them. Mark those in words, and
   // put the words of an EV together once.
   const words = Math.ceil(profiles.length / 32);
   const marks = kn.axes && statsWith(() => new Uint32Array((kn.cap + 1) * words));
+  // The spread counter charges the budget itself. Truncating a mask
+  // separately for each profile at the last affordable EV would split
+  // equivalent states. Keep the affordable marginals separately here.
+  const affordable = counting && marks && statsWith(() => new Uint8Array(kn.cap + 1));
   const ivs = statsWith(() => 0);
   const link = !kn.axes && kn.link && linkedDomains(kn, profiles, masks, ivs);
   for (const [i, { row, min, cost }] of profiles.entries()) {
     for (const s of link?.other || STAT_IDS) {
       const last = Math.min(kn.cap, kn.budget - cost + min[s]), mine = row[s];
       const into = marks ? marks[s] : masks[s], width = marks ? words : 1, at = marks ? i >> 5 : 0;
-      for (let ev = min[s]; ev <= last; ev++) {
+      for (let ev = min[s]; ev <= (affordable ? kn.cap : last); ev++) {
         const kept = mine ? mine[ev] : allIVs;
         if (!kept) continue;
         into[ev * width + at] |= 1 << i;
+        if (ev > last) continue;
+        if (affordable) affordable[s][ev] = 1;
         ivs[s] |= kept;
       }
     }
@@ -379,7 +385,7 @@ function evDomains(kn) {
     const row = Array.from(marks[s].subarray(ev * words, (ev + 1) * words), n => n.toString(16).padStart(8, '0'));
     masks[s][ev] = BigInt('0x' + row.reverse().join(''));
   }
-  const values = statsWith(s => sequence(kn.cap + 1).filter(v => masks[s][v]));
+  const values = statsWith(s => sequence(kn.cap + 1).filter(v => (affordable || masks)[s][v]));
   return { profiles, masks, ivs, values, link };
 }
 
@@ -482,7 +488,11 @@ function evCount(kn, { profiles, masks, link }) {
     const next = new Map(), classes = [];
     for (let ev = 0; ev <= kn.cap; ev++) if (!ev || row[ev] !== row[ev - 1]) classes.push(ev);
     for (const [before, ways] of counts) {
-      for (let i = 0; i < classes.length;) {
+      let low = 0, high = kn.budget;
+      while (low <= high && !ways[low]) low++;
+      while (low <= high && !ways[high]) high--;
+      if (low > high) continue;
+      for (let i = 0; i < classes.length && low + classes[i] <= kn.budget;) {
         const first = classes[i], after = before & row[first];
         do i++; while (i < classes.length && (before & row[classes[i]]) === after);
         if (!after) continue;
@@ -490,7 +500,8 @@ function evCount(kn, { profiles, masks, link }) {
         if (!next.has(after)) next.set(after, empty());
         const out = next.get(after);
         let sum = 0;
-        for (let cost = first; cost <= kn.budget; cost++) {
+        const last = Math.min(kn.budget, high + end - 1);
+        for (let cost = low + first; cost <= last; cost++) {
           sum += ways[cost - first];
           if (cost >= end) sum -= ways[cost - end];
           out[cost] += sum;
@@ -612,7 +623,7 @@ export function evSets(kn) {
 }
 
 export function evSummary(kn) {
-  const domains = evDomains(kn);
+  const domains = evDomains(kn, true);
   const ivs = statsWith(s => bounds(sequence(kn.ivCap + 1).filter(iv => domains.ivs[s] & bit(iv))));
   const natures = [...new Set(domains.profiles.filter(p => p.cost <= kn.budget).flatMap(p => p.names).filter(Boolean))];
   return {
