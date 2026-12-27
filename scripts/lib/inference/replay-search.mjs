@@ -4067,7 +4067,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the stats that every line before needs.
     const tryHealers = async () => {
       const slot = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      if (!slot || slot.pinned || !slot.items.length || !Number.isFinite(best.score[2])) return false;
+      if (!slot || !Number.isFinite(best.score[2])) return false;
+      // A heal from another stat can be cut at full HP. Scale the stat
+      // by what Showdown offered before the cut, not the two percentages.
+      if (!want[4] && !got[4]) {
+        const { hits } = await readHits(best, slots, turns, channel, diff, halves);
+        const hit = hits.find(h => h.key === position && h.gained && h.raises?.slot);
+        const room = hit?.exact?.room(hit.max);
+        if (room && Number.isFinite(room[1]) && !hit.raises.slot.pinned) {
+          const { slot: donor, stat } = hit.raises, model = new Battle({ formatid });
+          try {
+            const range = room.map(hp => hp / hit.top);
+            const patch = scaledStat(model, best.sets[donor.s][donor.i], stat, (range[0] + range[1]) / 2,
+              options.sets[donor.s][donor.i].nature, training, false, range);
+            if (await tryChange(donor, patch)) return true;
+          } finally { model.destroy(); }
+        }
+      }
+      if (slot.pinned || !slot.items.length) return false;
       for (const item of await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
         // Stats alone move a heal by a point or two, which is less than the item does.
