@@ -517,6 +517,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       return;
     }
     const doubts = { stays: open.filter(stay => !stay.proved && !forced.includes(stay.at)).map(stay => ({ ...stay, line: lines[stay.at], slot: lines[stay.at].split('|')[2].slice(0, 3) })), asked: new Map() };
+    if (from) doubts.previous = from.trial;
     const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts },
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
     if (trial) readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });

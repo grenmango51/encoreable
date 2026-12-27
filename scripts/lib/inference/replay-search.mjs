@@ -2439,6 +2439,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     return next;
   };
   let best = resume || await test(teams);
+  // A new reading of a late disguise can leave the entire opening
+  // intact. Replay the earlier guesses once under the new identities,
+  // keeping this reading's moves, revealed equipment and pinned sets.
+  const prior = !resume && options.doubts?.previous;
+  if (prior && !best.built.report.complete && !done() &&
+      prior.built.report.diffs[0].turn > best.built.report.diffs[0].turn) {
+    delete options.doubts.previous;
+    let kept = teams;
+    for (const slot of slots) {
+      const { s, i } = slot, was = prior.sets[s][i], set = teams[s][i];
+      if (slot.pinned || set.species !== was?.species || set.name !== was.name) continue;
+      const { nature = was.nature, ...evs } = prior.picks[s][i];
+      kept = replace(kept, slot, { nature, evs, ivs: was.ivs,
+        ...slot.abilities.includes(was.ability) && { ability: was.ability },
+        ...slot.items.includes(was.item) && { item: was.item } });
+    }
+    const carried = await test(kept, prior, 'redraw');
+    if (carried && better(carried.score, best.score)) best = carried;
+  }
   const redrawn = new Set(), walked = new Set(), solved = new Set();
   const fitted = new Set();
   const chaining = order === 'chain';
