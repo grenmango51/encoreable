@@ -241,7 +241,9 @@ function beforeEating(lines, at) {
   }
   return first;
 }
-const OVER = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
+// A replacement reveals the same combatant in the middle of the hit.
+// The item waiting for that move to finish waits through the reveal.
+const OVER = /^\|(?:$|(?:move|switch|drag|cant|turn|upkeep|win|tie|-terastallize|-mega|-burst|-zpower)(?:\||$)|-activate\|[^|]*\|(?:confusion|ability: Dancer|move: (?:Attract|Struggle))(?:\||$)|-prepare\|.*\|\[premajor\]$)/;
 // A cure or a silent end on the way out belongs to the next
 // switch, even when two Pokemon leave one after the other.
 function beforeLeaving(lines, at, next, start = 0) {
