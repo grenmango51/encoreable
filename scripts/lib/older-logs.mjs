@@ -646,11 +646,10 @@ function givenFirst(lines) {
     // Between allies it names neither ability.
     const [, user, one, two, target] = /^\|-activate\|([^|]*)\|move: Skill Swap\|([^|]*)\|([^|]*)\|\[of\] ([^|]*)$/.exec(line) || [];
     if (!user) continue;
-    let end = i + 1;
     // An Eject Pack waits for both of them, and so does a White Herb.
-    // A confusion check already belongs to the next action.
-    while (lines[end]?.startsWith('|-') && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(lines[end]) &&
-      !/^\|-(?:activate|end)\|[^|]*\|confusion$/.test(lines[end])) end++;
+    let end = from(lines, i + 1, l => l.startsWith('|-') && !OVER.test(l) && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(l));
+    const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[end])?.[1];
+    if (mover) end = beforeMoving(lines, end, mover);
     // A copy names its holder directly. A blocked drop is part of the other
     // ability's announcement, even when it names the one that blocked it.
     const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (
