@@ -5349,6 +5349,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFailedMove() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      // A guessed item can change what weather the user sees, so it
+      // prepares without attacking. Refit earlier hits without it.
+      if (want[1] === '-anim' && got[1] !== '-anim' &&
+          turns[diff.turn][diff.index - 1]?.startsWith(`|-prepare|${want[2]}|`)) {
+        const user = shownBy(want[2]);
+        if (user?.items.length && best.sets[user.s][user.i].item) {
+          const bare = await test(replace(best.sets, user, { item: '' }), best);
+          if (bare && better(bare.score, next.score)) next = bare;
+          if (bare && !further() && readable(bare) && !await mend(bare)) await solveHits(bare);
+          if (further()) break experiments;
+        }
+      }
       // A hit can transfer the user's remaining HP. Its earlier rounded
       // display may stand for several values distinguishable here.
       if (want[1] === '-damage' && Number.isFinite(best.score[2])) {
