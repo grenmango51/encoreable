@@ -39,6 +39,7 @@ import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
+import { delayedOrder } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
 
 const require = createRequire(import.meta.url);
@@ -128,6 +129,23 @@ export function splitTurns(lines) {
   return segments;
 }
 
+// Only a release inserted for an older log can trade places with
+// the preceding heal. Both lines still have to match in full.
+function placeReleases(want, got) {
+  let placed = want;
+  for (let i = 1; i < want.length; i++) {
+    if (!want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]')) continue;
+    if (placed === want) placed = want.slice();
+    const end = want[i].slice(0, -'|[unplaced]'.length);
+    placed[i] = end;
+    if (got[i - 1] === end && want[i - 1].startsWith('|-heal|')) {
+      placed[i - 1] = end;
+      placed[i] = want[i - 1];
+    }
+  }
+  return placed;
+}
+
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
 export function verifiedReplay(observed, replayed, details = false) {
@@ -136,7 +154,8 @@ export function verifiedReplay(observed, replayed, details = false) {
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
-  const want = hard(observed), got = hard(replayed);
+  const lines = hard(observed), got = hard(replayed);
+  const want = placeReleases(delayedOrder(observed, lines)?.(got) ?? lines, got);
   let i = 0, opening = 0, start = 0;
   while (i < want.length && got[i] === want[i]) {
     const m = /^\|turn\|(\d+)$/.exec(want[i++]);
@@ -1369,10 +1388,14 @@ function choiceFor(side, plan, state, notes) {
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
           const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
-          return { ...m, j, prio, miss };
+          // A field effect may already put the move outside the order
+          // its base priority would fit. Try one that fits now before
+          // the Speed comparison, which can still change this turn.
+          return { ...m, j, prio, miss, outside: prio < minPrio || prio > maxPrio };
         })
         .filter(m => !m.disabled && (!named || m.id === hint))
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
+          || Number(a.outside) - Number(b.outside)
           || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
           || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
@@ -1950,7 +1973,7 @@ const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
 
 // The observed turn stays what it is over every rebuild.
-const observedTurns = new WeakMap();
+const observedTurns = new WeakMap(), delayedTurns = new WeakMap(), looseTurns = new WeakSet();
 
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
@@ -1966,7 +1989,13 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
   };
   const hard = lines => battleLines(lines).filter(l => !soft(l));
   const seen = segments[k] || [];
-  if (!observedTurns.has(seen)) observedTurns.set(seen, hard(seen));
+  if (!observedTurns.has(seen)) {
+    const lines = hard(seen);
+    observedTurns.set(seen, lines);
+    const order = lines.some(l => l.startsWith('|-end|')) && delayedOrder(segments[0], lines);
+    if (order) delayedTurns.set(seen, order);
+    if (lines.some(l => l.endsWith('|[unplaced]'))) looseTurns.add(seen);
+  }
   let wantHard = observedTurns.get(seen);
   let gotHard = hard(onChannel(slice, channel));
   let exactUpTo = 0;
@@ -1980,6 +2009,8 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     exactUpTo = known.partial ? proved.length : Infinity;
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
+  if (!known) wantHard = delayedTurns.get(seen)?.(gotHard) ?? wantHard;
+  if (looseTurns.has(seen)) wantHard = placeReleases(wantHard, gotHard);
   if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
@@ -6943,6 +6974,12 @@ async function reconstructOnce({
     const lines = onChannel(run.rawLog, channel), entry = switchAfter(lines, lines.indexOf(last.actual, lines.lastIndexOf(`|turn|${last.turn}`)));
     if (entry) last.entry = entry;
   }
+  const reorderedSlots = complete && segments.findIndex((segment, k) => {
+    const order = delayedTurns.get(segment);
+    if (!order) return false;
+    const printed = battleLines(onChannel(run.rawLog.slice(run.starts[k], run.starts[k + 1]), channel));
+    return order(printed) !== observedTurns.get(segment);
+  });
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
@@ -6967,6 +7004,7 @@ async function reconstructOnce({
       stop: complete ? 'complete' : stop,
       limits: [...common.limits].sort(),
       verifiedThroughTurn,
+      ...(reorderedSlots > 0 && { reorderedSlots }),
       turns: segments.length - 1,
       attempts: common.tally.plays,
       backtracks,
