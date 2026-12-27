@@ -10,7 +10,8 @@ export default async ({ played, searchReplay }) => {
     [{ species: 'Ribombee', ability: 'Shield Dust', moves: ['Moonblast'] }],
   ], ['team 12', 'team 1'], [['move 1', 'move 1']], 0);
   const old = play(format + '@@@illusionlevelmod');
-  const at = date => old.observed.filter(l => !l.startsWith('|rule|Illusion Level Mod:')).map(l =>
+  assert(old.observed.some(l => l.startsWith('|-hint|Illusion Level Mod is active,')));
+  const at = date => old.observed.filter(l => !/^\|(?:rule|-hint)\|Illusion Level Mod/.test(l)).map(l =>
     l.startsWith('|t:|') ? '|t:|' + Date.parse(date) / 1000 : l);
   const observed = at('2025-01-28');
   assert(observed.some(l => l.startsWith('|switch|p1a: Starly|Starly, L60,')));
