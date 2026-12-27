@@ -1778,7 +1778,7 @@ export function attachSpeed(battle, {
   // have needed different items or different investments on the
   // other side. Keep one stored Speed and one item on each side.
   // All other choices, including abilities, can vary at each sort.
-  const pairedSpeeds = pairs => {
+  const pairedSpeeds = (pairs, refused) => {
     if (!pairs.some(([a]) => a.fast !== pairs[0][0].fast)) return;
     // Count the whole product before using any of it. A large pair
     // stays at the independent bounds already read.
@@ -1794,8 +1794,10 @@ export function attachSpeed(battle, {
         for (const id of speed.groups.keys()) ids.add(id);
         if (queue) for (const id of queue.groups.keys()) ids.add(id);
       }
-      const classes = new Map();
-      for (const id of ids) {
+      const held = read[0]?.speed;
+      const items = (held?.ids || ['']).filter(id => !refused.get(rec.id)?.has(id));
+      const classes = new Map(), byItem = new Map();
+      for (const id of new Set(items.map(id => ids.has(id) ? id : ''))) {
         const profile = orders.map(({ speed, queue, fast, other }) => {
           if (other) return { p: other.priority ?? 0, table: other.bound.table };
           const rows = speed.groups.get(id) || speed.groups.get('');
@@ -1805,9 +1807,12 @@ export function attachSpeed(battle, {
           return { p: best(...ps), table: Float64Array.from(rows[0].table, (_, i) => best(...rows.map(r => r.table[i]))) };
         });
         if (profile.some(row => !row || row.table.length !== rec.flat.spe.length)) return;
-        classes.set(profile.map(({ p, table }) => p + ':' + table.join()).join('|'), profile);
+        const key = profile.map(({ p, table }) => p + ':' + table.join()).join('|');
+        if (!classes.has(key)) classes.set(key, { profile, fits: false });
+        byItem.set(id, classes.get(key));
       }
-      return { rec, classes: [...classes.values()], live: new Uint8Array(rec.flat.spe.length) };
+      const lost = () => held ? items.filter(id => !byItem.get(ids.has(id) ? id : '').fits) : [];
+      return { rec, held, lost, classes: [...classes.values()], live: new Uint8Array(rec.flat.spe.length) };
     };
     const a = profiles(0), b = profiles(1);
     if (!a || !b || cells * a.classes.length * b.classes.length > limit) return;
@@ -1815,21 +1820,27 @@ export function attachSpeed(battle, {
       const checks = [];
       let possible = true;
       for (const [k, [first]] of pairs.entries()) {
-        const [fast, slow] = first.fast ? [left[k], right[k]] : [right[k], left[k]];
+        const [x, y] = [left.profile[k], right.profile[k]];
+        const [fast, slow] = first.fast ? [x, y] : [y, x];
         if (fast.p < slow.p) { possible = false; break; }
-        if (fast.p === slow.p) checks.push({ fast: first.fast, x: left[k].table, y: right[k].table });
+        if (fast.p === slow.p) checks.push({ fast: first.fast, x: x.table, y: y.table });
       }
       if (!possible) continue;
       for (let i = 0; i < a.live.length; i++) if (a.rec.flat.spe[i]) {
         for (let j = 0; j < b.live.length; j++) if (b.rec.flat.spe[j]) {
           if (checks.every(({ fast, x, y }) => !(fast ? outOfOrder(x[i], y[j]) : outOfOrder(y[j], x[i])))) {
+            left.fits = right.fits = true;
             a.live[i] = b.live[j] = 1;
           }
         }
       }
     }
-    if (!a.live.some(Boolean)) return;
-    for (const { rec, live } of [a, b]) {
+    if (!a.live.some(Boolean) || [a, b].some(side => side.lost().includes(side.held?.actual))) return;
+    for (const { rec, live, lost } of [a, b]) {
+      for (const item of lost()) {
+        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
+        refused.get(rec.id).add(item);
+      }
       if (!live.some((v, i) => v !== rec.flat.spe[i])) continue;
       const before = measure(rec);
       rec.flat.spe.set(live);
@@ -1888,7 +1899,7 @@ export function attachSpeed(battle, {
       const cut = cutOf(rec, before);
       if (cut) events.push({ turn: battle.turn, what: `${label(rec)}'s orders with one held item`, cuts: [cut] });
     }
-    for (const pair of pairedOrders.values()) pairedSpeeds(pair);
+    for (const pair of pairedOrders.values()) pairedSpeeds(pair, refused);
     for (const rule of rules) {
       // Counting all spreads and collecting the two grids costs far
       // more than applying an order. Only measure when the rule drops a

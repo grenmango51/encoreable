@@ -2018,7 +2018,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       checks.push(...answer.checks);
       if (answer.hiddenTaint) uncertain(0, 'Speed', 'a hidden equipment effect was not resolved');
       else if (!replaced.length && !pin) {
-        for (const [id, excluded] of channel > 0 && known[channel - 1] && !possible.size && answer.refused || []) {
+        // The orders of two unknown spreads use both full Speed tables.
+        // An item that fails even with every opposing value available
+        // is excluded in a spectator view too. The holder must be certain.
+        for (const [id, excluded] of !possible.size && answer.refused || []) {
           const choices = equipment.get(id);
           const items = choices.items.filter(item => !excluded.has(toID(item)));
           if (items.length) choices.items = items;

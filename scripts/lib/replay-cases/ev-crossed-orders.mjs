@@ -25,4 +25,25 @@ export default async ({ played, readOff }) => {
   }
   assert(!acceptsEVs(fast, { spe: 252 }, 'Serious', {}));
   assert(!acceptsEVs(slow, { spe: 0 }, 'Serious', {}));
+  const first = result.equipment.get('p1:0').items, second = result.equipment.get('p2:0').items;
+  assert(first.includes('Iron Ball') && first.includes('Power Weight'));
+  assert(second.includes('') && second.includes('Choice Scarf'));
+  assert(!first.includes('') && !second.includes('Iron Ball'));
+
+  // The same reversal need not require equal Speeds. Check the
+  // simulator's changed priority with an item excluded above.
+  const changed = played('gen9ou', [
+    [{ species: 'Jolteon', ability: 'Volt Absorb', moves: ['Calm Mind'], evs: { hp: 4, spe: 252 } }],
+    [{ species: 'Torkoal', ability: 'Shell Armor', item: 'Iron Ball', moves: ['Protect', 'Iron Defense'], evs: { hp: 4 } }],
+  ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 2']], 0, '1,2,3,2');
+  const guesses = readOff(changed);
+  guesses[1][0].ability = 'Shell Armor';
+  const open = await inferSpreads({ ...changed, sets: guesses, known: [false, false] });
+  assert(open.complete);
+  assert.deepEqual(open.warnings, []);
+  for (const [s, [set]] of changed.sets.entries()) {
+    const id = `p${s + 1}:0`;
+    assert(acceptsEVs(open.knowledge.get(id), set.evs, set.nature, set.ivs || {}));
+    assert(open.equipment.get(id).items.includes(set.item || ''));
+  }
 };

@@ -24,6 +24,8 @@ export default async ({ played, readOff }) => {
     const [set] = sets[0];
     assert(acceptsEVs(kn, set.evs, set.nature, set.ivs || {}));
   }
+  const items = r.equipment.get('p1:0').items;
+  assert(items.includes('') && items.includes('Iron Ball') && !items.includes('Choice Scarf'));
   const middle = { nature: 'Serious', evs: { spe: 48 } };
   assert(!acceptsEVs(kn, middle.evs, middle.nature, {}));
 
