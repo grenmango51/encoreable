@@ -4358,7 +4358,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Silencing one entrant can expose an effect another avoided.
         // Try the items Showdown checked on the new recipient.
         const recipient = changed.size && ['-activate', '-damage'].includes(kind) && shownBy(who);
-        if (recipient?.items.length && !changed.has(`${recipient.side}:${recipient.i}:item`)) {
+        if (recipient && recipient.items.length && !changed.has(`${recipient.side}:${recipient.i}:item`)) {
           for (const item of await askedByName(base, recipient)) {
             if (await tryChange(recipient, { item }, base)) return true;
           }
