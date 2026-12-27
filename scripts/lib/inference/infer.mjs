@@ -2881,7 +2881,7 @@ function natureReader(dex, id) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, cache = new Map(), simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null, focusSet = null,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -2893,7 +2893,7 @@ async function settleClosedFocus({
     if (pass > 0 && (Date.now() >= deadline || eventsNow() >= eventDeadline)) break;
     const basePass = await readEvidence({
       inputLog, observed, channel, knowledge: kn, cache, simCache, record: false,
-      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates,
+      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates, focusSet,
     });
     orders = basePass.orders || [];
     let moved = false;
@@ -2934,7 +2934,7 @@ async function settleClosedFocus({
         passKn.set(id, sub);
         const { pass: subPass } = await readNature(nat, sub, () => readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          joints: false, hidden: activeHidden, natureHits: id, natureOf: id, disguiseCandidates,
+          joints: false, hidden: activeHidden, natureHits: id, natureOf: id, disguiseCandidates, focusSet,
         }));
         const r = subPass.recs.find(x => x.id === id);
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
@@ -3859,6 +3859,38 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
     const equipClasses = new Map(); // pid -> [{ items, abilities, knowledge, orders? }]
+    const stage2bComplete = new Set();
+    const focusSetFor = (() => {
+      if (disguiseCandidates?.size || (best.coupled ?? Infinity) < Infinity || !best.hitPartners?.size
+        || ![...best.hitPartners.values()].some(v => v?.length)) return () => null;
+      if (lines.some(l => /^\|-(?:transform|copyboost|swapboost)|(?:Guard|Power|Speed) Swap|Pain Split|Baton Pass/.test(l))) return () => null;
+      const adj = new Map();
+      const addEdge = (a, b) => {
+        if (!a || !b || a === b) return;
+        if (prunedBaseKn.get(a)?.known || prunedBaseKn.get(b)?.known) return;
+        let sa = adj.get(a); if (!sa) adj.set(a, sa = new Set()); sa.add(b);
+        let sb = adj.get(b); if (!sb) adj.set(b, sb = new Set()); sb.add(a);
+      };
+      for (const map of [best.partners, best.hitPartners]) {
+        if (!map) continue;
+        for (const [id, list] of map) for (const oid of list || []) addEdge(id, oid);
+      }
+      const memo = new Map();
+      return (pid) => {
+        if (!pid) return null;
+        if (memo.has(pid)) return memo.get(pid);
+        const comp = new Set([pid]);
+        const q = [pid];
+        while (q.length) {
+          const cur = q.pop();
+          for (const nxt of adj.get(cur) || []) {
+            if (!comp.has(nxt)) { comp.add(nxt); q.push(nxt); }
+          }
+        }
+        memo.set(pid, comp);
+        return comp;
+      };
+    })();
     const MAX_EQUIP_CLASSES = 48;
     const doublesSpectator = doubles && !known.some(Boolean);
     let stage2bChanged = false;
@@ -3988,7 +4020,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const res = await settleClosedFocus({
             inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
             focusId: pid, hidden: classHidden, cache: cacheFor(swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
-            ...QUICK_READ,
+            focusSet: focusSetFor(pid), ...QUICK_READ,
           });
           if (!res.empty && res.focusKn) {
             intersectKnowledge(prunedBaseKn.get(pid), maskKeys(res.focusKn.keys), res.focusKn.dom, res.focusKn.ties, res.focusKn.natures);
@@ -4003,6 +4035,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
           }
           count(`closed 2B single-class reads, ${spreadsLeft(prunedBaseKn.get(pid)) < beforeSp ? 'narrower' : 'as wide'} events`, eventsNow() - oneEv);
+          if (complete) stage2bComplete.add(pid);
           equipClasses.set(pid, [{
             items: only.items, abilities: only.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)),
             ...(complete && res.orders?.length ? { orders: res.orders } : {}),
@@ -4046,7 +4079,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, cache: cacheFor(swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
-          ...QUICK_READ,
+          focusSet: focusSetFor(pid), ...QUICK_READ,
         }));
         const preOutcome = pre.empty ? 'emptied' : pre.focusKn && spreadsLeft(pre.focusKn) < entry.beforeSp ? 'narrower' : 'as wide';
         count(`closed 2B class prefix reads, ${preOutcome} events`, eventsNow() - preEv);
@@ -4135,7 +4168,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           survivingItems.set(pid, nextItems);
           survivingAbilities.set(pid, nextAbils);
           equipClasses.set(pid, surviving);
-          if (!entry.budgetHit) propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+          if (!entry.budgetHit) {
+            stage2bComplete.add(pid);
+            propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
+          }
         }
       }
     }
@@ -4175,7 +4211,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: Object.keys(hidden).length ? hidden : null, cache: cacheFor(c.reread.inputLog), simCache, disguiseCandidates, deadline,
-          eventDeadline: stage2EventDeadline, ...QUICK_READ,
+          eventDeadline: stage2EventDeadline, focusSet: focusSetFor(pid), ...QUICK_READ,
         });
         count('closed classes read again on narrower hidden lists');
         count('closed 2B rereads events', eventsNow() - rrEv);
@@ -4243,7 +4279,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     if (expandedFormat(formatid) && channel && known?.[channel - 1]) {
       const open = fielded.filter(({ s, i }) => {
         const id = `p${s + 1}:${i}`;
-        return finalHidden[id]?.items?.length > 8 && spreadsLeft(prunedBaseKn.get(id)) === spreadsLeft(blank.get(id));
+        return finalHidden[id]?.items?.length > 8 && !stage2bComplete.has(id);
+      }).sort((a, b) => {
+        const spA = spreadsLeft(prunedBaseKn.get(`p${a.s + 1}:${a.i}`));
+        const spB = spreadsLeft(prunedBaseKn.get(`p${b.s + 1}:${b.i}`));
+        const fullA = spA === spreadsLeft(blank.get(`p${a.s + 1}:${a.i}`)) ? 0 : 1;
+        const fullB = spB === spreadsLeft(blank.get(`p${b.s + 1}:${b.i}`)) ? 0 : 1;
+        return fullA - fullB || spB - spA;
       });
       const groupStart = eventsNow();
       const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
@@ -4285,7 +4327,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             }
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, focusSet: focusSetFor(pid), ...QUICK_READ,
             });
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
@@ -5130,6 +5172,8 @@ async function inferOnce({
       seen: new Set(first.recs.filter(r => r.seen).map(r => r.id)),
       lent: new Map(first.recs.map(r => [r.id, r.lent || []])),
       partners: new Map(first.recs.map(r => [r.id, r.partners || []])),
+      hitPartners: new Map(first.recs.map(r => [r.id, r.hitPartners || []])),
+      coupled: first.coupled ?? Infinity,
       initial,
       afterFirst,
       passes,
@@ -8196,6 +8240,9 @@ async function inferOnce({
     lost,
     stop: itemConflict ? 'item-clause' : stop,
     emptiedIds,
+    partners: result.partners,
+    hitPartners: result.hitPartners,
+    coupled: result.coupled ?? Infinity,
   }, triedReadings);
 
   // Where the search starts decides, more than anything, whether a hard battle

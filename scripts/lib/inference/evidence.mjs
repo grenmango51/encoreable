@@ -4167,6 +4167,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
       needsNaturePass: recMeta[i].needsNaturePass,
       lent: recMeta[i].lent,
       partners: recMeta[i].partners,
+      hitPartners: recMeta[i].hitPartners || recMeta[i].partners,
     })),
     orders,
     scaffoldOrders,
@@ -4183,7 +4184,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, natureOf = null, disguiseCandidates = null, guide = false }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, natureOf = null, disguiseCandidates = null, guide = false, focusSet = null }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
@@ -4232,10 +4233,10 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
     }
   }
   if (traceOnly) return null;
-  const recordTrace = !ev && (!lenient || guide === true) && !truth && !hiddenAny && !cache.has(traceKey);
+  const recordTrace = !ev && !focusSet && (!lenient || guide === true) && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates,
+    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, focusSet,
   });
 }
 
@@ -4255,7 +4256,7 @@ async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -4293,7 +4294,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
           rawCache: cache, pureCache: simCache,
-          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, readTraining,
+          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, readTraining, focusSet,
         });
       }
       await stream.write(line);
@@ -4586,7 +4587,8 @@ function watchProp(p, prop, onGet) {
   return () => Object.defineProperty(p, prop, { ...desc, value: cur });
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, rawCache = cache, pureCache = simCache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, rawCache = cache, pureCache = simCache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null }) {
+  const activeFocus = focusSet instanceof Set && !record && !keepJoints && !readTraining && !ev ? focusSet : null;
   const VERIFY_TRACE = verifyTrace();
   const VERIFY_ROWS = verifyRows();
   const misses = rememberEmptyHandlers(battle, VERIFY_ROWS);
@@ -4915,6 +4917,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Every other Pokemon whose Stat Points a hit read together with this
       // one's: whom narrowing this one can narrow, through a hit.
       rec.partners = new Set();
+      rec.hitPartners = new Set();
       rec.damagedBy = new Set();
       let settingSpecies = 0;
       pokemon.storedStats = new Proxy(pokemon.storedStats, {
@@ -4996,7 +4999,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // An equipment pass asks for the stat support of its holder, or of
   // every holder when the whole team is being settled.
   const projectNature = natureHits?.project;
-  const natureFocus = typeof natureHits === 'string' ? natureHits : null;
+  const natureFocus = typeof natureHits === 'string' ? natureHits
+    : typeof projectNature === 'string' ? projectNature : null;
   function damageDep(rec, stat) {
     const dep = depOf(rec, stat);
     if (dep || !natureHits || rec.unmapped.has(stat) || (!FLAT.includes(stat) && !KEY_DIM[stat])) return dep;
@@ -5547,7 +5551,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const probe = prep.trainingSlots?.length && (byPokemon.get(pokemon)?.kn.known ||
           (training?.fixedDamage && moveObj.damage) ||
           recs.some(rec => rec.kn.known && rec.exact && rec.pokemon.isActive));
-        const slots = (natureHits || probe) && !outer && moveObj.category !== 'Status' ? liveSlots() : [];
+        const focusActive = !activeFocus || battle.sides.some(s => s.active.some(p => p && activeFocus.has(byPokemon.get(p)?.id)));
+        const slots = (natureHits || probe) && !outer && focusActive && moveObj.category !== 'Status' ? liveSlots() : [];
         if (!slots.length) return useMove.call(this, move, pokemon, options);
         const pokemonInBattle = battle.sides.flatMap(side => side.pokemon);
         const start = snapshot(battle, pokemonInBattle);
@@ -6957,7 +6962,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && readList.every(r => r.ds.length === 1)) {
         const open = readList.flatMap(r => r.ds.filter(d => d.variants));
         natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length
-          && (!natureFocus || [...vars.values()].some(x => x.owner === natureFocus));
+          && (!natureFocus || [...vars.values()].some(x => x.owner === natureFocus || activeFocus?.has(x.owner)));
       }
       const supported = supportedShape && (!unresolvedNature.size || natureUnion);
       const modReadsSourceOrStat = sStages.has('mod') || statIn(['mod']);
@@ -7091,7 +7096,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         .some(id => bearing(slot, id, readied, true)));
       if (preparedBy) {
         hit.supported = false;
-        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
+        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus || activeFocus?.has(S.id) || activeFocus?.has(T.id)) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
           hit.preparation = prepLooked;
           return hit;
         }
@@ -7287,16 +7292,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return out;
     };
-    const canonAssign = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id])
-      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const patchShape = `${hit.readers.map(r => `${r.who}:${r.key}`).join(',')}|${hit.targetHp ? 1 : 0}${hit.sourceHp ? 1 : 0}`;
+    const patchKey = patches => JSON.stringify(patches.map(p => [p.pokemon === source ? 0 : p.pokemon === target ? 1 : p.pokemon.fullname, p.stats, p.maxhp, p.hp]));
     const altBuckets = !ev && !readTraining && hit.alts && !checkingHidden && !checkHiddenRows && !hiddenTaint && !hit.onReal
-      ? hit.alts.map(alt => alternativeRows(rawCache, JSON.stringify([
-        ord, S.id, T.id, move.id, crit, canonAssign(alt), prepared && canonAssign(prepared.assign), prepared?.startKey || '',
-      ])))
+      ? hit.alts.map(alt => {
+        const sig = withHidden(alt, () => internHitSig(buildHitSig(source, target, hit)));
+        return alternativeRows(pureCache, `alt|${patchShape}|${sig}`);
+      })
       : null;
     const readAltRow = (patches, posts) => {
       const useBuckets = altBuckets && !hiddenTaint && !checkingHidden;
-      const key = useBuckets ? JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp])) : null;
+      const key = useBuckets ? patchKey(patches) : null;
       const out = [];
       hiddenSafe++;
       try {
@@ -7334,19 +7340,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Another nature can ask Showdown about the exact same raw stat
       // values. A class number is local to the pass. Instead key by the
       // actual patches handed to dryRow, under the same prepared assignment.
-      const assignment = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]);
-      const shared = !ev && !readTraining && !hit.alts && prepared && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
-        !hiddenTaint && !hit.onReal && alternativeRows(cache, JSON.stringify([
-          ord, S.id, T.id, move.id, crit, null, assignment(prepared.assign), prepared.startKey || '',
-        ]));
+      const shared = !ev && !readTraining && !hit.alts && prepared && !checkingHidden && !checkHiddenRows &&
+        !hiddenTaint && !hit.onReal && alternativeRows(pureCache, `prep|${patchShape}|${internHitSig(buildHitSig(source, target, hit))}`);
       const alternativeRow = (patches, run) => {
         if (!shared?.rows || hiddenTaint || checkingHidden) return run(false);
-        const key = JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp]));
+        const key = patchKey(patches);
         const cached = shared.rows.get(key);
         const earlier = cached?.row;
         if (earlier && !VERIFY_ROWS) {
           count('prepared class rows reused');
-          reusedRowEvents += cached.events;
+          if (hit.natureUnion) reusedRowEvents += cached.events;
           return earlier;
         }
         const from = eventsNow();
@@ -10576,6 +10579,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function onChange(rec, kind, info) {
     sync();
     if (state.ended) return;
+    if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) {
+      if (kind === 'damage') {
+        damageContext.delete(rec.pokemon);
+        damageDice.delete(rec.pokemon);
+        damageLines.delete(rec.pokemon);
+        pendingHits.delete(rec.pokemon);
+      } else if (kind === 'heal') {
+        healContext.delete(rec.pokemon);
+      }
+      return;
+    }
     rec.moved = (rec.moved || 0) + 1;
     if (!rec.chain) initChain(rec);
     for (const change of rec.pending.splice(0)) apply(rec, change, null);
@@ -12262,6 +12276,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return real;
     }
     if (ev && (unknownInput || state.overBudget())) {
+      pendingHits.delete(target);
+      return real;
+    }
+    const Srec = byPokemon.get(source), Trec = byPokemon.get(target);
+    if (Srec && Trec && Srec !== Trec) {
+      Srec.hitPartners.add(Trec.id);
+      Trec.hitPartners.add(Srec.id);
+    }
+    if (activeFocus && !blockedBySub && !activeFocus.has(Srec?.id) && !activeFocus.has(Trec?.id)) {
       pendingHits.delete(target);
       return real;
     }
@@ -16972,6 +16995,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         needsNaturePass: out.recs[i].needsNaturePass,
         lent: out.recs[i].lent,
         partners: out.recs[i].partners,
+        hitPartners: out.recs[i].hitPartners,
       }));
       return {
         pre: preRaw,
@@ -17035,6 +17059,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             needsNaturePass: false,
             lent: [],
             partners: [],
+            hitPartners: [],
           })),
           orders: [],
           scaffoldOrders: [],
@@ -17057,6 +17082,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ...(rec.natureSupport && { natureSupport: rec.natureSupport }),
           lent: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled])],
           partners: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled, ...rec.partners])],
+          hitPartners: [...rec.hitPartners],
         })),
         // In the order they were applied: every HP event as the battle ran, then
         // the whole-path check, then speed order, which needs every turn's sort.
