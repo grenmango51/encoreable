@@ -4478,6 +4478,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return [];
+        // The new spread can reverse an earlier comparison of both
+        // partners. Fit it again with this spread as the starting point.
+        if (behind(trial) && sameButStat(difference(trial))) {
+          await solveHits(trial, [[false, true]]);
+          if (further()) return [];
+        }
         // A newly dominant stat can reverse the order of entry effects.
         // Keep that spread and try moving the other lead.
         if (diff.turn === 0 && await tryOrder(trial, false, [slot])) return [];
