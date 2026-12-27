@@ -5556,9 +5556,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const previous = turns[diff.turn][diff.index - 1]?.split('|');
         if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
           const { hits, splits } = await readHits(best, slots, turns, channel, diff, halves);
-          const giver = hits.find(h => h.turn === diff.turn && h.index === diff.index)?.given?.slot;
+          const transfer = hits.find(h => h.turn === diff.turn && h.index === diff.index);
+          const giver = transfer?.given?.slot;
           if (giver && !giver.pinned && !giver.max) {
             const nearby = slot => nearbyHp(formatid, best.sets[slot.s][slot.i], training);
+            // When the target finishes on the user's HP, fit their
+            // maxima together with those of any earlier recipients.
+            if (transfer.leaves && transfer.target && !transfer.target.pinned && !transfer.target.max) {
+              await solveHits(best, [[true, true], [true, false]]);
+              if (further()) break experiments;
+            }
             const patches = nearby(giver);
             for (const patch of patches) if (await tryChange(giver, patch)) break experiments;
             // Where the HP came from a shared change, both maxima can
