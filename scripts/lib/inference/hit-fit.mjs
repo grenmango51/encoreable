@@ -1284,7 +1284,6 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   for (const slot of gear?.keys() || []) stateOf(slot);
   const totals = ranks.filter(rank => rank.sums);
   for (const { slot } of totals.flatMap(({ sums }) => sums.flat())) stateOf(slot);
-  if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0, fewest: 0, still: true });
   // Most fitting work dispatches no simulator event. Accumulate in the
   // tight loops and write to the census only once per fit.
   let scores = 0, reused = 0, rollQueries = 0, rollMisses = 0, paths = 0, scans = 0, chaseTrials = 0;
@@ -1317,6 +1316,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   // An effect can have compared stats that no hit used.
   const told = ranks.filter(rank => !rank.sums).flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
+  if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0, fewest: 0, still: true });
   const all = [...states.values()];
   for (const state of all) {
     const missed = health && unshown?.(state.slot), counts = new Map(), body = hits.findLast(hit => hit.target === state.slot)?.body;
