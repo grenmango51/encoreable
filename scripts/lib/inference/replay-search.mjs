@@ -4355,6 +4355,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // makes it last is on whoever set it, who may have left since. It can
       // also wait behind an announcement.
       if (!ability && !item) {
+        // Silencing one entrant can expose an effect another avoided.
+        // Try the items Showdown checked on the new recipient.
+        const recipient = changed.size && ['-activate', '-damage'].includes(kind) && shownBy(who);
+        if (recipient?.items.length && !changed.has(`${recipient.side}:${recipient.i}:item`)) {
+          for (const item of await askedByName(base, recipient)) {
+            if (await tryChange(recipient, { item }, base)) return true;
+          }
+        }
         const ended = [d.expected, d.actual].some(l => /^\|-(?:weather\|none|fieldend|sideend)\b/.test(l));
         // So can a partial trap (Grip Claw).
         const freed = [d.expected, d.actual].some(l => /^\|-end\|.*\|\[partiallytrapped\]/.test(l));
