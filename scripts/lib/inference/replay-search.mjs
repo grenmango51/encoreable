@@ -4255,18 +4255,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const made = [];
       if (want[1] !== 'cant' || want[3] !== 'flinch' || got[1] === 'cant' && got[3] === 'flinch') return made;
       const { dex } = validator;
-      const causes = effect => Object.values(effect).some(fn => typeof fn === 'function' && /["']flinch["']/.test(String(fn)));
+      const mentionsFlinch = effect => Object.values(effect).some(fn => typeof fn === 'function' && /["']flinch["']/.test(String(fn)));
+      const target = shownBy(want[2]);
+      const held = target && best.sets[target.s][target.i];
+      const alternatives = target && !target.pinned && mentionsFlinch(dex.abilities.get(held.ability)) ?
+        target.abilities.filter(a => a !== held.ability) : [];
       for (const slot of new Set(hitsBeforeFlinch().map(move => shownBy(move[2])))) {
         if (!slot || slot.pinned) continue;
         const set = best.sets[slot.s][slot.i];
-        const patches = [...slot.items.length ? dex.items.all().filter(item => causes(item) && item.name !== set.item &&
+        const patches = [...slot.items.length ? dex.items.all().filter(item => mentionsFlinch(item) && item.name !== set.item &&
           canHold(validator, set, item)).map(item => ({ item: item.name })) : [],
-        ...slot.abilities.filter(ability => ability !== set.ability && causes(dex.abilities.get(ability))).map(ability => ({ ability }))];
+        ...slot.abilities.filter(ability => ability !== set.ability && mentionsFlinch(dex.abilities.get(ability))).map(ability => ({ ability }))];
         for (const patch of patches) {
           const trial = !done() && await test(replace(best.sets, slot, patch), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
           if (further()) return made;
+          // A guessed ability on the recipient can stop even the
+          // extra secondary the new item or ability supplies.
+          if (alternatives.length && await trySecondaries(trial, alternatives.map(ability => replace(trial.sets, target, { ability })))) return made;
           // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
           const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
           if (further()) return made;
