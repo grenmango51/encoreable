@@ -3556,9 +3556,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Guesses on the bench can supply a move when the replay found none.
     // Ask the callback about one move at a time, then replay the whole team.
     const tryBench = async () => {
-      if (!failedOnlyIn(want, got)) return false;
-      const { dex } = validator, { onHit } = dex.moves.get(want[3]);
+      const caller = want[1] === 'move' && tagsOf(diff.expected).from?.replace(/^move: /, '');
+      if (!caller && !failedOnlyIn(want, got)) return false;
+      const { dex } = validator, { onHit } = dex.moves.get(caller || want[3]);
       if (!/\.side\.pokemon\b[^]*\.moveSlots\b/.test(String(onHit))) return false;
+      // A call identifies a move in the party, not which teammate knows
+      // it. Replace only optional guesses and leave ownership open.
+      if (caller) {
+        const used = new Set(turns.flat().filter(l => l.startsWith(`|move|${want[2]}|`) &&
+          tagsOf(l).from === tagsOf(diff.expected).from).map(l => dex.moves.get(l.split('|')[3]).id));
+        for (const slot of slots) {
+          if (slot.pinned || slot.side !== identSide(want[2]) || slot.name === identName(want[2])) continue;
+          const set = best.sets[slot.s][slot.i];
+          const at = set.moves.findLastIndex(m => set.boxes?.standIns?.includes(m) && !used.has(dex.moves.get(m).id));
+          if (at < 0 || set.moves.some(m => dex.moves.get(m).id === dex.moves.get(want[3]).id)) continue;
+          const moves = set.moves.with(at, want[3]);
+          if (legalSet(validator, { ...set, moves }) && await tryChange(slot, { moves })) return true;
+        }
+        return false;
+      }
       const unused = id => onHit.call({ dex, field: { pseudoWeather: {} }, sample: a => a[0], actions: { useMove() {} } },
         { side: { pokemon: [{ moveSlots: [{ id }] }] }, volatiles: {} }) === false;
       const edits = [];
