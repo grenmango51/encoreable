@@ -1778,6 +1778,19 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (ms.acquired?.has(move.id)) return;
     const mon = monOf(ms.origin);
     const others = pools && mon && disguisers.filter(other => other !== mon && pools.get(other).has(move.id));
+    // If the displayed species lacks one of the moves, try the whole
+    // stay on a possible disguiser before filling its slots with guesses
+    // from earlier stays. The moves remain optional on every candidate.
+    if (others?.length) {
+      (ms.offered ||= new Set()).add(move.name);
+      const pool = ms.pool ||= replayMovePool(dex, formatid, dex.species.get(mon.species).id);
+      if (pool?.size && !pool.has(move.id)) ms.borrowed = true;
+      if (ms.borrowed) for (const other of others) {
+        if ([...ms.offered].every(m => pools.get(other).has(toID(m)))) {
+          other.assumedMoves = [...ms.offered, ...other.assumedMoves.filter(m => !ms.offered.has(m))];
+        }
+      }
+    }
     if (ms.ambiguous || assumed || others?.length) {
       for (const candidate of [mon, monOf(ms.ambiguous), ...others || []]) {
         if (candidate && !candidate.moves.includes(move.name) && !candidate.assumedMoves.includes(move.name)) {

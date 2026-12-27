@@ -572,10 +572,9 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
 export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
-  const users = (sheet?.members || []).filter(m => m.illusion);
-  if (users.length !== 1) return true;
+  const hidden = new Set((sheet?.members || []).filter(m => m.illusion).map(m => m.name));
+  if (!hidden.size) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
-  const zoroarkName = users[0].name;
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
@@ -587,7 +586,7 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
     const kind = uParts[1];
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
-    if (kind === '-terastallize' && m[3] === zoroarkName) return true;
+    if (kind === '-terastallize' && hidden.has(m[3])) return true;
     const pos = 'abcd'.indexOf(m[2]);
     const realName = m[3];
     if (kind === 'faint') {
@@ -611,8 +610,8 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       if (from < leads || fainted.has(realName)) return false;
       [slots[pos], slots[from]] = [slots[from], slots[pos]];
     }
-    if (realName === zoroarkName) {
-      let disguisedAs = zoroarkName;
+    if (hidden.has(realName)) {
+      let disguisedAs = realName;
       for (let j = slots.length - 1; j > pos; j--) {
         if (!fainted.has(slots[j])) {
           disguisedAs = slots[j];

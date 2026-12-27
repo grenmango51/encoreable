@@ -500,14 +500,19 @@ export async function searchReadings(options, propose = null, { priorityPools = 
   const { formatid, sets, known, channel, pin, onProgress = () => {}, deadline = Infinity } = options;
   const lines = options.observed.filter(l => typeof l === 'string');
   const open = disguisedStays(options, lines);
-  if (!open.length) return searchReplay(options, propose, { priorityPools });
+  // The single-user sheet leaves a side with several possible disguisers
+  // open. Use the trial's own move sets to choose whom to edit, as playback does.
+  const multiple = sets.some(team => team.filter(set => toID(set.ability) === 'illusion').length > 1);
+  const byMoves = multiple || open.some(stay => stay.proved);
+  const reading = forced => byMoves || forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
+  if (!open.length) return searchReplay(multiple ? { ...options, unmasked: reading([]) } : options, propose, { priorityPools });
   const readings = [];
   const tried = new Set();
   const read = async (forced, from) => {
     tried.add(String(forced));
     if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
     // What happened to one that only the Illusion user explains tells of that one's stats, read or not.
-    const unmasked = forced.length || open.some(stay => stay.proved) ? linesForForced(sets, known, lines, formatid, forced) : null;
+    const unmasked = reading(forced);
     let teams;
     try {
       teams = setsForForced(sets, known, lines, formatid, forced, pin?.id, channel);
