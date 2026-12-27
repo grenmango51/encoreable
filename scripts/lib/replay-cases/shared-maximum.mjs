@@ -32,12 +32,28 @@ export default async () => {
   const one = { ...evKnowledge({ cap: 252, ivCap: 31, budget: 510 }), axes: kn.axes };
   intersectEVs(one, { conditional: {}, pairs: Object.fromEntries(Object.entries(few).map(([s, evs]) => [s, Array.from({ length: 253 }, (_, ev) =>
     evs.includes(ev) ? ivs[s].reduce((mask, iv) => (mask | (1 << iv)) >>> 0, 0) : 0)])) });
-  let sets = 0;
+  // The same defence also has to fit an order under one item.
+  // Partitioning by Speed in addition to HP must not count twice.
+  const linked = { ...one, axes: [...one.axes, { given: 'spe', stat: 'def',
+    groups: [{ natures: plain, support: table((s, d) => s >= 60 || d < 20) }] }] };
+  const vectors = new Set();
+  let sets = 0, joined = 0;
   for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
+    const evs = { hp, atk, def, spa: 0, spd, spe };
     for (const nature of plain) for (const h of ivs.hp) for (const d of ivs.def) {
-      sets += acceptsEVs(one, { hp, atk, def, spa: 0, spd, spe }, nature, { hp: h, atk: 31, def: d, spa: 31, spd: 0, spe: 31 });
+      const actual = { hp: h, atk: 31, def: d, spa: 31, spd: 0, spe: 31 };
+      const prior = acceptsEVs(one, evs, nature, actual);
+      sets += prior;
+      const fits = prior && (31 + (spe >> 2) >= 60 || d + (def >> 2) < 20);
+      assert.equal(acceptsEVs(linked, evs, nature, actual), fits);
+      if (fits) {
+        vectors.add(JSON.stringify(evs));
+        joined++;
+      }
     }
   }
-  assert(sets > 0);
+  assert(joined > 0 && joined < sets);
   assert.equal(evSets(one), sets);
+  assert.equal(evSets(linked), joined);
+  assert.equal(evSummary(linked).spreads, vectors.size);
 };
