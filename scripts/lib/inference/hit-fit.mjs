@@ -1158,7 +1158,7 @@ function dice(seed) {
  * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, only, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, only, jointHP, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -1910,6 +1910,15 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const every = maximaOf(from), least = Math.min(...every.map(hp => taking(from, hp).count));
     return every.filter(hp => taking(from, hp).count === least);
   })();
+  // A share off each of two knockouts can leave so few maxima
+  // that it is worth trying their ends with the original attacks.
+  if (jointHP) for (const [from, others] of gifts) if (others.size > 1) {
+    for (const pick of [xs => xs[0], xs => xs.at(-1)]) {
+      const hp = pick(giving(from)), { count, fits } = taking(from, hp);
+      if (count || hp < 0 || fits.some(([, choices]) => pick(choices) < 0)) continue;
+      jointHP.push([[from.slot, hp], ...fits.map(([to, choices]) => [to.slot, pick(choices)])]);
+    }
+  }
   for (let n = 0; n < steps; n++) {
     tries = n;
     if (n % 64 === 0) { parts.forEach(off); wrong = parts.filter(part => part.wrong).concat(linked.flatMap(chain => (splits(chain) ? chain.split.slice() : [])), ties.flatMap(tie => (apartBy(tie) ? tie.parts : []))); apart = told.filter(({ state }) => torn(state)); lost = unprinted().map(state => ({ state, stat: 'hp' })); }

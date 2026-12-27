@@ -5224,8 +5224,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return all.filter(x => x.lines < lines).sort((a, b) => a.lines - b.lines || Math.abs(a.hp - hp) - Math.abs(b.hp - hp))[0];
       };
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
+      const jointHP = [];
       const fit = (hits, steps, maxima, gear, seed) => {
-        const patches = fitHits(model, hits, start.sets, { gear, seed, training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        const patches = fitHits(model, hits, start.sets, { gear, seed, jointHP: !maxima && !gear && jointHP, training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           health: true, unshown, paces: read.paces, ranks, chains: read.chains, splits: read.splits, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
@@ -5264,6 +5265,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const slot of found.length ? [] : slots) {
           const own = slot.pinned || !slot.items.length ? [] : partOf(slot);
           if (own.length) await offerItems(gear, start, slot, own);
+        }
+        // A shared amount can fix several maxima together. The
+        // earlier hit on one of them can then need both another
+        // item and another ability on the attacker.
+        for (const group of jointHP) {
+          const sets = group.reduce((sets, [slot, hp]) => replace(sets, slot, {
+            evs: invest(sets[slot.s][slot.i].evs, 'hp', hp, training.budget),
+          }), start.sets);
+          const first = !done() && await test(sets, start);
+          if (!first) continue;
+          if (better(first.score, next.score)) next = first;
+          if (further() || done()) return;
+          const d = difference(first), hit = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`);
+          const by = hit?.raises?.slot;
+          if (!gear.has(by) || !group.some(([slot]) => slot === hit.target)) continue;
+          for (const { patch } of gear.get(by)) for (const ability of by.abilities) {
+            if (ability === sets[by.s][by.i].ability) continue;
+            const played = await test(replace(sets, by, { ...patch, ability }), start);
+            if (played && better(played.score, next.score)) next = played;
+            if (further() || done()) return;
+          }
         }
         // No log shows which move a crystal powered, only what became of it: another one has another power.
         for (const slot of found.length ? [] : slots) {
