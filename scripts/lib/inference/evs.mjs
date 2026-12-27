@@ -1411,6 +1411,9 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
     const roll = context.suggest && hit.rollAt != null ? { at: hit.rollAt, rows: [] } : null;
     const path = maxHP && axes.length === 1 && axes[0].rec === target ?
       healthPath(chains, target, maxHP, previousAt, lineAt, axes[0], roll) : null;
+    // A hit with two unknown stats cannot extend the one-stat path,
+    // but its starting HP must still be a reachable end of that path.
+    const earlier = !context.suggest && !path && maxHP && chains.get(target);
     const exits = new Map();
     // Changing an ability can spoil several HP displays. Reaching the
     // same internal HP as the earlier trial can also keep its later
@@ -1424,7 +1427,8 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
       if (shared && max !== target.pokemon.maxhp) continue;
       const displays = displaysFor(target, max);
       const starts = shared ? [target.pokemon.hp] :
-        path ? path.starts(max, displays, previous.token) : displays.get(previous.token);
+        path ? path.starts(max, displays, previous.token) :
+        earlier && earlier.at === previousAt ? earlier.next.get(max)?.keys() : displays.get(previous.token);
       for (const first of starts || []) {
         for (const last of faint ? [0] : displays.get(current.token) || []) {
           const loss = first - last;

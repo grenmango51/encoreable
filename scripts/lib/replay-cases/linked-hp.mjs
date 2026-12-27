@@ -12,6 +12,25 @@ export default async ({ played, searchReplay }) => {
     assert.deepEqual(answer.warnings, []);
     return answer.pokemon;
   };
+  // The damage on turn one leaves fewer possible starting HP than
+  // the displayed percentage alone for a hit with two unknown stats.
+  const twice = (hp, def, atk) => played('gen9doublesou', [
+    [{ species: 'Dondozo', nature: 'Bold', ability: 'Unaware', item: 'Covert Cloak', moves: ['Rain Dance'], evs: { hp, def } },
+      { species: 'Indeedee', ability: 'Inner Focus', moves: ['Calm Mind'] }],
+    [{ species: 'Leafeon', nature: 'Timid', ivs: { atk: 0 }, ability: 'Chlorophyll', item: 'Covert Cloak',
+      moves: ['Leaf Blade', 'Protect'], evs: { atk, hp: 1 } },
+      { species: 'Dusclops', ability: 'Pressure', moves: ['Calm Mind', 'Night Shade'] }],
+  ], ['team 12', 'team 12'], [['move 1, move 1', 'move 2, move 2 1'], ['move 1, move 1', 'move 1 1, move 1']], 0);
+  const hits = twice(252, 252, 0), both = await read(hits, [false, false]);
+  assert(both[0].initialStats.def.count <= 48);
+  assert(both[2].initialStats.atk.count <= 32);
+  for (const other of [hits, twice(244, 248, 4), twice(240, 252, 0)]) {
+    assert.deepEqual(battleLines(other.observed), battleLines(hits.observed));
+    for (const side of [0, 1]) {
+      const [set] = other.sets[side];
+      assert(both[2 * side].contains(set.evs, set.nature, set.ivs ?? {}));
+    }
+  }
   // Later hits on Dondozo restrict the attacker's maximum through
   // the earlier drain or recoil, even from the spectator's screen.
   for (const [species, ability, move, count] of [
