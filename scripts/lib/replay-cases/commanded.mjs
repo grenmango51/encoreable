@@ -19,4 +19,24 @@ export default async ({ played, bench }) => {
   const raised = old.toSpliced(at, 0, '|-boost|p1a: Dondozo|atk|1');
   assert.deepEqual(inTodaysLines(raised), raised);
   assert.deepEqual(inTodaysLines(observed), observed);
+
+  // The target list still contains both other recipients when the
+  // commanding partner is skipped. A single target can change the hit.
+  const spread = played('gen9championsvgc2026regmd', [
+    [{ species: 'Dondozo', ability: 'Unaware', evs, moves: ['Earthquake'] },
+      { species: 'Tatsugiri', ability: 'Commander', evs, moves: ['Protect'] }, ...bench],
+    [{ species: 'Slowbro', ability: 'Oblivious', evs, moves: ['Slack Off'] },
+      { species: 'Slowking', ability: 'Oblivious', evs, moves: ['Slack Off'] }, ...bench],
+  ], ['team 1234', 'team 1234'], [['move 1, pass', 'move 1, move 1']], 0).observed;
+  const dated = spread.map(l => l.startsWith('|t:|') ? '|t:|1796348867' : l);
+  const position = dated.findIndex(l => l.includes('|[spread] p2a,p2b')) + 1;
+  assert(position && dated.some(l => l.includes('|ability: Commander|')));
+  const miss = '|-miss|p1a: Dondozo|p1b: Tatsugiri';
+  assert.deepEqual(inTodaysLines(dated.toSpliced(position, 0, miss)), dated);
+  assert.deepEqual(inTodaysLines(spread), spread);
+  for (const lines of [
+    dated.toSpliced(position, 0, '|-miss|p1a: Dondozo|p2a: Slowbro'),
+    dated.toSpliced(position, 0, miss).map(l => l.replace('[spread] p2a,p2b', '[spread] p2a')),
+    dated.toSpliced(position, 0, miss).map(l => l.replace('|t:|1796348867', '|t:|1797000000')),
+  ]) assert.deepEqual(inTodaysLines(lines), lines);
 };
