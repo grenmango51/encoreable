@@ -1397,16 +1397,25 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const rollsOf = part => {
     if (!part.hit.exact?.amounts) return;
     const own = windowOf(part), first = part.of && windowOf(part.of);
-    const { exact, at, whole, room } = own, key = (own.key * 2048 + whole) * 2048 + (first?.room ? first.whole : 0);
+    const { exact, at, whole, room } = own;
     if (!room) return 0;
-    const known = memoOf(exact, 'known', own);
     rollQueries++;
-    if (!known.has(key)) {
+    // One edit often changes just a neighbouring line. A shared
+    // roll also checks its source's room, which can change alone.
+    const from = first?.room ? first.whole : 0;
+    if (!verify && own.from === from) return own.fits;
+    const known = memoOf(exact, 'known', own), key = (own.key * 2048 + whole) * 2048 + from;
+    let fits = known.get(key);
+    if (fits === undefined) {
       rollMisses++;
-      const dealt = first?.room && dealtAt({ ...first, at });
-      known.set(key, amounts(own).filter((x, i) => within(x, room) && (!dealt || within(dealt[i], first.room))).length);
+      const dealt = first?.room && dealtAt({ ...first, at }), row = amounts(own);
+      fits = 0;
+      for (let i = 0; i < row.length; i++) if (within(row[i], room) && (!dealt || within(dealt[i], first.room))) fits++;
+      known.set(key, fits);
     }
-    return known.get(key);
+    if (verify && own.from === from && own.fits !== fits) throw new Error('VERIFY_FITS changed a shared roll count');
+    own.from = from;
+    return own.fits = fits;
   };
   // One hit leaves the HP that the next one starts from. Each can fit by itself where no HP goes
   // through them all: follow every whole number there from line to line.
@@ -1478,6 +1487,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
     return rolls;
   };
+  const keyOf = part => {
+    const own = windowOf(part);
+    return own.text ??= ` ${own.key},${own.rest}`;
+  };
   const amountsAt = part => {
     const own = windowOf(part), sets = memoOf(own.exact, 'sets', own);
     if (!sets.has(own.key)) sets.set(own.key, new Set(amounts(own).flat()));
@@ -1490,7 +1503,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const { group } = chain, all = free ? [chain] : group.chains;
     // Most changes come back to numbers that were followed before.
     let key = '';
-    if (!free) for (const x of all) { key += `${x.whole()}`; for (const { part } of x.told) { const own = windowOf(part); key += ` ${own.key},${own.rest}`; } }
+    if (!free) for (const x of all) { key += `${x.whole()}`; for (const { part } of x.told) key += keyOf(part); }
     const same = !free && group.known.get(key);
     if (same) {
       const own = same[all.indexOf(chain)];
@@ -1586,7 +1599,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       if (chains.some(chain => chain.split.length) || simple.some(apartBy)) return 0;
       const wholes = chains.map(chain => chain.whole());
       let key = wholes.join();
-      for (const { part } of told) { const own = windowOf(part); key += ` ${own.key},${own.rest}`; }
+      for (const { part } of told) key += keyOf(part);
       if (!known.has(key)) known.set(key, goThrough(wholes));
       const { count, parts } = known.get(key);
       tie.parts = parts;
@@ -1814,6 +1827,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     reused++;
     return part.cost;
   };
+  const tiesOf = state => state.ties ??= ties.length ? new Set(state.chains.flatMap(chain => chain.ties)) : [];
   // Changes these together, unless it costs more than this heat allows.
   const change = (changes, heat) => {
     const was = changes.map(([{ evs, nature, worn }]) => ({ evs, nature, worn })), one = changes.length < 2;
@@ -1827,7 +1841,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     // What costs the most comes last, and only where this one can still be worth it: none of
     // those left takes off more than it costs now.
     const most = -heat * Math.log(1 - random());
-    const tied = ties.length ? new Set([...chains].flatMap(chain => chain.ties)) : [], rolls = tied.size ? [...chains].map(chain => [chain, chain.rolls]) : [];
+    const tied = one ? tiesOf(changes[0][0]) : ties.length ? new Set([...chains].flatMap(chain => chain.ties)) : [];
+    const rolls = tied.size ? [...chains].map(chain => [chain, chain.rolls]) : [];
     for (const part of hits) least -= part.cost;
     for (const chain of chains) least -= chain.cost;
     for (const tie of tied) least -= 0.03 * tie.wrong;
@@ -1966,7 +1981,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     // The chase varies HP alone, paying from the ordinary donor order.
     const alone = { ends: new Map(), donors };
     const around = state => {
-      const tied = ties.length ? new Set([...state.chains].flatMap(chain => chain.ties)) : [];
+      const tied = tiesOf(state);
       let sum = cost(state);
       for (const part of state.hits) sum += off(part);
       for (const chain of state.chains) sum += 0.03 * splits(chain);
