@@ -80,20 +80,28 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       // A switch interception can precede the ordinary actions. When
       // the foe has already acted, it counted first either way.
       if (!turn.acts.length && move.condition?.onFoeBeforeSwitchOut) turn.off = true;
-      turn.acts.push({ side, priority: move.exists ? move.priority : null });
+      turn.acts.push({ side, selfdestruct: move.selfdestruct, priority: move.exists ? move.priority : null });
       const [a, b] = turn.acts;
       if (b && turn.encored === b.side && a.priority !== null) b.priority = one && slowest(one.mon.species) >= a.priority ? a.priority : null;
       if (b && !turn.off && turn.acts.length === 2 && a.side !== b.side && a.priority !== null && a.priority === b.priority) before(turn.before?.[a.side], turn.before?.[b.side]);
     } else if (kind === 'cant' || kind === 'faint') {
+      // A status can print before the chosen move on the very same
+      // action. Read its priority from that move, not the whole pool.
+      if (kind === 'cant' && lines[i + 1]?.startsWith(`|move|${who}|`)) continue;
       // A choice cut short before it was shown still came after the
       // first move. Ask about the whole move pool if the set is incomplete.
-      const [first] = turn.acts, start = turn.before?.[side];
-      if (first && turn.acts.length === 1 && first.side !== side && !turn.off && turn.encored !== side && first.priority !== null &&
-        start && start.mon === one?.mon && !one.changed && !one.mon.moves.has('mimic')) {
-        const { moves, species } = one.mon;
+      const [first] = turn.acts;
+      // A move that costs its user the rest of its HP can also leave
+      // the other side's choice unprinted.
+      const cost = kind === 'faint' && first?.side === side && first.selfdestruct;
+      const later = cost ? (side === 'p1' ? 'p2' : 'p1') : side;
+      const start = turn.before?.[later], holder = active[later];
+      if (first && turn.acts.length === 1 && first.side !== later && !turn.off && turn.encored !== later && first.priority !== null &&
+        start && start.mon === holder?.mon && !holder.changed && !holder.mon.moves.has('mimic')) {
+        const { moves, species } = holder.mon;
         // With moves still unseen, require a visible interruption:
         // a bare faint need not be the result of the first attack.
-        const stopped = kind === 'cant' || lines[i - 1] === `|-damage|${who}|0 fnt`;
+        const stopped = cost || kind === 'cant' || lines[i - 1] === `|-damage|${who}|0 fnt`;
         const certain = moves.size === 4 ? [...moves].every(id => dex.moves.get(id).priority >= first.priority) :
           stopped && slowest(species) >= first.priority;
         if (certain) before(turn.before[first.side], start);
