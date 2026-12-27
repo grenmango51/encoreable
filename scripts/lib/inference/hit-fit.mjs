@@ -1875,16 +1875,18 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!gifts.has(from)) gifts.set(from, new Map());
     gifts.get(from).set(to, [...gifts.get(from).get(to) || [], part]);
   }
-  // Several shares can also go to the same Pokemon. Try its maximum
-  // with all of theirs together, leaving each pair available alone.
-  const received = new Map();
-  for (const [from, others] of gifts) for (const [to, given] of others) {
-    if (!received.has(to)) received.set(to, new Map());
-    received.get(to).set(from, given);
-  }
-  for (const [to, others] of received) if (others.size > 1) {
-    if (!gifts.has(to)) gifts.set(to, new Map());
-    for (const [from, given] of others) gifts.get(to).set(from, [...gifts.get(to).get(from) || [], ...given]);
+  // Several shares can also go to the same Pokemon. For joint HP
+  // guesses put it at the centre, with every donor next to it.
+  if (jointHP) {
+    const received = new Map();
+    for (const [from, others] of gifts) for (const [to, given] of others) {
+      if (!received.has(to)) received.set(to, new Map());
+      received.get(to).set(from, given);
+    }
+    for (const [to, others] of received) if (others.size > 1) {
+      if (!gifts.has(to)) gifts.set(to, new Map());
+      for (const [from, given] of others) gifts.get(to).set(from, [...gifts.get(to).get(from) || [], ...given]);
+    }
   }
   // The maxima of those it gave some that go best with one of its own, and how many lines those still miss.
   const taking = (from, hp) => {
@@ -1910,13 +1912,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const every = maximaOf(from), least = Math.min(...every.map(hp => taking(from, hp).count));
     return every.filter(hp => taking(from, hp).count === least);
   })();
-  // A share off each of two knockouts can leave so few maxima
-  // that it is worth trying their ends with the original attacks.
+  // Try both ends of the HP ranges together, keeping the attacks
+  // that matched the earlier hits. The full replay checks them.
   if (jointHP) for (const [from, others] of gifts) if (others.size > 1) {
-    for (const pick of [xs => xs[0], xs => xs.at(-1)]) {
-      const hp = pick(giving(from)), { count, fits } = taking(from, hp);
-      if (count || hp < 0 || fits.some(([, choices]) => pick(choices) < 0)) continue;
-      jointHP.push([[from.slot, hp], ...fits.map(([to, choices]) => [to.slot, pick(choices)])]);
+    for (const i of [0, -1]) {
+      const hp = giving(from).at(i), { count, fits } = taking(from, hp);
+      if (count || hp < 0 || fits.some(([, choices]) => choices.at(i) < 0)) continue;
+      jointHP.push([[from.slot, hp], ...fits.map(([to, choices]) => [to.slot, choices.at(i)])]);
     }
   }
   for (let n = 0; n < steps; n++) {
