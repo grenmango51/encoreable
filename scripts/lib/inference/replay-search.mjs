@@ -1149,7 +1149,7 @@ const canHold = (validator, set, item) => !set.boxes?.barredItems?.includes(item
 // Pokemon in that turn, and those that would have spared it a part of that: a hit's
 // secondary effect, a status, a stat drop, what a weather takes.
 const SPARING = ['ModifySecondaries', 'SetStatus', 'TryAddVolatile', 'TryBoost', 'Immunity'];
-const sparingItems = (validator, trial, slot, turn) => changingItems(validator, trial, slot, turn, SPARING, (left, held) => left < held);
+const sparingItems = (validator, trial, slot, turn, events = SPARING) => changingItems(validator, trial, slot, turn, events, (left, held) => left < held);
 async function changingItems(validator, trial, { s, i }, turn, events, wanted) {
   const set = trial.sets[s][i], changing = new Set(), items = validator.dex.items.all().filter(item => item.exists &&
     events.some(id => item[`on${id}`]) && canHold(validator, set, item)).map(item => item.name);
@@ -1326,12 +1326,13 @@ function* spreadParticipants(diff, turns, slots) {
   for (const [place, slot] of standing(diff, turns, slots)) if (slot && want.includes(place) !== got.includes(place)) yield slot;
 }
 
+const differentTarget = (want, got) => sameMove(want, got) && Boolean(want[4] && got[4]) && want[4] !== got[4];
+const aimedMove = (dex, name) => ['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf'].includes(dex.moves.get(name).target);
 // Whether a move nobody aims, such as Stealth Rock, only names another target
 // than the replay shows. Showdown picks the one it names with a die.
 function otherTarget(diff, dex) {
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
-  return want[1] === 'move' && want.slice(0, 4).join() === got.slice(0, 4).join() && Boolean(want[4] && got[4]) && want[4] !== got[4] &&
-    !['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf'].includes(dex.moves.get(want[3]).target);
+  return differentTarget(want, got) && !aimedMove(dex, want[3]);
 }
 
 // Who stood in each position just before the replay went another way.
@@ -4027,12 +4028,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A prevented weather loss can leave another loss on the same
       // holder, even with exactly the same displayed HP.
       const same = got[1] === want[1] && got[2] === want[2] && (!hurt || from === tagsOf(d.expected).from);
-      if (!activated && (!hurt && (from || !effect) || same)) return false;
-      const set = base.sets[slot.s][slot.i], events = activated ? [] : [...SPARING, ...hurt ? ['Damage'] : []];
+      // A chosen move can reach its original target because the user
+      // is immune to what would have drawn it away.
+      const redirected = differentTarget(want, got) && aimedMove(validator.dex, want[3]);
+      if (!activated && !redirected && (!hurt && (from || !effect) || same)) return false;
+      const set = base.sets[slot.s][slot.i], events = redirected ? ['Immunity'] : activated ? [] : [...SPARING, ...hurt ? ['Damage'] : []];
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
       const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
-      const items = slot.items.length ? [...await askedByName(base, slot), ...activated || hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
+      const items = !slot.items.length ? [] : redirected ? await sparingItems(validator, base, slot, d.turn, events) :
+        [...await askedByName(base, slot), ...activated || hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)];
       const spared = [];
       for (const { by, patch } of [...[...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability, '')).map(ability => ({ ability }))].map(patch => ({ by: slot, patch })), ...allies]) {
         const trial = !done() && await test(replace(base.sets, by, patch), furtherOf(base, prior));
