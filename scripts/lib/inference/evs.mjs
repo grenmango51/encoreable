@@ -18,9 +18,6 @@ import { createRequire } from 'module';
 const { Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 const allIVs = 0xffffffff;
 const NATURES = Dex.natures.all().length;
-// Limit the extra profiles from a highest-stat comparison to four per
-// nature and HP input. Each group gives the winner its best possible value.
-const BEST_WIDTH = Math.ceil(EV_INPUTS / 4);
 const sequence = n => Array.from({ length: n }, (_, i) => i);
 const statsWith = fn => Object.fromEntries(STAT_IDS.map((s, i) => [s, fn(s, i)]));
 const bounds = values => values.length ? { min: values[0], max: values.at(-1), count: values.length } : null;
@@ -456,7 +453,7 @@ function evCount(kn, { profiles, masks, link }) {
   const empty = () => new Float64Array(kn.budget + 1);
   // Every EV of a stat added to each state. Consecutive investments
   // that leave a state the same profiles add one sliding window.
-  const spend = (counts, row) => {
+  const spend = (counts, row, reduce) => {
     const next = new Map(), classes = [];
     for (let ev = 0; ev <= kn.cap; ev++) if (!ev || row[ev] !== row[ev - 1]) classes.push(ev);
     for (const [before, ways] of counts) {
@@ -465,8 +462,9 @@ function evCount(kn, { profiles, masks, link }) {
         do i++; while (i < classes.length && (before & row[classes[i]]) === after);
         if (!after) continue;
         const end = classes[i] ?? kn.cap + 1;
-        if (!next.has(after)) next.set(after, empty());
-        const out = next.get(after);
+        const key = reduce ? reduce(after) : after;
+        if (!next.has(key)) next.set(key, empty());
+        const out = next.get(key);
         let sum = 0;
         for (let cost = first; cost <= kn.budget; cost++) {
           sum += ways[cost - first];
@@ -500,7 +498,7 @@ function evCount(kn, { profiles, masks, link }) {
     if (kn.link) byHP.add(kn.link.stat);
     const starts = profiles.flatMap((p, i) => (i && p.names === profiles[i - 1].names ? [] : [i]));
     const spans = starts.map((from, i) => ((1n << BigInt((starts[i + 1] ?? profiles.length) - from)) - 1n) << BigInt(from));
-    // A nature may have several disjoint groups of the winning stat.
+    // A nature may have several disjoint inputs of the winning stat.
     const labels = starts.map((_, i) => storedBit(i));
     const natures = mask => spans.reduce((all, span, i) => (mask & span ? all | labels[i] : all), 0n);
     for (let first = 0, end; first <= kn.cap; first = end) {
@@ -515,7 +513,44 @@ function evCount(kn, { profiles, masks, link }) {
         else counts.set(key, more);
       }
     }
-    for (const s of STAT_IDS) if (s !== 'hp' && !byHP.has(s)) counts = spend(counts, masks[s].map(natures));
+    // Spend on the shared inputs first. Among profiles still possible
+    // for the same investments, one which permits every remaining EV
+    // of another can stand in for it. This counts EV vectors only,
+    // never the IVs or natures that witness them.
+    const remaining = STAT_IDS.filter(s => s !== 'hp' && !byHP.has(s));
+    const leaders = new Set(kn.axes.map(a => a.by));
+    remaining.sort((a, b) => leaders.has(b) - leaders.has(a));
+    const future = remaining.map(s => masks[s].map(natures));
+    const all = (1n << BigInt(starts.length)) - 1n;
+    const cover = future.map(row => {
+      const sets = new Set(row);
+      return labels.map(bit => {
+        let covers = all;
+        for (const mask of sets) if (mask & bit) covers &= mask;
+        return covers;
+      });
+    });
+    for (const [k, row] of future.entries()) {
+      // Compare only the unspent stats. For identical sets of
+      // completions keep the lowest numbered profile present.
+      const same = new Map(), shadows = [];
+      for (let i = labels.length - 1; i >= 0; i--) {
+        const covers = cover.slice(k + 1).reduce((a, b) => a & b[i], all);
+        const peers = (same.get(covers) || 0n) | labels[i];
+        same.set(covers, peers);
+        shadows[i] = covers & ~peers;
+      }
+      const cache = new Map();
+      counts = spend(counts, row, mask => {
+        if (k === future.length - 1) return 1n;
+        if (!cache.has(mask)) {
+          let kept = mask;
+          for (let i = 0; i < shadows.length; i++) if (mask & shadows[i]) kept &= ~labels[i];
+          cache.set(mask, kept);
+        }
+        return cache.get(mask);
+      });
+    }
   }
   let total = 0;
   for (const ways of counts.values()) for (const count of ways) total += count;
@@ -1756,9 +1791,8 @@ function readTraining(context) {
     state,
     spaceOf,
     // getBestStat with unmodified=true reads each stat separately.
-    // Ask getStat which stored values give the highest possible winner
-    // and the lowest competitors under each nature. Give the winner
-    // every advantage within that nature. Showdown settles ties.
+    // Sort each input by the simulator's getStat under each nature,
+    // giving the winner the weakest possible untested competitors.
     highest(rec, best, unboosted, getBestStat) {
       const p = rec.pokemon;
       // Before Showdown 08e1601d7 even a pick made after a boost
@@ -1772,15 +1806,11 @@ function readTraining(context) {
       const favored = spaces.map(({ sets, values }, i) => {
         const stat = stats[i], options = new Map();
         for (const { byInput, natures } of sets) {
-          const extremes = [];
-          for (const [j, index] of byInput.entries()) {
+          const order = Array.from(byInput, (index, input) => {
             probe.storedStats[stat] = values[index];
-            const score = probe.getStat(stat, unboosted, true);
-            const k = stat === best ? Math.floor(j / BEST_WIDTH) : 0;
-            const old = extremes[k];
-            if (!old || (stat === best ? score > old.score : score < old.score)) extremes[k] = { score, value: values[index] };
-          }
-          for (const name of natures) options.set(name, { byInput, extremes });
+            return { score: probe.getStat(stat, unboosted, true), index, input };
+          }).sort((a, b) => a.score - b.score);
+          for (const name of natures) options.set(name, { byInput, order });
         }
         return options;
       });
@@ -1789,25 +1819,31 @@ function readTraining(context) {
       const winner = stats.indexOf(best);
       for (const nature of favored[0].keys()) {
         const options = favored.map(m => m.get(nature));
-        for (const [i, stat] of stats.entries()) probe.storedStats[stat] = options[i].extremes[0].value;
+        for (const [i, stat] of stats.entries()) probe.storedStats[stat] = spaces[i].values[options[i].order[0].index];
+        // Sweep from the weakest winner to the strongest. Each rival
+        // it beat stays beaten, so resume at the first one it did not.
+        // Showdown settles every boundary, including ties.
         for (const [i, stat] of stats.entries()) {
-          const { byInput, extremes } = options[i];
-          // For the winner itself compare every input against the lowest
-          // rivals. For each rival try it against the strongest winner in
-          // each group. All answers still come from the live comparison.
-          const support = (stat === best ? extremes.slice(0, 1) : options[winner].extremes).map(({ value }) => {
-            probe.storedStats[best] = value;
-            let allowed = 0n;
-            for (const [input, index] of byInput.entries()) {
-              probe.storedStats[stat] = spaces[i].values[index];
+          const { order } = options[i], support = [];
+          let at = 0, allowed = 0n;
+          for (const { index, input } of options[winner].order) {
+            probe.storedStats[best] = spaces[winner].values[index];
+            if (i === winner) {
               if (getBestStat.call(probe, unboosted, true) !== best) continue;
-              allowed |= storedBit(input);
               masks[i][index] = 1;
+              allowed |= storedBit(input);
+            } else {
+              while (at < order.length) {
+                probe.storedStats[stat] = spaces[i].values[order[at].index];
+                if (getBestStat.call(probe, unboosted, true) !== best) break;
+                masks[i][order[at].index] = 1;
+                allowed |= storedBit(order[at++].input);
+              }
+              support[input] = allowed;
             }
-            return allowed;
-          });
-          probe.storedStats[stat] = extremes[0].value;
-          conditions[i].set(nature, support);
+          }
+          probe.storedStats[stat] = spaces[i].values[order[0].index];
+          conditions[i].set(nature, i === winner ? [allowed] : support);
         }
       }
       // Check the live set with its own nature and winning input.
@@ -1815,14 +1851,14 @@ function readTraining(context) {
       if (!own?.some((index, w) => spaces[winner].values[index] === p.storedStats[best] &&
         stats.every((stat, i) => {
           const support = conditions[i].get(p.set.nature);
-          const mask = axisAt(support, w, BEST_WIDTH);
+          const mask = axisAt(support, w);
           return favored[i].get(p.set.nature).byInput.some((v, j) =>
             spaces[i].values[v] === p.storedStats[stat] && (mask & storedBit(j)));
         }))) return;
       return () => {
         if (tainted()) return;
         const before = evSummary(rec.kn);
-        // Keep at most one winning stat as a source of bands. A later
+        // Keep at most one winning stat as a shared input. A later
         // different winner contributes its union, for both exact queries
         // and projections. Item links never consume this allowance.
         const earlier = rec.kn.axes?.find(a => a.width)?.by;
@@ -1830,8 +1866,8 @@ function readTraining(context) {
           if (!masks[i].every(Boolean)) project(rec, stat, spaces[i], masks[i]);
           const groups = new Map();
           let tighter = false, joint = false;
-          for (const [nature, bands] of conditions[i]) {
-            const masksByWinner = earlier && earlier !== best ? [bands.reduce((a, b) => a | b)] : bands;
+          for (const [nature, rows] of conditions[i]) {
+            const masksByWinner = earlier && earlier !== best ? [rows.reduce((a, b) => a | b)] : rows;
             const varies = masksByWinner.some(x => x !== masksByWinner[0]);
             joint ||= varies;
             const support = (varies ? masksByWinner : masksByWinner.slice(0, 1)).map(x => x.toString(16));
@@ -1840,7 +1876,7 @@ function readTraining(context) {
             groups.get(key).natures.push(nature);
             tighter ||= favored[i].get(nature).byInput.some((index, j) => masks[i][index] && !(masksByWinner[0] & storedBit(j)));
           }
-          if (tighter || joint) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()], ...(joint && { by: best, width: BEST_WIDTH }) });
+          if (tighter || joint) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()], ...(joint && { by: best, width: 1 }) });
         }
         const change = cut(rec, before);
         if (change.initialStats || change.narrowed.length || change.after < change.before) events.push({
