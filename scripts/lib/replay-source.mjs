@@ -2075,7 +2075,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       else if (gain) receiveItem(gain);
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
-    if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
+    if (kind === '-activate' && /^item: /.test(p[3] || '')) {
+      // A stolen or flung Berry can announce its activation on the
+      // eater without ever occupying the eater's item slot.
+      const item = p[3].slice(6);
+      if (eating.get(sKey) === toID(item)) eating.delete(sKey);
+      else if (tags.consumed === undefined || !thrownAt(idx, p[2], item)) nameItem(itemOf(sKey), item);
+    }
     if (kind === '-activate' && p[3] === 'move: Poltergeist') nameItem(holding(sKey), p[4]);
     if (kind === '-block' && /^item: /.test(p[3] || '')) nameItem(holding(sKey), p[3].slice(6));
     // An effect credited to an item: with `[of]` naming another Pokemon, that
