@@ -1265,8 +1265,12 @@ function otherHits(diff) {
 }
 
 function* changedTargets(diff, turns, slots) {
-  if (!otherHits(diff)) return;
-  const [want, got] = [diff.expected, diff.actual].map(line => line.split('|[spread] ')[1].split(','));
+  // One recipient can make the move fail and blank its named target.
+  // Both lists still tell us whose equipment to try.
+  const lines = [diff.expected, diff.actual].map(String);
+  if (!sameMove(...lines.map(line => line.split('|')))) return;
+  const [want, got] = lines.map(line => tagsOf(line).spread?.split(','));
+  if (!want || !got) return;
   for (const [place, slot] of standing(diff, turns, slots)) if (slot && want.includes(place) !== got.includes(place)) yield slot;
 }
 
