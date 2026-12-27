@@ -722,6 +722,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const keep = entry => {
       const { turn, at, pair: [fast, slow] } = entry;
       if (turn === lastTurn && indexOf(turn, at) > lastIndex || fast.slot === slow.slot) return;
+      // A field effect can sort even its silent recipients. When
+      // repairing a visible order, avoid defending such a trial order.
+      if (overtaken && entry !== overtaken && !entry.acts[0].choice) {
+        const after = (turns[turn] || []).slice(indexOf(turn, at)).map(line => line.split('|')[2] || '');
+        if (!entry.acts.every(({ effectHolder: mon }) => after.some(who =>
+          mon?.side?.id === identSide(who) && mon.name === identName(who)))) return;
+      }
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
       if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, asked: was?.asked || entry === overtaken });
       else if (entry === overtaken) was.asked = true;
@@ -1307,8 +1314,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const [state] of part.worn) if (!state.hits.includes(part)) state.hits.push(part);
   }
   const wornOf = part => { let force = 0; for (const [state, by] of part.worn) force += by[state.worn]; return force; };
-  for (const { fast, slow } of paces || []) {
-    const part = { wrong: 0, pace: [fast, slow].map(({ slot, by, value, species }) => {
+  for (const { fast, slow, asked } of paces || []) {
+    const part = { wrong: 0, asked, pace: [fast, slow].map(({ slot, by, value, species }) => {
       const state = states.get(slot);
       return state ? { state, stat: 'spe', by, table: tableOf(state, 'spe', species) } : { speed: by * value };
     }) };
@@ -1639,7 +1646,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (part.pace) {
       const [fast, slow] = part.pace.map(({ state, table, by, speed }) => speed ?? by * Math.round(Math.exp(table(state.evs, state.nature))));
       part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : 0;
-      return part.wrong && part.wrong + 0.03;
+      // Fitting every hit while keeping the very order that stopped
+      // the replay still leaves it at the same line.
+      return part.wrong && part.wrong + (part.asked ? 0.3 : 0.03);
     }
     if (part.sums) {
       const [first, other] = part.sums.map(sum => sum.reduce((all, { state, table, by, value }) => all + (value ?? by * Math.round(Math.exp(table(state.evs, state.nature)))), 0));
