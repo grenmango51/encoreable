@@ -4005,8 +4005,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       for (const sets of others) {
         const trial = !done() && await test(sets, best);
-        // Preparing the move differently can change the preceding hit.
-        if (!trial || better(best.score, trial.score) && !(readable(trial) && difference(trial).turn === diff.turn)) continue;
+        // A different ability can change every earlier use of the move.
+        if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
