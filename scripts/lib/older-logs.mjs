@@ -704,6 +704,7 @@ function crowned(lines) {
 // Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy, and
 // a Berry triggered by the entrance comes last.
 export const SWITCHES_TOGETHER = Date.UTC(2025, 0, 29);
+const RETURNED_FACE = /^\|detailschange\|([^|]*)\|Eiscue(?:,|$)/;
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
   [1, /^\|-enditem\|([^|]*)\|Room Service$/, /^\|-unboost\|([^|]*)\|.*\|\[from\] item: Room Service$/],
@@ -711,6 +712,7 @@ const HELD_BACK = [
   [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/, null, true],
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/, null, true],
   [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
+  [2, /^\|-activate\|([^|]*)\|ability: Ice Face$/, RETURNED_FACE, true],
   [2, /^\|-copyboost\|([^|]*)\|.*\|\[from\] ability: Costar$/],
   [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/, true],
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
@@ -742,7 +744,8 @@ function hosted(lines) {
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
     const entered = new Set();
-    let end = from(out, at, line => line.startsWith('|-') && !line.startsWith('|-singleturn|') && !EVOLVED.test(line) && !OVER.test(line));
+    let end = from(out, at, line => RETURNED_FACE.test(line) ||
+      line.startsWith('|-') && !line.startsWith('|-singleturn|') && !EVOLVED.test(line) && !OVER.test(line));
     const mover = /^\|(?:move|cant)\|([^|]*)/.exec(out[end])?.[1];
     if (mover) end = Math.max(at, beforeMoving(out, end, mover));
     end = beforeLeaving(out, end, out[end], at);
