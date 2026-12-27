@@ -1314,7 +1314,8 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     }
     return witnessCache.get(key);
   };
-  const close = () => { try { stream.destroy?.(); } catch {} };
+  const probeCache = new Map();
+  const close = () => { probeCache.clear(); try { stream.destroy?.(); } catch {} };
   const visLines = visibleLinesOf(rawLog, channel);
   const { turns: wantTurns, lineTurn } = visibleByTurn(visLines);
   // The lines the rebuild shares with the replay. Past them the rebuild's
@@ -1357,7 +1358,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     }
     return { everDamaged, lastHpStr, lastHpVisIdx, lastHpLine };
   };
-  return { rawInput, rawLog, visLines, trustedLen, wantTurns, lineTurn, baseDice, lookedByPid, moveInfoByPid, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close, sets, probeCache: new Map() };
+  return { rawInput, rawLog, visLines, trustedLen, wantTurns, lineTurn, baseDice, lookedByPid, moveInfoByPid, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close, sets, probeCache };
 }
 
 function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = true) {
@@ -1499,7 +1500,30 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const storeCache = (res) => {
     if (canCache && !res.why?.includes('budget')) {
       const prev = base.probeCache.get(cacheKey);
-      if (!prev || (hasWithin && !prev.hasWithin)) base.probeCache.set(cacheKey, { hasWithin, res });
+      if (!prev || (hasWithin && !prev.hasWithin)) {
+        if (!prev && base.probeCache.size >= 4096) {
+          base.probeCache.delete(base.probeCache.keys().next().value);
+        }
+        // Retain only the small plain verdict/lookup fields (never `diceTrace`
+        // or anything that could keep a destroyed Battle alive).
+        const slim = {
+          acted: res.acted,
+          effectActed: res.effectActed,
+          divIdx: res.divIdx,
+          divCmdIdx: res.divCmdIdx,
+          contradicted: res.contradicted,
+          kind: res.kind,
+          turn: res.turn,
+          expected: res.expected,
+          actual: res.actual,
+          ours: res.ours,
+          why: res.why,
+          otherLooked: res.otherLooked,
+          targetLooked: res.targetLooked,
+          targetMoveInfo: res.targetMoveInfo,
+        };
+        base.probeCache.set(cacheKey, { hasWithin, res: slim });
+      }
     }
     return res;
   };
@@ -2271,6 +2295,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   } catch {
     if (!rawLog.length && stream.battle?.log) rawLog = [...stream.battle.log];
   } finally {
+    if (dice && Object.hasOwn(dice, 'push')) delete dice.push;
     try { stream.destroy?.(); } catch {}
   }
 
@@ -4414,10 +4439,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // itself: what it was patched with does not tell two logs apart.
     const simCache = new Map();
     const cacheByLog = new Map();
+    const baseLogKey = builtPhaseA.inputLog.join('\n');
     const cacheFor = (inputLog) => {
       const key = inputLog.join('\n');
       let c = cacheByLog.get(key);
-      if (!c) cacheByLog.set(key, c = new Map(builtPhaseA.rawLog && builtPhaseA.inputLog === inputLog ? [['scaffold', builtPhaseA]] : []));
+      if (!c) {
+        if (cacheByLog.size >= 16) {
+          for (const k of cacheByLog.keys()) {
+            if (k !== baseLogKey) { cacheByLog.delete(k); break; }
+          }
+        }
+        cacheByLog.set(key, c = new Map(builtPhaseA.rawLog && builtPhaseA.inputLog === inputLog ? [['scaffold', builtPhaseA]] : []));
+      }
       return c;
     };
     const disguiseCandidates = new Set();

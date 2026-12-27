@@ -4601,22 +4601,17 @@ function putBackNow({ obj, keys, vals, subs }) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
   } else {
+    const now = Object.keys(obj);
     const nKeys = keys.length;
-    let i = 0;
-    let same = true;
-    for (const k in obj) {
-      if (!Object.hasOwn(obj, k)) continue;
-      if (i >= nKeys || k !== keys[i]) { same = false; break; }
-      i++;
-    }
-    if (!same || i !== nKeys) {
+    let same = now.length === nKeys;
+    for (let i = 0; same && i < nKeys; i++) same = now[i] === keys[i];
+    if (!same) {
       const had = new Set(keys);
-      const now = Object.keys(obj);
-      for (let j = 0; j < now.length; j++) if (!had.has(now[j])) delete obj[now[j]];
+      for (let i = 0; i < now.length; i++) if (!had.has(now[i])) delete obj[now[i]];
     }
-    for (let j = 0; j < nKeys; j++) {
-      const k = keys[j];
-      if (obj[k] !== vals[j]) obj[k] = vals[j];
+    for (let i = 0; i < nKeys; i++) {
+      const k = keys[i];
+      if (obj[k] !== vals[i]) obj[k] = vals[i];
     }
   }
   if (subs) for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
