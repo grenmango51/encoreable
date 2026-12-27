@@ -807,11 +807,34 @@ function supportingRolls(trail, max, k) {
   return rolls;
 }
 
+// Two different stored stats can reach the same printed HP through
+// incompatible exact HP values. Split the earlier stat by the set of
+// later values with which it shares an endpoint. Only add a family
+// when some maximum really needs the distinction, and at most one
+// per holder to bound its cross product with the held item reading.
+function atEndpoint(maximum, first, second, paths) {
+  let width = 0;
+  const products = [];
+  for (const pairs of paths) {
+    const groups = new Map();
+    for (let i = 0; i < first.space.values.length; i++) {
+      const bit = storedBit(i);
+      let mask = 0n;
+      for (const [earlier, later] of pairs) if (earlier & bit) mask |= later;
+      if (mask) groups.set(mask, (groups.get(mask) || 0n) | bit);
+    }
+    if (groups.size > 8) return;
+    width = Math.max(width, groups.size);
+    products.push(Array.from(groups, ([right, left]) => [left, right]));
+  }
+  if (width > 1) return packedBranches(maximum, [first, second], products, sequence(width));
+}
+
 // Each compatible HP value remembers which values of one stored
 // stat could reach it. A later hit on the same stat must follow one
 // of those paths, even with a recovery or other observed callback in
-// between. Keep only the union at the maximum after a gap, and drop
-// the stat link when a hit reads a different input.
+// between. Keep only the union at the maximum after a gap, and match
+// exact endpoints when a different input follows immediately.
 function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const prior = chains.get(rec);
   const same = !input || prior?.axis?.space === input.space;
@@ -825,6 +848,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const earlier = adjacent && !same && prior.axis && rec.links?.get(prior.axis.stat);
   const reached = earlier && earlier.maximum === maximum && earlier.axis.space === prior.axis.space ?
     maximum.values.map(() => 0n) : null;
+  const paths = reached && !rec.endpoints && !roll && maximum.values.map(() => new Map());
   const trail = roll || (same && prior?.trail) ?
     { roll, adjacent, prior: same ? prior?.trail : null, steps: new Map() } : null;
   const remember = () => chains.set(rec, { at, next, union, axis, trail });
@@ -838,7 +862,11 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const max = maximum.values[i];
       if (same && prior) mask &= (adjacent ? prior.next.get(max)?.get(first) : prior.union.get(max)) ?? 0n;
       if (!mask) return;
-      if (reached) reached[i] |= prior.next.get(max)?.get(first) ?? -1n;
+      if (reached) {
+        const before = prior.next.get(max)?.get(first) ?? -1n;
+        reached[i] |= before;
+        if (paths) paths[i].set(before, (paths[i].get(before) || 0n) | mask);
+      }
       if (trail) {
         if (!trail.steps.has(max)) trail.steps.set(max, []);
         trail.steps.get(max).push({ first, last, mask });
@@ -857,6 +885,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       if (!control || axis && !(control & storedBit(axis.own))) return false;
       if (reached && (reached[maximum.values.indexOf(maxhp)] & storedBit(prior.axis.own))) {
         earlier.support = earlier.support.map((mask, j) => mask & reached[j]);
+        if (paths) rec.endpoints = atEndpoint(maximum, prior.axis, axis, paths);
       }
       remember();
       if (axis) {
@@ -1773,12 +1802,18 @@ function commonItem(axes, omitted, rec) {
     }
     branches = [...merged.values()];
   }
+  return packedBranches(hp?.space, stats, products, branches);
+}
+
+// A branch names a disjoint product at each maximum. Record which
+// simulator inputs give those stored values, separately by nature.
+function packedBranches(maximum, stats, products, branches) {
   const axesOut = [];
   for (const [branch, index] of branches.entries()) {
     for (const [col, { stat, space }] of stats.entries()) {
       const groups = space.sets.map(({ natures, byInput }) => {
         const cache = new Map();
-        const support = (hp?.space.sets[0].byInput || [0]).map(h => {
+        const support = (maximum?.sets[0].byInput || [0]).map(h => {
           const mask = products[h][index]?.[col] ?? 0n;
           if (!cache.has(mask)) cache.set(mask, byInput.reduce((m, j, v) =>
             mask & storedBit(j) ? m | storedBit(v) : m, 0n).toString(16));
@@ -1839,7 +1874,7 @@ function heldLinks(heldStats, refused, events, turn) {
     }
     if (!rows.length) continue;
     const before = evSummary(kn);
-    (kn.axes ||= []).push(...rows);
+    intersectEVs(kn, { axes: rows, pairs: {} });
     const change = cut(rec, before);
     if (change.after < change.before) events.push({
       turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
@@ -2140,6 +2175,7 @@ function readTraining(context) {
             (kn.axes ||= []).push({ stat, groups });
           }
         }
+        if (rec.endpoints) (kn.axes ||= []).push(...rec.endpoints);
         const change = cut(rec, before);
         if (change.after < change.before) events.push({
           turn: battle.turn, what: `${rec.name}'s linked investments`,
