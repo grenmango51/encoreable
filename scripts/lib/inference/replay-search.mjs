@@ -4079,10 +4079,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A flinch is announced only when the target tries to move.
     // More than one foe can have hit that target before then.
-    const hitsBeforeFlinch = (who = want[2]) => {
+    const hitsBeforeEffect = (who = want[2], d = diff) => {
       const hits = new Set();
       let move;
-      for (const line of turns[diff.turn].slice(0, diff.index)) {
+      for (const line of turns[d.turn].slice(0, d.index)) {
         const parts = line.split('|');
         if (parts[1] === 'move') move = parts;
         if (move && parts[1] === '-damage' && parts[2] === who &&
@@ -4111,22 +4111,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // A flinch can be absent even with the target's item in plain
-    // view. The attacker itself may change the move before the hit.
-    const tryModified = async () => {
-      if (got[1] !== 'cant' || got[3] !== 'flinch') return false;
+    // The attacker itself may change the move before the hit, even
+    // when the target's item is in plain view.
+    const tryModified = async (base = best) => {
+      const d = difference(base), got = String(d.actual).split('|');
+      const flinch = got[1] === 'cant' && got[3] === 'flinch';
+      if (!flinch && (base === best || !['-unboost', '-status', '-start'].includes(got[1]))) return false;
       const others = [];
-      for (const move of hitsBeforeFlinch(got[2])) {
+      for (const move of hitsBeforeEffect(got[2], d)) {
         if (!validator.dex.moves.get(move[3]).secondaries?.length) continue;
         const by = shownBy(move[2]);
         if (!by || by.pinned) continue;
         for (const ability of by.abilities) {
-          if (ability !== best.sets[by.s][by.i].ability && validator.dex.abilities.get(ability).onModifyMove) {
-            others.push(replace(best.sets, by, { ability }));
+          if (ability !== base.sets[by.s][by.i].ability && validator.dex.abilities.get(ability).onModifyMove) {
+            others.push(replace(base.sets, by, { ability }));
           }
         }
       }
-      return trySecondaries(best, others, got[2]);
+      return trySecondaries(base, others, got[2]);
     };
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
@@ -4158,6 +4160,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (source && !(want[1] === '-status' && source.startsWith('ability: '))) return false;
       const others = [];
       if (!slot.pinned && slot.items.length && spares(dex.items.get(set.item))) {
+        // If removing the protection exposes an earlier secondary,
+        // try changing the earlier attacker with the item still off.
+        const bare = !done() && await test(replace(base.sets, slot, { item: '' }), base);
+        if (bare && better(bare.score, next.score)) next = bare;
+        if (further() || bare && better(base.score, bare.score) && await tryModified(bare)) return true;
         for (const item of dex.items.all()) {
           if (item.name !== set.item && spares(item) && canHold(validator, set, item)) others.push(replace(base.sets, slot, { item: item.name }));
         }
@@ -4168,7 +4175,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A secondary can be lost when the move is prepared or when the
       // target receives it. Changing either ability alone can leave it out.
-      const moves = want[1] === 'cant' ? hitsBeforeFlinch() :
+      const moves = want[1] === 'cant' ? hitsBeforeEffect() :
         [turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|')];
       for (const move of moves) {
         if (source || !move || !dex.moves.get(move[3]).secondaries?.length) continue;
@@ -4260,7 +4267,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const held = target && best.sets[target.s][target.i];
       const alternatives = target && !target.pinned && mentionsFlinch(dex.abilities.get(held.ability)) ?
         target.abilities.filter(a => a !== held.ability) : [];
-      for (const slot of new Set(hitsBeforeFlinch().map(move => shownBy(move[2])))) {
+      for (const slot of new Set(hitsBeforeEffect().map(move => shownBy(move[2])))) {
         if (!slot || slot.pinned) continue;
         const set = best.sets[slot.s][slot.i];
         const patches = [...slot.items.length ? dex.items.all().filter(item => mentionsFlinch(item) && item.name !== set.item &&
