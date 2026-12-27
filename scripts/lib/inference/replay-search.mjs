@@ -4659,6 +4659,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (ability && identName(String(other.actual).split('|')[2] || '') === slot.name && await tryForeseen(trial, base)) return true;
         if (other.turn !== diff.turn || other.index !== diff.index || other.actual === actual) continue;
         if (base === best) noteTurned(slot, trial, { [field]: value });
+        // Removing the announcement can expose another entrant's hazard on the same line.
+        if (base === best && ability && level(trial.score, best.score) && await trySparing(trial)) return true;
         if (await tryAnnouncement(trial, new Set([...changed, `${slot.side}:${slot.i}:${field}`]), undone)) return true;
         // Or a move that nothing showed, which now comes too soon.
         if (base === best && actorsOf(other).length) {
