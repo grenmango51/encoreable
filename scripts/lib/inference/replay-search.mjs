@@ -2300,6 +2300,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }).filter(({ slot: x, moves }) => x && !x.pinned && moves?.length);
     });
   };
+  let best0log;
   const unhelped = new Map();
   const test = async (sets, base, retry, prior = base) => {
     const packedTeams = sets.map(pack);
@@ -2355,6 +2356,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
     const trial = { sets, built, score: rank, sampleSeed };
+    if (!best0log || better(rank,best0log)) {
+      best0log = rank;
+      console.log('STATE '+JSON.stringify({sets,pins:built.pins,rank}));
+    }
     // An edit can move the dice after it. Durations drawn before then come out
     // another length, which says nothing about the edit: draw them again. The
     // search does so itself for a team that gets further than the best one.
