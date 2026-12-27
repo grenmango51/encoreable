@@ -71,7 +71,12 @@ function prepared(lines) {
   const out = [];
   for (const line of lines) {
     const user = !line.includes('|[from]') && /^\|(?:move|cant)\|([^|]*)\|(?:move: [^|]*\|)?Chilly Reception(?:\||$)/.exec(line)?.[1];
-    if (user) out.splice(beforeMoving(out, out.length, user), 0, `|-prepare|${user}|Chilly Reception|[premajor]`);
+    if (user) {
+      const at = beforeMoving(out, out.length, user);
+      // The same thaw can come from the preceding hit or this action.
+      if (out[at] === `|-curestatus|${user}|frz|[msg]`) out[at] += '|[unplaced]';
+      out.splice(at, 0, `|-prepare|${user}|Chilly Reception|[premajor]`);
+    }
     out.push(line);
   }
   return out;

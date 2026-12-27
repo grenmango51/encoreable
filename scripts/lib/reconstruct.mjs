@@ -131,18 +131,20 @@ export function splitTurns(lines) {
   return segments;
 }
 
-// Only a release inserted for an older log can trade places with
-// the preceding heal. Both lines still have to match in full.
-function placeReleases(want, got) {
+// An inserted release can trade places with a heal, and an inserted
+// preparation with a thaw. Both lines still have to match in full.
+function placeInsertions(want, got) {
   let placed = want;
   for (let i = 1; i < want.length; i++) {
-    if (!want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]')) continue;
+    const release = want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]');
+    if (!release && !want[i].endsWith('|frz|[msg]|[unplaced]')) continue;
     if (placed === want) placed = want.slice();
     const end = want[i].slice(0, -'|[unplaced]'.length);
     placed[i] = end;
-    if (got[i - 1] === end && want[i - 1].startsWith('|-heal|')) {
+    const before = want[i - 1];
+    if (got[i - 1] === end && (release ? before.startsWith('|-heal|') : before.endsWith('|[premajor]'))) {
       placed[i - 1] = end;
-      placed[i] = want[i - 1];
+      placed[i] = before;
     }
   }
   return placed;
@@ -183,7 +185,7 @@ export function verifiedReplay(observed, replayed, details = false) {
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
   const lines = hard(observed), got = hard(replayed);
-  const want = placeReleases(delayedOrder(observed, lines)?.(got) ?? lines, got);
+  const want = placeInsertions(delayedOrder(observed, lines)?.(got) ?? lines, got);
   let i = 0, opening = 0, start = 0;
   while (i < want.length && got[i] === want[i]) {
     const m = /^\|turn\|(\d+)$/.exec(want[i++]);
@@ -2177,7 +2179,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
   if (!known) wantHard = delayedTurns.get(seen)?.(gotHard) ?? wantHard;
-  if (looseTurns.has(seen)) wantHard = placeReleases(wantHard, gotHard);
+  if (looseTurns.has(seen)) wantHard = placeInsertions(wantHard, gotHard);
   if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
