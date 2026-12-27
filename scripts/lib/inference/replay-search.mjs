@@ -5178,8 +5178,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               again ||= shown;
               if (!played) continue;
               if (better(played.score, next.score)) next = played;
-              if (!further() && readable(played)) await solveHits(played);
+              // The earlier hit can hide the line that gives the item away
+              // until the new spreads fit it. Try the next candidate then too.
+              const fitted = !further() && readable(played) ? await solveHits(played) : played;
               if (further()) return true;
+              if (showsItself(fitted)) again = true;
             }
           }
           return done();
