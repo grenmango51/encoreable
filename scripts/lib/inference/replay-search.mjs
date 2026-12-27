@@ -4037,8 +4037,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         spared.push({ by, patch, trial });
       }
       for (const { by, patch, trial } of spared) {
-        // Removing the activation can cost the item used to fit an earlier hit.
-        const solved = (chaining || activated) && readable(trial) ? await solveHits(trial) : trial;
+        // The item that fitted an earlier order may be the one we
+        // just replaced. Refit that order with the protection in place.
+        let solved = trial;
+        if (better(base.score, trial.score) && actorsOf(difference(trial)).includes(by)) {
+          const paced = await placed({ trial, moved: [`${by.side}:${by.i}:${Object.keys(patch)[0]}`] });
+          if (further()) return true;
+          if (paced) solved = await solveHits(paced.trial);
+        } else if ((chaining || activated) && readable(trial)) solved = await solveHits(trial);
         if (further() || chaining && !readable(trial) && await solveWithout(trial, by)) return true;
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(by, trial, patch);
