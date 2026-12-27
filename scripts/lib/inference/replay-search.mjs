@@ -4050,8 +4050,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (base === best) noteTurned(by, trial, patch);
         if (!level(solved.score, base.score) || difference(solved).actual === d.actual) continue;
         // Sparing the drop can put the holder ahead of the move that
-        // knocked it out. Keep that correction for the hidden choice.
-        if (actorsOf(difference(solved))[1] === slot) {
+        // knocked it out. Keep that correction for the hidden choice,
+        // unless the replay itself shows the effect later in the turn.
+        if (!turns[d.turn].includes(d.actual, d.index) && actorsOf(difference(solved))[1] === slot) {
           const model = new Battle({ formatid });
           try { if (await tryLater(model, solved)) return true; } finally { model.destroy(); }
         }
