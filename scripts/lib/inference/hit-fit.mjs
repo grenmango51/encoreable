@@ -89,7 +89,7 @@ function shareOf(token, printed) {
  * keeps how a drain and a recoil are cut to whole numbers, for the next trial.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex, expected, actual }, halves = {}) {
-  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [];
+  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversed = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [];
   // Whoever the log shows to act next, and who did instead. Two that switch go by those whose
   // places they take.
   const parted = [expected, actual].map(String), switching = parted.every(line => line.startsWith('|switch|')), queued = [];
@@ -310,6 +310,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // The whole of a heal, before it is cut at the maximum.
         const { heal, damage } = mon;
         mon.damage = function (...args) {
+          // A drain can deal damage instead. The simulator still cut
+          // the share as a heal, even though no heal line will print.
+          if (b.event?.id === 'TryHeal' && b.event.target === this && b.event.effect?.id === 'drain') reversed.add(b.log.length);
           portions.set(b.log.length, portion);
           return damage.apply(this, args);
         };
@@ -402,6 +405,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
+      line.reversed = reversed.has(line.at - 1);
       line.healed = line.kind === '-heal' ? healed.get(line.at - 1) : undefined;
       const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
@@ -412,8 +416,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const lastGift = gift && last && from.turn === line.turn && !from.now && !from.hit && from.last?.now &&
         (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) { line.left = from; from.spent = line; }
-      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by || line.healed?.dealt ||
-        /\[from\] (?:drain|Recoil)/.test(log[line.at]);
+      const shares = line.reversed || line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
+      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by || shares;
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
       const stepOf = (max, by, ...rest) => raisedStep(line.healed?.raised, max, by, ...rest);
@@ -428,7 +432,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // maximum. Off a knockout it goes by the HP that was left, and off a hit that was
       // held at 1 HP by all but that one. Struggle's, printed in lower case, is a share of
       // its own maximum.
-      const shares = line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]), own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
+      const own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
       const before = shares && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit), broken = own?.behind && before?.hit !== own && own;
       // No line shows a hit on a Substitute, so the one before it is another's.
       const dealt = !broken && before;
@@ -447,7 +451,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // What a drain or a recoil takes off a Substitute that breaks is a share of the quarter of the
       // maximum of the one that made it, if nothing hit it before.
       if (broken && last && broken.amount >= broken.behind && broken.behind === Math.floor(broken.maker?.max / 4)) {
-        const by = line.now - last.now, [part, of] = (by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
+        const by = line.now - last.now, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const share = cut => max => Math.max(1, cut(Math.floor(max / 4) * part / of));
         const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.maker.max) === (raised?.value ?? amount ?? -by)) : [];
         if (cuts.length) line.gift = { ...broken.maker,
@@ -518,10 +522,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Asked for later too, when this battle has been cleared away.
     const { format, dex, p1: { team: [{ species }] } } = stream.battle;
     const cutting = sign => halves[sign] ??= cutsIn({ format, dex, species })[sign];
-    const partOf = (line, hit, gained) => line.healed?.dealt || (gained ? hit.drain : hit.recoil);
-    const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(sign));
-    for (const { by, healed, shared, left } of lines) {
-      const hit = (shared || left)?.hit, sign = Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? hit.amount : hit?.hp - left?.now;
+    const partOf = (line, hit, gained) => line.healed?.dealt || (line.reversed || gained ? hit.drain : hit.recoil);
+    const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(line.reversed ? 1 : sign));
+    for (const { by, healed, shared, left, reversed } of lines) {
+      const hit = (shared || left)?.hit, sign = reversed ? 1 : Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? hit.amount : hit?.hp - left?.now;
       if (!part || healed?.dealt || !(whole > 0)) continue;
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
