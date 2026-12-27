@@ -907,11 +907,11 @@ export async function statHints(trial, slots, channel, d) {
             if (slot && !slot.pinned && !slot.max && slot !== hit.struck) hits.push({ slot, stat: 'hp', at: b.log.length });
           }
           const dealt = damage.apply(this, args);
-          if (b.turn < d.turn && args[2]?.flags?.futuremove && hit.stats.length) waiting.push({ ...hit, dealt });
+          if (b.turn < d.turn && args[2]?.flags?.futuremove && hit.stats.length) waiting.push({ ...hit, dealt, turn: b.turn });
           const from = b.turn === d.turn && !hit.reads && typeof args[2]?.damage === 'number' && waiting.findLast(x => x.dealt === args[2].damage);
           if (from) {
             const at = b.log.length;
-            hits.push(...from.stats.map(read => ({ ...read, at, struck: hit.struck })));
+            hits.push(...from.stats.map(read => ({ ...read, at, struck: hit.struck, computed: { turn: from.turn, at: read.at } })));
             queries.push(...from.asked.map(ask => ({ ...ask, at })));
           }
           // A hit can change when a different maximum puts its
@@ -1028,7 +1028,10 @@ export async function statHints(trial, slots, channel, d) {
  * item that leaves the hit as it was is left out. This plays the trial again and
  * throws that replay away, so it only says which items are worth a trial.
  */
-export async function itemWeights(trial, slot, turn, at, items) {
+export async function itemWeights(trial, slot, turn, at, items, computed) {
+  // Probe equipment when Showdown calculated the hit, even if its
+  // damage appeared turns later on another recipient.
+  if (computed) ({ turn, at } = computed);
   const all = await itemTimes(trial, slot, items, turn, log => log <= at);
   return all.at(-1)?.weights || new Map();
 }
@@ -3349,8 +3352,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // moved yet, keeping the teams that get furthest at each step.
     // The items that move a missed hit the way it has to go, those that make it
     // about as large as it has to be first.
-    const itemsFor = async (trial, by, hit, turn, at, items) => {
-      const weights = await itemWeights(trial, by, turn, at, items);
+    const itemsFor = async (trial, read, hit, turn, items) => {
+      const weights = await itemWeights(trial, read.by, turn, read.at, items, read.computed);
       const [least, most] = [Math.min(...hit.steps), Math.max(...hit.steps)];
       const off = item => Math.max(0, Math.log(least / weights.get(item)), Math.log(weights.get(item) / most));
       return [...items].filter(item => weights.has(item) && weights.get(item) > 1 === hit.more).sort((a, b) => off(a) - off(b));
@@ -3460,7 +3463,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const hints = [...times ? amounts : [],
               ...holders.map(slot => ({ slot, by: slot, stat: 'hp', raises: Boolean(hit?.shares) && slot === hit.target })),
               ...hit ? readings(hit.target) : []];
-            for (const { slot, by, stat, at, raises: attack, power } of hints) {
+            for (const read of hints) {
+              const { slot, by, stat, at, raises: attack, power } = read;
               const set = trial.sets[slot.s][slot.i];
               if (slot.pinned || stat === 'hp' && slot.max) continue;
               const [step, opposite] = (hit && hit.more === attack ? '+-' : '-+').split('')
@@ -3513,7 +3517,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 STAT_IDS.every(s => evs[s] === set.evs[s] && (ivs?.[s] ?? set.ivs?.[s]) === set.ivs?.[s]));
               if (power || !hit || !back && !spent && !atEnd || moved.includes(`${id}:item`) || !by.items.length) continue;
               const offered = askedItems(by, equipment.get(id)?.get(at));
-              for (const item of (await itemsFor(trial, by, hit, (hit.diff || missed).turn, at, offered)).slice(0, 10)) {
+              for (const item of (await itemsFor(trial, read, hit, (hit.diff || missed).turn, offered)).slice(0, 10)) {
                 if (done() || trials() >= limit) return false;
                 let edited = await test(replace(trial.sets, by, { item }), trial);
                 if (!edited) continue;
@@ -4698,7 +4702,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const read = readings(hit.target).find(({ by }) => by === slot);
           if (read) {
             const items = askedItems(slot, equipment.get(`${slot.side}:${slot.i}`)?.get(read.at));
-            choices = others([...(await itemsFor(trial, slot, hit, (hit.diff || other).turn, read.at, items)).slice(0, 8), ...choices]);
+            choices = others([...(await itemsFor(trial, read, hit, (hit.diff || other).turn, items)).slice(0, 8), ...choices]);
           }
         }
         // It can also speak of a move only guessed for a foe (Anticipation).
@@ -5218,7 +5222,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const missed = difference(start), hit = missedHit(start, missed, turns, slots) || hitBefore(missed, turns, slots);
       if (!hit) return;
       const { readings, equipment } = await statHints(start, slots, channel, hit.diff || missed, false), by = new Map();
-      for (const x of readings(hit.target)) if (!x.by.pinned && !by.has(x.by)) by.set(x.by, x.at);
+      for (const x of readings(hit.target)) if (!x.by.pinned && !by.has(x.by)) by.set(x.by, x);
       const sooner = trial => (trial.score[0] - start.score[0] || trial.score[1] - start.score[1]) < 0;
       // An ability can have kept out what an item then has to (Magic Guard).
       const covered = async (slot, trial) => {
@@ -5251,10 +5255,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (toID(ability) !== toID(start.sets[slot.s][slot.i].ability) && await fit(slot, { ability })) return;
         }
       }
-      for (const [slot, at] of by) {
+      for (const [slot, read] of by) {
         if (!slot.items.length || moved.includes(`${slot.side}:${slot.i}:item`)) continue;
-        const offered = askedItems(slot, equipment.get(`${slot.side}:${slot.i}`)?.get(at));
-        for (const item of (await itemsFor(start, slot, hit, (hit.diff || missed).turn, at, offered)).slice(0, 6)) {
+        const offered = askedItems(slot, equipment.get(`${slot.side}:${slot.i}`)?.get(read.at));
+        for (const item of (await itemsFor(start, read, hit, (hit.diff || missed).turn, offered)).slice(0, 6)) {
           if (done() || await fit(slot, { item })) return;
         }
       }
@@ -6110,9 +6114,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (a.patch && b.patch && await tryChange(a.slot, a.patch, best, b)) break experiments;
         }
       }
-      for (const { by, at } of missedBy ? reads.readings(missedBy.target) : []) {
+      for (const read of missedBy ? reads.readings(missedBy.target) : []) {
+        const { by } = read;
         const list = extras.get(by);
-        if (list?.length > 1) extras.set(by, [...new Set([...await itemsFor(best, by, missedBy, diff.turn, at, list), ...list])]);
+        if (list?.length > 1) extras.set(by, [...new Set([...await itemsFor(best, read, missedBy, diff.turn, list), ...list])]);
       }
       for (let i = 0; i < 16; i++) {
         for (const [slot, list] of extras) {

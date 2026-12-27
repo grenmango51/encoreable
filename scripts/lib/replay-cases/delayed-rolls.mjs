@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { statHints, itemWeights } from '../inference/replay-search.mjs';
 import { readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
@@ -19,6 +20,10 @@ export default async ({ played, searchReplay }) => {
   const hit = hits.find(h => h.turn === 3);
   assert.equal(hit.target.name, 'Snorlax');
   assert.equal(hit.against.slot.name, 'Blissey');
+  const hints = await statHints({ built, score: [3, index, -1] }, slots, 0, { turn: 3, index, expected: line, actual: line });
+  const source = hints.readings(hit.target).find(read => read.raises);
+  const items = await itemWeights({ built }, source.by, 3, source.at, ['Choice Band'], source.computed);
+  assert(items.get('Choice Band') > 1);
   const [least, most] = hit.exact.room(hit.max);
   assert(hit.exact.amounts(1).some(amount => amount >= least && amount <= most));
 };
