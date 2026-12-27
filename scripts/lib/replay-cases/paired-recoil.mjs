@@ -15,7 +15,22 @@ export default async ({ played }) => {
     [{ species: 'Snom', ability: 'Ice Scales', moves: ['Struggle Bug'], evs: { hp: 16, atk: 1 } },
       { species: 'Weedle', ability: 'Shield Dust', moves: ['Poison Sting'], evs: { hp, atk: 1 } }],
   ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['', 'switch 2'], ['move 1', 'move 1']], 0);
-  const before = play(0), after = play(32), { formatid, sets } = before;
+  await replayPair(play(0), play(32));
+
+  // If the second loss knocked the user out only in the trial, the
+  // amount printed there was clipped. The knockout still links their HP.
+  const clipped = hp => played('gen9championsnationaldex', [
+    [{ species: 'Fletchling', item: 'Choice Band', ability: 'Gale Wings', nature: 'Adamant', moves: ['Brave Bird'], evs: { atk: 32, spe: 32 } }],
+    [{ species: 'Heracross', ability: 'Guts', moves: ['Swords Dance'], evs: { hp: 32 } },
+      { species: 'Virizion', ability: 'Justified', moves: ['Swords Dance'], evs: { hp, atk: 1 } }],
+  ], ['team 1', 'team 12'], [['move 1', 'move 1'], ['', 'switch 2'], ['move 1', 'move 1']], 0);
+  const trial = clipped(32);
+  assert(trial.observed.some(line => line.includes('0 fnt|[from] Recoil')));
+  await replayPair(trial, clipped(0));
+};
+
+async function replayPair(before, after) {
+  const { formatid, sets } = before;
   const [was, turns] = [before, after].map(game => splitTurns(battleLines(game.observed)));
   const index = turns[2].findLastIndex(line => line.includes('[from] Recoil'));
   const diff = { turn: 2, index, expected: turns[2][index], actual: was[2][index] };
@@ -34,4 +49,4 @@ export default async ({ played }) => {
     if (built.report.complete) return;
   }
   assert.fail('No joint HP assignment replayed both recoils');
-};
+}
