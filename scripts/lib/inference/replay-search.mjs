@@ -4049,16 +4049,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return false;
     };
     // A flinch is announced only when the target tries to move.
-    // Other Pokémon may have acted since the hit that caused it.
-    const hitBeforeFlinch = (who = want[2]) => {
-      let move, hit;
+    // More than one foe can have hit that target before then.
+    const hitsBeforeFlinch = (who = want[2]) => {
+      const hits = new Set();
+      let move;
       for (const line of turns[diff.turn].slice(0, diff.index)) {
         const parts = line.split('|');
         if (parts[1] === 'move') move = parts;
         if (move && parts[1] === '-damage' && parts[2] === who &&
-          !tagsOf(line).from && identSide(move[2]) !== identSide(who)) hit = move;
+          !tagsOf(line).from && identSide(move[2]) !== identSide(who)) hits.add(move);
       }
-      return hit;
+      return [...hits].reverse();
     };
     const trySecondaries = async (base, others, who = want[2]) => {
       for (const sets of others) {
@@ -4080,12 +4081,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // view. The attacker itself may change the move before the hit.
     const tryModified = async () => {
       if (got[1] !== 'cant' || got[3] !== 'flinch') return false;
-      const move = hitBeforeFlinch(got[2]);
-      if (!move || !validator.dex.moves.get(move[3]).secondaries?.length) return false;
-      const by = shownBy(move[2]);
-      if (!by || by.pinned) return false;
-      const others = by.abilities.filter(a => a !== best.sets[by.s][by.i].ability && validator.dex.abilities.get(a).onModifyMove);
-      return trySecondaries(best, others.map(ability => replace(best.sets, by, { ability })), got[2]);
+      const others = [];
+      for (const move of hitsBeforeFlinch(got[2])) {
+        if (!validator.dex.moves.get(move[3]).secondaries?.length) continue;
+        const by = shownBy(move[2]);
+        if (!by || by.pinned) continue;
+        for (const ability of by.abilities) {
+          if (ability !== best.sets[by.s][by.i].ability && validator.dex.abilities.get(ability).onModifyMove) {
+            others.push(replace(best.sets, by, { ability }));
+          }
+        }
+      }
+      return trySecondaries(best, others, got[2]);
     };
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
@@ -4127,9 +4134,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A secondary can be lost when the move is prepared or when the
       // target receives it. Changing either ability alone can leave it out.
-      const move = want[1] === 'cant' ? hitBeforeFlinch() :
-        turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|');
-      if (!source && move && dex.moves.get(move[3]).secondaries?.length) {
+      const moves = want[1] === 'cant' ? hitsBeforeFlinch() :
+        [turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|')];
+      for (const move of moves) {
+        if (source || !move || !dex.moves.get(move[3]).secondaries?.length) continue;
         const by = shownBy(move[2]), user = by && base.sets[by.s][by.i];
         const from = user && by !== slot && !by.pinned && dex.abilities.get(user.ability).onModifyMove ?
           by.abilities.filter(a => a !== user.ability) : [];
@@ -4212,23 +4220,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const flinches = async () => {
       const made = [];
       if (want[1] !== 'cant' || want[3] !== 'flinch' || got[1] === 'cant' && got[3] === 'flinch') return made;
-      const mover = hitBeforeFlinch()?.[2];
-      const slot = mover && slots.find(x => x.side === identSide(mover) && x.name === identName(mover)), { dex } = validator;
-      if (!slot || slot.pinned) return made;
-      const set = best.sets[slot.s][slot.i];
+      const { dex } = validator;
       const causes = effect => Object.values(effect).some(fn => typeof fn === 'function' && /["']flinch["']/.test(String(fn)));
-      const patches = [...slot.items.length ? dex.items.all().filter(item => causes(item) && item.name !== set.item &&
-        canHold(validator, set, item)).map(item => ({ item: item.name })) : [],
-      ...slot.abilities.filter(ability => ability !== set.ability && causes(dex.abilities.get(ability))).map(ability => ({ ability }))];
-      for (const patch of patches) {
-        const trial = !done() && await test(replace(best.sets, slot, patch), best);
-        if (!trial) continue;
-        if (better(trial.score, next.score)) next = trial;
-        if (further()) return made;
-        // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
-        const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
-        if (further()) return made;
-        if (step) made.push(step);
+      for (const slot of new Set(hitsBeforeFlinch().map(move => shownBy(move[2])))) {
+        if (!slot || slot.pinned) continue;
+        const set = best.sets[slot.s][slot.i];
+        const patches = [...slot.items.length ? dex.items.all().filter(item => causes(item) && item.name !== set.item &&
+          canHold(validator, set, item)).map(item => ({ item: item.name })) : [],
+        ...slot.abilities.filter(ability => ability !== set.ability && causes(dex.abilities.get(ability))).map(ability => ({ ability }))];
+        for (const patch of patches) {
+          const trial = !done() && await test(replace(best.sets, slot, patch), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (further()) return made;
+          // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
+          const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
+          if (further()) return made;
+          if (step) made.push(step);
+        }
       }
       return made;
     };
