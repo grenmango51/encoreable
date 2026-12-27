@@ -3455,7 +3455,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const moves = set.moves.filter(m => !optional.includes(m));
         if (!moves.length) {
           const pool = replayMovePool(dex, formatid, dex.species.get(set.species).id);
-          const move = pool && [...pool].find(unused);
+          // A teammate that never acted may have been knocked out first.
+          const move = pool && [...pool].filter(unused).sort((a, b) => dex.moves.get(a).priority - dex.moves.get(b).priority)[0];
           if (!move) return false;
           moves.push(dex.moves.get(move).name);
         }
