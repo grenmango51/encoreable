@@ -1529,22 +1529,13 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   };
 }
 
-// Two observations on one holder can each allow an investment only
-// with different items. Join their completed rows by the initial item,
-// leaving the other equipment free to differ. Check the first stat
-// against each other one separately. That relaxation can only keep more.
-function heldLinks(heldStats, refused, events, turn) {
-  const holders = new Map();
-  for (const [space, { rec, stat, possible }] of heldStats) {
-    if (!holders.has(rec)) holders.set(rec, []);
-    holders.get(rec).push({ space, stat, possible });
-  }
-  for (const [rec, axes] of holders) {
-    if (axes.length < 2) continue;
-    const { kn } = rec;
-    const [first, ...others] = axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
-    const rows = [], omitted = refused.get(rec.id);
-    for (const other of others) {
+// A newly read Speed may allow every item at every surviving value.
+// If it has no link to another stat, keep trying the damage inputs
+// instead of losing their earlier links.
+function heldPairs(axes, omitted) {
+  const rows = [];
+  for (const [i, first] of axes.entries()) {
+    for (const other of axes.slice(i + 1)) {
       const pairs = new Map();
       for (const [id, left] of first.possible) {
         if (omitted?.has(id)) continue;
@@ -1572,6 +1563,26 @@ function heldLinks(heldStats, refused, events, turn) {
       }
       rows.push({ by: first.stat, stat: other.stat, groups });
     }
+    if (rows.length) break;
+  }
+  return rows;
+}
+
+// Two observations on one holder can each allow an investment only
+// with different items. Join their completed rows by the initial item,
+// leaving the other equipment free to differ. Keep one shared stat
+// across the pairwise links to bound the number of partitions.
+function heldLinks(heldStats, refused, events, turn) {
+  const holders = new Map();
+  for (const [space, { rec, stat, possible }] of heldStats) {
+    if (!holders.has(rec)) holders.set(rec, []);
+    holders.get(rec).push({ space, stat, possible });
+  }
+  for (const [rec, axes] of holders) {
+    if (axes.length < 2) continue;
+    const { kn } = rec;
+    axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
+    const rows = heldPairs(axes, refused.get(rec.id));
     if (!rows.length) continue;
     const before = evSummary(kn);
     (kn.axes ||= []).push(...rows);
