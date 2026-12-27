@@ -949,8 +949,19 @@ function freed(lines) {
   return out;
 }
 
-// Another server leaves out what a Pokemon without HP is, or tells its status instead.
-const fallen = lines => lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
+function fallen(lines) {
+  // A Destiny Bond used to announce itself even when the attacker
+  // had already fainted. In singles both combatants are accounted for.
+  if (lines.includes('|gen|9') && lines.includes('|gametype|singles')) {
+    for (let i = 2; i < lines.length; i++) {
+      if (!lines[i].endsWith('|move: Destiny Bond') || !lines[i - 2].startsWith('|faint|')) continue;
+      const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
+      if (holder && lines[i] === `|-activate|${holder}|move: Destiny Bond`) lines = lines.toSpliced(i--, 1);
+    }
+  }
+  // Another server leaves out what a Pokemon without HP is, or tells its status instead.
+  return lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
+}
 
 // Until 30 December 2022 nothing told of what a Glaive Rush leaves its user open to: it
 // follows what the move did to its target.
