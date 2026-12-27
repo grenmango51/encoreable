@@ -3435,13 +3435,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // move may be locked into the first. Refit earlier hits as needed.
     const tryLocked = async slot => {
       const current = best.sets[slot.s][slot.i], id = `${slot.side}:${slot.i}`;
+      // A copied move need not be in the set. Guessing it there
+      // can lock the holder into the copy on an earlier turn.
+      const shorter = current.boxes?.standIns?.includes(want[3]) && withoutFillers(current);
       const held = [];
       for (const item of slot.items.length ? validator.dex.items.all() : []) {
         if (!item.isChoice || !canHold(validator, current, item)) continue;
-        const trial = !done() && await test(replace(best.sets, slot, { item: item.name }), best);
-        if (!trial) continue;
-        if (better(trial.score, next.score)) { next = trial; return true; }
-        if (readable(trial)) held.push({ trial, moved: [`${id}:item`] });
+        for (const moves of shorter ? [shorter, current.moves] : [current.moves]) {
+          const trial = !done() && await test(replace(best.sets, slot, { item: item.name, moves }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) { next = trial; return true; }
+          if (readable(trial)) held.push({ trial, moved: [`${id}:item`] });
+        }
       }
       return chase(held.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1));
     };
