@@ -31,7 +31,7 @@ function otherFormeMoves(dex, formatid, speciesid) {
 
 // A mod can host both ladders. In particular Champions species that do
 // not appear in its regional Dex may have an empty default move pool.
-export function replayMovePool(dex, formatid, speciesid) {
+export function replayMovePool(dex, formatid, speciesid, { historical = true } = {}) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
   // Of what a regional evolution learned before it evolved, this leaves out all but the egg
@@ -40,6 +40,18 @@ export function replayMovePool(dex, formatid, speciesid) {
   if (line.some(({ species }) => species.evoRegion)) {
     const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid), learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
     for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+  }
+  // The Champions National Dex learnability hook also consults the
+  // main generation. Its historical sources need not be present in
+  // the mod's own learnset, even for species common to both.
+  if (historical && rules.has('natdexmod') && rules.checkCanLearn) {
+    const past = dex.mod('gen' + dex.gen);
+    const species = dex.species.get(speciesid), validator = TeamValidator.get(formatid);
+    if (past !== dex && past.species.get(speciesid).exists) {
+      for (const id of past.species.getMovePool(speciesid, true)) {
+        if (!pool.has(id) && !rules.checkCanLearn[0].call(validator, dex.moves.get(id), species, validator.allSources(species), {})) pool.add(id);
+      }
+    }
   }
   const other = otherFormeMoves(dex, formatid, speciesid);
   return other.length ? new Set([...pool].filter(move => !other.includes(move))) : pool;
