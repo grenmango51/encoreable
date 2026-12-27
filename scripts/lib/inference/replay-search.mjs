@@ -4257,9 +4257,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           for (const { item } of zMoveOptions(formatid, set.species, null, id)) {
             if (item === set.item || !canHold(validator, set, dex.items.get(item))) continue;
             const trial = !done() && await test(replace(base.sets, slot, { item }), base);
+            if (!trial) continue;
+            if (better(trial.score, next.score)) next = trial;
             if (further()) return true;
-            if (trial && better(trial.score, next.score)) next = trial;
-            if (trial && requestOf(trial)?.lowest <= latest) break;
+            // A powered choice can restore the priority bracket but
+            // still go first. Refit the order with the crystal held.
+            if (requestOf(trial)?.lowest <= latest) {
+              await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:item`] });
+              if (further()) return true;
+              break;
+            }
           }
         }
       }
