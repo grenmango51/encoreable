@@ -205,12 +205,13 @@ function roundedDown(dex, lines, server) {
 }
 
 // 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
-// next one. The main server still printed the old way at 11:47:05 UTC
-// the following day. Keep the previous cutoff for other servers.
+// next one. The main server still printed the old way at 00:32:40 UTC
+// on 28 June. Keep the previous cutoffs for unknown and other servers.
 const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
-function sharedFirst(dex, lines, server) {
+function sharedFirst(dex, lines, server, id) {
   const date = Date.parse(battleDateOf(lines));
-  const old = server ? date < Date.UTC(2025, 5, 26) : date <= Date.UTC(2025, 5, 26, 11, 47, 5);
+  const old = server ? date < Date.UTC(2025, 5, 26) :
+    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 28, 0, 32, 40) : Date.UTC(2025, 5, 26, 11, 47, 5));
   return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 }
 
@@ -237,6 +238,9 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   // A tournament can show a larger bench than the number to be picked.
   const previewSize = picked && picked <= rules.maxTeamSize && lines.includes('|rated|Tournament battle') ?
     Math.max(...['p1', 'p2'].map(side => lines.filter(line => line.startsWith(`|poke|${side}|`)).length)) : 0;
+  // Some older tournaments announced larger rosters only at team selection.
+  const announcedSize = Math.max(...['p1', 'p2'].map(side => Number(lines.find(line => line.startsWith(`|teamsize|${side}|`))?.split('|')[3] || 0)));
+  const size = Math.max(previewSize, announcedSize <= 24 ? announcedSize : 0);
   // A tournament can put everyone at one level.
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
   const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
@@ -249,11 +253,11 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
     ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
     ...(guardWasSilent(lines, date) ? [toID(SILENT_GUARD)] : []),
-    ...(sharedFirst(dex, lines, server) ? [toID(SHARE_FIRST)] : []),
+    ...(sharedFirst(dex, lines, server, id) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
-    ...(previewSize > rules.maxTeamSize ? [`maxteamsize=${previewSize}`] : []),
+    ...(size > rules.maxTeamSize ? [`maxteamsize=${size}`] : []),
     ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
     ...(levels.size === 1 && level < rules.maxLevel && !rules.adjustLevel && !rules.adjustLevelDown ? [`adjustlevel=${level}`] : []),
   ];
@@ -1313,7 +1317,10 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
       if (use) steps.push({ use });
     } else if (use && kind === '-crit') use.crit = true;
     // A Substitute takes a hit without showing how strong it was.
-    else if (use && !own && (kind === '-activate' || kind === '-end') && /Substitute$/.test(what)) use.hits.push(null);
+    else if (use && !own && (kind === '-activate' || kind === '-end') && /Substitute$/.test(what)) {
+      use.hits.push(null);
+      use.crit = false;
+    }
     const entry = kind === 'switch' || kind === 'drag';
     if (entry) shown.set(who, parseDetails(what));
     if (entry || kind === '-damage' || kind === '-heal') {

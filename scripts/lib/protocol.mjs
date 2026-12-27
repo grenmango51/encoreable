@@ -153,7 +153,14 @@ export function dancedAlong(lines, i) {
  */
 export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
-  return headed(lines.filter((line) => {
+  return headed(lines.filter((line, i) => {
+    // Older switches could announce a cure after lethal damage. Keep the
+    // ability in the source for set reading, skip the cure in the comparison.
+    if (!keepPlayerMetadata && line.startsWith('|-curestatus|')) {
+      const who = line.split('|')[2];
+      if (lines[i - 1] === `|-damage|${who}|0 fnt` && lines[i + 1] === `|faint|${who}` &&
+          lines[i + 2]?.startsWith('|-hint|Previously chosen switches continue') && line.includes('|[from] ability: ')) return false;
+    }
     if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line) ||
       !keepPlayerMetadata && UNTOLD.test(line)) return false;
     const kind = line.split('|')[1];
