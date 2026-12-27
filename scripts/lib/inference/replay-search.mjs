@@ -9,7 +9,7 @@ import { baseFormat, expandedFormat } from '../formats.mjs';
 import { announcedMove, battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
-import { effectMatchesLooked, installClosedLookups } from './equipment.mjs';
+import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpreads } from './usage.mjs';
 import {
@@ -1037,6 +1037,23 @@ async function playedAgain(trial, turn, hook) {
       hooked = true;
     }
   } finally { stream.destroy(); await drain; }
+}
+
+// A holder can take its first hit long before it deals one. Collect
+// the simulator's equipment questions over the whole prefix in one pass.
+export async function itemQuestions(trial, turn) {
+  const questions = new Map();
+  await playedAgain(trial, turn, battle => {
+    const lookups = installClosedLookups(battle, (pid, event) => {
+      if (event === '#grounded' || event === '#item:*') return;
+      if (!questions.has(pid)) questions.set(pid, new Set());
+      questions.get(pid).add(event);
+    });
+    for (const side of battle.sides) for (const mon of side.pokemon) {
+      lookups.hookMon(mon, `${side.id}:${rosterIndexOf(mon)}`);
+    }
+  });
+  return questions;
 }
 
 // What `ask` answers while the battle's dice stay where they are: every roll is the highest and
@@ -4995,19 +5012,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
     };
-    // A holder can take its first hit long before it deals one.
-    // Ask about equipment over the whole prefix once for all holders.
     const hitQuestions = new WeakMap();
     const offerItems = async (gear, start, slot, own) => {
-      if (!hitQuestions.has(start)) {
-        const questions = new Map();
-        await playedAgain(start, difference(start).turn, battle => installClosedLookups(battle, (pid, event) => {
-          if (event === '#grounded' || event === '#item:*') return;
-          if (!questions.has(pid)) questions.set(pid, new Set());
-          questions.get(pid).add(event);
-        }));
-        hitQuestions.set(start, questions);
-      }
+      if (!hitQuestions.has(start)) hitQuestions.set(start, await itemQuestions(start, difference(start).turn));
       const asked = hitQuestions.get(start).get(`${slot.side}:${slot.i}`);
       // One that does nothing can be what a hit asks for as well.
       const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
