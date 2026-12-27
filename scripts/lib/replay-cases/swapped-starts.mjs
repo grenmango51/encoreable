@@ -24,4 +24,19 @@ export default function ({ played }) {
     }
     assert.deepEqual(inTodaysLines(old), observed);
   }
+
+  // The user's new ability announces its activation, then its start.
+  const { observed } = played('gen9doublesou', [
+    [mon('Vaporeon', 'Water Absorb', 'Surf'), { ...mon('Vulpix', 'Flash Fire', 'Tail Whip'), level: 5 }, deer],
+    [mon('Slowking', 'Oblivious', 'Calm Mind'), { ...mon('Charmander', 'Blaze', 'Growl'), level: 5 },
+      mon('Kingambit', 'Supreme Overlord', 'Swords Dance')],
+  ], ['team 123', 'team 123'], [['move 1, move 1', 'move 1, move 1'], ['pass, switch 3', 'pass, switch 3'],
+    ['move 1, move 1 2', 'move 1, move 1']], 0);
+  const at = observed.findIndex(l => l.includes('|Skill Swap|Supreme Overlord|'));
+  const give = observed.indexOf('|-activate|p1b: Wyrdeer|ability: Supreme Overlord', at);
+  const take = observed.indexOf('|-ability|p2b: Kingambit|Intimidate|boost', at);
+  assert(at > 0 && give > take && take > at);
+  const old = observed.with(at, observed[at].replace('|Skill Swap|', '|move: Skill Swap|'));
+  old.splice(take, 0, ...old.splice(give, 2));
+  assert.deepEqual(inTodaysLines(old), observed);
 }
