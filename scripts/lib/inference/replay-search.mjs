@@ -4860,7 +4860,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const pool = struggled.pinned ? [] : [...replayMovePool(validator.dex, formatid, validator.dex.species.get(species).id)].map(id => validator.dex.moves.get(id).name);
       for (const { item, moves: barred } of pool.length ? await barredMoves(validator, best, struggled, diff.turn, [...new Set([...own, ...pool])]) : []) {
         if (!barred.length || !own.every(move => barred.includes(move))) continue;
-        const trial = !done() && await test(replace(best.sets, struggled, { moves: own.length ? own : barred.slice(0, 1), ...item !== held && { item } }), best);
+        // DisableMove can bar a move this team cannot legally bring.
+        // With none revealed, take the first legal one it barred.
+        let candidate;
+        for (const moves of own.length ? [own] : barred.map(move => [move])) {
+          const sets = replace(best.sets, struggled, { moves, ...item !== held && { item } });
+          if (pack(sets[struggled.s], struggled.s)) { candidate = sets; break; }
+        }
+        const trial = candidate && !done() && await test(candidate, best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
