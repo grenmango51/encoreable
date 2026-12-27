@@ -2743,7 +2743,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     // A wide draw can select a move. Try the face Showdown offered for
     // the very next call in the log, retaining the usual fallback faces.
     if (!st.dry && at.k === turn && frame?.emitted && frame.preMove?.callsMove &&
-        items.length > ROLLS && sampled?.effectType === 'Move' && expandedFormat(battle.format.id) &&
+        items.length > ROLLS && (sampled?.effectType === 'Move' || typeof sampled === 'string') && expandedFormat(battle.format.id) &&
         st.draws === i + 1 && items[faceOf(i)] === sampled) {
       const now = standing();
       const line = now?.wantHard[now.from];
@@ -2752,15 +2752,17 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         const user = battle.activePokemon;
         // A call with the power of a crystal names the Z-Move that the one it calls becomes: a
         // face for each power that this one can have then.
+        // A party pool samples move IDs, while a global pool samples moves.
+        const pool = typeof sampled === 'string' ? items.map(id => battle.dex.moves.get(id)) : items;
         const powered = battle.dex.moves.get(name).isZ && new Map();
-        for (const [index, m] of powered ? items.entries() : []) {
+        for (const [index, m] of powered ? pool.entries() : []) {
           const z = m.category !== 'Status' && this.actions.getActiveZMove(battle.dex.getActiveMove(m), user);
           const key = z.name === name && [z.basePower, z.category, z.priority].join();
           if (key && !powered.has(key)) powered.set(key, index);
         }
-        const reps = powered ? [...powered.values()] : [items.findIndex(m => m.name === name)].filter(index => index >= 0);
+        const reps = powered ? [...powered.values()] : [pool.findIndex(m => m.name === name)].filter(index => index >= 0);
         if (actor === String(user) && reps.length && !reps.some(index => items[index] === sampled)) {
-          frame.called = { i, reps, sampled: sampled.id, user };
+          frame.called = { i, reps, sampled: toID(sampled), user };
         }
       }
     }
