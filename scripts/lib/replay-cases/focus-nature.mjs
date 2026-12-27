@@ -21,7 +21,7 @@ export default async ({ played }) => {
     ])));
     clearCensus();
     const pass = await evidencePass({ inputLog, observed, channel: 1, knowledge, cache: new Map(), record: false,
-      natureHits: { project: 'p2:1', focus } });
+      natureHits: { project: focus || true } });
     assert.equal(pass.cutoff, null);
     const { counts } = takeCensus();
     const r = pass.recs.find(r => r.id === 'p2:1');
