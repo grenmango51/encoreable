@@ -419,7 +419,12 @@ function gen3(lines) {
     if (fell) {
       const active = out[at + 1] === `|-activate|${fell}|move: Destiny Bond` ||
         /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[at + 1]);
-      if (active) out.splice(at, 2, out[at + 1], out[at]);
+      // Neither faint callback announces anything today if the
+      // attacker has already fainted from its own move.
+      const first = active && out[at - 1]?.startsWith('|faint|') && out[at - 1].slice(7);
+      if (first && out.slice(0, at).findLast(line => line.startsWith('|move|'))?.startsWith(`|move|${first}|`)) {
+        out.splice(at + 1, 1);
+      } else if (active) out.splice(at, 2, out[at + 1], out[at]);
       if (late) {
         out.splice(i, 1);
         out.splice(from(out, active ? i + 1 : i, line => line.startsWith('|faint|')), 0, LATE_SWITCH);
