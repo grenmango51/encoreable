@@ -152,9 +152,13 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
     }
     // Two lines in a row at the end of a turn, one for each side, that effects of one place
     // wrote. Among those as fast as one another a second number says which comes first.
-    const effect = kind === '-start' ? /^perish\d$/.test(what) && dex.moves.get('Perish Song').condition :
+    // A timed volatile can expire silently in the same residual
+    // order as the other holder's heal. Its suborder still counts.
+    const expiry = kind === '-end' && on === '[silent]' && what.startsWith('move: ') &&
+      lines[i + 2] === '|upkeep' && dex.moves.get(what.slice(6)).condition;
+    const effect = expiry?.duration ? expiry : kind === '-start' ? /^perish\d$/.test(what) && dex.moves.get('Perish Song').condition :
       /^-(?:damage|heal)$/.test(kind) && from && (from === weather ? { onResidualOrder: 'weather' } : effectOf(from));
-    if (effect?.onResidualOrder && !line.includes('[silent]')) {
+    if (effect?.onResidualOrder && (expiry || !line.includes('[silent]'))) {
       const then = effect.onResidualSubOrder || 0;
       if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
