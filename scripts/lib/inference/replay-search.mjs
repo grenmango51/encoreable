@@ -5546,8 +5546,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // simulator named, leaving the reading of the disguise alone.
       if (sameMove(want, got) && want.includes('[notarget]') && got.includes('[notarget]') &&
           /^p[12]: ./.test(want[4]) && identSide(want[4]) === identSide(got[4]) && want[4] !== got[4]) {
-        const slot = slots.find(x => x.side === identSide(got[4]) && x.name === identName(got[4]));
-        if (slot && !slot.pinned && await tryChange(slot, { name: identName(want[4]) })) break experiments;
+        // An unnamed forme prints its base species, even if the set
+        // still has the full forme as its placeholder name.
+        for (const slot of slots) {
+          if (slot.pinned || slot.side !== identSide(got[4])) continue;
+          const { name, species } = best.sets[slot.s][slot.i];
+          const shown = name && name !== species ? name : validator.dex.species.get(species).baseSpecies;
+          if (shown === identName(got[4]) && await tryChange(slot, { name: identName(want[4]) })) break experiments;
+        }
       }
       if (await tryFailedMove() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // A guessed item can change what weather the user sees, so it
