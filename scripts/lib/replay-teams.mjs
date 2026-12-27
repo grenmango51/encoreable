@@ -189,6 +189,9 @@ export function teamInLogOrder(formatid, packed, seen, side, party = team => tea
   const dex = Dex.forFormat(formatid);
   const left = checkedTeam(formatid, Teams.unpack(packed), side);
   const ordered = seen.map(mon => {
+    // When grading a blind roster, this position belongs to an unseen
+    // member. Match all the visible species before filling the gaps.
+    if (mon.boxes?.species === 'assumed') return null;
     // The validator can choose an internal forme with the same public
     // details. A wildcard preview can also conceal a whole family of
     // formes until its first switch-in.
@@ -201,6 +204,7 @@ export function teamInLogOrder(formatid, packed, seen, side, party = team => tea
     return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
       gender: mon.gender || set.gender };
   });
+  for (const [i, mon] of ordered.entries()) if (!mon) ordered[i] = left.shift();
   // Event and transfer restrictions can also concern gender or shininess.
   // Validate the team that will actually be handed to the simulator.
   return Teams.pack(checkedTeam(formatid, party([...ordered, ...left]), side));

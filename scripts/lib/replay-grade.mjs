@@ -498,12 +498,9 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
       // guess with the unseen species disclosed can move even the
       // known members. Grade them in the slots the blind reader used.
       const roster = inputs.sets[s];
-      const shown = set => set.boxes?.species !== 'assumed';
-      const seen = roster.filter(shown);
-      if (seen.length === roster.length) return Teams.unpack(alignedTeam(source, p.team, s));
-      const ordered = Teams.unpack(teamInLogOrder(source.formatid, p.team, seen, ids[s]));
-      let front = 0, back = seen.length;
-      return roster.map(set => ordered[shown(set) ? front++ : back++]);
+      return Teams.unpack(roster.some(set => set.boxes?.species === 'assumed')
+        ? teamInLogOrder(source.formatid, p.team, roster, ids[s])
+        : alignedTeam(source, p.team, s));
     });
     const witness = row.complete ? fresh.players.map(p => Teams.unpack(p.team)) : null;
     // Choice ownership can be settled after the move. Keep the log
