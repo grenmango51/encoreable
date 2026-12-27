@@ -5609,6 +5609,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFailedMove() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      // An earlier refusal can fit by Speed alone. A later one that
+      // announces its move can need the original Speed back and a
+      // different priority on the earlier turn.
+      if (got[1] === 'cant' && got[2] === want[2] && announcedMove(validator.dex, want)) {
+        const slot = shownBy(want[2]);
+        if (slot && !slot.pinned) {
+          const set = best.sets[slot.s][slot.i];
+          for (const value of [0, training.cap]) {
+            const evs = invest(set.evs, 'spe', value, training.budget);
+            const trial = await test(replace(best.sets, slot, { evs }), best);
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (further() || trial && behind(trial) && await tryOrder(trial)) break experiments;
+          }
+        }
+      }
       // A guessed item can change what weather the user sees, so it
       // prepares without attacking. Refit earlier hits without it.
       if (want[1] === '-anim' && got[1] !== '-anim' &&
