@@ -276,8 +276,12 @@ function moveVariants(dex, set, prior, lines, side) {
   if (!set.boxes) return [];
   const variants = [];
   for (const [j, name] of set.moves.entries()) {
-    if (set.boxes.standIns?.includes(name)) continue;
-    const move = dex.moves.get(name), shown = variantsByHits(dex, lines, side, set.name || set.species, dex.moves.get(move.id)).filter(x => x.fits === x.all);
+    const move = dex.moves.get(name);
+    // A guessed variant can still determine the type of a called hit.
+    const guessed = set.boxes.standIns?.includes(name);
+    if (guessed && toID(name) === move.id) continue;
+    const shown = variantsByHits(dex, lines, side, set.name || set.species, dex.moves.get(move.id)).filter(x => x.fits === x.all);
+    if (guessed && !shown.length) continue;
     for (const other of dex.moves.all()) {
       if (other.id !== move.id || toID(other.name) === move.id || shown.length && !shown.some(x => x.name === other.name)) continue;
       const rank = prior?.moves.indexOf(toID(other.name)) ?? -1;
