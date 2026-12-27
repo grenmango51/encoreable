@@ -3836,6 +3836,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = (item, by = '') => SPARING.some(event => item[`on${by}${event}`]);
       if (!slot || got[1] === want[1] && got[2] === want[2]) return false;
+      // Restoring the second entrant's effect can put it before
+      // the first. Keep the item change when trying the other order.
+      if (!slot.pinned && slot.items.length && set.item && arriving(diff)) {
+        const trial = await test(replace(best.sets, slot, { item: '' }), best);
+        if (trial && better(trial.score, next.score)) next = trial;
+        if (trial && !further() && arriving(difference(trial))) await tryOrder(trial);
+        if (further()) return true;
+      }
       // An ally can silently prevent a status even when it came from
       // a named ability. Try removing that protection on its holder.
       for (const by of standing(diff, turns, slots).values()) {
