@@ -402,6 +402,7 @@ function recoverChargeTargets(plans) {
           const match = plans[j].actions[side][current];
           if (match?.moveid === action.moveid && match.target) {
             action.target = match.target;
+            if (match.redirected) action.redirected = true;
             action.recovered = true;
             action.landsOn = j;
             break;
