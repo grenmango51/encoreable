@@ -51,7 +51,7 @@ const RNG_MESSAGE = /^\|-message\|#rng /;
  * to forfeit` for a forfeit the player did not type. The simulator only sees the
  * `>forcelose` that follows, and prints the `|win|`.
  */
-const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|forfeited by changing their name|lost by having an inappropriate name))\.$/;
+const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|lost by being offline too long|forfeited by changing their name|lost by having an inappropriate name))\.$/;
 
 /**
  * Wording that differs between simulator versions for the same event. Upstream

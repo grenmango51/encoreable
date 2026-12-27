@@ -363,6 +363,7 @@ function planSegment(segment, dex, readAnnouncements) {
         moveid,
         zMove: powering.delete(parts[2]), zBase,
         target,
+        noTarget: parts[4] === 'null' && parts.includes('[notarget]'),
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
       };
@@ -1293,6 +1294,14 @@ function choiceFor(side, plan, state, notes) {
       return `switch ${to + 1}`;
     }).join(', ');
   }
+
+  // Aiming at a fainted ally prints its name. With nobody left to
+  // aim at, Showdown's automatic choice can instead print null.
+  if (side.active.length > 1 && side.active.filter(p => p && !p.fainted).length === 1 &&
+      request.active.some((slot, i) => {
+        const action = plan.actions[sideId][i];
+        return action?.noTarget && action.needsTarget && slot?.moves?.find(m => !m.disabled)?.id === action.moveid;
+      })) return 'default';
 
   return request.active.map((slot, i) => {
     const own = request.side.pokemon[i];
@@ -3344,14 +3353,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // A move a hidden disable turned into Struggle - Imprison's, in doubles - is
   // recorded as `move struggle`, which the request it answered never offered,
   // so that line would be refused on replay. The
-  // choice that was written is recorded in its place.
+  // choice that was written is recorded in its place. A default choice
+  // can likewise serialize as a move without its required target.
   const written = {};
   if (!from || prefix) {
     const recordInput = battle.inputLog.push;
     battle.inputLog.push = function (line, ...rest) {
       const m = /^>(p[1-4]) (.*)$/.exec(String(line));
       const raw = m && written[m[1]];
-      const fixed = raw && /\bmove struggle\b/.test(m[2]) && !/\bstruggle\b/.test(raw) ? `>${m[1]} ${raw}` : line;
+      const fixed = raw && (raw === 'default' || /\bmove struggle\b/.test(m[2]) && !/\bstruggle\b/.test(raw)) ? `>${m[1]} ${raw}` : line;
       return recordInput.call(this, fixed, ...rest);
     };
   }
@@ -4160,7 +4170,7 @@ function prober(common, t) {
 
 // A Pokemon that changes forme, is cured or loses what its ability raised as it leaves
 // (Zero to Hero, Natural Cure, Protosynthesis) says so before the switch that sends another one in.
-const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-end\|p[12][a-d]: .*\|\[silent\]$)/;
+const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-(?:end|heal)\|p[12][a-d]: .*\|\[silent\]$)/;
 
 /** The switch that the line at this place belongs to, if one leaves with it. */
 export function switchAfter(lines, i) {
@@ -6012,12 +6022,17 @@ async function reconstructOnce({
       const b = /^\|(move|cant)\|(p[12][a-d]):/.exec(diff?.actual);
       return a && b && a[2] !== b[2];
     };
-    const orderFirst = samplePriorities && !maxBacktracks && differentActors(run.diffs[0]);
+    // In a short closed trial, the first hidden slot's moves and
+    // targets can exhaust the budget before a later slot changes
+    // priority. Use the same sampling as the open-sheet search.
+    const sampleChoices = samplePriorities || (!openSheet && stopAtMismatch && !maxBacktracks &&
+      allVariants > variantBudget && slotDigits?.filter(d => d.hidden).length > 1);
+    const orderFirst = sampleChoices && !maxBacktracks && differentActors(run.diffs[0]);
     // A choice the replay never showed often matters only by where it
     // sorted. In early rounds try one of each simulator priority with
     // each visible target choice. This orders guesses, never excludes a
     // move. The full search and the check of a handed proof stay separate.
-    if (samplePriorities && hasHidden && slotDigits) {
+    if (sampleChoices && hasHidden && slotDigits) {
       // Form the product directly. A hidden slot's first choice at a
       // different priority can lie beyond the entire linear probe budget,
       // and the usual radix is still in effect on smaller turns.

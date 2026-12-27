@@ -2790,13 +2790,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = base.sets[slot.s][slot.i];
       const optional = set.boxes?.standIns || [];
       const required = set.moves.filter(m => !optional.includes(m));
-      const priority = m => validator.dex.moves.get(m).priority;
       // An ability can move some of them forward (Gale Wings).
       const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, set)]; };
       const has = set.moves.map(m => places(m).join()), known = set.moves.flatMap(places);
       // A guess can also be what put its place on an earlier turn right, and
-      // stays: one of each priority, as far as there is room.
-      const kept = [...required, ...optional].filter((m, k, all) => k < required.length || !all.slice(0, k).some(x => priority(x) === priority(m))).slice(0, 3);
+      // stays: one of each priority, including the ability's change.
+      const kept = [...required, ...optional].filter((m, k, all) => k < required.length ||
+        !all.slice(0, k).some(x => places(x).join() === places(m).join())).slice(0, 3);
       const kinds = new Map();
       for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
@@ -3209,14 +3209,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       ...slot.extraItems(asked && new Map([[0, asked]]))]);
     // The item let go can have been what put an earlier order right (Choice Scarf).
     // With another one, an ability that changes its Speed can.
-    const repaced = async (trial, slot) => {
+    const repaced = async (model, trial, slot) => {
       if (trial.built.report.complete || !actorsOf(difference(trial)).includes(slot)) return trial;
       for (const ability of slot.abilities) {
         if (done() || !validator.dex.abilities.get(ability).onModifySpe || toID(ability) === toID(trial.sets[slot.s][slot.i].ability)) continue;
         const paced = await test(replace(trial.sets, slot, { ability }), trial);
         if (paced && better(paced.score, trial.score)) return paced;
       }
-      return trial;
+      // The former rival may simply have been slower. Keep the stats
+      // fitted to the earlier hits while trying the order again.
+      return (await inOrder(model, { trial, moved: [] }))?.trial || trial;
     };
     // The forme whose HP a slot had in the last trial.
     const bodyIn = (model, slot, set) => {
@@ -3365,7 +3367,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 if (done() || trials() >= limit) return false;
                 let edited = await test(replace(trial.sets, by, { item }), trial);
                 if (!edited) continue;
-                if (better(trial.score, edited.score)) edited = await repaced(edited, by);
+                if (better(trial.score, edited.score)) edited = await repaced(model, edited, by);
                 // One that takes the amount past what was shown leaves the rest to
                 // the stats it opens again. So does one that undoes an earlier hit.
                 const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
@@ -3906,7 +3908,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // One that missed only in the log can have been given what makes its moves sure to hit.
     const missers = async () => {
       const made = [], reached = line => line.includes('[miss]') ? [] : line.find(tag => tag.startsWith('[spread]'))?.slice(9).split(',').filter(Boolean) || [''];
-      if (want[1] !== 'move' || [2, 3].some(i => want[i] !== got[i]) || got[1] !== 'move' ||
+      // After a preparation, Showdown can mark the animation as the miss.
+      if (!['move', '-anim'].includes(want[1]) || [1, 2, 3].some(i => want[i] !== got[i]) ||
         reached(want).length >= reached(got).length) return made;
       for (const { s, i, field } of await sureOf(best, diff.turn, want[2])) {
         const slot = slots.find(x => x.s === s && x.i === i);
@@ -3973,7 +3976,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           // Its other Speeds can take points a hit was fitted with, and then the order here
           // is still to be mended.
-          const moved = [`${slot.side}:${slot.i}:ability`], paced = !further() && await inPlace(model, { trial, moved });
+          // Losing that Speed may only restore an earlier order once
+          // the other actor's guessed priority has changed as well.
+          const moved = [`${slot.side}:${slot.i}:ability`];
+          const paced = !further() && (await inPlace(model, { trial, moved }) ||
+            !further() && await ranked(model, { trial, moved }, 1));
           const fitted = paced && !further() && await solveHits(paced.trial);
           if (fitted && !further()) await inPlace(model, { trial: fitted, moved });
           if (further()) return true;
@@ -4035,11 +4042,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // Where neither alone is enough, a team made for it can have given both such an item (Trick Room).
-      for (const { trial, moved, rival } of pairs) for (const other of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
-        const both = !done() && await test(replace(trial.sets, rival, { item: other }), trial);
+      // A new item can also put its holder ahead of a different rival on
+      // an earlier turn. That rival could have gone first by an ability.
+      for (const { trial, moved, rival } of pairs) for (const patch of [
+        ...rival.abilities.filter(a => a !== trial.sets[rival.s][rival.i].ability && dex.abilities.get(a).onModifySpe).map(ability => ({ ability })),
+        ...Array.from(pacingItems(rival, trial.sets[rival.s][rival.i]).values(), item => ({ item })),
+      ]) {
+        const both = !done() && await test(replace(trial.sets, rival, patch), trial);
         if (!both) continue;
         if (better(both.score, next.score)) next = both;
-        const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:item`] };
+        const step = { trial: both, moved: [...moved, `${rival.side}:${rival.i}:${patch.ability ? 'ability' : 'item'}`] };
         const paced = further() || readable(both) ? step : await inPlace(model, step);
         const fitted = !further() && paced && readable(paced.trial) && await solveHits(paced.trial);
         if (fitted && !further()) await inPlace(model, { trial: fitted, moved: step.moved });

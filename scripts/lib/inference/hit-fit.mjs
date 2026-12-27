@@ -1493,6 +1493,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
         if (left ? left.has(hp) : !tied || hps.some(was => (amounts ? amounts.has(gain ? hp - was : was - hp) : hp - was >= by[0] && hp - was <= by.at(-1)) ||
           (gain || by?.at(-1) > 0) && hp === run.whole && was + (amounts ? Math.max(...amounts) : by.at(-1)) >= run.whole)) next.push(hp);
       }
+      // A share of the last HP can require one of two numbers the same
+      // percentage showed. Carry that back to the rolls that left it.
+      if (rest?.length > 1 && amounts && next.length && runs.get(of).reached) {
+        const fits = rest.filter(hp => ofRest.sharesOf(hp).some(amount =>
+          hps.some(was => next.includes(gain ? Math.min(was + amount, run.whole) : was - amount))));
+        if (fits.length) rest.splice(0, rest.length, ...fits);
+      }
       run.given = null;
       // Whether what the line before left leads here.
       next.goes = Boolean(hps && next.length);
