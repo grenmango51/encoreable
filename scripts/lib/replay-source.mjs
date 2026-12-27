@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -114,10 +114,13 @@ function tightened(dex, lines) {
  * items Showdown asks its source for when it sets how long it lasts, each by the line
  * that tells of the start. With them what made a trap stronger.
  */
-function lengthened(dex, lines) {
+function lengthened(dex, lines, unfinished) {
   const since = new Map(), items = tightened(dex, lines);
-  let turn = 0, start;
-  const source = { hasItem: id => { items.set(start.at, id); return false; }, hasAbility: () => false };
+  let turn = 0;
+  const ask = ({ at, effect }, pool) => {
+    const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
+    effect.durationCallback.call({}, source, source, null);
+  };
   for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
     if (kind === '-swapsideconditions') {
@@ -140,11 +143,18 @@ function lengthened(dex, lines) {
       else since.delete(key);
       continue;
     }
-    start = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key);
+    const active = kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key;
+    const start = since.get(active);
     // It ends in the last of its turns, and is still up at the end of any earlier one.
     const ended = kind !== '-weather' || name === 'none';
+    if (ended) since.delete(active);
     if (!start?.effect.durationCallback || turn - start.turn + (ended ? 0 : 1) < start.effect.duration) continue;
-    start.effect.durationCallback.call({}, source, source, null);
+    ask(start, items);
+  }
+  // With no end line before the recording stops, a missing announcement
+  // can suggest a longer duration. Keep the item a guess.
+  if (unfinished) for (const start of since.values()) {
+    if (start.effect.durationCallback && turn - start.turn >= start.effect.duration) ask(start, unfinished);
   }
   return items;
 }
@@ -252,6 +262,8 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
     ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
+    ...(delayWasSilent(lines, date) ? [toID(SILENT_DELAY)] : []),
+    ...(chargeWasSilent(lines, date) ? [toID(SILENT_CHARGE)] : []),
     ...(guardWasSilent(lines, date) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines, server, id) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
@@ -1772,7 +1784,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const disguisers = expandedFormat(formatid) ? mons.filter(m => canHave(m, 'Illusion')) : [];
   const pools = disguisers.length > 1 && new Map(disguisers.map(mon =>
     [mon, replayMovePool(dex, formatid, dex.species.get(mon.species).id)]));
-  const addMove = (ms, name, assumed = false) => {
+  const addMove = (ms, name, assumed = false, choice) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
     if (ms.acquired?.has(move.id)) return;
@@ -1786,7 +1798,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       }
       return;
     }
-    if (mon && !mon.moves.includes(move.name)) mon.moves.push(move.name);
+    if (!mon) return;
+    if (!mon.moves.includes(move.name)) mon.moves.push(move.name);
+    // Keep the actual choice with its original slot. Its public name may
+    // be a disguise, or belong to someone who copied this moveset.
+    if (choice) (mon.choices ??= new Map()).set(move.name, choice);
   };
   const isMega = (details) => {
     const species = details ? dex.species.get(parseDetails(details).species) : null;
@@ -1819,7 +1835,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
 
-  const lasting = lengthened(dex, unmasked);
+  const unfinished = expandedFormat(formatid) && new Map();
+  const lasting = lengthened(dex, unmasked, unfinished);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
     const kind = p[1];
@@ -1829,6 +1846,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     const oKey = keyOf(identOf(tags.of));
     // Only what its user held then lets a screen, a weather or a terrain last that long.
     if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
+    else if (unfinished && unfinished.has(idx)) nameItem({ ...holding(oKey || lastMover), uncertain: true }, unfinished.get(idx));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
@@ -1944,11 +1962,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
           if (options.length && mon) mon.zOptions = options;
         }
         // A status Z-Move also names the underlying move in the log.
-        if (tags.anim) addMove(ms, tags.anim);
+        if (tags.anim) addMove(ms, tags.anim, false, !from && p[3] === 'Z-' + tags.anim && lines[idx]);
       } else if (!from || broughtForward(from)) {
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
-        addMove(movesetOf(sKey), p[3]);
+        addMove(movesetOf(sKey), p[3], false, !from && lines[idx]);
         // A called move may have locked the user between choosing and
         // acting. A failure before naming a target need not set a lock.
         if (!from && sKey && binding.length && (p[4] || tags.still === undefined)) choseWith(sKey, dex.moves.get(p[3]));
@@ -1968,7 +1986,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
     if (kind === 'cant' && p[4] && !from) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
-      else addMove(movesetOf(sKey), p[4]);
+      else addMove(movesetOf(sKey), p[4], false, lines[idx]);
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
       // move, and the simulator says it does so only when that foe knows it.
       const side = slotOf(p[2])?.slice(0, 2);
@@ -2214,6 +2232,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     Object.defineProperty(set, 'boxes', {
       value: { ...boxes[boxes.length - 1], fallbackMove },
     });
+    if (mon.choices) Object.defineProperty(set, 'choices', { value: mon.choices });
     sets.push(set);
     assumed.push({ name, notes });
   }

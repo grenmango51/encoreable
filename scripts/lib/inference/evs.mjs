@@ -18,9 +18,6 @@ import { createRequire } from 'module';
 const { Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 const allIVs = 0xffffffff;
 const NATURES = Dex.natures.all().length;
-// Limit the extra profiles from a highest-stat comparison to four per
-// nature and HP input. Each group gives the winner its best possible value.
-const BEST_WIDTH = Math.ceil(EV_INPUTS / 4);
 const sequence = n => Array.from({ length: n }, (_, i) => i);
 const statsWith = fn => Object.fromEntries(STAT_IDS.map((s, i) => [s, fn(s, i)]));
 const bounds = values => values.length ? { min: values[0], max: values.at(-1), count: values.length } : null;
@@ -493,7 +490,7 @@ function evCount(kn, { profiles, masks, link }) {
   const empty = () => new Float64Array(kn.budget + 1);
   // Every EV of a stat added to each state. Consecutive investments
   // that leave a state the same profiles add one sliding window.
-  const spend = (counts, row) => {
+  const spend = (counts, row, reduce) => {
     const next = new Map(), classes = [];
     for (let ev = 0; ev <= kn.cap; ev++) if (!ev || row[ev] !== row[ev - 1]) classes.push(ev);
     for (const [before, ways] of counts) {
@@ -506,8 +503,9 @@ function evCount(kn, { profiles, masks, link }) {
         do i++; while (i < classes.length && (before & row[classes[i]]) === after);
         if (!after) continue;
         const end = classes[i] ?? kn.cap + 1;
-        if (!next.has(after)) next.set(after, empty());
-        const out = next.get(after);
+        const key = reduce ? reduce(after) : after;
+        if (!next.has(key)) next.set(key, empty());
+        const out = next.get(key);
         let sum = 0;
         const last = Math.min(kn.budget, high + end - 1);
         for (let cost = low + first; cost <= last; cost++) {
@@ -542,7 +540,7 @@ function evCount(kn, { profiles, masks, link }) {
     if (kn.link) byHP.add(kn.link.stat);
     const starts = profiles.flatMap((p, i) => (i && p.names === profiles[i - 1].names ? [] : [i]));
     const spans = starts.map((from, i) => ((1n << BigInt((starts[i + 1] ?? profiles.length) - from)) - 1n) << BigInt(from));
-    // A nature may have several disjoint groups of the winning stat.
+    // A nature may have several disjoint inputs of the winning stat.
     const labels = starts.map((_, i) => storedBit(i));
     const natures = mask => spans.reduce((all, span, i) => (mask & span ? all | labels[i] : all), 0n);
     for (let first = 0, end; first <= kn.cap; first = end) {
@@ -557,7 +555,44 @@ function evCount(kn, { profiles, masks, link }) {
         else counts.set(key, more);
       }
     }
-    for (const s of STAT_IDS) if (s !== 'hp' && !byHP.has(s)) counts = spend(counts, masks[s].map(natures));
+    // Spend on the shared inputs first. Among profiles still possible
+    // for the same investments, one which permits every remaining EV
+    // of another can stand in for it. This counts EV vectors only,
+    // never the IVs or natures that witness them.
+    const remaining = STAT_IDS.filter(s => s !== 'hp' && !byHP.has(s));
+    const leaders = new Set(kn.axes.map(a => a.by));
+    remaining.sort((a, b) => leaders.has(b) - leaders.has(a));
+    const future = remaining.map(s => masks[s].map(natures));
+    const all = (1n << BigInt(starts.length)) - 1n;
+    const cover = future.map(row => {
+      const sets = new Set(row);
+      return labels.map(bit => {
+        let covers = all;
+        for (const mask of sets) if (mask & bit) covers &= mask;
+        return covers;
+      });
+    });
+    for (const [k, row] of future.entries()) {
+      // Compare only the unspent stats. For identical sets of
+      // completions keep the lowest numbered profile present.
+      const same = new Map(), shadows = [];
+      for (let i = labels.length - 1; i >= 0; i--) {
+        const covers = cover.slice(k + 1).reduce((a, b) => a & b[i], all);
+        const peers = (same.get(covers) || 0n) | labels[i];
+        same.set(covers, peers);
+        shadows[i] = covers & ~peers;
+      }
+      const cache = new Map();
+      counts = spend(counts, row, mask => {
+        if (k === future.length - 1) return 1n;
+        if (!cache.has(mask)) {
+          let kept = mask;
+          for (let i = 0; i < shadows.length; i++) if (mask & shadows[i]) kept &= ~labels[i];
+          cache.set(mask, kept);
+        }
+        return cache.get(mask);
+      });
+    }
   }
   let total = 0;
   for (const ways of counts.values()) for (const count of ways) total += count;
@@ -993,7 +1028,7 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
-function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
+function responseReader(context, spaceOf, displaysFor, chains, links, drain = false) {
   const { battle, events, tainted } = context;
   let remaining = 12_000;
   return (user, hit, total, ask, effect) => {
@@ -1013,6 +1048,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
     const space = rec => rec.kn.known ? { values: [rec.pokemon.maxhp] } : spaceOf(rec, 'hp');
     const foe = space(target);
     const own = space(user);
+    const pair = links?.transfer(user, own, target, foe);
     const possible = new Map();
     const earlier = chains.get(target);
     const prior = earlier?.at === taken.at ? earlier : null;
@@ -1059,6 +1095,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
         losses.add(dealt);
         if (hp === p.hp && max === p.maxhp && dealt === total && last === possibleHP[0]) control = last;
         for (const [j, mask] of possible.get(dealt)) {
+          pair?.note(i, j);
           const value = foe.values[j];
           support.set(value, (support.get(value) || 0n) | mask);
         }
@@ -1071,6 +1108,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
       if (tainted() || p.hp !== control || battle.log[after.at] !== after.line || battle.log[taken.at] !== taken.line) return;
       const before = new Map([user, target].filter(rec => !rec.kn.known).map(rec => [rec, evSummary(rec.kn)]));
       if (path && !path.apply()) return;
+      pair?.apply();
       // A drain runs inside the hit, a recoil or contact response
       // after it. In either order the same loss must explain both
       // displays and the defender's stored stat at this maximum.
@@ -1189,7 +1227,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
 // A slot effect can record its user's maximum and release a heal
 // after another Pokémon switches into the position. Ask Showdown what
 // state it writes for each maximum and which displays that state permits.
-function delayedReader(context, spaceOf, displaysFor, chains) {
+function delayedReader(context, spaceOf, displaysFor, chains, links) {
   const { battle, events, tainted, suggest } = context;
   let remaining = 65536;
   const eligible = rec => rec && !rec.kn.known && !rec.exact && !rec.pokemon.transformed &&
@@ -1232,6 +1270,7 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
       // Some generations store no stat at all. In that case the
       // earlier user supplies no restriction on the current heal.
       const constant = !prepared.variable.length && rec !== user;
+      const pair = constant ? null : links?.transfer(rec, space, user, source);
       const alternatives = [...source.values.entries()].filter(([k, from]) =>
         (!constant || from === prepared.own) && writes.has(from) && (!source.allowed || source.allowed[k]));
       const transfers = suggest?.history && [];
@@ -1254,6 +1293,7 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
             const [k, from] = users[index];
             if (max === p.maxhp && hp === p.hp && from === prepared.own) control = result;
             alive[k] = 1;
+            pair?.note(j, k);
             if (transfers) transfers.push([j, hp, result]);
             else path.keep(j, hp, result);
           }
@@ -1269,6 +1309,7 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
         const participants = rec === user || constant ? [rec] : [rec, user];
         const prior = participants.map(mon => [mon, evSummary(mon.kn)]);
         if (!path.apply()) return;
+        pair?.apply();
         if (rec !== user && !constant && !alive.every(Boolean)) project(user, 'hp', source, alive);
         events.push({
           turn: battle.turn, what: `${user.name}'s ${move} healed ${rec.name}`, shown: `${before.token} → ${after.token}`,
@@ -1285,7 +1326,30 @@ const DAMAGE_ROWS = 36_000;
 // Missing rows allow every maximum. Intersect only hits that read the
 // very same inputs, after their log lines have been confirmed.
 function damageLinks() {
-  const links = [];
+  const links = [], transfers = new Map();
+  // A transfer can fit two maxima separately but only particular pairs
+  // together. Keep those pairs through later hits on either participant.
+  function transfer(a, one, b, two) {
+    if (a === b || a.kn.known || b.kn.known) return;
+    const reverse = a.id > b.id;
+    const [left, right] = reverse ? [b, a] : [a, b];
+    const [x, y] = reverse ? [two, one] : [one, two];
+    const key = left.id + ' ' + right.id;
+    const rows = x.values.map(() => 0n);
+    return {
+      note(i, j) {
+        if (reverse) rows[j] |= storedBit(i);
+        else rows[i] |= storedBit(j);
+      },
+      apply() {
+        const earlier = transfers.get(key);
+        if (earlier) rows.forEach((bits, i) => { rows[i] = bits & earlier.rows[i]; });
+        const i = x.values.indexOf(left.pokemon.maxhp), j = y.values.indexOf(right.pokemon.maxhp);
+        if (i < 0 || j < 0 || !(rows[i] & storedBit(j))) return;
+        transfers.set(key, { left, right, x, y, rows });
+      },
+    };
+  }
   let room = DAMAGE_ROWS;
   function collect(axes, target, maximum, losses) {
     if (!maximum || axes.length !== 2) return;
@@ -1329,6 +1393,21 @@ function damageLinks() {
     // the current domains. Stopping early only retains extra support.
     for (let pass = 0; pass < 3; pass++) {
       let changed = false;
+      for (const { left, right, x, y, rows } of transfers.values()) {
+        const live = y.values.reduce((bits, _, j) => y.allowed && !y.allowed[j] ? bits : bits | storedBit(j), 0n);
+        const first = rows.map((row, i) => x.allowed && !x.allowed[i] ? 0n : row & live);
+        const support = first.reduce((a, b) => a | b, 0n);
+        const second = y.values.map((_, j) => support & storedBit(j));
+        const cuts = [];
+        for (const [rec, space, retained] of [[left, x, first], [right, y, second]]) {
+          if (!retained.some((bits, i) => !bits && (!space.allowed || space.allowed[i]))) continue;
+          const before = evSummary(rec.kn);
+          project(rec, 'hp', space, retained);
+          cuts.push(cut(rec, before));
+          changed = true;
+        }
+        if (cuts.length) events.push({ turn: battle.turn, what: 'Linked HP', shown: `${left.name} and ${right.name}`, cuts });
+      }
       for (const { maximum, own, other, cells } of links) {
         const { rec, stat, space } = own;
         const old = rec.links?.get(stat);
@@ -1371,7 +1450,7 @@ function damageLinks() {
       if (!changed) break;
     }
   }
-  return { collect, finish };
+  return { collect, transfer, finish };
 }
 
 // A row can add support to either stored stat or to the target's
@@ -1496,6 +1575,9 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
     const roll = context.suggest && hit.rollAt != null ? { at: hit.rollAt, rows: [] } : null;
     const path = maxHP && axes.length === 1 && axes[0].rec === target ?
       healthPath(chains, target, maxHP, previousAt, lineAt, axes[0], roll) : null;
+    // A hit with two unknown stats cannot extend the one-stat path,
+    // but its starting HP must still be a reachable end of that path.
+    const earlier = !context.suggest && !path && maxHP && chains.get(target);
     const exits = new Map();
     // Changing an ability can spoil several HP displays. Reaching the
     // same internal HP as the earlier trial can also keep its later
@@ -1509,7 +1591,8 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
       if (shared && max !== target.pokemon.maxhp) continue;
       const displays = displaysFor(target, max);
       const starts = shared ? [target.pokemon.hp] :
-        path ? path.starts(max, displays, previous.token) : displays.get(previous.token);
+        path ? path.starts(max, displays, previous.token) :
+        earlier && earlier.at === previousAt ? earlier.next.get(max)?.keys() : displays.get(previous.token);
       for (const first of starts || []) {
         for (const last of faint ? [0] : displays.get(current.token) || []) {
           const loss = first - last;
@@ -1997,9 +2080,8 @@ function readTraining(context) {
     state,
     spaceOf,
     // getBestStat with unmodified=true reads each stat separately.
-    // Ask getStat which stored values give the highest possible winner
-    // and the lowest competitors under each nature. Give the winner
-    // every advantage within that nature. Showdown settles ties.
+    // Sort each input by the simulator's getStat under each nature,
+    // giving the winner the weakest possible untested competitors.
     highest(rec, best, unboosted, getBestStat) {
       const p = rec.pokemon;
       // Before Showdown 08e1601d7 even a pick made after a boost
@@ -2013,57 +2095,65 @@ function readTraining(context) {
       const favored = spaces.map(({ sets, values }, i) => {
         const stat = stats[i], options = new Map();
         for (const { byInput, natures } of sets) {
-          const extremes = [];
-          for (const [j, index] of byInput.entries()) {
+          const order = Array.from(byInput, (index, input) => {
             probe.storedStats[stat] = values[index];
-            const score = probe.getStat(stat, unboosted, true);
-            const k = stat === best ? Math.floor(j / BEST_WIDTH) : 0;
-            const old = extremes[k];
-            if (!old || (stat === best ? score > old.score : score < old.score)) extremes[k] = { score, value: values[index] };
-          }
-          for (const name of natures) options.set(name, { byInput, extremes });
+            return { score: probe.getStat(stat, unboosted, true), index, input };
+          }).sort((a, b) => a.score - b.score);
+          for (const name of natures) options.set(name, { byInput, order });
         }
         return options;
       });
       const masks = spaces.map(({ values }) => new Uint8Array(values.length));
       const conditions = stats.map(() => new Map());
       const winner = stats.indexOf(best);
+      let viable = 0;
       for (const nature of favored[0].keys()) {
         const options = favored.map(m => m.get(nature));
-        for (const [i, stat] of stats.entries()) probe.storedStats[stat] = options[i].extremes[0].value;
+        for (const [i, stat] of stats.entries()) probe.storedStats[stat] = spaces[i].values[options[i].order[0].index];
+        // Sweep from the weakest winner to the strongest. Each rival
+        // it beat stays beaten, so resume at the first one it did not.
+        // Showdown settles every boundary, including ties.
         for (const [i, stat] of stats.entries()) {
-          const { byInput, extremes } = options[i];
-          // For the winner itself compare every input against the lowest
-          // rivals. For each rival try it against the strongest winner in
-          // each group. All answers still come from the live comparison.
-          const support = (stat === best ? extremes.slice(0, 1) : options[winner].extremes).map(({ value }) => {
-            probe.storedStats[best] = value;
-            let allowed = 0n;
-            for (const [input, index] of byInput.entries()) {
-              probe.storedStats[stat] = spaces[i].values[index];
+          const { order } = options[i], support = [];
+          let at = 0, allowed = 0n;
+          for (const { index, input } of options[winner].order) {
+            probe.storedStats[best] = spaces[winner].values[index];
+            if (i === winner) {
               if (getBestStat.call(probe, unboosted, true) !== best) continue;
-              allowed |= storedBit(input);
               masks[i][index] = 1;
+              viable++;
+              allowed |= storedBit(input);
+            } else {
+              while (at < order.length) {
+                probe.storedStats[stat] = spaces[i].values[order[at].index];
+                if (getBestStat.call(probe, unboosted, true) !== best) break;
+                masks[i][order[at].index] = 1;
+                allowed |= storedBit(order[at++].input);
+              }
+              support[input] = allowed;
             }
-            return allowed;
-          });
-          probe.storedStats[stat] = extremes[0].value;
-          conditions[i].set(nature, support);
+          }
+          probe.storedStats[stat] = spaces[i].values[order[0].index];
+          conditions[i].set(nature, i === winner ? [allowed] : support);
         }
       }
+      // Each winning input can multiply every HP row of this nature.
+      // Keep narrow comparisons exact. Group broader ones in divisions
+      // of the old 24-input bands, retaining every answer in a group.
+      const width = [1, 2, 3, 4, 6, 8, 12].find(w => viable <= 8 * NATURES * w) || 24;
       // Check the live set with its own nature and winning input.
       const own = favored[winner].get(p.set.nature)?.byInput;
       if (!own?.some((index, w) => spaces[winner].values[index] === p.storedStats[best] &&
         stats.every((stat, i) => {
           const support = conditions[i].get(p.set.nature);
-          const mask = axisAt(support, w, BEST_WIDTH);
+          const mask = axisAt(support, w);
           return favored[i].get(p.set.nature).byInput.some((v, j) =>
             spaces[i].values[v] === p.storedStats[stat] && (mask & storedBit(j)));
         }))) return;
       return () => {
         if (tainted()) return;
         const before = evSummary(rec.kn);
-        // Keep at most one winning stat as a source of bands. A later
+        // Keep at most one winning stat as a shared input. A later
         // different winner contributes its union, for both exact queries
         // and projections. Item links never consume this allowance.
         const earlier = rec.kn.axes?.find(a => a.width)?.by;
@@ -2071,8 +2161,10 @@ function readTraining(context) {
           if (!masks[i].every(Boolean)) project(rec, stat, spaces[i], masks[i]);
           const groups = new Map();
           let tighter = false, joint = false;
-          for (const [nature, bands] of conditions[i]) {
-            const masksByWinner = earlier && earlier !== best ? [bands.reduce((a, b) => a | b)] : bands;
+          for (const [nature, rows] of conditions[i]) {
+            const step = earlier && earlier !== best ? rows.length : width;
+            const masksByWinner = [];
+            for (let j = 0; j < rows.length; j += step) masksByWinner.push(rows.slice(j, j + step).reduce((a, b) => a | b));
             const varies = masksByWinner.some(x => x !== masksByWinner[0]);
             joint ||= varies;
             const support = (varies ? masksByWinner : masksByWinner.slice(0, 1)).map(x => x.toString(16));
@@ -2081,7 +2173,7 @@ function readTraining(context) {
             groups.get(key).natures.push(nature);
             tighter ||= favored[i].get(nature).byInput.some((index, j) => masks[i][index] && !(masksByWinner[0] & storedBit(j)));
           }
-          if (tighter || joint) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()], ...(joint && { by: best, width: BEST_WIDTH }) });
+          if (tighter || joint) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()], ...(joint && { by: best, width }) });
         }
         const change = cut(rec, before);
         if (change.initialStats || change.narrowed.length || change.after < change.before) events.push({
@@ -2137,10 +2229,10 @@ function readTraining(context) {
     damage: damageReader(context, spaceOf, displaysFor, chains, links, heldStats),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
-    recoil: responseReader(context, spaceOf, displaysFor, chains),
-    drain: responseReader(context, spaceOf, displaysFor, chains, true),
-    contact: responseReader(context, spaceOf, displaysFor, chains),
-    delayed: delayedReader(context, spaceOf, displaysFor, chains),
+    recoil: responseReader(context, spaceOf, displaysFor, chains, links),
+    drain: responseReader(context, spaceOf, displaysFor, chains, links, true),
+    contact: responseReader(context, spaceOf, displaysFor, chains, links),
+    delayed: delayedReader(context, spaceOf, displaysFor, chains, links),
     finish() {
       state.ended = true;
       if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
@@ -2307,6 +2399,12 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     for (const [side, i] of possible) beforeTurn = Math.min(beforeTurn, illusionEntrances(lines, formatid, side, i).before);
   }
   if (beforeTurn < Infinity) uncertain(beforeTurn, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain from here');
+  // The new order witnesses both hits, but the first can change the
+  // second's inputs. Only the unchanged prefix can prove stat cuts.
+  if (built.report.reorderedSlots < beforeTurn) {
+    beforeTurn = built.report.reorderedSlots;
+    uncertain(beforeTurn, 'Stat evidence', 'the simultaneous slot effects were replayed in another order');
+  }
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && beforeTurn > 0;
   // Only trainingEvidence follows public replacements. A refutation
