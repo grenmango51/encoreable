@@ -2329,7 +2329,14 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (!st.dry) {
       if (chances && !draws.length) chances.push({ i: st.draws, n, d });
       else if (aiming) aiming.push({ i: st.draws, n, d, target: battle.activeTarget });
-      else if (at.k === turn && fracRolls && battle.event?.id === 'FractionalPriority') {
+      else if (counting?.accuracy?.i === st.draws && counting.accuracy.n === n && d === 100) {
+        const { i } = counting.accuracy;
+        const result = origChance.call(this, n, d);
+        const entry = chanceEntry({ i, n, d }, true);
+        if (entry) out.set(i, { ...entry, accuracy: true, shifts: entry.wrong });
+        if (!result) diverged = true;
+        return result;
+      } else if (at.k === turn && fracRolls && battle.event?.id === 'FractionalPriority') {
         fracRolls.push({ i: st.draws, n, d, eff: battle.effect, holder: battle.effectState?.target });
       } else if (at.k === turn && hitRolls && battle.event?.id === 'DamagingHit' && battle.effect?.effectType === 'Ability') {
         const holder = battle.effectState?.target;
@@ -2373,6 +2380,14 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   const origRunEvent = battle.runEvent;
   battle.runEvent = function (eventid, target, source, sourceEffect, relayVar, onEffect, fastExit) {
     if (at.k === turn && !st.dry) {
+      // A repeated accuracy check inside the hit loop can stop the
+      // move without a miss line. The recorded count needs this hit.
+      if (eventid === 'Accuracy' && counting?.move === sourceEffect && sourceEffect?.multiaccuracy &&
+          sourceEffect.hit > 1 && sourceEffect.hit <= counting.want && !diverged) {
+        const n = origRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
+        counting.accuracy = { i: st.draws, n };
+        return n;
+      }
       if (eventid === 'ModifySecondaries' && secondaryScope && !secondaryScope.inHit) {
         const list = origRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
         if (Array.isArray(list)) {
@@ -2554,6 +2569,12 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const current = own ? own.hi - own.value : faceOf(i);
     if (current === undefined) return real;
     const fits = bracket(source, target, move, clone, items, seen, current, real, thrown, null, own);
+    if (fits && counting?.move === move) {
+      // The previous strike can have several exact HP results that
+      // all print alike. The next one can tell them apart.
+      if (counting.last?.target === target) fits.previous = counting.last.i;
+      counting.last = { i, target };
+    }
     if (fits) out.set(i, fits);
     return real;
   };
@@ -2809,7 +2830,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[1] === '-hitcount' && targetNames.has(parts[2])) want = Number(parts[3]);
     }
     const singleDie = Array.isArray(move.multihit) && !pokemon.hasItem('loadeddice');
-    counting = { i: singleDie ? null : false, faces: null, off: 0, want };
+    counting = { i: singleDie ? null : false, faces: null, off: 0, want, move };
     let count;
     try {
       return origHitLoop.call(this, targets, pokemon, move);
@@ -4744,8 +4765,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       }
     }
 
+    const previous = blamed && run.steer.get(blamed.i).previous;
+    if (previous !== undefined) order = [...order.filter(d => d.i === previous), ...order.filter(d => d.i !== previous)];
     single: for (const draw of order) {
-      if (subs[draw.i] !== undefined || !reach(draw)) continue;
+      if ((subs[draw.i] !== undefined && draw.i !== previous) || !reach(draw)) continue;
       const same = v => run.steer?.get(draw.i)?.groups.get(v) || [v];
 
       let best = score;
@@ -4824,7 +4847,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           // target's HP. Removing just the first leaves the second at the
           // same offset. Its die was beyond the original divergence, so
           // steer again from this probe and try the two pins together.
-          if (common.state0.openSheet && wrong(draw) && draw.chance && probes + 2 <= budget
+          // Two strikes can also need both pins changed: the first
+          // has to leave a different exact HP for the next roll.
+          if ((draw.i === previous || common.state0.openSheet && wrong(draw) && draw.chance) && probes + 2 <= budget
             && rec.score[0] === score[0] && rec.diffs[0]?.actual !== diff?.actual) {
             const next = { ...subs, [draw.i]: v };
             const flipped = await runTo(common, next, t, t);
