@@ -444,11 +444,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (gift && last && from.now && !cutAt) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
       if (lender?.max && last && !cutAt) line.gift = { who: giver, max: lender.max };
-      // What a drain or a recoil takes off a Substitute that breaks is a share of the quarter of the
-      // maximum of the one that made it, if nothing hit it before.
-      if (broken && last && broken.amount >= broken.behind && broken.behind === Math.floor(broken.maker?.max / 4)) {
+      // Keep damage already taken by a Substitute fixed while trying
+      // other maxima for its maker, even after it changed hands.
+      if (broken && last && broken.amount >= broken.behind && broken.maker?.max) {
+        const spent = Math.floor(broken.maker.max / 4) - broken.behind;
         const by = line.now - last.now, [part, of] = (by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
-        const share = cut => max => Math.max(1, cut(Math.floor(max / 4) * part / of));
+        const share = cut => max => Math.max(1, cut((Math.floor(max / 4) - spent) * part / of));
         const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.maker.max) === (raised?.value ?? amount ?? -by)) : [];
         if (cuts.length) line.gift = { ...broken.maker,
           amounts: max => cuts.map(cut => (raised ? raised.apply(cut(max)) : cut(max))) };
