@@ -677,14 +677,20 @@ function named(lines) {
   return start < 0 ? lines : lines.filter((line, i) => i < start || !line.startsWith('|rated|'));
 }
 
-// One that Pursuit caught on its way out lost its Illusion for all to see until 3 February
-// 2026. Today it keeps the name it was under.
+// Until 3 February 2026 even a voluntary switch caught on the way out
+// revealed Illusion. A Pokemon leaving after its own move is still hit
+// before Showdown sets beingCalledBack, so it still shows its name.
 const CALLED_BACK = Date.UTC(2026, 1, 4);
 function masked(lines) {
   if (!playedBefore(lines, CALLED_BACK)) return lines;
-  let left = null, seen = null;
+  let left = null, seen = null, lastMove = null;
   return lines.flatMap((line) => {
-    if (/^\|(?:move|switch|drag|turn|upkeep)\|?/.test(line)) [left, seen] = [CAUGHT.exec(line)?.[1], null];
+    if (/^\|(?:move|switch|drag|turn|upkeep)\|?/.test(line)) {
+      const target = CAUGHT.exec(line)?.[1];
+      left = target === lastMove ? null : target;
+      seen = null;
+      lastMove = line.startsWith('|move|') ? line.split('|')[2] : null;
+    }
     const who = left && /^\|replace\|([^|]*)\|/.exec(line)?.[1];
     if (who?.slice(0, 3) === left?.slice(0, 3) && who) { seen = who; return []; }
     if (!seen) return [line];

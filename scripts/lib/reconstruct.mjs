@@ -571,7 +571,7 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * Whether `orderNames` (a side's brought Pokemon in team-preview order) produces
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
-export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
+export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet, forPreview = false) {
   const users = (sheet?.members || []).filter(m => m.illusion);
   if (users.length !== 1) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
@@ -579,10 +579,16 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
-  let initialEntered = 0;
+  let initialEntered = 0, mayBeVisible = false;
   for (let i = 0; i < unmaskedLines.length; i++) {
-    // What it is shown as from here on can go by more than the order they stand in.
-    if (/Neutralizing Gas|Revival Blessing/.test(unmaskedLines[i])) return true;
+    // Keep every reading after suppression. When ordering guesses only,
+    // a later disguise can still say who was last, even if an earlier
+    // entrance in the open told us nothing.
+    if (unmaskedLines[i].includes('Revival Blessing')) return true;
+    if (unmaskedLines[i].includes('Neutralizing Gas')) {
+      if (!forPreview) return true;
+      mayBeVisible = true;
+    }
     const uParts = String(unmaskedLines[i]).split('|');
     const kind = uParts[1];
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
@@ -622,7 +628,7 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       const rParts = String(rawLines[i] || '').split('|');
       const rMatch = /^(p[1-4])[a-d]: (.+)$/.exec(rParts[2] || '');
       const shownName = rMatch ? rMatch[2] : realName;
-      if (disguisedAs !== shownName) return false;
+      if (disguisedAs !== shownName && !(mayBeVisible && shownName === zoroarkName)) return false;
     }
   }
   return true;
@@ -1191,7 +1197,7 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     const rest = [];
     for (const opt of options) {
       const names = [...front, ...opt.back, ...opt.ends].slice(0, state.sizes[sideId]).map(at => bench[at]);
-      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId])) fits.push(opt);
+      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId], true)) fits.push(opt);
       else rest.push(opt);
     }
     options.splice(0, options.length, ...fits, ...rest);
@@ -1388,12 +1394,15 @@ function choiceFor(side, plan, state, notes) {
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
           const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
+          // A powered choice can be offered even when its ordinary
+          // slot is disabled. Being knocked out hides it completely.
+          const powered = m.disabled && !action && !transform && slot.canZMove?.[j];
           // A field effect may already put the move outside the order
           // its base priority would fit. Try one that fits now before
           // the Speed comparison, which can still change this turn.
-          return { ...m, j, prio, miss, outside: prio < minPrio || prio > maxPrio };
+          return { ...m, j, prio, miss, powered, outside: prio < minPrio || prio > maxPrio };
         })
-        .filter(m => !m.disabled && (!named || m.id === hint))
+        .filter(m => (!m.disabled || m.powered) && (!named || m.id === hint))
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
           || Number(a.outside) - Number(b.outside)
           || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
@@ -1403,15 +1412,16 @@ function choiceFor(side, plan, state, notes) {
           || a.j - b.j);
       const options = [];
       for (const m of usable) {
-        for (const suffix of targetOptions(side, i, m.target, loc)) {
+        const mode = m.powered ? ' zmove' : transform;
+        for (const suffix of targetOptions(side, i, m.powered?.target || m.target, loc)) {
           const target = suffix && /^ [+-]\d+$/.test(suffix) ? suffix : null;
-          options.push({ str: `move ${m.j + 1}${suffix}${transform}`, base: `move ${m.j + 1}${transform}`, target, prio: m.prio, miss: m.miss });
+          options.push({ str: `move ${m.j + 1}${suffix}${mode}`, base: `move ${m.j + 1}${mode}`, target, prio: m.prio, miss: m.miss });
         }
       }
       if (!options.length) return 'pass';
       const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
       state.invisiblePrios.push({ key: ownKey, ability: side.active[i]?.ability, prio: picked.prio, miss: picked.miss,
-        lowest: Math.min(...usable.map(m => m.prio)) });
+        disabled: slot.moves.filter(m => m.disabled).map(m => m.id), lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
     }
 
