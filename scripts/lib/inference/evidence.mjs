@@ -290,23 +290,48 @@ function isPublicStartAbilityStatic(effect) {
   }
   return true;
 }
+function getDexInfoTable(dex, kind) {
+  let pair = DEX_EFFECT_INFO.get(dex);
+  if (!pair) DEX_EFFECT_INFO.set(dex, pair = { item: new Map(), ability: new Map() });
+  return pair[kind];
+}
 function getDexEffectInfo(dex, kind, id) {
-  let byKey = DEX_EFFECT_INFO.get(dex);
-  if (!byKey) DEX_EFFECT_INFO.set(dex, byKey = new Map());
-  const key = `${kind}:${id}`;
-  let info = byKey.get(key);
+  const byId = getDexInfoTable(dex, kind);
+  let info = byId.get(id);
   if (info) return info;
   const effect = kind === 'item' ? dex.items.get(id) : dex.abilities.get(id);
   const conds = new Set();
+  const handlerSet = new Set();
   let unknownCond = false;
-  for (const v of Object.values(effect)) {
+  for (const k in effect) {
+    const v = effect[k];
+    if (k.startsWith('on') && v !== undefined && v !== null) handlerSet.add(k);
     if (typeof v !== 'function') continue;
     for (const m of String(v).matchAll(ADDS_RE)) {
       if (m[2]) conds.add(dex.conditions.get(m[2])); else unknownCond = true;
     }
   }
-  info = { effect, conds: [...conds], unknownCond, publicStart: kind === 'ability' && isPublicStartAbilityStatic(effect) };
-  byKey.set(key, info);
+  if ((effect.onStart !== undefined && effect.onStart !== null)
+    || (effect.onAfterEntryHazard !== undefined && effect.onAfterEntryHazard !== null)) {
+    handlerSet.add('onSwitchIn');
+  }
+  const condList = [...conds];
+  for (let i = 0; i < condList.length; i++) {
+    const c = condList[i];
+    if (!c) continue;
+    for (const k in c) {
+      if (k.startsWith('on') && c[k] !== undefined && c[k] !== null) handlerSet.add(k);
+    }
+  }
+  info = {
+    effect,
+    conds: condList,
+    unknownCond,
+    publicStart: kind === 'ability' && isPublicStartAbilityStatic(effect),
+    hashKey: `#${kind}:${id}`,
+    handlerNames: [...handlerSet],
+  };
+  byId.set(id, info);
   return info;
 }
 function hiddenCacheKey(hidden) {
@@ -4572,6 +4597,7 @@ function keep(obj, depth, shallow = null) {
   ownReads++;
   try { return keepNow(obj, depth, shallow); } finally { ownReads--; }
 }
+const EMPTY_KEYS = [];
 function keepNow(obj, depth, shallow) {
   let subs = null;
   if (Array.isArray(obj)) {
@@ -4583,6 +4609,9 @@ function keepNow(obj, depth, shallow) {
     }
     return { obj, keys: null, vals, subs };
   }
+  let any = false;
+  for (const _ in obj) { any = true; break; }
+  if (!any) return { obj, keys: EMPTY_KEYS, vals: EMPTY_KEYS, subs: null };
   const keys = Object.keys(obj);
   const vals = new Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
@@ -4602,18 +4631,28 @@ function putBackNow({ obj, keys, vals, subs }) {
   if (!keys) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
+  } else if (keys.length === 0) {
+    for (const k in obj) if (Object.hasOwn(obj, k)) delete obj[k];
   } else {
-    const now = Object.keys(obj);
     const nKeys = keys.length;
-    let same = now.length === nKeys;
-    for (let i = 0; same && i < nKeys; i++) same = now[i] === keys[i];
-    if (!same) {
-      const had = new Set(keys);
-      for (let i = 0; i < now.length; i++) if (!had.has(now[i])) delete obj[now[i]];
-    }
-    for (let i = 0; i < nKeys; i++) {
-      const k = keys[i];
+    let i = 0;
+    let same = true;
+    for (const k in obj) {
+      if (i >= nKeys || k !== keys[i]) { same = false; break; }
       if (obj[k] !== vals[i]) obj[k] = vals[i];
+      i++;
+    }
+    if (!same || i !== nKeys) {
+      if (!same) {
+        const had = new Set(keys);
+        const del = [];
+        for (const k in obj) if (Object.hasOwn(obj, k) && !had.has(k)) del.push(k);
+        for (let j = 0; j < del.length; j++) delete obj[del[j]];
+      }
+      for (let j = i; j < nKeys; j++) {
+        const k = keys[j];
+        if (obj[k] !== vals[j] || !Object.hasOwn(obj, k)) obj[k] = vals[j];
+      }
     }
   }
   if (subs) for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
@@ -5858,54 +5897,75 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         !/^\s*onStart\s*\([^)]*\)\s*\{(?:\s*this\.effectState\.\w+\s*=\s*(?:''|""|\d+|true|false)\s*;)+\s*\}$/.test(String(condition.onStart))) return;
     return { event, effect, maxRepeats: event === 'Start' ? (mode.moveStreak ?? 5) : 0 };
   };
-  const infoOf = (kind, id) => getDexEffectInfo(battle.dex, kind, id);
+  const dexItemInfo = getDexInfoTable(battle.dex, 'item');
+  const dexAbilInfo = getDexInfoTable(battle.dex, 'ability');
+  const infoOf = (kind, id) => {
+    const table = kind === 'item' ? dexItemInfo : dexAbilInfo;
+    return table.get(id) || getDexEffectInfo(battle.dex, kind, id);
+  };
   // 0: never asked in the run; 1: asked, and asked again dry it answers as it
   // would have; 2: asked, and it would have answered from a state it builds up.
   const bearing = (slot, id, looked, mode = false, types) => {
     const forPrepared = mode?.unannounced ? false : mode;
-    const names = looked.get(slot.rec.pokemon);
+    const p = slot.rec.pokemon;
+    const names = looked.get(p);
     if (!names || !id) return 0;
     const info = infoOf(slot.kind, id);
     let b = 0;
-    if (names.has(`#${slot.kind}:${id}`) || names.has(`#${slot.kind}:*`)) b = 1;
-    for (const name of names) {
+    if (names.has(info.hashKey) || names.has(slot.kind === 'item' ? '#item:*' : '#ability:*')) b = 1;
+    const hNames = info.handlerNames;
+    const scanHandlers = hNames.length <= names.size;
+    const conds = info.conds;
+    const checkName = (name) => {
       // A handler is any value the simulator would take for one: a function,
       // or a constant it uses as the answer (Stall's fractional priority).
-      const fn = resolveCallback(slot.rec.pokemon, info.effect, name);
+      const fn = resolveCallback(p, info.effect, name);
       if (fn !== undefined && fn !== null) {
         const meta = typeof fn === 'function' ? getFnMeta(fn) : null;
         const seen = types?.get(name);
-        if (slot.kind === 'item' && !info.conds.length && seen?.size && !seen.has(null)) {
-          if (meta?.typeGuard && !seen.has(meta.typeGuard)) continue;
+        if (slot.kind === 'item' && !conds.length && seen?.size && !seen.has(null)) {
+          if (meta?.typeGuard && !seen.has(meta.typeGuard)) return 0;
         }
-        if (slot.kind === 'item' && name !== 'onTakeItem' && !info.conds.length && info.effect.itemUser?.length &&
-            !itemUserMatches(info.effect, slot.rec.pokemon)) continue;
+        if (slot.kind === 'item' && name !== 'onTakeItem' && !conds.length && info.effect.itemUser?.length &&
+            !itemUserMatches(info.effect, p)) return 0;
         if (forPrepared && name === 'onModifyMove' && meta?.pureLockCond && isPureBeforeMoveVeto(battle.dex.conditions.get(meta.pureLockCond))) {
           // Only locks a choice volatile without touching `move`; its stat
           // modifiers are read directly during `getDamage`.
         } else {
-          const emptyPublicStart = slot.kind === 'ability' && info.publicStart && !slot.rec.pokemon.abilityState?.[MOVED] &&
-            Object.keys(slot.rec.pokemon.abilityState || {}).every(k => k === 'id' || k === 'target' || k === 'effectOrder');
-          if (emptyPublicStart && meta?.emptyStateGuard && !slot.rec.pokemon.abilityState?.[meta.emptyStateGuard]) continue;
+          const emptyPublicStart = slot.kind === 'ability' && info.publicStart && !p.abilityState?.[MOVED] &&
+            Object.keys(p.abilityState || {}).every(k => k === 'id' || k === 'target' || k === 'effectOrder');
+          if (emptyPublicStart && meta?.emptyStateGuard && !p.abilityState?.[meta.emptyStateGuard]) return 0;
           if (meta?.stateful &&
               !emptyPublicStart &&
               !(training && forPrepared && name === 'onDamage' && meta.setsFlag) &&
-              !(mode?.unannounced === slot.rec.pokemon && slot.kind === 'item' &&
+              !(mode?.unannounced === p && slot.kind === 'item' &&
                 name === 'onFractionalPriority' && meta.announcedPriority)) return 2;
           b = 1;
         }
       }
-      if (info.conds.some(c => {
+      if (conds.length && conds.some(c => {
         const cfn = c?.[name];
         if (cfn == null) return false;
         if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && typeof cfn === 'function' && getFnMeta(cfn).pureRatio) return false;
         const cm = getCondMeta(c);
         if (forPrepared && name === 'onBeforeMove' && cm.pureBeforeMoveVeto) return false;
-        if (cm.publicStart && !slot.rec.pokemon.volatiles?.[c.id]) return false;
+        if (cm.publicStart && !p.volatiles?.[c.id]) return false;
         return true;
       })) {
         if (!freshVolatile(slot, id, forPrepared)) return 2;
         b = 1;
+      }
+      return 0;
+    };
+    if (scanHandlers) {
+      for (let i = 0; i < hNames.length; i++) {
+        const name = hNames[i];
+        if (!names.has(name)) continue;
+        if (checkName(name) === 2) return 2;
+      }
+    } else {
+      for (const name of names) {
+        if (checkName(name) === 2) return 2;
       }
     }
     if (b && info.unknownCond) return 2;
@@ -6177,17 +6237,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // the one before handed back, which is the run's first snapshot: it is
     // taken once and handed back after each.
     const outer = rowRun && state.dry === rowRun.depth && (extra === rowRun.extra || (!extra.length && !rowRun.extra?.length));
-    let restore;
-    if (outer && rowRun.restore) {
-      restore = rowRun.restore;
-      const moved = VERIFY_ROWS && snapshotDiff(restore.taken, snapshot(battle, extra).taken);
-      if (moved) throw new Error(`a dry run's snapshot was used again on a state that had moved (${moved}), at raw line ${battle.log.length}`);
-    } else {
-      restore = snapshot(battle, extra);
-      if (outer) rowRun.restore = restore;
+    const watch = state.dry === 1 && hiddenSlots.length && !hiddenSafe;
+    const skipRestore = Boolean(outer && rowRun.skipRestore && !rowRun.used && !watch);
+    if (skipRestore) rowRun.used = true;
+    let restore = null;
+    if (!skipRestore) {
+      if (outer && rowRun.restore) {
+        restore = rowRun.restore;
+        const moved = VERIFY_ROWS && snapshotDiff(restore.taken, snapshot(battle, extra).taken);
+        if (moved) throw new Error(`a dry run's snapshot was used again on a state that had moved (${moved}), at raw line ${battle.log.length}`);
+      } else {
+        restore = snapshot(battle, extra);
+        if (outer && !rowRun.skipRestore) rowRun.restore = restore;
+      }
     }
     if (outer) rowRun.clean = false;
-    const watch = state.dry === 1 && hiddenSlots.length && !hiddenSafe;
     try {
       if (!watch) return fn();
       const roll = st.dry.roll;
@@ -6226,11 +6290,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return out;
     } finally {
       // Handed back while still dry, so no hook reads the restore as a write.
-      if (!(outer && rowRun.clean)) {
-        restore();
-      } else if (VERIFY_ROWS) {
-        const moved = snapshotDiff(restore.taken, snapshot(battle, extra).taken);
-        if (moved) throw new Error(`a clean dry run moved state (${moved}), at raw line ${battle.log.length}`);
+      if (restore) {
+        if (!(outer && rowRun.clean)) {
+          restore();
+        } else if (VERIFY_ROWS) {
+          const moved = snapshotDiff(restore.taken, snapshot(battle, extra).taken);
+          if (moved) throw new Error(`a clean dry run moved state (${moved}), at raw line ${battle.log.length}`);
+        }
       }
       st.dry = dry;
       state.dry--;
@@ -6271,13 +6337,37 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // gives none, or bears on it in a way a dry run cannot ask. `under` is what
     // to read there where that is not `read` itself.
     speeds(read, compute, under = read) {
-      const alts = hiddenAlternatives(() => guarded(under));
+      const snap = snapshot(battle);
+      const runSnap = (assign, fn, wrapGuarded = false) => {
+        if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
+        if (VERIFY_ROWS) {
+          const moved = snapshotDiff(snap.taken, snapshot(battle).taken);
+          if (moved) throw new Error(`shared speed snapshot moved (${moved}), at raw line ${battle.log.length}`);
+        }
+        const prevRun = rowRun;
+        const undo = assign ? assign.map(([slot, id]) => swapHidden(slot, id)) : null;
+        state.dry++;
+        rowRun = wrapGuarded ? { depth: state.dry + 1, skipRestore: true, used: false } : null;
+        const dry = st.dry;
+        st.dry ||= { roll: 0, draws: null };
+        try {
+          return fn();
+        } finally {
+          rowRun = prevRun;
+          if (undo) for (let i = undo.length - 1; i >= 0; i--) undo[i]();
+          snap();
+          st.dry = dry;
+          state.dry--;
+          if (!state.dry) state.watchReal('a dry run');
+        }
+      };
+      const alts = hiddenAlternatives(() => under(), liveSlots(), (assign, r) => runSnap(assign, r, false));
       hiddenSafe++;
       try {
-        const base = compute(read);
+        const base = runSnap(null, () => compute(read), true);
         if (alts === null || !base) return base;
         if (alts === false) return null;
-        const each = alts.map(alt => withHidden(alt, () => compute(under)));
+        const each = alts.map(alt => runSnap(alt, () => compute(under), true));
         if (each.some(r => !r || r.owner !== base.owner || !!r.tables !== !!base.tables)) return null;
         const fold = (pick) => {
           const table = Float64Array.from(base.table, (_, v) => pick(each.map(r => r.table[v])));
@@ -6304,12 +6394,36 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // What `fn` gives under each that bears on it, as a list: null where one
     // bears on it in a way a dry run cannot ask.
     each(fn, mode) {
-      const alts = hiddenAlternatives(() => guarded(fn), undefined, undefined, mode);
+      const snap = snapshot(battle);
+      const runSnap = (assign, r, wrapGuarded = true) => {
+        if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
+        if (VERIFY_ROWS) {
+          const moved = snapshotDiff(snap.taken, snapshot(battle).taken);
+          if (moved) throw new Error(`shared each snapshot moved (${moved}), at raw line ${battle.log.length}`);
+        }
+        const prevRun = rowRun;
+        const undo = assign ? assign.map(([slot, id]) => swapHidden(slot, id)) : null;
+        state.dry++;
+        rowRun = wrapGuarded ? { depth: state.dry + 1, skipRestore: true, used: false } : null;
+        const dry = st.dry;
+        st.dry ||= { roll: 0, draws: null };
+        try {
+          return r();
+        } finally {
+          rowRun = prevRun;
+          if (undo) for (let i = undo.length - 1; i >= 0; i--) undo[i]();
+          snap();
+          st.dry = dry;
+          state.dry--;
+          if (!state.dry) state.watchReal('a dry run');
+        }
+      };
+      const alts = hiddenAlternatives(() => fn(), liveSlots(), (assign, r) => runSnap(assign, r, true), mode);
       hiddenSafe++;
       try {
         if (alts === false) return null;
-        if (alts === null) return [fn()];
-        const rows = alts.map(alt => withHidden(alt, fn));
+        if (alts === null) return [runSnap(null, fn, true)];
+        const rows = alts.map(alt => runSnap(alt, fn, true));
         if (mode?.unannounced && readTraining) mode.held = heldRows(alts, rows, byPokemon.get(mode.unannounced)?.id);
         return rows;
       } finally {

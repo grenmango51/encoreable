@@ -237,4 +237,66 @@ export default async ({ played, bench }) => {
   assert(!r9c.equipment.get('p2:1').items.includes('Assault Vest'), 'Assault Vest must be refuted on p2:1 after Protect in doubles');
   assert(r9c.pokemon.find(p => p.id === 'p2:0').contains(game9c.sets[1][0].evs, game9c.sets[1][0].nature, game9c.sets[1][0].ivs), 'real game9c p2:0 spread must survive');
   assert(r9c.pokemon.find(p => p.id === 'p2:1').contains(game9c.sets[1][1].evs, game9c.sets[1][1].nature, game9c.sets[1][1].ivs), 'real game9c p2:1 spread must survive');
+
+  // 10. Package 10 static item guards (White Herb, Eject Pack, Adrenaline Orb,
+  // Mental Herb, Throat Spray, Room Service, Booster Energy, Utility Umbrella,
+  // Leppa Berry, Absorb Bulb, Jaboca/Rowap Berry) + shared-snapshot speed checks:
+  // (a) When Intimidate, Taunt and a sound move (Hyper Voice) occur without
+  // Trick Room, weather, Paradox abilities, 0-PP moves or damaging hits on
+  // p2:0 (holding ''), White Herb, Eject Pack, Adrenaline Orb, Mental Herb and
+  // Throat Spray must NOT be treated as inert and must be refuted, while
+  // Room Service, Booster Energy, Utility Umbrella, Leppa Berry, Absorb Bulb
+  // and Jaboca/Rowap Berry remain possible.
+  const game10a = played('gen9ou', [
+    [{ species: 'Landorus-Therian', ability: 'Intimidate', item: '', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Taunt', 'Protect'] }],
+    [
+      { species: 'Clefable', ability: 'Unaware', item: '', nature: 'Bold', evs: { hp: 252, def: 252 }, moves: ['Hyper Voice', 'Protect'] },
+      { species: 'Corviknight', ability: 'Pressure', item: '', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Roost'] },
+    ],
+  ], ['team 1', 'team 12'], [
+    ['move 1', 'move 1'], // Intimidate drops Atk; Landorus Taunts Clefable; Clefable uses Hyper Voice (sound)
+    ['move 2', 'move 1'],
+  ], 1);
+  const p2Read10a = setsFromLog(game10a.observed, 'p2', game10a.formatid, { standIn: true, channel: 1 }).sets;
+  const r10a = await inferSpreads({ ...game10a, sets: [game10a.sets[0], p2Read10a], known: [true, false], battleDate: '2026-12-20' });
+  assert(r10a.complete, `expected complete rebuild for game10a, got ${r10a.stop}`);
+  const eq10a0 = r10a.equipment.get('p2:0');
+  for (const refutedItem of ['White Herb', 'Eject Pack', 'Adrenaline Orb', 'Mental Herb', 'Throat Spray']) {
+    assert(!eq10a0.items.includes(refutedItem), `${refutedItem} must be refuted when its trigger occurred without firing`);
+  }
+  for (const keptItem of ['Room Service', 'Booster Energy', 'Utility Umbrella', 'Leppa Berry', 'Absorb Bulb', 'Jaboca Berry', 'Rowap Berry']) {
+    assert(eq10a0.items.includes(keptItem), `${keptItem} must remain possible when its trigger never occurred`);
+  }
+  assert(r10a.pokemon.find(p => p.id === 'p2:0').contains(game10a.sets[1][0].evs, game10a.sets[1][0].nature, game10a.sets[1][0].ivs), 'real game10a p2:0 spread must survive');
+
+  // (b) Soundness + VERIFY_ROWS on shared speed snapshots: real White Herb and
+  // Mental Herb on p2 survive in a closed-sheet Champions VGC battle.
+  const prevVR10 = process.env.ENCOREABLE_VERIFY_ROWS;
+  process.env.ENCOREABLE_VERIFY_ROWS = '1';
+  try {
+    const game10b = played('gen9championsvgc2026regmd', [
+      [
+        { species: 'Incineroar', ability: 'Intimidate', item: '', nature: 'Careful', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Taunt', 'Protect'] },
+        { species: 'Rillaboom', ability: 'Overgrow', item: '', nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 }, moves: ['Protect', 'Wood Hammer'] },
+        ...bench,
+      ],
+      [
+        { species: 'Garchomp', ability: 'Rough Skin', item: 'White Herb', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Earthquake', 'Protect'] },
+        { species: 'Sylveon', ability: 'Cute Charm', item: 'Mental Herb', nature: 'Modest', evs: { hp: 32, spa: 32, spe: 2 }, moves: ['Hyper Voice', 'Protect'] },
+        ...bench,
+      ],
+    ], ['team 1234', 'team 1234'], [
+      ['move 1 2, move 1', 'move 2, move 1'],
+    ], 1);
+    const p2Read10b = setsFromLog(game10b.observed, 'p2', game10b.formatid, { standIn: true, channel: 1 }).sets;
+    const r10b = await inferSpreads({ ...game10b, sets: [game10b.sets[0], p2Read10b], known: [true, false], battleDate: '2026-12-20' });
+    assert(r10b.complete, `expected complete rebuild for game10b, got ${r10b.stop}`);
+    assert(r10b.equipment.get('p2:0').items.includes('White Herb'), 'real White Herb must survive');
+    assert(r10b.equipment.get('p2:1').items.includes('Mental Herb'), 'real Mental Herb must survive');
+    assert(r10b.pokemon.find(p => p.id === 'p2:0').contains(game10b.sets[1][0].evs, game10b.sets[1][0].nature), 'real game10b p2:0 spread must survive');
+    assert(r10b.pokemon.find(p => p.id === 'p2:1').contains(game10b.sets[1][1].evs, game10b.sets[1][1].nature), 'real game10b p2:1 spread must survive');
+  } finally {
+    if (prevVR10 === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
+    else process.env.ENCOREABLE_VERIFY_ROWS = prevVR10;
+  }
 };

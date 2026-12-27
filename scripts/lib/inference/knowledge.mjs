@@ -737,10 +737,19 @@ function tiedBudget(keys, dom, ties, spent) {
       }
       let ok = by.rooms.get(room);
       if (ok === undefined) {
-        const fits = totals => totals.some((x, t) => x === 1 && fit(t, room));
+        const fits = totals => {
+          for (let t = 0; t < totals.length; t++) if (totals[t] === 1 && fit(t, room)) return true;
+          return false;
+        };
         ok = fits(by.any);
         by.rooms.set(room, ok);
-        if (ok) for (const [j, x] of FLAT.entries()) for (let w = 0; w < SPAN; w++) if (by.at[j][w] && fits(by.at[j][w])) flatOk[x][w] = 1;
+        if (ok) {
+          for (let j = 0; j < FLAT.length; j++) {
+            const atJ = by.at[j];
+            const okX = flatOk[FLAT[j]];
+            for (let w = 0; w < SPAN; w++) if (atJ[w] && fits(atJ[w])) okX[w] = 1;
+          }
+        }
       }
       if (ok) keyOkStamps[k] = stampOf;
     }
@@ -749,6 +758,14 @@ function tiedBudget(keys, dom, ties, spent) {
 }
 
 function uniteSingleKnowledge(kn, other, link = true) {
+  if (!other.keys.includes(1)) return;
+  if (!kn.keys.includes(1)) {
+    const c = cloneSingle(other);
+    kn.keys.set(c.keys);
+    for (const s of FLAT) kn.dom[s].set(c.dom[s]);
+    kn.ties = c.ties;
+    return;
+  }
   const tied = new Set([...Object.keys(kn.ties || {}), ...Object.keys(other.ties || {})]);
   // Joining two readings can create a tie where neither had one.
   // A value unique to one cannot accompany a value unique to the
@@ -780,8 +797,20 @@ function uniteSingleKnowledge(kn, other, link = true) {
     const m = new Uint8Array(SPAN * SPAN);
     for (const src of [kn, other]) {
       const own = src.ties?.[s];
-      for (let x = 0; x < SPAN; x++) {
-        for (let y = 0; y < SPAN; y++) if (src.dom[a][x] && src.dom[b][y] && (!own || own[x * SPAN + y])) m[x * SPAN + y] = 1;
+      const domA = src.dom[a];
+      const domB = src.dom[b];
+      if (own) {
+        for (let x = 0; x < SPAN; x++) {
+          if (!domA[x]) continue;
+          const off = x * SPAN;
+          for (let y = 0; y < SPAN; y++) if (domB[y] && own[off + y]) m[off + y] = 1;
+        }
+      } else {
+        for (let x = 0; x < SPAN; x++) {
+          if (!domA[x]) continue;
+          const off = x * SPAN;
+          for (let y = 0; y < SPAN; y++) if (domB[y]) m[off + y] = 1;
+        }
       }
     }
     ties[s] = m;
@@ -791,10 +820,21 @@ function uniteSingleKnowledge(kn, other, link = true) {
     for (const src of [kn, other]) {
       const [lo, hi] = maskWords(src.dom[s]);
       const own = src.ties?.[s];
-      for (let k = 0; k < KEYS; k++) {
-        if (!src.keys[k]) continue;
-        tie[2 * k] |= own ? own[2 * k] & lo : lo;
-        tie[2 * k + 1] |= own ? own[2 * k + 1] & hi : hi;
+      const keys = src.keys;
+      if (own) {
+        for (let k = 0; k < KEYS; k++) {
+          if (!keys[k]) continue;
+          const idx = k << 1;
+          tie[idx] = (tie[idx] | (own[idx] & lo)) >>> 0;
+          tie[idx + 1] |= own[idx + 1] & hi;
+        }
+      } else {
+        for (let k = 0; k < KEYS; k++) {
+          if (!keys[k]) continue;
+          const idx = k << 1;
+          tie[idx] = (tie[idx] | lo) >>> 0;
+          tie[idx + 1] |= hi;
+        }
       }
     }
     ties[s] = tie;
@@ -813,15 +853,33 @@ function uniteSingleKnowledge(kn, other, link = true) {
       const ids = new Map();
       const memo = new Map();
       let anyKeyed = false;
+      const knKeys = kn.keys, othKeys = other.keys;
+      const knKtAt = kn.ties?.[KEYED]?.[name]?.at || null;
+      const othKtAt = other.ties?.[KEYED]?.[name]?.at || null;
+      const knTa = kn.ties?.[a] || null, knTb = kn.ties?.[b] || null;
+      const othTa = other.ties?.[a] || null, othTb = other.ties?.[b] || null;
+      let pK0 = -1, pK1 = -1, pT0 = -2, pT1 = -2;
+      let pA0L = 0, pA0H = 0, pB0L = 0, pB0H = 0, pA1L = 0, pA1H = 0, pB1L = 0, pB1H = 0, pId = 0;
       for (let k = 0; k < KEYS; k++) {
-        const k0 = kn.keys[k];
-        const k1 = other.keys[k];
+        const k0 = knKeys[k];
+        const k1 = othKeys[k];
         if (!k0 && !k1) continue;
-        const t0 = k0 ? (kn.ties?.[KEYED]?.[name]?.at[k] || 0) : -1;
-        const t1 = k1 ? (other.ties?.[KEYED]?.[name]?.at[k] || 0) : -1;
+        const t0 = k0 ? (knKtAt ? knKtAt[k] : 0) : -1;
+        const t1 = k1 ? (othKtAt ? othKtAt[k] : 0) : -1;
         // If neither surviving side restricts this key via keyed pair tie, skip unless one side has a tighter key/pair tie.
         if (t0 <= 0 && t1 <= 0 && (!k0 || !k1)) continue;
-        const sig = `${t0}|${t1}|${k0 ? `${kn.ties?.[a]?.[2 * k] ?? -1},${kn.ties?.[a]?.[2 * k + 1] ?? -1},${kn.ties?.[b]?.[2 * k] ?? -1},${kn.ties?.[b]?.[2 * k + 1] ?? -1}` : 'x'}|${k1 ? `${other.ties?.[a]?.[2 * k] ?? -1},${other.ties?.[a]?.[2 * k + 1] ?? -1},${other.ties?.[b]?.[2 * k] ?? -1},${other.ties?.[b]?.[2 * k + 1] ?? -1}` : 'x'}`;
+        const idx = k << 1;
+        const a0L = k0 && knTa ? knTa[idx] : -1, a0H = k0 && knTa ? knTa[idx + 1] : -1;
+        const b0L = k0 && knTb ? knTb[idx] : -1, b0H = k0 && knTb ? knTb[idx + 1] : -1;
+        const a1L = k1 && othTa ? othTa[idx] : -1, a1H = k1 && othTa ? othTa[idx + 1] : -1;
+        const b1L = k1 && othTb ? othTb[idx] : -1, b1H = k1 && othTb ? othTb[idx + 1] : -1;
+        if (k0 === pK0 && k1 === pK1 && t0 === pT0 && t1 === pT1
+          && a0L === pA0L && a0H === pA0H && b0L === pB0L && b0H === pB0H
+          && a1L === pA1L && a1H === pA1H && b1L === pB1L && b1H === pB1H) {
+          if (pId) { at[k] = pId; anyKeyed = true; }
+          continue;
+        }
+        const sig = `${t0}|${t1}|${k0 ? `${a0L},${a0H},${b0L},${b0H}` : 'x'}|${k1 ? `${a1L},${a1H},${b1L},${b1H}` : 'x'}`;
         let id = memo.get(sig);
         if (id === undefined) {
           const table = new Uint32Array(2 * SPAN);
@@ -830,10 +888,10 @@ function uniteSingleKnowledge(kn, other, link = true) {
             if (!src.keys[k]) continue;
             const ta = src.ties?.[a];
             const tb = src.ties?.[b];
-            const xLo = ta ? (ta[2 * k] & aMask[si][0]) >>> 0 : aMask[si][0];
-            const xHi = ta ? ta[2 * k + 1] & aMask[si][1] : aMask[si][1];
-            const yLo = tb ? (tb[2 * k] & bMask[si][0]) >>> 0 : bMask[si][0];
-            const yHi = tb ? tb[2 * k + 1] & bMask[si][1] : bMask[si][1];
+            const xLo = ta ? (ta[idx] & aMask[si][0]) >>> 0 : aMask[si][0];
+            const xHi = ta ? ta[idx + 1] & aMask[si][1] : aMask[si][1];
+            const yLo = tb ? (tb[idx] & bMask[si][0]) >>> 0 : bMask[si][0];
+            const yHi = tb ? tb[idx + 1] & bMask[si][1] : bMask[si][1];
             const gp = src.ties?.[name];
             const kt = src.ties?.[KEYED]?.[name];
             const ktab = kt && kt.at[k] ? kt.tables[kt.at[k]] : null;
@@ -858,10 +916,10 @@ function uniteSingleKnowledge(kn, other, link = true) {
             }
           }
           // Check whether `table` is strictly tighter than unioned key ties + global pair tie.
-          const uALo = ties[a] ? ties[a][2 * k] : ((aMask[0][0] | aMask[1][0]) >>> 0);
-          const uAHi = ties[a] ? ties[a][2 * k + 1] : (aMask[0][1] | aMask[1][1]);
-          const uBLo = ties[b] ? ties[b][2 * k] : ((bMask[0][0] | bMask[1][0]) >>> 0);
-          const uBHi = ties[b] ? ties[b][2 * k + 1] : (bMask[0][1] | bMask[1][1]);
+          const uALo = ties[a] ? ties[a][idx] : ((aMask[0][0] | aMask[1][0]) >>> 0);
+          const uAHi = ties[a] ? ties[a][idx + 1] : (aMask[0][1] | aMask[1][1]);
+          const uBLo = ties[b] ? ties[b][idx] : ((bMask[0][0] | bMask[1][0]) >>> 0);
+          const uBHi = ties[b] ? ties[b][idx + 1] : (bMask[0][1] | bMask[1][1]);
           let tighter = false;
           for (const x of wordValues(uALo, uAHi)) {
             let expLo = uBLo;
@@ -891,6 +949,9 @@ function uniteSingleKnowledge(kn, other, link = true) {
           }
           memo.set(sig, id);
         }
+        pK0 = k0; pK1 = k1; pT0 = t0; pT1 = t1;
+        pA0L = a0L; pA0H = a0H; pB0L = b0L; pB0H = b0H;
+        pA1L = a1L; pA1H = a1H; pB1L = b1L; pB1H = b1H; pId = id;
         if (id) { at[k] = id; anyKeyed = true; }
       }
       if (anyKeyed) outKeyed[name] = { at, tables };

@@ -1237,12 +1237,34 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     if (!info) moveInfoByPid.set(pid, info = emptyMoveInfo());
     return info;
   };
+  const recordField = field => {
+    if (!field) return;
+    if (field.terrain) seenTerrains.add(`t:${field.terrain}`);
+    if (field.weather) seenTerrains.add(`w:${field.weather}`);
+    const pw = field.pseudoWeather;
+    if (pw) for (const k in pw) seenTerrains.add(`p:${k}`);
+  };
   const recordMonState = (pid, mon) => {
     if (!pid || !mon) return;
     const info = moveInfoOf(pid);
     if (mon.status) info.seenStatuses.add(mon.status);
-    if (mon.volatiles?.confusion) info.seenConfusion = true;
-    if (mon.hp < mon.maxhp) info.seenDamaged = true;
+    const vols = mon.volatiles;
+    if (vols) {
+      if (vols.confusion) info.seenConfusion = true;
+      for (const k in vols) info.seenVolatiles.add(k);
+    }
+    if (!info.seenDamaged && mon.hp < mon.maxhp) info.seenDamaged = true;
+    if (!info.seenZeroPP && mon.moveSlots) {
+      for (let m = 0; m < mon.moveSlots.length; m++) {
+        if (mon.moveSlots[m].pp === 0) { info.seenZeroPP = true; break; }
+      }
+    }
+    if (!info.seenNegBoost && mon.boosts) {
+      const b = mon.boosts;
+      if (b.atk < 0 || b.def < 0 || b.spa < 0 || b.spd < 0 || b.spe < 0 || b.accuracy < 0 || b.evasion < 0) {
+        info.seenNegBoost = true;
+      }
+    }
   };
   const pidOfMon = mon => {
     if (!mon?.side) return null;
@@ -1300,7 +1322,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
       lookups = installClosedLookups(battle, addLooked, { exactGrounded: true });
       const origRunEvent = battle.runEvent;
       battle.runEvent = function (eventid, target, source, effect, ...rest) {
-        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+        recordField(this.field);
         if ((eventid === 'BasePower' || eventid === 'ModifyDamage' || eventid === 'ModifyAtk' || eventid === 'ModifySpA') && effect?.effectType === 'Move') {
           const aPid = pidOfMon(target);
           const dPid = pidOfMon(source);
@@ -1309,20 +1331,36 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
         } else if (eventid === 'TryPrimaryHit' && effect?.effectType === 'Move') {
           const aPid = pidOfMon(source);
           if (aPid) recordMoveEvent(moveInfoOf(aPid), 'attack', effect);
+        } else if (eventid === 'DamagingHit' && effect?.effectType === 'Move') {
+          const dPid = pidOfMon(target);
+          if (dPid) recordMoveEvent(moveInfoOf(dPid), 'defend', effect);
+        } else if (eventid === 'AfterMoveSecondarySelf' && effect?.effectType === 'Move') {
+          const aPid = pidOfMon(target);
+          if (aPid && effect.flags?.sound) moveInfoOf(aPid).seenSoundMove = true;
+        } else if (eventid === 'AfterBoost' && target?.side) {
+          const tPid = pidOfMon(target);
+          if (tPid) {
+            const info = moveInfoOf(tPid);
+            if (effect?.id === 'intimidate' || effect?.name === 'Intimidate') info.seenIntimidate = true;
+            const b = rest[0];
+            if (b && typeof b === 'object') {
+              for (const k in b) if (b[k] < 0) { info.seenNegBoost = true; break; }
+            }
+          }
         }
         if (target?.side) recordMonState(pidOfMon(target), target);
         if (source?.side) recordMonState(pidOfMon(source), source);
         const ret = origRunEvent.call(this, eventid, target, source, effect, ...rest);
-        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+        recordField(this.field);
         if (target?.side) recordMonState(pidOfMon(target), target);
         return ret;
       };
       const origSingleEventB = battle.singleEvent;
       battle.singleEvent = function (eventid, effect, effectState, target, ...rest) {
-        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+        recordField(this.field);
         if (target?.side) recordMonState(pidOfMon(target), target);
         const ret = origSingleEventB.call(this, eventid, effect, effectState, target, ...rest);
-        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+        recordField(this.field);
         if (target?.side) recordMonState(pidOfMon(target), target);
         return ret;
       };
@@ -1501,12 +1539,19 @@ function mergeMoveInfo(into, from) {
     if (src.attackVarType && !dst.attackVarType) { dst.attackVarType = true; grew = true; }
     if (src.attackVarCat && !dst.attackVarCat) { dst.attackVarCat = true; grew = true; }
     if (mergeSet(dst.defendTypes, src.defendTypes)) grew = true;
+    if (mergeSet(dst.defendCats, src.defendCats)) grew = true;
     if (src.defendVarType && !dst.defendVarType) { dst.defendVarType = true; grew = true; }
+    if (src.defendVarCat && !dst.defendVarCat) { dst.defendVarCat = true; grew = true; }
     if (mergeSet(dst.seenNums, src.seenNums)) grew = true;
     if (src.transformed && !dst.transformed) { dst.transformed = true; grew = true; }
     if (mergeSet(dst.seenStatuses, src.seenStatuses)) grew = true;
+    if (mergeSet(dst.seenVolatiles, src.seenVolatiles)) grew = true;
     if (src.seenConfusion && !dst.seenConfusion) { dst.seenConfusion = true; grew = true; }
     if (src.seenDamaged && !dst.seenDamaged) { dst.seenDamaged = true; grew = true; }
+    if (src.seenZeroPP && !dst.seenZeroPP) { dst.seenZeroPP = true; grew = true; }
+    if (src.seenNegBoost && !dst.seenNegBoost) { dst.seenNegBoost = true; grew = true; }
+    if (src.seenSoundMove && !dst.seenSoundMove) { dst.seenSoundMove = true; grew = true; }
+    if (src.seenIntimidate && !dst.seenIntimidate) { dst.seenIntimidate = true; grew = true; }
   }
   return grew;
 }
@@ -1569,6 +1614,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
           contradicted: res.contradicted,
           kind: res.kind,
           turn: res.turn,
+          refusedTurn: res.refusedTurn,
           expected: res.expected,
           actual: res.actual,
           ours: res.ours,
@@ -1755,14 +1801,38 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     const idx = rosterIndexOf(mon);
     return idx >= 0 ? `${mon.side.id}:${idx}` : null;
   };
+  const recordFieldC = field => {
+    if (!field) return;
+    if (field.terrain) seenTerrains.add(`t:${field.terrain}`);
+    if (field.weather) seenTerrains.add(`w:${field.weather}`);
+    const pw = field.pseudoWeather;
+    if (pw) for (const k in pw) seenTerrains.add(`p:${k}`);
+  };
   const recordMonStateC = (pid, mon) => {
     if (!pid || !mon) return;
     const info = moveInfoOfC(pid);
     if (mon.status) info.seenStatuses.add(mon.status);
-    if (mon.volatiles?.confusion) info.seenConfusion = true;
-    if (!info.seenDamaged) {
+    const vols = mon.volatiles;
+    if (vols) {
+      if (vols.confusion) info.seenConfusion = true;
+      for (const k in vols) info.seenVolatiles.add(k);
+    }
+    if (!info.seenNegBoost && mon.boosts) {
+      const b = mon.boosts;
+      if (b.atk < 0 || b.def < 0 || b.spa < 0 || b.spd < 0 || b.spe < 0 || b.accuracy < 0 || b.evasion < 0) {
+        info.seenNegBoost = true;
+      }
+    }
+    if (!info.seenDamaged || !info.seenZeroPP) {
       aliveCheckDepth++;
-      try { if (mon.hp < mon.maxhp) info.seenDamaged = true; } finally { aliveCheckDepth--; }
+      try {
+        if (!info.seenDamaged && mon.hp < mon.maxhp) info.seenDamaged = true;
+        if (!info.seenZeroPP && mon.moveSlots) {
+          for (let m = 0; m < mon.moveSlots.length; m++) {
+            if (mon.moveSlots[m].pp === 0) { info.seenZeroPP = true; break; }
+          }
+        }
+      } finally { aliveCheckDepth--; }
     }
   };
   const addOtherLooked = (pid, name) => {
@@ -1996,7 +2066,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
               let msCur = msDesc.value;
               Object.defineProperty(p, 'moveSlots', {
                 configurable: true, enumerable: msDesc.enumerable,
-                get() { if (ourDepth > 0) xReadUnknownMoves = true; if (extraDepth > 0) extraTouched = true; return msCur; },
+                get() { if (ourDepth > 0 && aliveCheckDepth === 0) xReadUnknownMoves = true; if (extraDepth > 0 && aliveCheckDepth === 0) extraTouched = true; return msCur; },
                 set(v) { msCur = v; },
               });
             }
@@ -2218,7 +2288,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         lookups = installClosedLookups(battle, addOtherLooked, { exactGrounded: true });
         const origRunEventC = battle.runEvent;
         battle.runEvent = function (eventid, target, source, effect, ...rest) {
-          if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+          recordFieldC(this.field);
           if ((eventid === 'BasePower' || eventid === 'ModifyDamage' || eventid === 'ModifyAtk' || eventid === 'ModifySpA') && effect?.effectType === 'Move') {
             const aPid = pidOfMonC(target);
             const dPid = pidOfMonC(source);
@@ -2227,11 +2297,27 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           } else if (eventid === 'TryPrimaryHit' && effect?.effectType === 'Move') {
             const aPid = pidOfMonC(source);
             if (aPid) recordMoveEvent(moveInfoOfC(aPid), 'attack', effect);
+          } else if (eventid === 'DamagingHit' && effect?.effectType === 'Move') {
+            const dPid = pidOfMonC(target);
+            if (dPid) recordMoveEvent(moveInfoOfC(dPid), 'defend', effect);
+          } else if (eventid === 'AfterMoveSecondarySelf' && effect?.effectType === 'Move') {
+            const aPid = pidOfMonC(target);
+            if (aPid && effect.flags?.sound) moveInfoOfC(aPid).seenSoundMove = true;
+          } else if (eventid === 'AfterBoost' && target?.side) {
+            const tPid = pidOfMonC(target);
+            if (tPid) {
+              const info = moveInfoOfC(tPid);
+              if (effect?.id === 'intimidate' || effect?.name === 'Intimidate') info.seenIntimidate = true;
+              const b = rest[0];
+              if (b && typeof b === 'object') {
+                for (const k in b) if (b[k] < 0) { info.seenNegBoost = true; break; }
+              }
+            }
           }
           if (target?.side) recordMonStateC(pidOfMonC(target), target);
           if (source?.side) recordMonStateC(pidOfMonC(source), source);
           const ret = origRunEventC.call(this, eventid, target, source, effect, ...rest);
-          if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+          recordFieldC(this.field);
           if (target?.side) recordMonStateC(pidOfMonC(target), target);
           return ret;
         };
@@ -2322,13 +2408,13 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           const savedAlive = aliveCheckDepth;
           aliveCheckDepth = 0;
           try {
-            if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+            recordFieldC(this.field);
             const holder = rest[1]?.side ? rest[1] : rest[0]?.target;
             if (holder?.side) recordMonStateC(pidOfMonC(holder), holder);
             const hasHandler = (rest[5] ?? effect?.[`on${eventid}`]) !== undefined;
             if (!effectObj || !hasHandler || !isOurs(effect, holder, rest[0], rest[2]) || eventid === 'TakeItem') {
               const ret = origSingle.call(this, eventid, effect, ...rest);
-              if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+              recordFieldC(this.field);
               if (holder?.side) recordMonStateC(pidOfMonC(holder), holder);
               return ret;
             }
@@ -2344,7 +2430,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             ourDepth++;
             let ret;
             try { ret = origSingle.call(this, eventid, effect, ...rest); } finally { ourDepth--; }
-            if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+            recordFieldC(this.field);
             if (holder?.side) recordMonStateC(pidOfMonC(holder), holder);
             if (capturedMon && holder === capturedMon && battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
             const readMovesAfter = xReadUnknownMoves;
@@ -2667,7 +2753,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // may have chosen otherwise. Only an earlier visible line can refute it.
   if (divCmdIdx >= 0 && prefixMatches) {
     const seen = [...(base.observedChoices.get(targetPid)?.get(refusedTurn) || [])];
-    return { ...baseInfo, contradicted: false, why: `unshown-refusal (turn ${refusedTurn}, shown ${seen}, disabled ${refusedMoveDisabled}, ${chunks.at(-1)?.split('\n').find(l => l.includes('|error|'))})` };
+    return { ...baseInfo, contradicted: false, refusedTurn, why: `unshown-refusal (turn ${refusedTurn}, shown ${seen}, disabled ${refusedMoveDisabled}, ${chunks.at(-1)?.split('\n').find(l => l.includes('|error|'))})` };
   }
 
   if (!logChanged) return { ...baseInfo, contradicted: false, why: 'same-log' };
@@ -2936,6 +3022,7 @@ function staticDexMeta(dex) {
   const typeMutators = new Set();
   const catMutators = new Set();
   const terrainSetters = new Set();
+  const weatherSetters = new Set();
   for (const [kind, table] of [['ability', dex.abilities], ['item', dex.items]]) {
     for (const eff of table.all()) {
       for (const k of Object.keys(eff)) {
@@ -2947,6 +3034,7 @@ function staticDexMeta(dex) {
           if (/\bcategory\b/.test(s)) catMutators.add(`${kind}:${eff.id}`);
         }
         if (/\bsetTerrain\s*\(/.test(s)) terrainSetters.add(`${kind}:${eff.id}`);
+        if (/\bsetWeather\s*\(/.test(s)) weatherSetters.add(`${kind}:${eff.id}`);
       }
     }
   }
@@ -2991,8 +3079,40 @@ function staticDexMeta(dex) {
         }
       }
     }
+    if (fns.includes('onDamagingHit') && fns.every(k => k === 'onDamagingHit' || k === 'onEat')) {
+      const src = String(item.onDamagingHit);
+      const cond = wholeBodyIfCondition(src);
+      if (cond) {
+        const tm = /^move\??\.type\s*===\s*["']([A-Z][a-z]+)["']$/.exec(cond);
+        if (tm) {
+          itemGuards.set(item.id, { kind: 'defType', type: tm[1], events: new Set(['DamagingHit']), pure: false });
+          continue;
+        }
+        const cm = /^move\??\.category\s*===\s*["'](Physical|Special)["'](?:\s*&&|$)/.exec(cond);
+        if (cm) {
+          itemGuards.set(item.id, { kind: 'defCat', cat: cm[1], events: new Set(['DamagingHit']), pure: false });
+          continue;
+        }
+      }
+    }
+    if (fns.length === 1 && fns[0] === 'onAfterMoveSecondarySelf') {
+      const cond = wholeBodyIfCondition(String(item.onAfterMoveSecondarySelf));
+      if (cond && /^move\??\.flags\[["']sound["']\]$/.test(cond)) {
+        itemGuards.set(item.id, { kind: 'soundMove', events: new Set(['AfterMoveSecondarySelf']), pure: false });
+        continue;
+      }
+    }
+    if (fns.length === 1 && fns[0] === 'onAfterBoost') {
+      const src = String(item.onAfterBoost);
+      if (/if\s*\(\s*effect\.name\s*===\s*["']Intimidate["']\s*\)/.test(src)
+        && !/\b(?:useItem|eatItem|boost|heal|damage|add|setStatus|addVolatile)\b/.test(src.slice(0, src.indexOf('Intimidate')))) {
+        itemGuards.set(item.id, { kind: 'intimidate', events: new Set(['AfterBoost']), pure: false });
+        continue;
+      }
+    }
     if (fns.includes('onUpdate') && fns.every(k => k === 'onUpdate' || k === 'onEat' || k === 'onAfterSetStatus')) {
-      const cond = wholeBodyIfCondition(String(item.onUpdate));
+      const uSrc = String(item.onUpdate);
+      const cond = wholeBodyIfCondition(uSrc);
       if (cond) {
         const stParts = splitTopLevel(cond, '||');
         const statuses = stParts.map(p => /^pokemon\.status\s*===\s*["']([a-z]+)["']$/.exec(p)?.[1]).filter(Boolean);
@@ -3009,6 +3129,21 @@ function staticDexMeta(dex) {
           continue;
         }
       }
+      if (!fns.includes('onAfterSetStatus')
+        && /if\s*\(\s*!pokemon\.hp\s*\)\s*return;\s*if\s*\(\s*pokemon\.moveSlots\.some\([^)]*=>\s*move\.pp\s*===\s*0\s*\)\s*\)\s*\{\s*pokemon\.eatItem\(\);\s*\}/.test(uSrc)) {
+        itemGuards.set(item.id, { kind: 'zeroPP', events: new Set(['Update']), pure: false });
+        continue;
+      }
+      if (fns.length === 1) {
+        const mm = /const\s+conditions\s*=\s*\[([^\]]+)\];\s*for\s*\(\s*const\s+firstCondition\s+of\s+conditions\s*\)\s*\{\s*if\s*\(\s*pokemon\.volatiles\[firstCondition\]\s*\)/.exec(uSrc);
+        if (mm) {
+          const vols = [...mm[1].matchAll(/["']([a-z]+)["']/g)].map(x => x[1]);
+          if (vols.length) {
+            itemGuards.set(item.id, { kind: 'volatiles', volatiles: vols, events: new Set(['Update']), pure: false });
+            continue;
+          }
+        }
+      }
     }
     if (fns.length === 2 && fns.includes('onStart') && fns.includes('onTerrainChange')) {
       const c1 = wholeBodyIfCondition(String(item.onStart));
@@ -3017,6 +3152,46 @@ function staticDexMeta(dex) {
       const t2 = c2 && /^this\.field\.isTerrain\(["']([a-z]+)["']\)$/.exec(c2)?.[1];
       if (t1 && t1 === t2) {
         itemGuards.set(item.id, { kind: 'terrain', terrain: t1, events: new Set(['Start', 'TerrainChange']), pure: false });
+        continue;
+      }
+    }
+    if (fns.length === 2 && fns.includes('onStart') && fns.includes('onAnyPseudoWeatherChange')) {
+      const c1 = wholeBodyIfCondition(String(item.onStart));
+      const pw1 = c1 && /^!pokemon\.ignoringItem\(\)\s*&&\s*this\.field\.getPseudoWeather\(["']([a-z]+)["']\)$/.exec(c1)?.[1];
+      const pw2 = /if\s*\(\s*this\.field\.getPseudoWeather\(["']([a-z]+)["']\)\s*\)/.exec(String(item.onAnyPseudoWeatherChange))?.[1];
+      if (pw1 && pw1 === pw2) {
+        itemGuards.set(item.id, { kind: 'pseudoWeather', pseudoWeather: pw1, events: new Set(['Start', 'AnyPseudoWeatherChange']), pure: false });
+        continue;
+      }
+    }
+    if (fns.includes('onStart') && fns.includes('onUpdate') && fns.every(k => k === 'onStart' || k === 'onUpdate' || k === 'onTakeItem')) {
+      const uSrc = String(item.onUpdate);
+      if (/pokemon\.hasAbility\(["']protosynthesis["']\)/.test(uSrc) && /pokemon\.hasAbility\(["']quarkdrive["']\)/.test(uSrc)
+        && !/\b(?:useItem|eatItem|boost|heal|damage|add|setStatus|addVolatile)\b/.test(uSrc.slice(0, uSrc.indexOf('protosynthesis')))) {
+        itemGuards.set(item.id, { kind: 'paradoxAbility', events: new Set(['Start', 'Update']), pure: false });
+        continue;
+      }
+    }
+    if (fns.length === 3 && fns.includes('onStart') && fns.includes('onUpdate') && fns.includes('onEnd')) {
+      const wRe = /\[\s*["']sunnyday["']\s*,\s*["']raindance["']\s*,\s*["']desolateland["']\s*,\s*["']primordialsea["']\s*\]\.includes\(\s*this\.field\.effectiveWeather\(\)\s*\)/;
+      if (wRe.test(String(item.onStart)) && wRe.test(String(item.onUpdate)) && wRe.test(String(item.onEnd))) {
+        itemGuards.set(item.id, { kind: 'weather', weathers: ['sunnyday', 'raindance', 'desolateland', 'primordialsea'], events: new Set(['Start', 'Update', 'End']), pure: false });
+        continue;
+      }
+    }
+    if (fns.includes('onStart') && fns.every(k => ['onStart', 'onAnySwitchIn', 'onAnyAfterMega', 'onAnyAfterMove', 'onResidual', 'onUse'].includes(k))) {
+      const sSrc = String(item.onStart);
+      if (/for\s*\(\s*i\s+in\s+pokemon\.boosts\s*\)\s*\{\s*if\s*\(\s*pokemon\.boosts\[i\]\s*<\s*0\s*\)/.test(sSrc)
+        && fns.filter(k => k !== 'onStart' && k !== 'onUse').every(k => /this\.effect\.onStart\.call\(/.test(String(item[k])))) {
+        itemGuards.set(item.id, { kind: 'negBoost', events: new Set(['Start', 'AnySwitchIn', 'AnyAfterMega', 'AnyAfterMove', 'Residual']), pure: false });
+        continue;
+      }
+    }
+    if (fns.includes('onAfterBoost') && fns.every(k => ['onAfterBoost', 'onAnySwitchIn', 'onAnyAfterMega', 'onAnyAfterMove', 'onResidual', 'onUseItem', 'onUse', 'onEnd'].includes(k))) {
+      const aSrc = String(item.onAfterBoost);
+      if (/for\s*\(\s*i\s+in\s+boost\s*\)\s*\{\s*if\s*\(\s*boost\[i\]\s*<\s*0\s*\)\s*\{\s*this\.effectState\.eject\s*=\s*true;/.test(aSrc)
+        && ['onAnySwitchIn', 'onAnyAfterMega', 'onAnyAfterMove', 'onResidual'].filter(k => fns.includes(k)).every(k => /if\s*\(\s*!this\.effectState\.eject\s*\)\s*return;/.test(String(item[k])))) {
+        itemGuards.set(item.id, { kind: 'negBoost', events: new Set(['AfterBoost', 'AnySwitchIn', 'AnyAfterMega', 'AnyAfterMove', 'Residual', 'End']), pure: false });
         continue;
       }
     }
@@ -3057,7 +3232,7 @@ function staticDexMeta(dex) {
       }
     }
   }
-  meta = { typeMutators, catMutators, terrainSetters, itemGuards };
+  meta = { typeMutators, catMutators, terrainSetters, weatherSetters, itemGuards };
   STATIC_DEX_META.set(dex, meta);
   return meta;
 }
@@ -3069,12 +3244,19 @@ function emptyMoveInfo() {
     attackVarType: false,
     attackVarCat: false,
     defendTypes: new Set(),
+    defendCats: new Set(),
     defendVarType: false,
+    defendVarCat: false,
     seenNums: new Set(),
     transformed: false,
     seenStatuses: new Set(),
+    seenVolatiles: new Set(),
     seenConfusion: false,
     seenDamaged: false,
+    seenZeroPP: false,
+    seenNegBoost: false,
+    seenSoundMove: false,
+    seenIntimidate: false,
   };
 }
 
@@ -3083,11 +3265,14 @@ function recordMoveEvent(info, role, move) {
   if (role === 'attack') {
     if (move.type) info.attackTypes.add(move.type);
     if (move.category) info.attackCats.add(move.category);
+    if (move.flags?.sound) info.seenSoundMove = true;
     if (move.onModifyType || (typeof move.onModifyMove === 'function' && /\btype\b/.test(String(move.onModifyMove)))) info.attackVarType = true;
     if (typeof move.onModifyMove === 'function' && /\bcategory\b/.test(String(move.onModifyMove))) info.attackVarCat = true;
   } else {
     if (move.type) info.defendTypes.add(move.type);
+    if (move.category) info.defendCats.add(move.category);
     if (move.onModifyType || (typeof move.onModifyMove === 'function' && /\btype\b/.test(String(move.onModifyMove)))) info.defendVarType = true;
+    if (typeof move.onModifyMove === 'function' && /\bcategory\b/.test(String(move.onModifyMove))) info.defendVarCat = true;
   }
 }
 
@@ -3152,6 +3337,8 @@ function refuteClosedEquipment({
   let anyCatMutator = false;
   let anyImposter = false;
   let anyTerrainSetter = false;
+  let anyWeatherSetter = false;
+  let anyParadoxAbility = false;
   const checkMutator = (kind, val) => {
     const id = toID(val);
     if (!id) return;
@@ -3159,7 +3346,9 @@ function refuteClosedEquipment({
     if (dexMeta.typeMutators.has(key)) anyTypeMutator = true;
     if (dexMeta.catMutators.has(key)) anyCatMutator = true;
     if (dexMeta.terrainSetters.has(key)) anyTerrainSetter = true;
+    if (dexMeta.weatherSetters.has(key)) anyWeatherSetter = true;
     if (kind === 'ability' && id === 'imposter') anyImposter = true;
+    if (kind === 'ability' && (id === 'protosynthesis' || id === 'quarkdrive')) anyParadoxAbility = true;
   };
   for (const team of bestSets) {
     for (const set of team) {
@@ -3172,12 +3361,13 @@ function refuteClosedEquipment({
     for (const a of survivingAbilities.get(pid) || []) checkMutator('ability', a);
     for (const it of survivingItems.get(pid) || []) checkMutator('item', it);
   }
+  const STATEFUL_GUARDS = new Set(['status', 'confusion', 'anyStatus', 'terrain', 'damaged', 'zeroPP', 'volatiles', 'soundMove', 'pseudoWeather', 'negBoost', 'intimidate', 'weather']);
   const staticGuardStatus = (val, looked, moveInfo, terrains = base.seenTerrains, forOther = false, baseInert = true) => {
     if (!val || !looked || !moveInfo) return null;
     const id = toID(val);
     const guard = dexMeta.itemGuards.get(id);
     if (!guard) return null;
-    if (!baseInert && (guard.kind === 'status' || guard.kind === 'confusion' || guard.kind === 'anyStatus' || guard.kind === 'terrain' || guard.kind === 'damaged')) return null;
+    if (!baseInert && STATEFUL_GUARDS.has(guard.kind)) return null;
     if (looked.has('#item:*') || looked.has(`#item:${id}`) || looked.has('#grounded')
       || looked.has('TakeItem') || looked.has('EatItem') || looked.has('Fling')) return null;
     const item = dex.items.get(id);
@@ -3208,6 +3398,11 @@ function refuteClosedEquipment({
       if (!moveInfo.defendTypes.has(guard.type)) return 'inert';
       return null;
     }
+    if (guard.kind === 'defCat') {
+      if (anyCatMutator || moveInfo.defendVarCat) return null;
+      if (!moveInfo.defendCats.has(guard.cat)) return 'inert';
+      return null;
+    }
     if (guard.kind === 'status') {
       if (![...guard.statuses].some(st => moveInfo.seenStatuses.has(st))) return 'inert';
       return null;
@@ -3220,9 +3415,42 @@ function refuteClosedEquipment({
       if (!looked.has('AfterSetStatus') && !moveInfo.seenStatuses.size && !moveInfo.seenConfusion) return 'inert';
       return null;
     }
+    if (guard.kind === 'zeroPP') {
+      if (!moveInfo.seenZeroPP) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'volatiles') {
+      if (!guard.volatiles.some(v => moveInfo.seenVolatiles.has(v))) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'soundMove') {
+      if (!moveInfo.seenSoundMove) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'negBoost') {
+      if (!moveInfo.seenNegBoost) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'intimidate') {
+      if (!moveInfo.seenIntimidate) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'paradoxAbility') {
+      if (!anyParadoxAbility) return 'inert';
+      return null;
+    }
     if (guard.kind === 'terrain') {
       if (anyTerrainSetter) return null;
-      if (!terrains?.has(guard.terrain)) return 'inert';
+      if (!terrains?.has(`t:${guard.terrain}`)) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'pseudoWeather') {
+      if (!terrains?.has(`p:${guard.pseudoWeather}`)) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'weather') {
+      if (anyWeatherSetter) return null;
+      if (!guard.weathers.some(w => terrains?.has(`w:${w}`))) return 'inert';
       return null;
     }
     if (guard.kind === 'damaged') {
@@ -3416,6 +3644,18 @@ function refuteClosedEquipment({
           const alt = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known,
             sl.s, sl.i, sl.field, v, [[s, i, { [field]: val }], ...changed], { within });
           if (alt.contradicted && alt.ours && alt.kind === 'line' && alt.divIdx === rc.divIdx && alt.actual === rc.actual) {
+            rc = alt;
+            count('closed assignments refuted by a teammate');
+            break;
+          }
+        }
+      } else if (!rc.contradicted && rc.refusedTurn >= 0 && typeof rc.why === 'string' && rc.why.startsWith('unshown-refusal')) {
+        for (const [sl, v] of combo) {
+          if (!sl.bearing.has(toID(v)) || toID(v) === toID(sl.base)) continue;
+          if (!within()) return { refuted: false, why: 'combo budget' };
+          const alt = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known,
+            sl.s, sl.i, sl.field, v, [[s, i, { [field]: val }], ...changed], { within });
+          if (alt.contradicted && alt.ours && alt.kind === 'choice' && alt.turn === rc.refusedTurn) {
             rc = alt;
             count('closed assignments refuted by a teammate');
             break;
