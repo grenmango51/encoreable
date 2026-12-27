@@ -1061,7 +1061,7 @@ const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
 // Until 24 November 2026 a move that only traps failed on a Ghost, without a word of whom it was
 // meant for. Today it says that the Ghost is immune. One in disguise does not look like a Ghost:
 // it is one where neither a Substitute nor an earlier hold explains that the move failed.
-const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|\[still\]$/;
+const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|(?:\[from\][^|]+\|)?\[still\]$/;
 // The old type chart also stopped a hit from adding the volatile at
 // all. A direct hit that adds it without checking trapping immunity
 // now announces it even though the recipient can still switch.
@@ -1109,7 +1109,7 @@ function unheld(lines) {
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
     if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
     if ((foes[0].held || foes[0].behind) && canTrap(foes[0])) continue;
-    out[i] = line.replace('||[still]', () => `|${foes[0].who}`);
+    out[i] = line.replace('||', () => `|${foes[0].who}|`).slice(0, -'|[still]'.length);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }
   return after.size ? out.flatMap((l, i) => after.has(i) ? [l, after.get(i)] : [l]) : out;
