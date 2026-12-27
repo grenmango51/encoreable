@@ -2917,7 +2917,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const kinds = new Map();
       for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
-        if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
+        // A move's own priority callback can separate it from every
+        // move of the same listed priority in this particular battle.
+        if (move.onModifyPriority && !set.moves.includes(move.name)) kinds.set(id, move);
+        else if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
           (later ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
       const locked = slot.items.length && validator.dex.items.get(set.item).isChoice;
