@@ -5531,6 +5531,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             return now;
           };
         });
+        // A guessed item can prevent a hazard without changing
+        // groundedness. On simultaneous entry the hazard can also
+        // need to run before the other announcement.
+        if (entrant && !items?.includes('') && best.sets[slot.s][slot.i].item && arriving(diff)) items = ['', ...(items || [])];
         for (const item of items || []) {
           if (done()) break experiments;
           const trial = await test(replace(best.sets, slot, { item }), best);
