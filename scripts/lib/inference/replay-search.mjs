@@ -4260,8 +4260,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Where neither alone is enough, a team made for it can have given both such an item (Trick Room).
       // A new item can also put its holder ahead of a different rival on
       // an earlier turn. That rival could have gone first by an ability.
-      for (const { trial, moved, rival } of pairs) for (const patch of [
-        ...rival.abilities.filter(a => a !== trial.sets[rival.s][rival.i].ability && dex.abilities.get(a).onModifySpe).map(ability => ({ ability })),
+      for (const pair of pairs) if (await tryRival(model, pair)) return true;
+      return false;
+    };
+    const tryRival = async (model, { trial, moved, rival }) => {
+      for (const patch of [
+        ...rival.abilities.filter(a => a !== trial.sets[rival.s][rival.i].ability && validator.dex.abilities.get(a).onModifySpe).map(ability => ({ ability })),
         ...Array.from(pacingItems(rival, trial.sets[rival.s][rival.i]).values(), item => ({ item })),
       ]) {
         const both = !done() && await test(replace(trial.sets, rival, patch), trial);
@@ -5335,7 +5339,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const refit = async first => {
           const played = await otherDice(first);
           if (better(played.score, next.score)) next = played;
-          return !further() && readable(played) ? solveHits(played) : played;
+          if (further()) return played;
+          if (readable(played)) return solveHits(played);
+          // Fitting the hits can cost one of the two its Speed item.
+          // Try restoring that order through the other holder instead.
+          const pair = actorsOf(difference(played));
+          for (const [i, slot] of pair.entries()) {
+            const rival = pair[1 - i];
+            if (!slot || !rival || rival.pinned || start.sets[slot.s][slot.i].item === played.sets[slot.s][slot.i].item) continue;
+            if (await tryRival(model, { trial: played, rival, moved: [`${slot.side}:${slot.i}:item`] })) return next;
+          }
+          return played;
         };
         const alone = new Set();
         const swapEach = async () => {
