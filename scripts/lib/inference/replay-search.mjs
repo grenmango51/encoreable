@@ -5600,6 +5600,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const slot = shownBy(who), set = slot && !slot.pinned && best.sets[slot.s][slot.i];
         const selected = set && set.moves.find(move => move.startsWith(`${name} `) && validator.dex.moves.get(move).id === toID(name));
+        // A single effectiveness message covers distinct damage multipliers.
+        // Try the other one before changing the target's earlier hits.
+        if (selected && parseFloat(want[3]) > 0 && /^\|-(supereffective|resisted)\|/.test(turns[diff.turn][diff.index - 1])) {
+          const target = best.sets[Number(want[2][1]) - 1]?.find(s => (s.name || s.species) === identName(want[2])), { dex } = validator;
+          if (target) {
+            const { types } = dex.species.get(target.species);
+            const effect = name => dex.getEffectiveness(dex.moves.get(name).type, types);
+            const before = effect(selected), index = set.moves.indexOf(selected);
+            for (const patch of typed(slot)) {
+              if (!patch.moves) continue;
+              const after = effect(patch.moves[index]);
+              if (after === before || Math.sign(after) !== Math.sign(before)) continue;
+              const trial = await test(replace(best.sets, slot, patch), best);
+              if (!trial || !better(trial.score, best.score)) continue;
+              if (better(trial.score, next.score)) next = trial;
+              if (further()) break experiments;
+              await solveHits(trial, [[false, true]]);
+              if (further()) break experiments;
+            }
+          }
+        }
         // The first hit can fit either category until a stat changes.
         // On a repeat try the other category with its power adjusted too.
         const repeated = `|move|${who}|${name}|${want[2]}`;
