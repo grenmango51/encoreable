@@ -1369,10 +1369,14 @@ function choiceFor(side, plan, state, notes) {
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
           const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
-          return { ...m, j, prio, miss };
+          // A field effect may already put the move outside the order
+          // its base priority would fit. Try one that fits now before
+          // the Speed comparison, which can still change this turn.
+          return { ...m, j, prio, miss, outside: prio < minPrio || prio > maxPrio };
         })
         .filter(m => !m.disabled && (!named || m.id === hint))
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
+          || Number(a.outside) - Number(b.outside)
           || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
           || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
           || Math.abs(a.prio) - Math.abs(b.prio)
