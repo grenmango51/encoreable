@@ -432,7 +432,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const before = shares && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit), broken = own?.behind && before?.hit !== own && own;
       // No line shows a hit on a Substitute, so the one before it is another's.
       const dealt = !broken && before;
-      if (dealt?.turn === line.turn && (!dealt.now || dealt.held) && last && line.now && !cutAt) {
+      // When both faint only the target may have fainted in the
+      // replay. Keep the link, but the clipped loss says nothing about rounding.
+      if (dealt?.turn === line.turn && (!dealt.now || dealt.held) && last && (line.now || shown?.[0]) && !cutAt) {
         dealt.spent = line;
         line.left = dealt;
       } else if (dealt?.turn === line.turn && last && line.now && !cutAt) {
@@ -501,7 +503,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const cutting = sign => halves[sign] ??= cutsIn({ format, dex, species })[sign];
     const partOf = (line, hit, gained) => line.healed?.dealt || (gained ? hit.drain : hit.recoil);
     const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(sign));
-    for (const { by, healed, shared, left } of lines) {
+    for (const { by, healed, shared, left, now } of lines) {
+      if (!now) continue;
       const hit = (shared || left)?.hit, sign = Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? hit.amount : hit?.hp - left?.now;
       if (!part || healed?.dealt || !(whole > 0)) continue;
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
