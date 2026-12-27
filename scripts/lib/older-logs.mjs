@@ -168,8 +168,8 @@ function replaced(lines) {
     const entered = line => line?.startsWith(`|switch|${copier}|`) || line?.startsWith(`|drag|${copier}|`);
     if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 7)) || !out.slice(0, first - 1).some(entered)) continue;
     const end = from(out, i + 1, line => {
-      if (!line.startsWith(`|-damage|${copier}|`)) return false;
-      const cause = line.split('|[from] ')[1];
+      if (!HAS_HP.test(line) || line.split('|')[2] !== copier) return false;
+      const cause = line.split('|[from] ')[1]?.replace(/^move: /, '');
       return cause && Dex.conditions.get(cause).onSwitchIn;
     });
     if (end > i + 1) out.splice(first, 0, ...out.splice(i + 1, end - i - 1));
