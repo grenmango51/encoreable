@@ -943,15 +943,28 @@ const uncaught = lines => lines.filter((line, i) => {
 const unswapped = lines => lines.filter((line, i) => line !== '|-swapsideconditions' || !lines[i + 1]?.startsWith('|-fail|'));
 
 // Another server showed a move only after the type that Protean gave its user for it.
-const TYPED = /^\|-start\|([^|]*)\|typechange\|[^|]*\|\[from\] ability: (?:Protean|Libero)$/;
+const TYPED = /^\|-start\|([^|]*)\|typechange\|([^|]*)\|\[from\] ability: (?:Protean|Libero)$/;
 function heldStill(lines) {
-  const shown = new Set(), aimed = lines.map((line, i) => {
-    const [, kind, who, move, target] = lines[i + 2]?.split('|') || [];
-    if (line !== `|move|${who}|${move}||[still]` || kind !== '-anim' || TYPED.exec(lines[i + 1])?.[1] !== who) return line;
-    shown.add(i + 2);
-    return `|move|${who}|${move}|${target}`;
-  });
-  return aimed.filter((line, i) => !shown.has(i));
+  const out = lines.slice();
+  for (let i = 1; i + 1 < out.length; i++) {
+    const [, who, type] = TYPED.exec(out[i]) || [];
+    if (!who) continue;
+    const [, kind, actor, move, target, from] = inTodaysWords(out[i + 1]).split('|');
+    if (actor !== who) continue;
+    if (kind === '-anim' && out[i - 1] === `|move|${who}|${move}||[still]`) {
+      out[i - 1] = `|move|${who}|${move}|${target}`;
+      out.splice(i + 1, 1);
+    }
+    // Before 35e5fbbd7 the caller changed type. A called move
+    // of the same type can still announce that change itself.
+    if (kind !== 'move' || !out[i - 1].startsWith(`|move|${who}|`) || !playedBefore(lines, Date.UTC(2024, 5, 22, 3, 15, 38))) continue;
+    const caller = out[i - 1].split('|')[3];
+    if (from === `[from] move: ${caller}` &&
+        Dex.moves.get(caller).callsMove && Dex.moves.get(move).type === type) {
+      [out[i], out[i + 1]] = [out[i + 1], out[i]];
+    }
+  }
+  return out;
 }
 
 // Another server told of Battle Bond before what it raises, without the line that says an ability did it.
