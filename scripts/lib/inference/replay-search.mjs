@@ -4052,7 +4052,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!spares(dex.abilities.get(held), 'Ally')) continue;
         for (const ability of by.abilities) if (ability !== held && await tryChange(by, { ability }, base)) return true;
       }
-      if (tagsOf(diff.expected).from) return false;
+      // A named ability can inflict a status that the guessed item
+      // blocked along with an earlier drop on the same move.
+      const source = tagsOf(diff.expected).from;
+      if (source && !(want[1] === '-status' && source.startsWith('ability: '))) return false;
       const others = [];
       if (!slot.pinned && slot.items.length && spares(dex.items.get(set.item))) {
         for (const item of dex.items.all()) {
@@ -4067,7 +4070,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // target receives it. Changing either ability alone can leave it out.
       const move = want[1] === 'cant' ? hitBeforeFlinch() :
         turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|');
-      if (move && dex.moves.get(move[3]).secondaries?.length) {
+      if (!source && move && dex.moves.get(move[3]).secondaries?.length) {
         const by = shownBy(move[2]), user = by && base.sets[by.s][by.i];
         const from = user && by !== slot && !by.pinned && dex.abilities.get(user.ability).onModifyMove ?
           by.abilities.filter(a => a !== user.ability) : [];
