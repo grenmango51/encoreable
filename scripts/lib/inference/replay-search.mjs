@@ -3955,7 +3955,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
       const items = slot.items.length ? [...await askedByName(base, slot), ...activated || hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
       const spared = [];
-      for (const { by, patch } of [...[...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability, '')).map(ability => ({ ability }))].map(patch => ({ by: slot, patch })), ...allies]) {
+      const abilities = slot.abilities.filter(ability => ability !== set.ability && spares(ability, ''));
+      const edits = [...items.map(item => ({ item })), ...abilities.map(ability => ({ ability }))];
+      // The new item can uncover an earlier secondary effect that the
+      // previous item blocked. Try an ability in its place.
+      if (SPARING.some(event => validator.dex.items.get(set.item)[`on${event}`])) {
+        for (const item of items) for (const ability of abilities) edits.push({ item, ability });
+      }
+      for (const { by, patch } of [...edits.map(patch => ({ by: slot, patch })), ...allies]) {
         const trial = !done() && await test(replace(base.sets, by, patch), furtherOf(base, prior));
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
