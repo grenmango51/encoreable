@@ -5035,6 +5035,38 @@ async function inferOnce({
         const nextMovedNatures = new Map();
         const nextMovedIds = new Set();
         const curOnlyLive = new Map(activeMulti.map(oid => [oid, onlyLiveNature(knowledge.get(oid))]));
+        const subFocusSetFor = (() => {
+          if (disguiseCandidates?.size || (basePass.coupled ?? Infinity) < Infinity || !subTargets.length) return () => null;
+          if (lines.some(l => /^\|-(?:transform|copyboost|swapboost)|(?:Guard|Power|Speed) Swap|Pain Split|Baton Pass|Beat Up/.test(l))) return () => null;
+          const unknownSeen = new Set([...seenNow].filter(id => !knowledge.get(id)?.known));
+          if (unknownSeen.size <= 1) return () => null;
+          const adj = new Map();
+          const addEdge = (a, b) => {
+            if (!a || !b || a === b || !unknownSeen.has(a) || !unknownSeen.has(b)) return;
+            let sa = adj.get(a); if (!sa) adj.set(a, sa = new Set()); sa.add(b);
+            let sb = adj.get(b); if (!sb) adj.set(b, sb = new Set()); sb.add(a);
+          };
+          for (const r of basePass.recs) {
+            for (const oid of r.partners || []) addEdge(r.id, oid);
+            for (const oid of r.hitPartners || []) addEdge(r.id, oid);
+          }
+          for (const o of passOrders) addEdge(o.fast, o.slow);
+          const memo = new Map();
+          return (pid) => {
+            if (memo.has(pid)) return memo.get(pid);
+            const comp = new Set([pid]);
+            const q = [pid];
+            while (q.length) {
+              const cur = q.pop();
+              for (const nxt of adj.get(cur) || []) {
+                if (!comp.has(nxt)) { comp.add(nxt); q.push(nxt); }
+              }
+            }
+            const res = comp.size < unknownSeen.size ? comp : null;
+            memo.set(pid, res);
+            return res;
+          };
+        })();
 
         for (const id of subTargets) {
           if (overBudget()) { markBudgetLimit(); break; }
@@ -5057,6 +5089,7 @@ async function inferOnce({
           const movedSet = new Set();
           const byNat = new Map();
           const readNature = natureReader(dex, id);
+          const subFocus = !needRecord ? subFocusSetFor(id) : null;
           for (const [n, sub] of kn.natures) {
             if (runOnly && !runOnly.has(n)) continue;
             const seedSub = needRecord ? preBase.get(id).natures.get(n) : sub;
@@ -5074,7 +5107,7 @@ async function inferOnce({
             const keepLinks = wantJoints && onlyLiveNature(kn) === sub;
             // Hits on this Pokemon are read across the natures still open for the
             // others, as the base pass reads them on the final scaffold.
-            const pass = () => evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false, natureOf: id });
+            const pass = () => evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false, natureOf: id, focusSet: keepLinks ? null : subFocus });
             // The links are this nature's own, so its pass is never shared.
             const { pass: subPass, shared } = keepLinks ? { pass: await pass(), shared: false } : await readNature(n, seedSub, pass);
             if (!shared) work.passes++;

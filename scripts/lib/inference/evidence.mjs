@@ -210,6 +210,103 @@ const HIDDEN_DEBUG = !!globalThis.process?.env?.ENCOREABLE_HIDDEN_DEBUG;
 // the same equipment reuse them. A scout pass mutates `statefulItems` as a
 // side effect and gets a fresh cache.
 const HIDDEN_CACHE = Symbol('hidden evidence');
+// Static Showdown dex/handler metadata caches shared across all passes.
+const DEX_EFFECT_INFO = new WeakMap();
+const FN_META = new WeakMap();
+const COND_META = new WeakMap();
+const MAXHP_HANDLERS = new WeakMap();
+const HEAL_CALL_HANDLERS = new WeakMap();
+const TYPE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+const EMPTY_STATE_GUARD_RE = /^on\w+\([^)]*\)\s*\{\s*if\s*\(\s*this\.effectState\.(\w+)\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+const STATEFUL_RE = /\b(?:effectState|abilityState|itemState)(?!\.target\b)/;
+const SETS_FLAG_RE = /^\s*onDamage\s*\(\s*\w+\s*,\s*(\w+)(?:\s*,\s*\w+)*\s*\)\s*\{\s*\1\.(?:abilityState|itemState)\.\w+\s*=\s*(?:true|false)\s*;?\s*\}$/;
+const ADDS_RE = /\.add(?:Volatile|SideCondition|SlotCondition|PseudoWeather)\(\s*(?:(['"])([^'"]+)\1)?/g;
+const MAXHP_CHECK_RE = /\.maxhp\b/;
+const HEAL_CALL_RE = /\bheal\s*\(/;
+const PURE_RATIO_RE = /^\s*onModifyCritRatio\s*\(\s*(\w+)\s*\)\s*\{\s*return\s+\1\s*\+\s*\d+\s*;?\s*\}$/;
+const ANNOUNCED_PRIO_RE = /^onFractionalPriority\(\w+,\s*(\w+),[^)]*\)\s*\{([^{}]*)\{\s*if\s*\(\1\.eatItem\(\)\)\s*\{\s*this\.add\(["']-activate["'],\s*\1,[^;]*\);\s*return\s+[\d.]+;?\s*\}\s*\}\s*\}$/;
+const PURE_LOCK_MODIFY_RE = /^\s*onModifyMove\s*\([^)]*\)\s*\{\s*\w+\.addVolatile\(\s*['"]([^'"]+)['"]\s*\)\s*;?\s*\}$/;
+const PURE_BEFORE_VETO_RE = /\b(?:chainModify|modify|damage|heal|boost|sethp|setStatus|addVolatile|random|randomChance)\b|\bmove\.\w+\s*=/;
+function getFnMeta(fn) {
+  let meta = FN_META.get(fn);
+  if (meta) return meta;
+  const src = String(fn);
+  const tg = TYPE_GUARD_RE.exec(src);
+  const sg = EMPTY_STATE_GUARD_RE.exec(src);
+  const lm = PURE_LOCK_MODIFY_RE.exec(src);
+  let ap = false;
+  const pm = ANNOUNCED_PRIO_RE.exec(src);
+  if (pm && !src.includes('[silent]')) {
+    const tests = pm[2].replace(/\breturn\s*;/g, '').replace(/\.hasAbility\(["']\w+["']\)/g, '');
+    ap = !/\breturn\b|\b(?!if\b)\w+\s*\(|=(?!=)|\+\+|--/.test(tests.replace(/===|!==|<=|>=/g, ''));
+  }
+  meta = {
+    typeGuard: tg ? tg[2] : null,
+    emptyStateGuard: sg ? sg[1] : null,
+    stateful: STATEFUL_RE.test(src),
+    setsFlag: SETS_FLAG_RE.test(src),
+    announcedPriority: ap,
+    pureRatio: PURE_RATIO_RE.test(src),
+    pureLockCond: lm ? lm[1] : null,
+  };
+  FN_META.set(fn, meta);
+  return meta;
+}
+function getCondMeta(c) {
+  if (!c || typeof c !== 'object') return { pureBeforeMoveVeto: false, publicStart: false };
+  let meta = COND_META.get(c);
+  if (meta) return meta;
+  const bm = c.onBeforeMove;
+  const pureBeforeMoveVeto = typeof bm === 'function' && !PURE_BEFORE_VETO_RE.test(String(bm));
+  const st = c.onStart;
+  let publicStart = false;
+  if (typeof st === 'function') {
+    const s = String(st);
+    publicStart = /this\.add\(\s*['"]-start['"]/.test(s) && !/\[silent\]/.test(s) && !/\bif\s*\([^)]*\)\s*(?:return\b|\{[^}]*return\b)/.test(s);
+  }
+  meta = { pureBeforeMoveVeto, publicStart };
+  COND_META.set(c, meta);
+  return meta;
+}
+function isPublicStartAbilityStatic(effect) {
+  if (effect.effectType !== 'Ability' || typeof effect.onStart !== 'function') return false;
+  const startSrc = String(effect.onStart);
+  const writeAt = startSrc.search(/\bthis\.effectState\.\w+\s*=/);
+  if (writeAt < 0) return false;
+  const before = startSrc.slice(0, writeAt);
+  const adds = [...before.matchAll(/\bthis\.add\(([^)]*)\)/g)];
+  const pub = adds.findLast(m => !/\[silent\]/.test(m[1]));
+  if (!pub || before.slice(pub.index).replace(/\$\{[^}]*\}/g, '').includes('}')) return false;
+  for (const [k, v] of Object.entries(effect)) {
+    if (k === 'onStart' || typeof v !== 'function') continue;
+    const src = String(v);
+    if (!STATEFUL_RE.test(src)) continue;
+    for (const m of src.matchAll(/\b(?:effectState|abilityState)\.\w+\s*=(?!=)\s*([^;,\n}]+)/g)) {
+      if (m[1].trim() !== 'false') return false;
+    }
+    if (/\b(?:effectState|abilityState)\.\w+\s*\+\+/.test(src)) return false;
+  }
+  return true;
+}
+function getDexEffectInfo(dex, kind, id) {
+  let byKey = DEX_EFFECT_INFO.get(dex);
+  if (!byKey) DEX_EFFECT_INFO.set(dex, byKey = new Map());
+  const key = `${kind}:${id}`;
+  let info = byKey.get(key);
+  if (info) return info;
+  const effect = kind === 'item' ? dex.items.get(id) : dex.abilities.get(id);
+  const conds = new Set();
+  let unknownCond = false;
+  for (const v of Object.values(effect)) {
+    if (typeof v !== 'function') continue;
+    for (const m of String(v).matchAll(ADDS_RE)) {
+      if (m[2]) conds.add(dex.conditions.get(m[2])); else unknownCond = true;
+    }
+  }
+  info = { effect, conds: [...conds], unknownCond, publicStart: kind === 'ability' && isPublicStartAbilityStatic(effect) };
+  byKey.set(key, info);
+  return info;
+}
 function hiddenCacheKey(hidden) {
   if (!hidden) return '';
   const parts = [];
@@ -566,9 +663,26 @@ const maskAnd = (a, b) => ((low(a) & low(b)) >>> 0) + (a >= WORD && b >= WORD ? 
  * fixed, so running ORs from it over the sorted states answer every `h`.
  */
 function bandSpan(later, dir, M, allow) {
-  const xs = [...later.keys()].sort((a, b) => a - b);
   const loFixed = allow ? Math.max(0, allow[0]) : 0;
   const hiFixed = allow ? Math.min(M, allow[1]) : M;
+  let uniform = true;
+  let m0 = 0;
+  let minL = Infinity;
+  let maxL = -1;
+  for (const [x, mx] of later) {
+    if (x < loFixed || x > hiFixed) continue;
+    if (m0 === 0) m0 = mx;
+    else if (mx !== m0) { uniform = false; break; }
+    if (x < minL) minL = x;
+    if (x > maxL) maxL = x;
+  }
+  if (uniform) {
+    if (!m0) return () => 0;
+    if (dir === 'down') return h => (minL <= (allow ? Math.min(h, allow[1]) : h) ? m0 : 0);
+    if (dir === 'up') return h => (maxL >= (allow ? Math.max(h, allow[0]) : h) ? m0 : 0);
+    return () => m0;
+  }
+  const xs = [...later.keys()].sort((a, b) => a - b);
   // The first index whose state is at least `v`, and the last at most `v`.
   const from = v => { let a = 0, b = xs.length; while (a < b) { const c = (a + b) >> 1; if (xs[c] < v) a = c + 1; else b = c; } return a; };
   const upTo = v => from(v + 1) - 1;
@@ -5642,17 +5756,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (saved) for (const [p, names] of mine) { let s0 = saved.get(p); if (!s0) saved.set(p, s0 = new Set()); for (const n of names) s0.add(n); }
     }
   };
-  const STATEFUL = /\b(?:effectState|abilityState|itemState)(?!\.target\b)/;
-  // The damage handler may write a flag without ever consulting
-  // its previous value. Still run it under that assignment. Reject
-  // everything else referring to the effect's accumulated state.
-  const SETS_FLAG = /^\s*onDamage\s*\(\s*\w+\s*,\s*(\w+)(?:\s*,\s*\w+)*\s*\)\s*\{\s*\1\.(?:abilityState|itemState)\.\w+\s*=\s*(?:true|false)\s*;?\s*\}$/;
-  const ADDS = /\.add(?:Volatile|SideCondition|SlotCondition|PseudoWeather)\(\s*(?:(['"])([^'"]+)\1)?/g;
-  const isPureBeforeMoveVeto = (c) => {
-    const fn = c?.onBeforeMove;
-    if (typeof fn !== 'function') return false;
-    return !/\b(?:chainModify|modify|damage|heal|boost|sethp|setStatus|addVolatile|random|randomChance)\b|\bmove\.\w+\s*=/.test(String(fn));
-  };
+  const isPureBeforeMoveVeto = (c) => getCondMeta(c).pureBeforeMoveVeto;
 
   // An item whose volatile is created solely during the current hit
   // (`duration === 1` on `onSourceTryPrimaryHit`), solely on `onEat` (2 states:
@@ -5685,72 +5789,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         !/^\s*onStart\s*\([^)]*\)\s*\{(?:\s*this\.effectState\.\w+\s*=\s*(?:''|""|\d+|true|false)\s*;)+\s*\}$/.test(String(condition.onStart))) return;
     return { event, effect, maxRepeats: event === 'Start' ? (mode.moveStreak ?? 5) : 0 };
   };
-  // An unshown ability whose `effectState` is initialized only inside `onStart`
-  // immediately after a non-silent `this.add(...)` and never initialized
-  // elsewhere cannot hold non-empty state when it has never been announced.
-  const isPublicStartAbility = (effect) => {
-    if (effect.effectType !== 'Ability' || typeof effect.onStart !== 'function') return false;
-    const startSrc = String(effect.onStart);
-    const writeAt = startSrc.search(/\bthis\.effectState\.\w+\s*=/);
-    if (writeAt < 0) return false;
-    const before = startSrc.slice(0, writeAt);
-    const adds = [...before.matchAll(/\bthis\.add\(([^)]*)\)/g)];
-    const pub = adds.findLast(m => !/\[silent\]/.test(m[1]));
-    if (!pub || before.slice(pub.index).replace(/\$\{[^}]*\}/g, '').includes('}')) return false;
-    for (const [k, v] of Object.entries(effect)) {
-      if (k === 'onStart' || typeof v !== 'function') continue;
-      const src = String(v);
-      if (!STATEFUL.test(src)) continue;
-      for (const m of src.matchAll(/\b(?:effectState|abilityState)\.\w+\s*=(?!=)\s*([^;,\n}]+)/g)) {
-        if (m[1].trim() !== 'false') return false;
-      }
-      if (/\b(?:effectState|abilityState)\.\w+\s*\+\+/.test(src)) return false;
-    }
-    return true;
-  };
-  // Only the chance of a critical hit would change. In this reading
-  // the outcome is public and the move is replayed with that outcome.
-  const pureRatio = (name, fn) => name === 'onModifyCritRatio' &&
-    /^\s*onModifyCritRatio\s*\(\s*(\w+)\s*\)\s*\{\s*return\s+\1\s*\+\s*\d+\s*;?\s*\}$/.test(String(fn));
-  // detFractionalPriority refuses consumption. A state check that
-  // only guards a publicly announced consumption cannot affect that
-  // answer. Require the handler to have no other nonempty return.
-  const announcedPriority = fn => {
-    const source = String(fn);
-    const match = /^onFractionalPriority\(\w+,\s*(\w+),[^)]*\)\s*\{([^{}]*)\{\s*if\s*\(\1\.eatItem\(\)\)\s*\{\s*this\.add\(["']-activate["'],\s*\1,[^;]*\);\s*return\s+[\d.]+;?\s*\}\s*\}\s*\}$/.exec(source);
-    if (!match || source.includes('[silent]')) return false;
-    const tests = match[2].replace(/\breturn\s*;/g, '').replace(/\.hasAbility\(["']\w+["']\)/g, '');
-    return !/\breturn\b|\b(?!if\b)\w+\s*\(|=(?!=)|\+\+|--/.test(tests.replace(/===|!==|<=|>=/g, ''));
-  };
-  const isPublicStart = (c) => {
-    const fn = c?.onStart;
-    if (typeof fn !== 'function') return false;
-    const s = String(fn);
-    return /this\.add\(\s*['"]-start['"]/.test(s) && !/\[silent\]/.test(s) && !/\bif\s*\([^)]*\)\s*(?:return\b|\{[^}]*return\b)/.test(s);
-  };
-  const isPureLockModifyMove = (fn) => {
-    if (typeof fn !== 'function') return false;
-    const m = /^\s*onModifyMove\s*\([^)]*\)\s*\{\s*\w+\.addVolatile\(\s*['"]([^'"]+)['"]\s*\)\s*;?\s*\}$/.exec(String(fn));
-    return !!(m && isPureBeforeMoveVeto(battle.dex.conditions.get(m[1])));
-  };
-  const effectInfo = new Map();
-  const infoOf = (kind, id) => {
-    const key = `${kind}:${id}`;
-    let info = effectInfo.get(key);
-    if (info) return info;
-    const effect = kind === 'item' ? battle.dex.items.get(id) : battle.dex.abilities.get(id);
-    const conds = new Set();
-    let unknownCond = false;
-    for (const v of Object.values(effect)) {
-      if (typeof v !== 'function') continue;
-      for (const m of String(v).matchAll(ADDS)) {
-        if (m[2]) conds.add(battle.dex.conditions.get(m[2])); else unknownCond = true;
-      }
-    }
-    info = { effect, conds: [...conds], unknownCond, publicStart: kind === 'ability' && isPublicStartAbility(effect) };
-    effectInfo.set(key, info);
-    return info;
-  };
+  const infoOf = (kind, id) => getDexEffectInfo(battle.dex, kind, id);
   // 0: never asked in the run; 1: asked, and asked again dry it answers as it
   // would have; 2: asked, and it would have answered from a state it builds up.
   const bearing = (slot, id, looked, mode = false, types) => {
@@ -5765,35 +5804,37 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // or a constant it uses as the answer (Stall's fractional priority).
       const fn = resolveCallback(slot.rec.pokemon, info.effect, name);
       if (fn !== undefined && fn !== null) {
+        const meta = typeof fn === 'function' ? getFnMeta(fn) : null;
         const seen = types?.get(name);
         if (slot.kind === 'item' && !info.conds.length && seen?.size && !seen.has(null)) {
-          const guard = typeGuard.exec(String(fn));
-          if (guard && !seen.has(guard[2])) continue;
+          if (meta?.typeGuard && !seen.has(meta.typeGuard)) continue;
         }
         if (slot.kind === 'item' && name !== 'onTakeItem' && !info.conds.length && info.effect.itemUser?.length &&
             !itemUserMatches(info.effect, slot.rec.pokemon)) continue;
-        if (forPrepared && name === 'onModifyMove' && isPureLockModifyMove(fn)) {
+        if (forPrepared && name === 'onModifyMove' && meta?.pureLockCond && isPureBeforeMoveVeto(battle.dex.conditions.get(meta.pureLockCond))) {
           // Only locks a choice volatile without touching `move`; its stat
           // modifiers are read directly during `getDamage`.
         } else {
           const emptyPublicStart = slot.kind === 'ability' && info.publicStart && !slot.rec.pokemon.abilityState?.[MOVED] &&
             Object.keys(slot.rec.pokemon.abilityState || {}).every(k => k === 'id' || k === 'target' || k === 'effectOrder');
-          if (emptyPublicStart && typeof fn === 'function') {
-            const sg = emptyStateGuard.exec(String(fn));
-            if (sg && !slot.rec.pokemon.abilityState?.[sg[1]]) continue;
-          }
-          if (typeof fn === 'function' && STATEFUL.test(String(fn)) &&
+          if (emptyPublicStart && meta?.emptyStateGuard && !slot.rec.pokemon.abilityState?.[meta.emptyStateGuard]) continue;
+          if (meta?.stateful &&
               !emptyPublicStart &&
-              !(training && forPrepared && name === 'onDamage' && SETS_FLAG.test(String(fn))) &&
+              !(training && forPrepared && name === 'onDamage' && meta.setsFlag) &&
               !(mode?.unannounced === slot.rec.pokemon && slot.kind === 'item' &&
-                name === 'onFractionalPriority' && announcedPriority(fn))) return 2;
+                name === 'onFractionalPriority' && meta.announcedPriority)) return 2;
           b = 1;
         }
       }
-      if (info.conds.some(c => c?.[name] != null
-        && !(forPrepared?.fixedCrit && pureRatio(name, c[name]))
-        && !(forPrepared && name === 'onBeforeMove' && isPureBeforeMoveVeto(c))
-        && !(isPublicStart(c) && !slot.rec.pokemon.volatiles?.[c.id]))) {
+      if (info.conds.some(c => {
+        const cfn = c?.[name];
+        if (cfn == null) return false;
+        if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && typeof cfn === 'function' && getFnMeta(cfn).pureRatio) return false;
+        const cm = getCondMeta(c);
+        if (forPrepared && name === 'onBeforeMove' && cm.pureBeforeMoveVeto) return false;
+        if (cm.publicStart && !slot.rec.pokemon.volatiles?.[c.id]) return false;
+        return true;
+      })) {
         if (!freshVolatile(slot, id, forPrepared)) return 2;
         b = 1;
       }
@@ -6967,7 +7008,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && readList.every(r => r.ds.length === 1)) {
         const open = readList.flatMap(r => r.ds.filter(d => d.variants));
         natureUnion = open.length > 0 && new Set(open.map(d => d.owner)).size === open.length
-          && (!natureFocus || [...vars.values()].some(x => x.owner === natureFocus || activeFocus?.has(x.owner)));
+          && (!natureFocus || [...vars.values()].some(x => x.owner === natureFocus));
       }
       const supported = supportedShape && (!unresolvedNature.size || natureUnion);
       const modReadsSourceOrStat = sStages.has('mod') || statIn(['mod']);
@@ -7101,7 +7142,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         .some(id => bearing(slot, id, readied, true)));
       if (preparedBy) {
         hit.supported = false;
-        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus || activeFocus?.has(S.id) || activeFocus?.has(T.id)) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
+        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
           hit.preparation = prepLooked;
           return hit;
         }
@@ -13252,15 +13293,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // of the simulator's own handler, dry, after the preceding display is
   // settled, once per candidate's max HP and HP.
   const MAXHP_CHECK = /\.maxhp\b/;
-  const maxHpHandlers = new Map();
   const checksMaxHp = (fn) => {
-    if (!maxHpHandlers.has(fn)) maxHpHandlers.set(fn, MAXHP_CHECK.test(String(fn)));
-    return maxHpHandlers.get(fn);
+    if (typeof fn !== 'function') return false;
+    let v = MAXHP_HANDLERS.get(fn);
+    if (v === undefined) { v = MAXHP_CHECK_RE.test(String(fn)); MAXHP_HANDLERS.set(fn, v); }
+    return v;
   };
-  let thresholdChecks = 0;
   function runThresholdGate(tag, target, name, hasOrig, needStep, runDry, runReal, source = null) {
     const rec = target && typeof target === 'object' ? byPokemon.get(target) : null;
     if (!rec || rec.exact || !rec.moved || rec.thresholdMarks?.[tag] === rec.moved) return runReal();
+    if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return runReal();
     sync();
     if (state.ended || awaited || critAwait || !rec.chain) return runReal();
     if (liveSlots().some(slot => slot.rec === rec && slot.kind === 'ability')) return runReal();
@@ -13268,74 +13310,142 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const steps = hasOrig ? rec.history.slice(rec.actionStep ?? 0).filter(e => !e.change.same) : null;
     if (needStep && !steps.length) return runReal();
     (rec.thresholdMarks ||= {})[tag] = rec.moved;
-    const ord = thresholdChecks++;
-    const probe = (M, orig, h) => independent(() => guarded(() => {
-      const beforeBase = target.baseMaxhp;
-      const undo = patchAll([{ pokemon: target, maxhp: M, hp: h }]);
-      const from = battle.log.length;
-      try {
-        runDry(M, orig, h);
-        if (target.baseMaxhp !== M) return null;
-        return shownLines(battle.log.slice(from));
-      } finally {
-        undo();
-        target.baseMaxhp = beforeBase;
+    const logAt = battle.log.length;
+    const thrKeyPrefix = `thr|${logAt}|${tag}|${name}|${rec.id}|`;
+    const runProbeRaw = (M, orig, h) => {
+      const lines = independent(() => guarded(() => {
+        const beforeBase = target.baseMaxhp;
+        const undo = patchAll([{ pokemon: target, maxhp: M, hp: h }]);
+        const from = battle.log.length;
+        try {
+          runDry(M, orig, h);
+          if (target.baseMaxhp !== M) return null;
+          return shownLines(battle.log.slice(from));
+        } finally {
+          undo();
+          target.baseMaxhp = beforeBase;
+        }
+      }), null);
+      return lines ? { fired: lines.length > 0, line: lines[0] || null } : null;
+    };
+    const probe = (M, orig, h) => {
+      if (checkingHidden) return runProbeRaw(M, orig, h);
+      const key = `${thrKeyPrefix}${M}|${orig}|${h}`;
+      if (cache.has(key)) {
+        const cached = cache.get(key);
+        if (VERIFY_ROWS) {
+          const fresh = runProbeRaw(M, orig, h);
+          if ((cached?.fired ?? null) !== (fresh?.fired ?? null) || (cached?.line ?? null) !== (fresh?.line ?? null)) {
+            throw new Error(`VERIFY_ROWS threshold cache mismatch at ${key}`);
+          }
+        }
+        return cached;
       }
-    }), null);
+      const val = runProbeRaw(M, orig, h);
+      if (!hiddenTaint) cache.set(key, val);
+      return val;
+    };
     // Whether the handler fires is asked of it, dry, at each candidate's own
     // max HP and HP, and the HP it entered the step on: these handlers are
     // thresholds today, but a search that assumed so would remove spreads the
     // day one is not. A max HP at which the handler does not run, or runs the
     // same at no HP and at full HP, says nothing.
+    const askKey = (M, orig, h) => (M < 4096 && orig < 4096 && h < 4096 ? (M * 4096 + orig) * 4096 + h : `${M}|${orig}|${h}`);
     const asked = new Map();
     const fires = (M, orig, h) => {
-      const key = `${M}|${orig}|${h}`;
+      const key = askKey(M, orig, h);
       if (!asked.has(key)) {
-        const lines = probe(M, orig, h);
-        asked.set(key, lines ? lines.length > 0 : null);
+        const res = probe(M, orig, h);
+        asked.set(key, res ? res.fired : null);
       }
       return asked.get(key);
     };
     const modelled = new Map();
     let sampleLine = null;
-    for (const k of rec.chain.keys()) {
-      const M = maxHp(rec, KEY_HP[k]);
-      if (modelled.has(M)) continue;
+    const checkM = (M) => {
+      if (modelled.has(M)) return;
       const p1 = probe(M, M, 1);
       const pM = probe(M, M, M);
       const p0 = probe(M, M, 0);
-      modelled.set(M, !!p1 && !!pM && !!p0 && (hasOrig ? p1.length > 0 : (p1.length > 0) !== (pM.length > 0)));
-      sampleLine ||= p1?.[0] || pM?.[0] || null;
-    }
-    // The HP each candidate entered the step on, where one step's values say
-    // it; over several hits of one single-target multi-hit move with nothing
-    // else moving the target's HP in between, `lostSince` gives the entry HP.
+      modelled.set(M, !!p1 && !!pM && !!p0 && (hasOrig ? p1.fired : p1.fired !== pM.fired));
+      sampleLine ||= p1?.line || pM?.line || null;
+    };
+    const chainGroups = rec.chain instanceof KeyChain && rec.chain.groups ? rec.chain.groups : null;
+    let groupOrigs = null;
     const origsOf = new Map();
-    if (hasOrig) {
-      let multiPre = null;
-      if (steps.length > 1 && !!battle.activeMove?.multihit && !battle.activeMove.smartTarget
-        && source && source !== target
-        && (tag === 'AfterMoveSecondary' || (tag === 'EmergencyExit' && target !== battle.activePokemon))) {
-        const src = byPokemon.get(source);
-        const moveHits = src?.moveHits?.move === battle.activeMove ? src.moveHits.all : null;
-        if (moveHits?.length >= 2 && moveHits.every(x => x.victim === rec)
-          && moveHits.reduce((t, x) => t + (x.dealt || 0), 0) === (battle.activeMove.totalDamage || 0)) {
-          multiPre = lostSince(rec, moveHits.map(x => x.change));
+    sameStart(() => {
+      if (chainGroups) {
+        for (const g of chainGroups) checkM(maxHp(rec, g.hp));
+      } else {
+        for (const k of rec.chain.keys()) checkM(maxHp(rec, KEY_HP[k]));
+      }
+      // The HP each candidate entered the step on, where one step's values say
+      // it; over several hits of one single-target multi-hit move with nothing
+      // else moving the target's HP in between, `lostSince` gives the entry HP.
+      if (hasOrig) {
+        let multiPre = null;
+        if (steps.length > 1 && !!battle.activeMove?.multihit && !battle.activeMove.smartTarget
+          && source && source !== target
+          && (tag === 'AfterMoveSecondary' || (tag === 'EmergencyExit' && target !== battle.activePokemon))) {
+          const src = byPokemon.get(source);
+          const moveHits = src?.moveHits?.move === battle.activeMove ? src.moveHits.all : null;
+          if (moveHits?.length >= 2 && moveHits.every(x => x.victim === rec)
+            && moveHits.reduce((t, x) => t + (x.dealt || 0), 0) === (battle.activeMove.totalDamage || 0)) {
+            multiPre = lostSince(rec, moveHits.map(x => x.change));
+          }
+        }
+        const preMap = steps.length === 1 ? steps[0].pre : multiPre;
+        const dedupArr = new Map();
+        const dedupOrigs = (arr) => {
+          if (!arr || !arr.length) return null;
+          let u = dedupArr.get(arr);
+          if (u === undefined) {
+            u = arr.length === 1 ? arr : [...new Set(arr)];
+            dedupArr.set(arr, u);
+          }
+          return u;
+        };
+        if (chainGroups && steps.length === 1 && preMap instanceof KeyChain && preMap.groups) {
+          const preId = preMap.id;
+          const byGrp = new Array(chainGroups.length);
+          let allLinked = true;
+          for (let gi = 0; gi < chainGroups.length; gi++) {
+            let node = chainGroups[gi];
+            while (node && node.parentChainId !== preId) node = node.parent;
+            if (!node || !node.parent) { allLinked = false; break; }
+            byGrp[gi] = dedupOrigs(node.parent.val);
+          }
+          if (allLinked) groupOrigs = byGrp;
+        }
+        if (!groupOrigs) {
+          for (const k of rec.chain.keys()) origsOf.set(k, preMap ? dedupOrigs(preMap.get(k)) : null);
         }
       }
-      for (const k of rec.chain.keys()) {
-        const preMap = steps.length === 1 ? steps[0].pre : multiPre;
-        const values = preMap ? [...new Set(preMap.get(k) || [])] : [];
-        origsOf.set(k, values.length ? values : null);
+      // Every candidate is asked before the handler runs for real.
+      if (!hasOrig && chainGroups) {
+        for (const g of chainGroups) {
+          const M = maxHp(rec, g.hp);
+          if (!modelled.get(M)) continue;
+          for (const h of g.val) fires(M, M, h);
+        }
+      } else if (groupOrigs) {
+        for (let gi = 0; gi < chainGroups.length; gi++) {
+          const g = chainGroups[gi];
+          const M = maxHp(rec, g.hp);
+          if (!modelled.get(M)) continue;
+          const origs = groupOrigs[gi];
+          if (!origs) continue;
+          for (const h of g.val) for (const orig of origs) fires(M, orig, h);
+        }
+      } else {
+        for (const [k, hs] of rec.chain) {
+          const M = maxHp(rec, KEY_HP[k]);
+          if (!modelled.get(M)) continue;
+          const origs = hasOrig ? origsOf.get(k) : [M];
+          for (const h of origs ? hs : []) for (const orig of origs) fires(M, orig, h);
+        }
       }
-    }
-    // Every candidate is asked before the handler runs for real.
-    for (const [k, hs] of rec.chain) {
-      const M = maxHp(rec, KEY_HP[k]);
-      if (!modelled.get(M)) continue;
-      const origs = hasOrig ? origsOf.get(k) : [M];
-      for (const h of origs ? hs : []) for (const orig of origs) fires(M, orig, h);
-    }
+    });
     const from = battle.log.length;
     const out = runReal();
     if (![...modelled.values()].some(Boolean)) return out;
@@ -13365,33 +13475,109 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (replayFired === null || (!replayFired && !sampleLine)) return out;
-    const perKey = hasOrig && [...origsOf.values()].some(Boolean);
-    const gate = {
-      same: true,
-      gate: true,
-      final: true,
-      perKey,
-      turn: battle.turn,
-      what: `${name} ${replayFired ? 'fired' : 'did not fire'} on ${named(rec)}`,
-      allow(M, h, k) {
-        if (!modelled.get(M)) return true;
-        const origs = hasOrig ? origsOf.get(k) : [M];
-        if (!origs) return true;
-        return origs.some((orig) => {
-          const f = asked.get(`${M}|${orig}|${h}`);
-          return f === undefined || f === null || f === replayFired;
-        });
-      },
+    // Check whether the gate actually rejects any surviving candidate, and
+    // whether its filter depends only on `(M, h)` (so `KeyChain` grouping stays
+    // intact instead of forcing a per-key 35,937-entry fallback).
+    const origPassMemo = new Map();
+    const origsAllow = (M, origs, h) => {
+      let byH = origPassMemo.get(origs);
+      if (!byH) { byH = new Map(); origPassMemo.set(origs, byH); }
+      const hk = M * HP_BITS + h;
+      let ok = byH.get(hk);
+      if (ok === undefined) {
+        ok = false;
+        for (let oi = 0; oi < origs.length; oi++) {
+          const f = asked.get(askKey(M, origs[oi], h));
+          if (f === undefined || f === null || f === replayFired) { ok = true; break; }
+        }
+        byH.set(hk, ok);
+      }
+      return ok;
     };
+    let anyRejected = false;
+    let mOnly = true;
+    const byMH = new Map();
+    const recordMH = (M, h, ok) => {
+      if (!ok) anyRejected = true;
+      if (!mOnly) return;
+      const mh = M * HP_BITS + h;
+      const prev = byMH.get(mh);
+      if (prev === undefined) byMH.set(mh, ok);
+      else if (prev !== ok) mOnly = false;
+    };
+    if (!hasOrig && chainGroups) {
+      for (const g of chainGroups) {
+        const M = maxHp(rec, g.hp);
+        if (!modelled.get(M)) { for (const h of g.val) recordMH(M, h, true); continue; }
+        for (const h of g.val) {
+          const f = asked.get(askKey(M, M, h));
+          recordMH(M, h, f === undefined || f === null || f === replayFired);
+        }
+      }
+    } else if (groupOrigs) {
+      for (let gi = 0; gi < chainGroups.length; gi++) {
+        const g = chainGroups[gi];
+        const M = maxHp(rec, g.hp);
+        const origs = modelled.get(M) ? groupOrigs[gi] : null;
+        if (!origs) { for (const h of g.val) recordMH(M, h, true); continue; }
+        for (const h of g.val) recordMH(M, h, origsAllow(M, origs, h));
+      }
+    } else {
+      for (const [k, hs] of rec.chain) {
+        const M = maxHp(rec, KEY_HP[k]);
+        const origs = modelled.get(M) ? (hasOrig ? origsOf.get(k) : null) : null;
+        if (hasOrig && !origs) { for (const h of hs) recordMH(M, h, true); continue; }
+        if (!modelled.get(M)) { for (const h of hs) recordMH(M, h, true); continue; }
+        for (const h of hs) {
+          const ok = hasOrig ? origsAllow(M, origs, h) : (() => {
+            const f = asked.get(askKey(M, M, h));
+            return f === undefined || f === null || f === replayFired;
+          })();
+          recordMH(M, h, ok);
+        }
+      }
+    }
+    let gate;
+    const what = `${name} ${replayFired ? 'fired' : 'did not fire'} on ${named(rec)}`;
+    if (hasOrig && traceable) noTrace('threshold origin');
+    if (!anyRejected) {
+      gate = { same: true, gate: true, final: true, turn: battle.turn, what };
+    } else if (mOnly) {
+      const allowSet = new Set();
+      for (const [mh, ok] of byMH) if (ok) allowSet.add(mh);
+      gate = { same: true, gate: true, final: true, allowSet, turn: battle.turn, what };
+    } else {
+      if (groupOrigs) {
+        for (let gi = 0; gi < chainGroups.length; gi++) {
+          const origs = groupOrigs[gi];
+          const ks = chainGroups[gi].keys;
+          for (let j = 0; j < ks.length; j++) origsOf.set(ks[j], origs);
+        }
+      }
+      gate = {
+        same: true,
+        gate: true,
+        final: true,
+        perKey: true,
+        turn: battle.turn,
+        what,
+        allow(M, h, k) {
+          if (!modelled.get(M)) return true;
+          const origs = origsOf.get(k);
+          return !origs || origsAllow(M, origs, h);
+        },
+      };
+    }
     apply(rec, gate, null);
     if (atCutThr) state.ended = true;
     return out;
   }
 
-  const healCallHandlers = new Map();
   const callsHeal = (fn) => {
-    if (!healCallHandlers.has(fn)) healCallHandlers.set(fn, /\bheal\s*\(/.test(String(fn)));
-    return healCallHandlers.get(fn);
+    if (typeof fn !== 'function') return false;
+    let v = HEAL_CALL_HANDLERS.get(fn);
+    if (v === undefined) { v = HEAL_CALL_RE.test(String(fn)); HEAL_CALL_HANDLERS.set(fn, v); }
+    return v;
   };
   const statReadHandlers = new Map();
   const readsStats = (fn) => {
@@ -15315,9 +15501,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return ok;
   }
 
-  function pruneForward() {
+  function pruneForward(scope = null) {
     for (const rec of recs) {
-      if (!rec.history.length || !rec.chain) continue;
+      if ((scope && !scope.has(rec)) || !rec.history.length || !rec.chain) continue;
       const lastProven = rec.history.findLastIndex(e => e.token !== null || e.change.gate || e.change.final || e.change.noDealt);
       if (lastProven < 0) continue;
       const grouped = !exact && !VERIFY_TRACE && groupedHistory(rec);
@@ -15544,7 +15730,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return out;
   }
 
-  function backward() {
+  function backward(scope = null) {
     let moved = false;
     let diedMidway = false;
     const shrinkSet = (target, keep) => {
@@ -15553,7 +15739,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return shrank;
     };
     for (const rec of recs) {
-      if (!rec.history.length) continue;
+      if ((scope && !scope.has(rec)) || !rec.history.length) continue;
       let topAlive = -1;
       const lastProven = rec.history.findLastIndex(e => e.token !== null || e.change.gate || e.change.final || e.change.noDealt);
       const backSpans = backSpansOf(rec);
@@ -16373,12 +16559,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * sequence of Substitute remainders starts at `hold`, stays positive after
    * every hit that held and reaches the final hit's outcome.
    */
-  function subBackward(cutRecs, keepLinks) {
+  function subBackward(cutRecs, keepLinks, scope = null) {
     let moved = false;
     for (const track of allSubTracks) {
       if (track.steps.length < 2) continue;
       const T = track.holder;
-      if (!T.chain) continue;
+      if ((scope && !scope.has(T)) || !T.chain) continue;
       const steps = track.steps;
       const m = steps.length;
       const meta = steps.map((st) => {
@@ -16578,19 +16764,65 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   /** What the backward walk removed, as one event per Pokemon. */
   function wholePaths() {
-    const before = record ? new Map(recs.map(rec => [rec, measure(rec)])) : null;
-    for (const rec of recs) {
+    // A per-nature pass only uses `natureOf`'s own record and cuts. Restrict
+    // the backward walk to the exact undirected component of `natureOf` over
+    // cross-Pokemon history and substitute links so unrelated Pokemon are not
+    // walked repeatedly on every nature subpass.
+    let wholeScope = null;
+    if (natureOf !== null && !exact && !keepJoints && !record) {
+      const target = byId.get(natureOf);
+      if (target) {
+        const adj = new Map();
+        const link = (a, b) => {
+          if (!a || !b || a === b) return;
+          let sa = adj.get(a); if (!sa) adj.set(a, sa = new Set()); sa.add(b);
+          let sb = adj.get(b); if (!sb) adj.set(b, sb = new Set()); sb.add(a);
+        };
+        const linkChange = (rec, c) => {
+          if (!c) return;
+          if (c.via?.rec) link(rec, c.via.rec);
+          if (c.spanVictim) link(rec, c.spanVictim);
+          if (c.victim) link(rec, c.victim);
+          if (c.dealtBy) link(rec, c.dealtBy);
+          if (c.pair?.partner) link(rec, c.pair.partner);
+          if (c.extras) for (const ex of c.extras) link(rec, byId.get(ex.owner));
+          if (c.backSlot) for (const r of recs) if (r.side === c.backSlot[0]) link(rec, r);
+          if (c.shareOf) for (const r of recs) link(rec, r);
+        };
+        for (const rec of recs) for (const { change } of rec.history) linkChange(rec, change);
+        for (const track of allSubTracks) {
+          if (track.steps.length < 2) continue;
+          const T = track.holder;
+          for (const st of track.steps) {
+            link(T, st.hit?.S);
+            linkChange(T, st.change);
+          }
+        }
+        const comp = new Set([target]);
+        const q = [target];
+        while (q.length) {
+          const cur = q.pop();
+          for (const nxt of adj.get(cur) || []) {
+            if (!comp.has(nxt)) { comp.add(nxt); q.push(nxt); }
+          }
+        }
+        if (recs.some(r => r.history.length && !comp.has(r))) wholeScope = comp;
+      }
+    }
+    const scopedRecs = wholeScope ? recs.filter(r => wholeScope.has(r)) : recs;
+    const before = record ? new Map(scopedRecs.map(rec => [rec, measure(rec)])) : null;
+    for (const rec of scopedRecs) {
       for (const h of rec.history) {
         delete h.backEnterOk;
         delete h.backGroup;
       }
     }
     for (let pass = 0; pass < 16; pass++) {
-      if (pass > 0) pruneForward();
+      if (pass > 0) pruneForward(wholeScope);
       const cutRecs = new Set();
-      const subMoved = subBackward(cutRecs, pass === 0 && keepJoints && prefix.verifiedAll);
-      const { moved, diedMidway } = backward();
-      for (const rec of recs) {
+      const subMoved = subBackward(cutRecs, pass === 0 && keepJoints && prefix.verifiedAll, wholeScope);
+      const { moved, diedMidway } = backward(wholeScope);
+      for (const rec of scopedRecs) {
         if (!rec.chain) continue;
         if (rec.pathGroups && rec.chain instanceof KeyChain && rec.chain.groups) {
           if (rec.pathGroups.length < rec.chain.groups.length) {
@@ -16604,7 +16836,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!rec.pathKeys.has(k)) { rec.chain.delete(k); cutRecs.add(rec); }
         }
       }
-      const dimCut = cutRecs.size > 0 && recs.some(r => r.history.some(({ change }) =>
+      const dimCut = cutRecs.size > 0 && scopedRecs.some(r => r.history.some(({ change }) =>
         (change.via?.dim && cutRecs.has(change.via.rec))
         || (change.spanVictim && cutRecs.has(change.spanVictim))
         || (change.sourceStates && (cutRecs.has(change.dealtBy)
@@ -16612,7 +16844,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!subMoved && !moved && !diedMidway && !dimCut) break;
     }
     if (!record) return;
-    const cuts = recs.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
+    const cuts = scopedRecs.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
     if (cuts.length) {
       events.push({ turn: battle.turn, what: 'every turn at once - recoil, attacker HP and later displays checked against earlier hits', cuts });
     }

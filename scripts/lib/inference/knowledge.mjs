@@ -443,21 +443,27 @@ export function pinKnowledge(kn, evs) {
   kn.ties = {};
 }
 
-function intersectSingle(kn, keys, flat, ties = {}, support = null) {
+const INTERSECT_KEEP = new Uint8Array(KEYS);
+function intersectSingle(kn, keys, flat, ties = {}, support = null, keepBuilt = false) {
   let moved = false;
-  const keep = new Uint8Array(KEYS);
-  // A nature-specific hit can tie a defence to the same key's HP.
-  if (support?.def || support?.spd) {
-    for (const k of keys) {
-      const base = KEY_HP[k] * SPAN;
-      if (support.def && !support.def[base + KEY_DEF[k]]) continue;
-      if (support.spd && !support.spd[base + KEY_SPD[k]]) continue;
-      keep[k] = 1;
+  const fullKeys = !keepBuilt && !support?.def && !support?.spd && (keys.length === KEYS || keys.size === KEYS);
+  if (!fullKeys) {
+    if (!keepBuilt) {
+      INTERSECT_KEEP.fill(0);
+      // A nature-specific hit can tie a defence to the same key's HP.
+      if (support?.def || support?.spd) {
+        for (const k of keys) {
+          const base = KEY_HP[k] * SPAN;
+          if (support.def && !support.def[base + KEY_DEF[k]]) continue;
+          if (support.spd && !support.spd[base + KEY_SPD[k]]) continue;
+          INTERSECT_KEEP[k] = 1;
+        }
+      } else {
+        for (const k of keys) INTERSECT_KEEP[k] = 1;
+      }
     }
-  } else {
-    for (const k of keys) keep[k] = 1;
+    for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !INTERSECT_KEEP[k]) { kn.keys[k] = 0; moved = true; }
   }
-  for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !keep[k]) { kn.keys[k] = 0; moved = true; }
   for (const s of FLAT) {
     const allowed = support?.[s];
     for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && (!flat[s][v] || (allowed && !allowed[v]))) { kn.dom[s][v] = 0; moved = true; }
@@ -497,7 +503,12 @@ export function intersectKnowledge(kn, keys, flat, ties = {}, natures = null, na
       }
     }
   } else {
-    for (const [n, sub] of kn.natures) moved = intersectSingle(sub, keys, flat, ties, natureSupport?.get(n)) || moved;
+    const canPrebuild = !natureSupport && keys.length !== KEYS && keys.size !== KEYS;
+    if (canPrebuild) {
+      INTERSECT_KEEP.fill(0);
+      for (const k of keys) INTERSECT_KEEP[k] = 1;
+    }
+    for (const [n, sub] of kn.natures) moved = intersectSingle(sub, keys, flat, ties, natureSupport?.get(n), canPrebuild) || moved;
   }
   if (moved) syncKnowledge(kn);
   return moved;
@@ -899,6 +910,17 @@ const natureTableKey = tables => {
   return key;
 };
 
+const TABLE_SIG = new WeakMap();
+function tableSig(t) {
+  if (!t || typeof t !== 'object') return String(t);
+  let s = TABLE_SIG.get(t);
+  if (s === undefined) {
+    s = t.join(',');
+    TABLE_SIG.set(t, s);
+  }
+  return s;
+}
+
 export function speedOrderKey(o, byTurn = false) {
   const nature = o.tfByNature || o.tsByNature ? `|${natureTableKey(o.tfByNature)}|${natureTableKey(o.tsByNature)}` : '';
   return `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tf}|${o.ts}${nature}${byTurn ? `|${o.turn}` : ''}`;
@@ -994,47 +1016,90 @@ export function orderSpeeds(map, orders) {
         }
         continue;
       }
-      const okA = saList.map(() => new Uint8Array(SPAN));
-      const okB = sbList.map(() => new Uint8Array(SPAN));
-      for (let ia = 0; ia < saList.length; ia++) {
-        const sa = saList[ia];
-        for (let va = 0; va < SPAN; va++) {
-          if (!sa.dom[va]) continue;
-          for (let ib = 0; ib < sbList.length; ib++) {
-            const sb = sbList[ib];
-            for (let vb = 0; vb < SPAN; vb++) {
-              if (!sb.dom[vb]) continue;
+      const nRules = rules.length;
+      const ruleIsA = new Uint8Array(nRules);
+      const ruleStrict = new Uint8Array(nRules);
+      for (let r = 0; r < nRules; r++) {
+        ruleIsA[r] = rules[r].fast === a ? 1 : 0;
+        ruleStrict[r] = rules[r].strict ? 1 : 0;
+      }
+      const groupSlices = (list, isA) => {
+        const byKey = new Map();
+        const groups = [];
+        for (let i = 0; i < list.length; i++) {
+          const sl = list[i];
+          const dom = sl.dom;
+          let lo = 0;
+          for (let v = 0; v < 32; v++) if (dom[v]) lo |= (1 << v);
+          const hi = dom[32] ? 1 : 0;
+          const tabs = new Array(nRules);
+          let key = `${lo >>> 0}|${hi}`;
+          for (let r = 0; r < nRules; r++) {
+            const o = rules[r];
+            const t = (ruleIsA[r] === (isA ? 1 : 0))
+              ? tableFor(sl.nat, o.tf, o.tfByNature)
+              : tableFor(sl.nat, o.ts, o.tsByNature);
+            tabs[r] = t;
+            key += `|${tableSig(t)}`;
+          }
+          let g = byKey.get(key);
+          if (!g) {
+            const vs = [];
+            for (let v = 0; v < SPAN; v++) if (dom[v]) vs.push(v);
+            g = { slices: [sl], vs, tabs, ok: new Uint8Array(SPAN) };
+            byKey.set(key, g);
+            groups.push(g);
+          } else {
+            g.slices.push(sl);
+          }
+        }
+        return groups;
+      };
+      const groupsA = groupSlices(saList, true);
+      const groupsB = groupSlices(sbList, false);
+      for (let ga = 0; ga < groupsA.length; ga++) {
+        const A = groupsA[ga];
+        const vsA = A.vs, tabsA = A.tabs, okA = A.ok;
+        for (let gb = 0; gb < groupsB.length; gb++) {
+          const B = groupsB[gb];
+          const vsB = B.vs, tabsB = B.tabs, okB = B.ok;
+          for (let ia = 0; ia < vsA.length; ia++) {
+            const va = vsA[ia];
+            for (let ib = 0; ib < vsB.length; ib++) {
+              const vb = vsB[ib];
+              if (okA[va] && okB[vb]) continue;
               let ok = true;
-              for (let r = 0; r < rules.length; r++) {
-                const o = rules[r];
-                const lhs = o.fast === a
-                  ? tableFor(sa.nat, o.tf, o.tfByNature)[va]
-                  : tableFor(sb.nat, o.tf, o.tfByNature)[vb];
-                const rhs = o.fast === a
-                  ? tableFor(sb.nat, o.ts, o.tsByNature)[vb]
-                  : tableFor(sa.nat, o.ts, o.tsByNature)[va];
-                if (o.strict ? lhs <= rhs : lhs < rhs) { ok = false; break; }
+              for (let r = 0; r < nRules; r++) {
+                const lhs = ruleIsA[r] ? tabsA[r][va] : tabsB[r][vb];
+                const rhs = ruleIsA[r] ? tabsB[r][vb] : tabsA[r][va];
+                if (ruleStrict[r] ? lhs <= rhs : lhs < rhs) { ok = false; break; }
               }
-              if (ok) { okA[ia][va] = 1; okB[ib][vb] = 1; }
+              if (ok) { okA[va] = 1; okB[vb] = 1; }
             }
           }
         }
       }
-      for (let ia = 0; ia < saList.length; ia++) {
-        const { sub, dom } = saList[ia];
-        let subMoved = false;
-        for (let v = 0; v < SPAN; v++) {
-          if (dom[v] && !okA[ia][v]) { dom[v] = 0; moved = true; subMoved = true; }
+      for (let ga = 0; ga < groupsA.length; ga++) {
+        const { slices, ok } = groupsA[ga];
+        for (let si = 0; si < slices.length; si++) {
+          const { sub, dom } = slices[si];
+          let subMoved = false;
+          for (let v = 0; v < SPAN; v++) {
+            if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
+          }
+          if (subMoved && sub) { tightenSingle(sub); touched.add(aKn); }
         }
-        if (subMoved && sub) { tightenSingle(sub); touched.add(aKn); }
       }
-      for (let ib = 0; ib < sbList.length; ib++) {
-        const { sub, dom } = sbList[ib];
-        let subMoved = false;
-        for (let v = 0; v < SPAN; v++) {
-          if (dom[v] && !okB[ib][v]) { dom[v] = 0; moved = true; subMoved = true; }
+      for (let gb = 0; gb < groupsB.length; gb++) {
+        const { slices, ok } = groupsB[gb];
+        for (let si = 0; si < slices.length; si++) {
+          const { sub, dom } = slices[si];
+          let subMoved = false;
+          for (let v = 0; v < SPAN; v++) {
+            if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
+          }
+          if (subMoved && sub) { tightenSingle(sub); touched.add(bKn); }
         }
-        if (subMoved && sub) { tightenSingle(sub); touched.add(bKn); }
       }
     }
     any = any || moved;

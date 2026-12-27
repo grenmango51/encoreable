@@ -10,7 +10,7 @@
 
 import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
-import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
+import { KEYS, SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: Attract(?:\||$)|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
@@ -1837,7 +1837,7 @@ export function attachSpeed(battle, {
       readNature(rec, SPEED_READ);
       if (rec.kn.natures && !rec.kn.nature) {
         const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
-        intersectKnowledge(cloned, rec.chain ? [...rec.chain.keys()] : rec.knKeys, rec.flat, rec.ties);
+        intersectKnowledge(cloned, rec.chain ? (rec.chain.size === KEYS ? { size: KEYS } : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
         speedMap.set(rec.id, cloned);
       } else {
         speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });
