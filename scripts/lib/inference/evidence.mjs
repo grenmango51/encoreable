@@ -2028,6 +2028,253 @@ function buildRawRow(
   return row;
 }
 
+/** Whether nothing has moved `V`'s HP since `change`: every later change only reads it. */
+const stillSince = (V, change) => {
+  const at = V.history.findLastIndex(e => e.change === change);
+  return at >= 0 && V.history.slice(at + 1).every(e => e.change.same) && V.pending.every(c => c.same);
+};
+
+/**
+ * What `V` was on before the first of `hits`, key by key, when nothing but
+ * those hits has moved its HP since: what they dealt together is then that
+ * HP less the HP it is on now. Null otherwise - a Berry it ate between two
+ * hits.
+ */
+function lostSince(V, hits) {
+  if (!stillSince(V, hits.at(-1))) return null;
+  const first = V.history.findLastIndex(e => e.change === hits[0]);
+  if (first < 0) return null;
+  let next = 0;
+  for (const e of V.history.slice(first)) {
+    if (e.change === hits[next]) next++;
+    else if (!e.change.same) return null;
+  }
+  return next === hits.length ? V.history[first].pre : null;
+}
+
+// Restrict the last hit to the amounts that can still contribute to
+// the later line. Individual-key rows never enter a recorded trace.
+function applyDealt(V, entry, vChange, ok, share) {
+  if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
+    && !vChange.byKey
+    && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
+    narrowDealtGroups(V, entry, vChange, ok, share);
+    return;
+  }
+  const next = new Map();
+  for (const [k, hs] of entry.pre) {
+    const now = V.chain.get(k);
+    if (!now) continue;
+    const left = new Set(now);
+    const hp = KEY_HP[k];
+    const gk = keyGroup(vChange, k);
+    const out = new Set();
+    for (const h of hs) {
+      const g = gk * HP_BITS + h;
+      const fatal = entry.survived ? vChange.lethal?.get(g) : null;
+      const pairs = vChange.table.get(g) || [];
+      for (let j = 0; j < pairs.length; j++) {
+        if (fatal && !fatal[j]) continue;
+        const h2 = fatal ? 1 : pairs[j] % HP_BITS;
+        const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
+        if (left.has(h2) && ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || vChange.dealtByHp.get(hp)?.has(h - h2))) out.add(h2);
+      }
+    }
+    if (out.size) next.set(k, [...out]);
+  }
+  V.chain = next;
+}
+
+const shrinkDealtOk = (vChange, ok) => {
+  const had = vChange.dealtOk;
+  if (!had) {
+    vChange.dealtOk = ok;
+    return true;
+  }
+  const next = new Set();
+  for (const x of had) if (ok.has(x)) next.add(x);
+  if (next.size === had.size) return false;
+  vChange.dealtOk = next;
+  return true;
+};
+
+const shrinkDealtByHp = (vChange, byHp) => {
+  const had = vChange.dealtByHp;
+  if (!had) {
+    vChange.dealtByHp = byHp;
+    return true;
+  }
+  let changed = false;
+  const next = new Map();
+  for (const [hp, set] of had) {
+    const allow = byHp.get(hp);
+    if (!allow) { changed = true; continue; }
+    const kept = new Set([...set].filter(d => allow.has(d)));
+    if (kept.size < set.size) changed = true;
+    if (kept.size) next.set(hp, kept);
+  }
+  if (!changed) return false;
+  vChange.dealtByHp = next;
+  return true;
+};
+
+// For a live reading, the simulator will be asked about every total.
+// On a trace we have the answers already. Recompute the same support
+// from the surviving hits, using only tags present in the recorded table.
+function damageTotals(S, lasts, { rest, perA, off, V, before, narrowDealt, recorded }) {
+  const span = !perA && before;
+  const validTotals = perA && before ? new Set() : null;
+  if (validTotals) {
+    for (const [k, hs] of V.chain) {
+      const was = before.get(k);
+      if (!was) continue;
+      for (const h0 of was) for (const h of hs) if (h0 >= h) validTotals.add(rest + h0 - h);
+    }
+  }
+  const liveAmountsOf = (l, a) => {
+    const ok = l.change.dealtOk;
+    if (perA) {
+      const set = l.byA.get(a);
+      if (!set) return [];
+      return ok ? [...set].filter(d => ok.has(a * HP_BITS + d)) : [...set];
+    }
+    const out = new Set();
+    for (const [v, set] of l.byA) {
+      for (const d of set) if (!ok || ok.has(v * HP_BITS + d)) out.add(d);
+    }
+    return [...out];
+  };
+  const sumOf = (lists) => {
+    let out = new Set([rest]);
+    for (const list of lists) {
+      const next = new Set();
+      for (const t of out) for (const d of list) next.add(t + d);
+      if (next.size > 4096) return null;
+      out = next;
+    }
+    return out;
+  };
+  // The totals, per value of what the line narrows besides the user's HP.
+  const byA = new Map();
+  if (span) {
+    for (const [k, hs] of V.chain) {
+      const was = span.get(k);
+      if (!was) continue;
+      const a = KEY_HP[k];
+      if (!byA.has(a)) byA.set(a, new Set());
+      for (const h0 of was) for (const h of hs) if (h0 >= h) byA.get(a).add(rest + h0 - h);
+    }
+  } else {
+    const values = perA ? aliveOf(S.flat[off]).filter(a => lasts.every(l => l.byA.has(a))) : [0];
+    for (const a of values) {
+      const sums = sumOf(lasts.map(l => liveAmountsOf(l, a)));
+      if (!sums) return null;
+      if (validTotals) {
+        const filtered = new Set();
+        for (const t of sums) if (validTotals.has(t)) filtered.add(t);
+        byA.set(a, filtered);
+      } else {
+        byA.set(a, sums);
+      }
+    }
+  }
+  for (const [a, sums] of byA) if (!sums.size) byA.delete(a);
+  const totals = recorded?.totals ?? [];
+  const index = recorded?.index ?? new Map();
+  if (!recorded) {
+    for (const sums of byA.values()) for (const t of sums) if (!index.has(t)) {
+      index.set(t, totals.length);
+      totals.push(t);
+    }
+    if (totals.length > 4096) return null;
+  }
+  const allowedTags = () => {
+    const tags = new Set();
+    const add = (a, t) => {
+      const id = index.get(t);
+      if (id !== undefined) tags.add(a + SPAN * id);
+    };
+    if (span) {
+      const liveHps = new Set([...(V.chain ? V.chain.keys() : V.knKeys)].map(k => KEY_HP[k]));
+      if (lasts.length === 1) {
+        const l = lasts[0];
+        const all = new Set(liveAmountsOf(l, null));
+        for (const [hp, sums] of byA) {
+          if (!liveHps.has(hp)) continue;
+          const byHp = l.change.dealtByHp?.get(hp);
+          for (const t of sums) {
+            const d = t - rest;
+            if (all.has(d) && (!byHp || byHp.has(d))) add(hp, t);
+          }
+        }
+        return tags;
+      }
+      const sums = sumOf(lasts.map(l => liveAmountsOf(l, null)));
+      for (const [hp, set] of byA) {
+        if (!liveHps.has(hp)) continue;
+        for (const t of set) if (!sums || sums.has(t)) add(hp, t);
+      }
+      return tags;
+    }
+    for (const [a, set] of byA) {
+      if (perA && !S.flat[off][a]) continue;
+      const sums = sumOf(lasts.map(l => liveAmountsOf(l, a)));
+      for (const t of sums || set) {
+        if (validTotals && !validTotals.has(t)) continue;
+        add(a, t);
+      }
+    }
+    return tags;
+  };
+  const narrowPassed = (passed, forward) => {
+    let changed = false;
+    const fits = new Map();
+    for (const x of passed) {
+      const a = x % SPAN;
+      if (!fits.has(a)) fits.set(a, new Set());
+      fits.get(a).add(totals[Math.floor(x / SPAN)]);
+    }
+    const all = new Set([...fits.values()].flatMap(set => [...set]));
+    if (before && stillSince(V, lasts.at(-1).change)) {
+      const next = new Map();
+      for (const [k, hs] of V.chain) {
+        const want = span ? fits.get(KEY_HP[k]) : all;
+        const was = before.get(k);
+        if (!want || !was) continue;
+        const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
+        if (keep.length < hs.length) changed = true;
+        if (keep.length) next.set(k, keep);
+      }
+      if (next.size < V.chain.size) changed = true;
+      V.chain = next;
+    }
+    if (span && lasts.length === 1) {
+      const byHp = new Map([...fits].map(([hp, set]) => [hp, new Set([...set].map(t => t - rest))]));
+      if (shrinkDealtByHp(lasts[0].change, byHp)) changed = true;
+    }
+    for (const [i, l] of lasts.entries()) {
+      const others = new Map();
+      const ok = new Set();
+      for (const [v, set] of l.byA) {
+        const want = perA ? fits.get(v) : all;
+        if (!want?.size) continue;
+        const key = perA ? v : -1;
+        if (!others.has(key)) others.set(key, sumOf(lasts.filter((_, j) => j !== i).map(o => liveAmountsOf(o, perA ? v : null))));
+        const rests = others.get(key);
+        for (const d of set) {
+          if (l.change.dealtOk && !l.change.dealtOk.has(v * HP_BITS + d)) continue;
+          if (!rests) { ok.add(v * HP_BITS + d); continue; }
+          for (const t of want) if (rests.has(t - d)) { ok.add(v * HP_BITS + d); break; }
+        }
+      }
+      if (shrinkDealtOk(l.change, ok)) changed = true;
+      if (forward) narrowDealt(l.victim, l.change, l.change.dealtOk);
+    }
+    return changed;
+  };
+  return { byA, allowedTags, narrowPassed, index, totals };
+}
+
 /** Keep, for each key in `byKey`, only the values of `stat` it lists. */
 function tie(rec, stat, byKey) {
   let t = rec.ties[stat];
@@ -3065,65 +3312,10 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
     for (let v = 0; v < SPAN; v++) if (dom[v] && !ok[v]) { dom[v] = 0; changed = true; }
     return changed;
   };
-  const shrinkDealtOk = (vChange, ok) => {
-    const had = vChange.dealtOk;
-    if (!had) { vChange.dealtOk = ok; return true; }
-    const next = new Set();
-    for (const x of had) if (ok.has(x)) next.add(x);
-    if (next.size === had.size) return false;
-    vChange.dealtOk = next;
-    return true;
-  };
-  const shrinkDealtByHp = (vChange, byHp) => {
-    const had = vChange.dealtByHp;
-    if (!had) { vChange.dealtByHp = byHp; return true; }
-    let changed = false;
-    const next = new Map();
-    for (const [hp, set] of had) {
-      const allow = byHp.get(hp);
-      if (!allow) { changed = true; continue; }
-      const kept = new Set([...set].filter(d => allow.has(d)));
-      if (kept.size < set.size) changed = true;
-      if (kept.size) next.set(hp, kept);
-    }
-    if (!changed) return false;
-    vChange.dealtByHp = next;
-    return true;
-  };
   const narrowDealt = (V, vChange, ok) => {
     const entry = V?.history.at(-1);
     if (!entry || entry.change !== vChange || !vChange.table) return;
-    if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
-      && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
-      narrowDealtGroups(V, entry, vChange, ok, true);
-      return;
-    }
-    const next = new Map();
-    for (const [k, hs] of entry.pre) {
-      const now = V.chain.get(k);
-      if (!now) continue;
-      const left = new Set(now);
-      const hp = KEY_HP[k];
-      const gk = KEY_HP[k] * SPAN + (vChange.dim ? KEY_DIM[vChange.dim][k] : 0);
-      const out = new Set();
-      for (const h of hs) {
-        const g = gk * HP_BITS + h;
-        const fatal = entry.survived ? vChange.lethal?.get(g) : null;
-        const pairs = vChange.table.get(g) || [];
-        for (let j = 0; j < pairs.length; j++) {
-          if (fatal && !fatal[j]) continue;
-          const h2 = fatal ? 1 : pairs[j] % HP_BITS;
-          const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
-          if (left.has(h2) && ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || vChange.dealtByHp.get(hp)?.has(h - h2))) out.add(h2);
-        }
-      }
-      if (out.size) next.set(k, [...out]);
-    }
-    V.chain = next;
-  };
-  const stillSince = (V, change) => {
-    const at = V.history.findLastIndex(e => e.change === change);
-    return at >= 0 && V.history.slice(at + 1).every(e => e.change.same);
+    applyDealt(V, entry, vChange, ok, true);
   };
   const sourceMaskOf = (change, liveAtApply = false) => {
     if (!change.sourceStates) return null;
@@ -3209,70 +3401,13 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
         const lasts = hits.map((h, i) => ({ change: h, byA: h._replayedDealt, victim: hurtRecs[i] }));
         const V = ti.spanVictimIdx >= 0 ? recs[ti.spanVictimIdx] : null;
         const spanFirst = ti.spanFirstStepIdx >= 0 ? replayedChanges[ti.spanFirstStepIdx] : null;
-        let span = null;
-        if (V && spanFirst && stillSince(V, hits.at(-1))) {
-          const firstIdx = V.history.findLastIndex(e => e.change === spanFirst);
-          if (firstIdx >= 0) {
-            let nextH = 0;
-            let clean = true;
-            for (let hi = firstIdx; hi < V.history.length; hi++) {
-              const c = V.history[hi].change;
-              if (c === hits[nextH]) nextH++;
-              else if (!c.same) { clean = false; break; }
-            }
-            if (clean && nextH === hits.length) span = V.history[firstIdx].pre;
-          }
-        }
-        const perA = ti.perA;
-        const rest = ti.rest;
-        const off = ti.off;
-        const totals = ti.totals;
-        const index = ti.index;
-        const liveAmountsOf = (l, a) => {
-          const ok = l.change.dealtOk;
-          if (perA) {
-            const set = l.byA.get(a);
-            if (!set) return [];
-            return ok ? [...set].filter(d => ok.has(a * HP_BITS + d)) : [...set];
-          }
-          const out = new Set();
-          for (const [v, set] of l.byA) {
-            for (const d of set) if (!ok || ok.has(v * HP_BITS + d)) out.add(d);
-          }
-          return [...out];
-        };
-        const sumOf = (lists) => {
-          let out = new Set([rest]);
-          for (const list of lists) {
-            const next = new Set();
-            for (const t of out) for (const d of list) next.add(t + d);
-            if (next.size > 4096) return null;
-            out = next;
-          }
-          return out;
-        };
-        const byA = new Map();
-        let overflow = false;
-        if (span) {
-          for (const [k, hs] of V.chain) {
-            const was = span.get(k);
-            if (!was) continue;
-            const a = KEY_HP[k];
-            if (!byA.has(a)) byA.set(a, new Set());
-            for (const h0 of was) for (const h of hs) if (h0 >= h) byA.get(a).add(rest + h0 - h);
-          }
-        } else {
-          const values = perA ? aliveOf(S.flat[off]).filter(a => lasts.every(l => l.byA.has(a))) : [0];
-          for (const a of values) {
-            const sums = sumOf(lasts.map(l => liveAmountsOf(l, a)));
-            if (!sums) { overflow = true; break; }
-            byA.set(a, sums);
-          }
-        }
-        for (const [a, sums] of byA) if (!sums.size) byA.delete(a);
-        if (overflow || !byA.size) {
+        const span = V && spanFirst ? lostSince(V, hits) : null;
+        const { perA, rest, off, totals, index } = ti;
+        const support = damageTotals(S, lasts, { rest, perA, off, V, before: span, narrowDealt, recorded: ti });
+        if (!support?.byA.size) {
           change = { band: ti.fallbackBand, turn: sc.turn };
         } else {
+          const { byA, allowedTags, narrowPassed } = support;
           filterTags = new Set();
           for (const [a, sums] of byA) {
             for (const t of sums) {
@@ -3280,92 +3415,6 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
               if (tid !== undefined) filterTags.add(a + SPAN * tid);
             }
           }
-          const allowedTags = () => {
-            const tags = new Set();
-            if (span) {
-              const liveHps = new Set([...(V.chain ? V.chain.keys() : V.knKeys)].map(k => KEY_HP[k]));
-              if (lasts.length === 1) {
-                const l = lasts[0];
-                const all = new Set(liveAmountsOf(l, null));
-                for (const [hp, sums] of byA) {
-                  if (!liveHps.has(hp)) continue;
-                  const byHp = l.change.dealtByHp?.get(hp);
-                  for (const t of sums) {
-                    const d = t - rest;
-                    if (all.has(d) && (!byHp || byHp.has(d))) {
-                      const tid = index.get(t);
-                      if (tid !== undefined) tags.add(hp + SPAN * tid);
-                    }
-                  }
-                }
-                return tags;
-              }
-              const sums = sumOf(lasts.map(l => liveAmountsOf(l, null)));
-              for (const [hp, set] of byA) {
-                if (!liveHps.has(hp)) continue;
-                for (const t of set) if (!sums || sums.has(t)) {
-                  const tid = index.get(t);
-                  if (tid !== undefined) tags.add(hp + SPAN * tid);
-                }
-              }
-              return tags;
-            }
-            for (const [a, set] of byA) {
-              if (perA && !S.flat[off][a]) continue;
-              const sums = sumOf(lasts.map(l => liveAmountsOf(l, a)));
-              for (const t of sums || set) {
-                const tid = index.get(t);
-                if (tid !== undefined) tags.add(a + SPAN * tid);
-              }
-            }
-            return tags;
-          };
-          const narrowPassed = (passedSet, forward) => {
-            let changed = false;
-            const fits = new Map();
-            for (const x of passedSet) {
-              const a = x % SPAN;
-              if (!fits.has(a)) fits.set(a, new Set());
-              fits.get(a).add(totals[Math.floor(x / SPAN)]);
-            }
-            const all = new Set([...fits.values()].flatMap(set => [...set]));
-            if (span && stillSince(V, lasts.at(-1).change)) {
-              const next = new Map();
-              for (const [k, hs] of V.chain) {
-                const want = fits.get(KEY_HP[k]);
-                const was = span.get(k);
-                if (!want || !was) continue;
-                const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
-                if (keep.length < hs.length) changed = true;
-                if (keep.length) next.set(k, keep);
-              }
-              if (next.size < V.chain.size) changed = true;
-              V.chain = next;
-            }
-            if (span && lasts.length === 1) {
-              const byHp = new Map([...fits].map(([hp, set]) => [hp, new Set([...set].map(t => t - rest))]));
-              if (shrinkDealtByHp(lasts[0].change, byHp)) changed = true;
-            }
-            for (const [i, l] of lasts.entries()) {
-              const others = new Map();
-              const ok = new Set();
-              for (const [v, set] of l.byA) {
-                const want = perA ? fits.get(v) : all;
-                if (!want?.size) continue;
-                const key = perA ? v : -1;
-                if (!others.has(key)) others.set(key, sumOf(lasts.filter((_, j) => j !== i).map(o => liveAmountsOf(o, perA ? v : null))));
-                const rests = others.get(key);
-                for (const d of set) {
-                  if (l.change.dealtOk && !l.change.dealtOk.has(v * HP_BITS + d)) continue;
-                  if (!rests) { ok.add(v * HP_BITS + d); continue; }
-                  for (const t of want) if (rests.has(t - d)) { ok.add(v * HP_BITS + d); break; }
-                }
-              }
-              if (shrinkDealtOk(l.change, ok)) changed = true;
-              if (forward) narrowDealt(l.victim, l.change, l.change.dealtOk);
-            }
-            return changed;
-          };
           change = {
             dim: null,
             table: sc.table,
@@ -9525,39 +9574,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return { dim: null, table, via, what };
   }
 
-  const shrinkDealtOk = (vChange, ok) => {
-    const had = vChange.dealtOk;
-    if (!had) {
-      vChange.dealtOk = ok;
-      return true;
-    }
-    const next = new Set();
-    for (const x of had) if (ok.has(x)) next.add(x);
-    if (next.size === had.size) return false;
-    vChange.dealtOk = next;
-    return true;
-  };
-
-  const shrinkDealtByHp = (vChange, byHp) => {
-    const had = vChange.dealtByHp;
-    if (!had) {
-      vChange.dealtByHp = byHp;
-      return true;
-    }
-    let changed = false;
-    const next = new Map();
-    for (const [hp, set] of had) {
-      const allow = byHp.get(hp);
-      if (!allow) { changed = true; continue; }
-      const kept = new Set([...set].filter(d => allow.has(d)));
-      if (kept.size < set.size) changed = true;
-      if (kept.size) next.set(hp, kept);
-    }
-    if (!changed) return false;
-    vChange.dealtByHp = next;
-    return true;
-  };
-
   const lendVictim = (S, V) => {
     lendHp(S, V);
     if (!V.pokemon.hp) {
@@ -9601,30 +9617,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (tag === 'relay') noTrace('relayed amount');
     return { dim: null, table, dealtOf, victim: last.change, hurt: last.victim, via: known ? null : { rec: A, stat: last.off }, fallbackBand: tag === 'drn' || tag === 'lsd' ? 'up' : 'down', what };
-  }
-
-  /** Whether nothing has moved `V`'s HP since `change`: every later change only reads it. */
-  const stillSince = (V, change) => {
-    const at = V.history.findLastIndex(e => e.change === change);
-    return at >= 0 && V.history.slice(at + 1).every(e => e.change.same) && V.pending.every(c => c.same);
-  };
-
-  /**
-   * What `V` was on before the first of `hits`, key by key, when nothing but
-   * those hits has moved its HP since: what they dealt together is then that
-   * HP less the HP it is on now. Null otherwise - a Berry it ate between two
-   * hits.
-   */
-  function lostSince(V, hits) {
-    if (!stillSince(V, hits.at(-1))) return null;
-    const first = V.history.findLastIndex(e => e.change === hits[0]);
-    if (first < 0) return null;
-    let next = 0;
-    for (const e of V.history.slice(first)) {
-      if (e.change === hits[next]) next++;
-      else if (!e.change.same) return null;
-    }
-    return next === hits.length ? V.history[first].pre : null;
   }
 
   /**
@@ -9675,73 +9667,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const V = !perA ? sameVictim : null;
     const span = V ? lostSince(V, lasts.map(l => l.change)) : null;
     const perASpan = perA && sameVictim && lasts.length > 1 ? lostSince(sameVictim, lasts.map(l => l.change)) : null;
-    let validTotals = null;
-    if (perASpan) {
-      validTotals = new Set();
-      for (const [k, hs] of sameVictim.chain) {
-        const was = perASpan.get(k);
-        if (!was) continue;
-        for (const h0 of was) for (const h of hs) if (h0 >= h) validTotals.add(rest + h0 - h);
-      }
-      noTrace('observed total');
-    }
-    const liveAmountsOf = (l, a) => {
-      const ok = l.change.dealtOk;
-      if (perA) {
-        const set = l.byA.get(a);
-        if (!set) return [];
-        return ok ? [...set].filter(d => ok.has(a * HP_BITS + d)) : [...set];
-      }
-      const out = new Set();
-      for (const [v, set] of l.byA) {
-        for (const d of set) if (!ok || ok.has(v * HP_BITS + d)) out.add(d);
-      }
-      return [...out];
-    };
-    const sumOf = (lists) => {
-      let out = new Set([rest]);
-      for (const list of lists) {
-        const next = new Set();
-        for (const t of out) for (const d of list) next.add(t + d);
-        if (next.size > 4096) return null;
-        out = next;
-      }
-      return out;
-    };
+    if (perASpan) noTrace('observed total');
     const tooMany = () => {
       note(what, 'its hits could add up to too many totals, so it was not used');
       return null;
     };
-    // The totals, per value of what the line narrows besides the user's HP.
-    const byA = new Map();
-    if (span) {
-      for (const [k, hs] of V.chain) {
-        const was = span.get(k);
-        if (!was) continue;
-        const a = KEY_HP[k];
-        if (!byA.has(a)) byA.set(a, new Set());
-        for (const h0 of was) for (const h of hs) if (h0 >= h) byA.get(a).add(rest + h0 - h);
-      }
-    } else {
-      const values = perA ? aliveOf(S.flat[off]).filter(a => lasts.every(l => l.byA.has(a))) : [0];
-      for (const a of values) {
-        const sums = sumOf(lasts.map(l => liveAmountsOf(l, a)));
-        if (!sums) return tooMany();
-        if (validTotals) {
-          const filtered = new Set();
-          for (const t of sums) if (validTotals.has(t)) filtered.add(t);
-          byA.set(a, filtered);
-        } else {
-          byA.set(a, sums);
-        }
-      }
-    }
-    for (const [a, sums] of byA) if (!sums.size) byA.delete(a);
+    const support = damageTotals(S, lasts, {
+      rest, perA, off, V: sameVictim, before: span || perASpan,
+      narrowDealt: (victim, change, ok) => narrowDealt(victim, change, ok, { what, turn: battle.turn }),
+    });
+    if (!support) return tooMany();
+    const { byA, allowedTags, narrowPassed, index, totals } = support;
     if (!byA.size) return null;
-    const totals = [];
-    const index = new Map();
-    for (const sums of byA.values()) for (const t of sums) if (!index.has(t)) { index.set(t, totals.length); totals.push(t); }
-    if (totals.length > 4096) return tooMany();
     const ord = changeOrdinal;
     const table = new Map();
     for (const [g, [hp, , h]] of groupsOf(S, null)) {
@@ -9755,98 +9692,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       table.set(g, Int32Array.from(pairs));
     }
-    const allowedTags = () => {
-      const tags = new Set();
-      if (span) {
-        const liveHps = new Set([...(V.chain ? V.chain.keys() : V.knKeys)].map(k => KEY_HP[k]));
-        if (lasts.length === 1) {
-          const l = lasts[0];
-          const all = new Set(liveAmountsOf(l, null));
-          for (const [hp, sums] of byA) {
-            if (!liveHps.has(hp)) continue;
-            const byHp = l.change.dealtByHp?.get(hp);
-            for (const t of sums) {
-              const d = t - rest;
-              if (all.has(d) && (!byHp || byHp.has(d))) tags.add(hp + SPAN * index.get(t));
-            }
-          }
-          return tags;
-        }
-        const sums = sumOf(lasts.map(l => liveAmountsOf(l, null)));
-        for (const [hp, set] of byA) {
-          if (!liveHps.has(hp)) continue;
-          for (const t of set) if (!sums || sums.has(t)) tags.add(hp + SPAN * index.get(t));
-        }
-        return tags;
-      }
-      for (const [a, set] of byA) {
-        if (perA && !S.flat[off][a]) continue;
-        const sums = sumOf(lasts.map(l => liveAmountsOf(l, a)));
-        for (const t of sums || set) {
-          if (validTotals && !validTotals.has(t)) continue;
-          const ti = index.get(t);
-          if (ti !== undefined) tags.add(a + SPAN * ti);
-        }
-      }
-      return tags;
-    };
-    const narrowPassed = (passed, forward) => {
-      let changed = false;
-      const fits = new Map();
-      for (const x of passed) {
-        const a = x % SPAN;
-        if (!fits.has(a)) fits.set(a, new Set());
-        fits.get(a).add(totals[Math.floor(x / SPAN)]);
-      }
-      const all = new Set([...fits.values()].flatMap(set => [...set]));
-      if (span && stillSince(V, lasts.at(-1).change)) {
-        const next = new Map();
-        for (const [k, hs] of V.chain) {
-          const want = fits.get(KEY_HP[k]);
-          const was = span.get(k);
-          if (!want || !was) continue;
-          const keep = hs.filter(h => was.some(h0 => h0 >= h && want.has(rest + h0 - h)));
-          if (keep.length < hs.length) changed = true;
-          if (keep.length) next.set(k, keep);
-        }
-        if (next.size < V.chain.size) changed = true;
-        V.chain = next;
-      } else if (perASpan && stillSince(sameVictim, lasts.at(-1).change)) {
-        const next = new Map();
-        for (const [k, hs] of sameVictim.chain) {
-          const was = perASpan.get(k);
-          if (!was) continue;
-          const keep = hs.filter(h => was.some(h0 => h0 >= h && all.has(rest + h0 - h)));
-          if (keep.length < hs.length) changed = true;
-          if (keep.length) next.set(k, keep);
-        }
-        if (next.size < sameVictim.chain.size) changed = true;
-        sameVictim.chain = next;
-      }
-      if (span && lasts.length === 1) {
-        const byHp = new Map([...fits].map(([hp, set]) => [hp, new Set([...set].map(t => t - rest))]));
-        if (shrinkDealtByHp(lasts[0].change, byHp)) changed = true;
-      }
-      for (const [i, l] of lasts.entries()) {
-        const others = new Map();
-        const ok = new Set();
-        for (const [v, set] of l.byA) {
-          const want = perA ? fits.get(v) : all;
-          if (!want?.size) continue;
-          const key = perA ? v : -1;
-          if (!others.has(key)) others.set(key, sumOf(lasts.filter((_, j) => j !== i).map(o => liveAmountsOf(o, perA ? v : null))));
-          const rests = others.get(key);
-          for (const d of set) {
-            if (l.change.dealtOk && !l.change.dealtOk.has(v * HP_BITS + d)) continue;
-            if (!rests) { ok.add(v * HP_BITS + d); continue; }
-            for (const t of want) if (rests.has(t - d)) { ok.add(v * HP_BITS + d); break; }
-          }
-        }
-        if (shrinkDealtOk(l.change, ok)) changed = true;
-        if (forward) narrowDealt(l.victim, l.change, l.change.dealtOk, { what, turn: battle.turn });
-      }
-      return changed;
-    };
     const after = (passed) => { narrowPassed(passed, true); };
     const narrowFromPassed = passed => narrowPassed(passed, false);
     const via = span ? { rec: V, dim: 'hp' } : perA ? { rec: S, stat: off } : null;
@@ -10752,37 +10597,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const entry = V?.history.at(-1);
     if (!entry || entry.change !== vChange || V.pending.length || !vChange.table) return;
     const before = record ? measure(V) : null;
-    if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
-      && !vChange.byKey
-      && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
-      narrowDealtGroups(V, entry, vChange, ok, !VERIFY_ROWS && !VERIFY_TRACE);
-      if (!record) return;
-      const cut = cutOf(V, before);
-      if (cut) events.push({ turn: by.turn ?? battle.turn, what: by.what, cuts: [cut] });
-      return;
-    }
-    const next = new Map();
-    for (const [k, hs] of entry.pre) {
-      const now = V.chain.get(k);
-      if (!now) continue;
-      const left = new Set(now);
-      const hp = KEY_HP[k];
-      const gk = keyGroup(vChange, k);
-      const out = new Set();
-      for (const h of hs) {
-        const g = gk * HP_BITS + h;
-        const fatal = entry.survived ? vChange.lethal?.get(g) : null;
-        const pairs = vChange.table.get(g) || [];
-        for (let j = 0; j < pairs.length; j++) {
-          if (fatal && !fatal[j]) continue;
-          const h2 = fatal ? 1 : pairs[j] % HP_BITS;
-          const v = Math.floor(pairs[j] / HP_BITS) % SPAN;
-          if (left.has(h2) && ok.has(v * HP_BITS + h - h2) && (!vChange.dealtByHp || vChange.dealtByHp.get(hp)?.has(h - h2))) out.add(h2);
-        }
-      }
-      if (out.size) next.set(k, [...out]);
-    }
-    V.chain = next;
+    applyDealt(V, entry, vChange, ok, !VERIFY_ROWS && !VERIFY_TRACE);
     if (!record) return;
     const cut = cutOf(V, before);
     if (cut) events.push({ turn: by.turn ?? battle.turn, what: by.what, cuts: [cut] });
