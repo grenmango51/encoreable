@@ -5615,9 +5615,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (after === before || Math.sign(after) !== Math.sign(before)) continue;
               if (Math.sign(after - before) !== Math.sign(parseFloat(got[3]) - parseFloat(want[3]))) continue;
               const trial = await test(replace(best.sets, slot, patch), best);
-              if (!trial || !better(trial.score, best.score)) continue;
+              if (!trial) continue;
               if (better(trial.score, next.score)) next = trial;
               if (further()) break experiments;
+              // A knockout hides how far the stronger variant overshot.
+              // Refit it too when the two hits bracket the recorded HP.
+              const changed = difference(trial);
+              if (!better(trial.score, best.score) && !(changed.turn === diff.turn && changed.index === diff.index &&
+                  changed.actual === `|-damage|${want[2]}|0 fnt` && parseFloat(got[3]) > parseFloat(want[3]))) continue;
               await solveHits(trial, [[false, true]]);
               if (further()) break experiments;
             }
