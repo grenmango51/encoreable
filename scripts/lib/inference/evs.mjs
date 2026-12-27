@@ -693,6 +693,9 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const alive = new Uint8Array(maximum.values.length);
   let supported = 0n;
   const adjacent = prior && prior.at === previous;
+  // A change of defending stat still has to start at an HP the
+  // preceding hit could reach. Keep its masks only at those starts.
+  const back = !roll && adjacent && !same && prior.axis ? new Map() : null;
   const trail = roll || (same && prior?.trail) ?
     { roll, adjacent, prior: same ? prior?.trail : null, steps: new Map() } : null;
   const remember = () => chains.set(rec, { at, next, union, axis, trail });
@@ -706,6 +709,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const max = maximum.values[i];
       if (same && prior) mask &= (adjacent ? prior.next.get(max)?.get(first) : prior.union.get(max)) ?? 0n;
       if (!mask) return;
+      if (back) back.set(max, (back.get(max) || 0n) | prior.next.get(max).get(first));
       if (trail) {
         if (!trail.steps.has(max)) trail.steps.set(max, []);
         trail.steps.get(max).push({ first, last, mask });
@@ -721,7 +725,12 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const { maxhp, hp } = rec.pokemon;
       const control = next.get(maxhp)?.get(hp);
       if (!control || axis && !(control & storedBit(axis.own))) return false;
+      if (back && !((back.get(maxhp) || 0n) & storedBit(prior.axis.own))) return false;
       remember();
+      if (back) {
+        const old = rec.links?.get(prior.axis.stat);
+        if (old) old.support = old.support.map((mask, i) => mask & (back.get(maximum.values[i]) || 0n));
+      }
       if (axis) {
         const links = (rec.links ??= new Map());
         const old = links.get(axis.stat);
