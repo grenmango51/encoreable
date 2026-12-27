@@ -402,6 +402,11 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
       if (pinned && `p${s + 1}:${i}` === pinned && orig && !orig.boxes) return orig;
       if (!orig) return rSet;
       const patch = {};
+      // Reading the entrance as a disguise can erase the only sighting
+      // of the teammate it copied. Keep that appearance on the bench.
+      if (orig.boxes?.entered && !rSet.boxes?.entered) {
+        Object.assign(patch, { name: orig.name, shiny: orig.shiny, gender: orig.gender });
+      }
       if (rSet.boxes?.ability === 'assumed' && orig.ability) {
         if (shownAbilities(dex, rSet.species).some(a => toID(a) === toID(orig.ability))) patch.ability = orig.ability;
       }
