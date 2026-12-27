@@ -5476,7 +5476,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const slot of paceItems) {
         if (further() || done()) return;
         const bare = await test(replace(best.sets, slot, { item: '' }), best);
-        if (bare && readable(bare)) await solveHits(bare);
+        if (bare && better(bare.score, next.score)) next = bare;
+        if (bare && !further() && readable(bare)) await solveHits(bare);
       }
       if (!further()) await tryTurned();
       if (!further()) await solveHealed();
