@@ -760,7 +760,8 @@ function supportingRolls(trail, max, k) {
 // stat could reach it. A later hit on the same stat must follow one
 // of those paths, even with a recovery or other observed callback in
 // between. Keep only the union at the maximum after a gap, and drop
-// the stat link when a hit reads a different input.
+// the stat link when a hit reads a different input. At the handoff,
+// keep earlier values only where the new hit can start.
 function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const prior = chains.get(rec);
   const same = !input || prior?.axis?.space === input.space;
@@ -769,6 +770,8 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const alive = new Uint8Array(maximum.values.length);
   let supported = 0n;
   const adjacent = prior && prior.at === previous;
+  const earlier = adjacent && !same && prior.axis && rec.links?.get(prior.axis.stat);
+  const reached = earlier && maximum.values.map(() => 0n);
   const trail = roll || (same && prior?.trail) ?
     { roll, adjacent, prior: same ? prior?.trail : null, steps: new Map() } : null;
   const remember = () => chains.set(rec, { at, next, union, axis, trail });
@@ -782,6 +785,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const max = maximum.values[i];
       if (same && prior) mask &= (adjacent ? prior.next.get(max)?.get(first) : prior.union.get(max)) ?? 0n;
       if (!mask) return;
+      if (earlier) reached[i] |= prior.next.get(max)?.get(first) ?? 0n;
       if (trail) {
         if (!trail.steps.has(max)) trail.steps.set(max, []);
         trail.steps.get(max).push({ first, last, mask });
@@ -798,6 +802,9 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const { maxhp, hp } = rec.pokemon;
       const control = next.get(maxhp)?.get(hp);
       if (!control || axis && !(control & storedBit(axis.own))) return false;
+      if (earlier && (reached[maximum.values.indexOf(maxhp)] & storedBit(earlier.axis.own))) {
+        earlier.support = earlier.support.map((mask, j) => mask & reached[j]);
+      }
       remember();
       if (axis) {
         const links = (rec.links ??= new Map());
