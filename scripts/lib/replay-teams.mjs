@@ -531,6 +531,15 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
         return candidate;
       }
     }
+    // The validator checks fixed event IVs but does not supply them.
+    // Retry a rejected guess with the whole table, even on an unseen lead.
+    if (!set.ivs) for (const { ivs } of validator.getEventOnlyData(species)?.eventData || []) {
+      if (!ivs) continue;
+      const event = { ...set, ivs: TeamValidator.fillStats(ivs, 31) };
+      Object.defineProperty(event, 'boxes', { value: boxes });
+      const candidate = guess(event, true, keepGender);
+      if (candidate) return candidate;
+    }
     // A wildcard is still a wildcard if the base forme is banned.
     // Ask the same validator about its siblings without claiming that
     // the replay revealed the first one it accepts.
