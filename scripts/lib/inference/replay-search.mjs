@@ -5366,11 +5366,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (want[1] === '-damage' && Number.isFinite(best.score[2])) {
         const previous = turns[diff.turn][diff.index - 1]?.split('|');
         if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
-          const { hits } = await readHits(best, slots, turns, channel, diff, halves);
+          const { hits, splits } = await readHits(best, slots, turns, channel, diff, halves);
           const giver = hits.find(h => h.turn === diff.turn && h.index === diff.index)?.given?.slot;
           if (giver && !giver.pinned && !giver.max) {
-            for (const patch of nearbyHp(formatid, best.sets[giver.s][giver.i], training)) {
-              if (await tryChange(giver, patch)) break experiments;
+            const nearby = slot => nearbyHp(formatid, best.sets[slot.s][slot.i], training);
+            const patches = nearby(giver);
+            for (const patch of patches) if (await tryChange(giver, patch)) break experiments;
+            // Where the HP came from a shared change, both maxima can
+            // have to move together to keep the two earlier displays.
+            const pair = splits.findLast(pair => pair.some(x => x.slot === giver));
+            const other = pair?.find(x => x.slot !== giver)?.slot;
+            if (other && !other.pinned && !other.max) {
+              for (const partner of nearby(other).slice(0, 4)) {
+                if (await tryChange(other, partner)) break experiments;
+                for (const patch of patches.slice(0, 8)) {
+                  if (await tryChange(giver, patch, best, { slot: other, patch: partner })) break experiments;
+                }
+              }
             }
           }
         }
