@@ -4043,6 +4043,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(by, trial, patch);
         if (!level(solved.score, base.score) || difference(solved).actual === d.actual) continue;
+        // Sparing the drop can put the holder ahead of the move that
+        // knocked it out. Keep that correction for the hidden choice.
+        if (actorsOf(difference(solved))[1] === slot) {
+          const model = new Battle({ formatid });
+          try { if (await tryLater(model, solved)) return true; } finally { model.destroy(); }
+        }
         const moved = [...before, id];
         if (await trySparing(solved, moved) || await tryAnnouncement(solved, new Set([...before.flatMap(id => [`${id}:item`, `${id}:ability`]), ...Object.keys(patch).map(field => `${by.side}:${by.i}:${field}`)]))) return true;
       }
