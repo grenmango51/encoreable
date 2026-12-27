@@ -340,8 +340,15 @@ function balloonFirst(lines) {
   const out = lines.slice();
   for (let i = 2; i < out.length; i++) {
     const holder = /^\|-item\|([^|]*)\|Air Balloon$/.exec(out[i])?.[1];
-    if (holder && out[i - 1].startsWith(`|-start|${holder}|`) && /\|ability: (?:Quark Drive|Protosynthesis)$/.test(out[i - 2]) &&
-      out[i - 2].startsWith(`|-activate|${holder}|`)) out.splice(i - 2, 0, ...out.splice(i, 1));
+    if (!holder || !out[i - 1].startsWith(`|-start|${holder}|`)) continue;
+    const [, who, name] = /^\|-activate\|([^|]+)\|ability: (Quark Drive|Protosynthesis)$/.exec(out[i - 2]) || [];
+    if (who !== holder) continue;
+    // An ability triggered by a new field runs with that change,
+    // before the holder's own entry effects even today.
+    const ability = Dex.abilities.get(name), field = out[i - 3];
+    if (ability.onTerrainChange && field?.startsWith('|-fieldstart|') ||
+        ability.onWeatherChange && field?.startsWith('|-weather|')) continue;
+    out.splice(i - 2, 0, ...out.splice(i, 1));
   }
   return out;
 }
