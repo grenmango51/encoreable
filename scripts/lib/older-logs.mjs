@@ -582,12 +582,13 @@ function crowned(lines) {
 
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
-// seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
+// stat items and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
 // Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy, and
 // a Berry triggered by the entrance comes last.
 export const SWITCHES_TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
+  [1, /^\|-enditem\|([^|]*)\|Room Service$/, /^\|-unboost\|([^|]*)\|.*\|\[from\] item: Room Service$/],
   [1, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/],
   [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/, null, true],
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/, null, true],
