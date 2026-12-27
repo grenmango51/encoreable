@@ -67,11 +67,16 @@ export default async ({ played, bench, spare }) => {
       knowledge: makeKn(), cache: new Map(), simCache, record: false, joints: false,
       hidden: hiddenDoubles, natureHits: { project: 'p2:0' }, focusSet: new Set(['p2:0']),
     });
-    // Second pass with a brand-new per-inputLog cache, sharing only simCache.
+    // Second pass with a brand-new per-inputLog cache AND a different hidden
+    // equipment set (distinct closedCache sub-map), sharing only simCache.
+    const hiddenAlt = {
+      'p2:0': { items: ['', 'Assault Vest', 'Choice Band'], abilities: ['Intimidate', 'Blaze'] },
+      'p2:1': hiddenDoubles['p2:1'],
+    };
     await evidencePass({
       inputLog: doublesGame.inputLog, observed: doublesGame.observed, channel: 1,
       knowledge: makeKn(), cache: new Map(), simCache, record: false, joints: false,
-      hidden: hiddenDoubles, natureHits: { project: 'p2:0' }, focusSet: new Set(['p2:0']),
+      hidden: hiddenAlt, natureHits: { project: 'p2:0' }, focusSet: new Set(['p2:0']),
     });
   } finally {
     if (prevVerify === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;

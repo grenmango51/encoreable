@@ -4721,13 +4721,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const keys = table.__oldest ||= table.keys();
     table.delete(keys.next().value);
   };
-  const internHitSig = (sig) => {
-    if (simCache === cache) return sig;
-    const ids = (simCache.__sigIds ||= new Map());
+  const internHitSig = (sig, store = simCache) => {
+    if (store === cache) return sig;
+    const ids = (store.__sigIds ||= new Map());
     let id = ids.get(sig);
     if (id === undefined) {
       if (ids.size >= MAX_SIM_SIGS) evictOldest(ids);
-      id = (simCache.__nextSigId = (simCache.__nextSigId || 0) + 1);
+      id = (store.__nextSigId = (store.__nextSigId || 0) + 1);
       ids.set(sig, id);
     }
     return id;
@@ -7296,7 +7296,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const patchKey = patches => JSON.stringify(patches.map(p => [p.pokemon === source ? 0 : p.pokemon === target ? 1 : p.pokemon.fullname, p.stats, p.maxhp, p.hp]));
     const altBuckets = !ev && !readTraining && hit.alts && !checkingHidden && !checkHiddenRows && !hiddenTaint && !hit.onReal
       ? hit.alts.map(alt => {
-        const sig = withHidden(alt, () => internHitSig(buildHitSig(source, target, hit)));
+        const sig = withHidden(alt, () => internHitSig(buildHitSig(source, target, hit), pureCache));
         return alternativeRows(pureCache, `alt|${patchShape}|${sig}`);
       })
       : null;
@@ -7341,7 +7341,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // values. A class number is local to the pass. Instead key by the
       // actual patches handed to dryRow, under the same prepared assignment.
       const shared = !ev && !readTraining && !hit.alts && prepared && !checkingHidden && !checkHiddenRows &&
-        !hiddenTaint && !hit.onReal && alternativeRows(pureCache, `prep|${patchShape}|${internHitSig(buildHitSig(source, target, hit))}`);
+        !hiddenTaint && !hit.onReal && alternativeRows(pureCache, `prep|${patchShape}|${internHitSig(buildHitSig(source, target, hit), pureCache)}`);
       const alternativeRow = (patches, run) => {
         if (!shared?.rows || hiddenTaint || checkingHidden) return run(false);
         const key = patchKey(patches);
