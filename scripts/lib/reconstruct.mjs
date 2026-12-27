@@ -3814,6 +3814,10 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       // unless that Pokemon can have nothing else.
       const [real, tried] = [wantHard, gotHard].map(lines => diff.index >= 0 && heldHit(lines, diff.index));
       const certain = held => {
+        // The matching single-turn announcement already identifies the
+        // effect even when only the trial hit triggered its activation.
+        if (diff.actual.startsWith('|-activate|') &&
+            wantHard.slice(0, diff.index).includes(diff.actual.replace('|-activate|', '|-singleturn|'))) return true;
         const bearer = battle.sides.flatMap(side => side.active).find(p => p && held.split('|')[2] === `${p.side.id}${'abc'[p.position]}: ${p.name}`);
         return bearer && (guessed && !guessed.includes(bearer.side.id) ||
           diff.actual.startsWith('|-ability|') && new Set(Object.values(bearer.baseSpecies.abilities)).size === 1);
