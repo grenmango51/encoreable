@@ -1590,7 +1590,8 @@ const constant = key => `${key}, same amount`;
 export function learnShares(shares, log) {
   const before = new Map(), count = countCauses();
   let acted;
-  for (const line of log) {
+  for (let i = 0; i < log.length; i++) {
+    const line = log[i];
     const p = line.split('|');
     if (p[1] === 'move') acted = line;
     if (p[1] === '-status') count(p);
@@ -1598,6 +1599,9 @@ export function learnShares(shares, log) {
     const who = `${identSide(p[2])} ${identName(p[2])}`, was = before.get(who);
     const [hp, max] = hpToken(p).split('/').map(Number);
     before.set(who, max ? hp : 0);
+    // Keep what a survival effect left in this trial. At low levels even
+    // one remaining HP can print as different percentages.
+    if (hp === 1 && heldHit(log, i - 1)) shares.set(log[i - 1], hp);
     const cause = shareName(line, acted), times = count(p, cause), name = max && was && hp !== max && cause;
     if (!name) continue;
     const lost = Math.abs(hp - was);
@@ -1659,13 +1663,15 @@ function lastOf(token, { amount, max }) {
 // as `given`: the maximum and the share by `drainedBy`.
 export function unshownBy(formatid, set, shares, slot, turns) {
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const shown = [], names = [], times = [], gifts = [], tokens = new Map(), count = countCauses();
+  const shown = [], names = [], times = [], gifts = [], survived = [], tokens = new Map(), count = countCauses();
   let acted, before;
   for (const line of turns.flat()) {
     const p = line.split('|');
     if (p[1] === 'move') acted = line;
     if (p[1] === '-status') count(p);
     if (about(p)) {
+      const left = shares.get(before);
+      survived.push(left && p[1] === '-damage' && before.split('|')[2] === p[2] && left);
       shown.push(line);
       names.push(shareName(line, acted));
       times.push(count(p, names.at(-1)));
@@ -1697,6 +1703,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       const p = line.split('|'), last = token, held = hidden;
       token = hpToken(p);
       const all = displays.get(token) || [];
+      if (survived[i] && all.length && !all.includes(survived[i])) wrong++;
       if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
       hidden = all;
       // Below a hundred HP some percentages are never shown at all.
