@@ -5005,6 +5005,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
+    const paceItems = new Set();
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
       const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
@@ -5046,6 +5047,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 if (!fit.length || fit.unpaced || fit.unfit) continue;
                 const edited = await test(replace(trial.sets, slot, fit[0].patch), trial, 'speeds');
                 if (edited && reach(edited) || done()) return top;
+              }
+            }
+            // Giving a target the Speed to beat an earlier holder
+            // can leave it too few points to survive a later hit.
+            if (start === best && !round && !health && !paced) {
+              const hurt = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`)?.target;
+              for (const { fast, slow: { slot } } of read.paces) {
+                if (hurt && fast.slot === hurt && slot?.items.length && !slot.pinned &&
+                    validator.dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) paceItems.add(slot);
               }
             }
             for (const hit of read.hits) known.set(hit.key, hit);
@@ -5463,6 +5473,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
+      for (const slot of paceItems) {
+        if (further() || done()) return;
+        const bare = await test(replace(best.sets, slot, { item: '' }), best);
+        if (bare && readable(bare)) await solveHits(bare);
+      }
       if (!further()) await tryTurned();
       if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
