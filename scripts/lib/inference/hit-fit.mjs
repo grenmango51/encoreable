@@ -539,12 +539,24 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (own && !other) continue;
       if (other) {
         const user = `${other.mon.side.id} ${other.mon.name}`, seen = lines.slice(0, lines.indexOf(line)).findLast(x => x.who === user);
-        const had = seen && behind(seen) || [other.hp / other.max, other.hp / other.max];
+        // When the hit read both HPs and left exactly the user's, fit
+        // that whole number on both histories. An earlier roll on the
+        // user can change it without changing any of the user's displays.
+        let exact;
+        if (own && seen?.shown && line.shown && !seen.held && !line.held && seen.who !== line.who &&
+            seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
+          line.equal = seen;
+          exact = { room: max => wholes(line, max), amounts: times => {
+            const range = wholes(seen, Math.round(other.max * times));
+            return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
+          } };
+        }
+        const had = exact ? seen.shown : seen && behind(seen) || [other.hp / other.max, other.hp / other.max];
         // What it takes, or what it leaves where both are asked for, is the user's HP.
-        found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(hit.target), max: hit.max, leaves: Boolean(own),
+        found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(hit.target), max: hit.max, leaves: Boolean(own), exact,
           given: { slot: owners.get(other.mon), value: other.max }, top: had[1] * other.max, low: had[0] / had[1],
           // The user's HP is a whole number already, so nothing is cut here.
-          takes: own ? [is[0] - 1e-6, is[1] + 1e-6] : [was[0] - is[1] - 1e-6, is[1] === 0 ? Infinity : was[1] - is[0] + 1e-6] });
+          takes: exact ? line.shown : own ? [is[0] - 1e-6, is[1] + 1e-6] : [was[0] - is[1] - 1e-6, is[1] === 0 ? Infinity : was[1] - is[0] + 1e-6] });
         continue;
       }
       found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, target: owners.get(hit.target), max: hit.max,
@@ -753,7 +765,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     if (overtaken) keep(overtaken);
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
-    const exact = new Map(found.filter(hit => hit.exact).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
+    const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
     for (const { who, at, turn, index, now, max, last, held, stay, step, shown, portion, meets, ofRest } of lines) {
       const slot = holders.get(who);
       if (!slot || !max) continue;
@@ -938,8 +950,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     if (!groups.has(who)) groups.set(who, [who]);
     // The last hit used what was left. Its share and the HP it
     // changes can both vary while the earlier displays stay put.
-    const previous = lines[i - 1];
-    if (ofRest && left === previous && left.who !== who) {
+    const previous = line.equal || lines[i - 1];
+    if (line.equal) {
+      paired.set(line, { other: previous, amounts: (a, b) => [[b, b]] });
+    } else if (ofRest && left === previous && left.who !== who) {
       paired.set(left, { other: line, amounts: (a, b) => a === left.last.now ? [[left.now, b + line.by]] :
         ofRest.sharesOf(a).map(x => [left.now, b + Math.sign(line.by) * x]) });
     } else if (meets && !meets.first && meets.other === previous) {
