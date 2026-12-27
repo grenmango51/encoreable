@@ -69,8 +69,7 @@ const axisAt = (support, input, width = 1) => support[Math.floor(input / width)]
 
 // A branch is a disjoint product for one HP input. All its tables
 // apply together. Independent readings (e.g. after a pin) intersect.
-function alternatives(axes) {
-  if (!axes.some(a => a.branch != null)) return [axes];
+function splitReadings(axes) {
   const families = new Map(), common = [];
   for (const a of axes) {
     if (a.branch == null) { common.push(a); continue; }
@@ -78,6 +77,11 @@ function alternatives(axes) {
     if (!families.has(family)) families.set(family, []);
     (families.get(family)[a.branch] ||= []).push(a);
   }
+  return { common, families };
+}
+
+function alternatives(axes) {
+  const { common, families } = splitReadings(axes);
   let plans = [common];
   for (const choices of families.values()) plans = plans.flatMap(plan => choices.map(c => plan.concat(c)));
   return plans;
@@ -296,10 +300,15 @@ function acceptsSet(kn, evs, nature, ivs) {
     const pairs = kn.conditional[s] ? group(kn.conditional[s])?.pairs : kn.pairs[s];
     if (!((pairs?.[ev] ?? allIVs) & bit(iv))) return false;
   }
-  if (!alternatives(kn.axes).some(plan => plan.every(({ by = 'hp', width, stat, groups }) => {
+  // For a fixed set, each independent reading only needs one
+  // matching branch. Do not materialize their Cartesian product.
+  const fits = ({ by = 'hp', width, stat, groups }) => {
     const table = group(groups)?.support;
     return table && (BigInt('0x' + axisAt(table, input(by), width)) & storedBit(input(stat)));
-  }))) return false;
+  };
+  const { common, families } = splitReadings(kn.axes);
+  if (!common.every(fits)) return false;
+  for (const choices of families.values()) if (!choices.some(plan => plan.every(fits))) return false;
   if (!kn.link) return true;
   const { hp, stat, groups } = kn.link;
   const maximum = inputAt(hp, evs.hp ?? 0)[ivs.hp ?? kn.ivCap];
@@ -633,9 +642,18 @@ export function evSummary(kn) {
   };
 }
 
+function lastSummary(kn, summaries) {
+  const prior = summaries?.get(kn);
+  if (!prior) return evSummary(kn);
+  if (globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS && JSON.stringify(prior) !== JSON.stringify(evSummary(kn))) {
+    throw new Error('VERIFY_ROWS stale EV summary');
+  }
+  return prior;
+}
 
-function cut(rec, before) {
+function cut(rec, before, summaries) {
   const after = evSummary(rec.kn);
+  summaries?.set(rec.kn, after);
   const narrowed = STAT_IDS.filter(s => after.stats[s]?.count !== before.stats[s]?.count);
   const initial = Object.entries(after.initialStats || {}).filter(([s, row]) =>
     row.count !== before.initialStats?.[s]?.count);
@@ -1831,7 +1849,7 @@ function packedBranches(maximum, stats, products, branches) {
 // with different items. Join their completed rows by the initial item,
 // leaving the other equipment free to differ. The fallback checks the
 // first stat against each other one separately, keeping more.
-function heldLinks(heldStats, refused, events, turn) {
+function heldLinks(heldStats, refused, events, turn, summaries) {
   const holders = new Map();
   for (const [space, { rec, stat, possible, links }] of heldStats) {
     if (!holders.has(rec)) holders.set(rec, []);
@@ -1873,9 +1891,9 @@ function heldLinks(heldStats, refused, events, turn) {
       rows.push({ by: first.stat, stat: other.stat, groups });
     }
     if (!rows.length) continue;
-    const before = evSummary(kn);
+    const before = lastSummary(kn, summaries);
     intersectEVs(kn, { axes: rows, pairs: {} });
-    const change = cut(rec, before);
+    const change = cut(rec, before, summaries);
     if (change.after < change.before) events.push({
       turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
     });
@@ -2176,13 +2194,13 @@ function readTraining(context) {
           }
         }
         if (rec.endpoints) (kn.axes ||= []).push(...rec.endpoints);
-        const change = cut(rec, before);
+        const change = cut(rec, before, context.summaries);
         if (change.after < change.before) events.push({
           turn: battle.turn, what: `${rec.name}'s linked investments`,
           shown: `HP and ${names.join(' and ')} across observed hits`, cuts: [change],
         });
       }
-      heldLinks(heldStats, refused, events, battle.turn);
+      heldLinks(heldStats, refused, events, battle.turn, context.summaries);
     },
     result: () => ({ checks, events, refused, hiddenTaint: tainted() }),
   };
@@ -2307,13 +2325,18 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     equipment.set(id, choices);
     if (items.length > 1 || abilities.length > 1) hidden[id] = choices;
   }
+  // Once the live observations finish there are only three steps:
+  // HP links, item links, then the shared reader's hits. Each cut's
+  // result is the next step's starting point and the last is final.
+  // Never reuse a summary during the mutable simulator walk.
+  const summaries = new Map();
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
     const covered = new Set();
     const date = Date.parse(options.battleDate ?? battleDateOf(observed));
     const sideSlots = date < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
-      readTraining: context => readTraining({ ...context, covered, sideSlots, date }) });
+      readTraining: context => readTraining({ ...context, covered, sideSlots, date, summaries }) });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
@@ -2329,9 +2352,9 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);
           if (kn.known || !rec.seen || (!rec.natureSupport && rec.keys.length === EV_INPUTS)) continue;
-          const before = evSummary(kn);
+          const before = lastSummary(kn, summaries);
           intersectHits(kn, rec);
-          const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before);
+          const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before, summaries);
           if (change.after < change.before) events.push({ turn: extra.reach,
             what: `${change.pokemon}'s HP history`, shown: 'Stored stats and HP across observed hits', cuts: [change] });
         }
@@ -2343,6 +2366,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
+    summaries.clear();
     // Discard the item reading that used those same stat rows.
     for (const [id, choices] of equipment) choices.items = survivingItems.get(id);
     for (const { kn } of units) {
@@ -2361,7 +2385,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   const pokemon = units.map(({ s, i, id, side, name, set, kn, used }) => ({
     id, side, name, known: kn.known, species: set.boxes?.species === 'assumed' ? null : set.species,
     seen: kn.known || seen.has(id), used: picks[s][i], usedIVs: used.ivs,
-    from, ...evSummary(kn), teraTypes: possibleTeraTypes(validator, set),
+    from, ...lastSummary(kn, summaries), teraTypes: possibleTeraTypes(validator, set),
     contains: (evs, nature, ivs) => acceptsEVs(kn, evs, nature, ivs),
   }));
   return {
