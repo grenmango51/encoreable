@@ -54,6 +54,31 @@ Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
   onBegin() { roundDown(this); },
 };
 
+// From a8cdef75c to d59e57bc5 the delayed attack could miss its
+// slot altogether. When its occupant had already fainted, the only
+// visible difference was this hint. Keep every actual hit.
+export const SILENT_DELAY = 'Silent Delay Mod';
+const FAINTED_TARGET = ' did not hit because the target is fainted.';
+export function delayWasSilent(lines, date) {
+  if (!(date >= Date.UTC(2024, 11, 1, 16, 8) && date < Date.UTC(2024, 11, 17, 4, 8, 3)) ||
+      !lines.includes('|gametype|doubles') || lines.some(l => l.endsWith(FAINTED_TARGET))) return false;
+  const moves = lines.filter(l => l.startsWith('|move|') && Dex.moves.get(l.split('|')[3]).flags?.futuremove);
+  if (moves.length !== 1) return false;
+  const [, , user, , target] = moves[0].split('|');
+  return /^p[12][ab]: /.test(target) && user[2] !== target[2] &&
+    lines.slice(lines.indexOf(moves[0]) + 1).some(l => l.startsWith(`|faint|${target.slice(0, 3)}: `));
+}
+function silentDelay(battle) {
+  const { hint } = battle;
+  battle.hint = function (message, ...args) {
+    if (!message.endsWith(FAINTED_TARGET)) return hint.call(this, message, ...args);
+  };
+}
+Dex.data.Rulesets[toID(SILENT_DELAY)] = {
+  effectType: 'Rule', name: SILENT_DELAY, desc: 'Omits the delayed attack hint for an already fainted target',
+  onBegin() { silentDelay(this); },
+};
+
 // Before efe494857 Showdown announced a redirection on release only.
 // A move that finishes on the first turn can still announce it then.
 export const SILENT_CHARGE = 'Silent Charge Mod';
@@ -219,6 +244,7 @@ export function printAsBefore(battle) {
   if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
+  if (battle.ruleTable.has(toID(SILENT_DELAY))) silentDelay(battle);
   if (battle.ruleTable.has(toID(SILENT_CHARGE))) silentCharge(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
