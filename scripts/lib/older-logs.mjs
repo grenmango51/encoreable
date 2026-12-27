@@ -435,6 +435,15 @@ function gen3(lines) {
     const entered = [];
     for (let k = i; k < last; k++) {
       const pokemon = out[k].split('|')[2];
+      // Spikes now precede the entrant's cure. Its status was still
+      // present when the simulator printed the damage.
+      const status = out[k].split('|')[4]?.split(' ')[1];
+      if (status) {
+        const cure = out.indexOf(`|-curestatus|${pokemon}|${status}|[msg]`, last);
+        if (cure >= last && cure < end) for (let j = cure + 1; j < end; j++) {
+          if (ownOf(pokemon)(out[j]) && out[j].startsWith('|-damage|')) out[j] = out[j].replace(/(\|\d+\/\d+)\|/, `$1 ${status}|`);
+        }
+      }
       const own = out.slice(last, end).filter(ownOf(pokemon));
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
