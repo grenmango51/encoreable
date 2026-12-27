@@ -2017,6 +2017,12 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     for (const [side, i] of possible) beforeTurn = Math.min(beforeTurn, illusionEntrances(lines, formatid, side, i).before);
   }
   if (beforeTurn < Infinity) uncertain(beforeTurn, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain from here');
+  // The new order witnesses both hits, but the first can change the
+  // second's inputs. Only the unchanged prefix can prove stat cuts.
+  if (built.report.reorderedSlots < beforeTurn) {
+    beforeTurn = built.report.reorderedSlots;
+    uncertain(beforeTurn, 'Stat evidence', 'the simultaneous slot effects were replayed in another order');
+  }
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && beforeTurn > 0;
   // Only trainingEvidence follows public replacements. A refutation

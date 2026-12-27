@@ -27,7 +27,7 @@ const beforeMoving = (lines, at, user) => {
 };
 const from = (lines, start, test) => {
   let end = start;
-  while (end < lines.length && test(lines[end])) end++;
+  while (end < lines.length && test(lines[end], end)) end++;
   return end;
 };
 
@@ -118,7 +118,12 @@ function announced(lines) {
     if (stays && lines[i - 1] !== trapped) return [trapped, line];
     if (/^\|-enditem\|.*\|\[from\] move: Knock Off$/.test(line)) return [`${line}|[of] ${user}`];
     if (/^\|-ability\|.*\|\[from\] move: Entrainment$/.test(line)) return [`${line}|[of] ${user}`];
-    if (/^\|-enditem\|.*\|\[from\] gem$/.test(line)) return [`${line}|[move] ${move}`];
+    // Since 5e8ead64b a condition that stops an attempted move names it too.
+    const stopped = /^\|-activate\|([^|]+)\|move: ([^|]+)$/.exec(line);
+    if (/^\|-enditem\|.*\|\[from\] gem$/.test(line) ||
+        stopped && stopped[1] === user && lines[i - 1] === `|move|${user}|${move}||[still]` && Dex.moves.get(stopped[2]).condition?.onTryMove) {
+      return [`${line}|[move] ${move}`];
+    }
     if (move === 'Axe Kick' && /^\|-damage\|.*\|\[from\] highjumpkick$/.test(line)) return [line.replace('highjumpkick', 'axekick')];
     return ALLIES.test(line) && lines[i + 1] !== SWAP_HINT ? [line, SWAP_HINT] : [line];
   });
@@ -189,8 +194,22 @@ function paidLast(lines) {
     if (!user) continue;
     const of = line => line.split('|')[2];
     const own = from(out, i + 1, line => line === `|faint|${user}` || of(line) === user && /^\|-(?:end\|.*\|\[silent\]|enditem\|.*\|\[eat\]|\w+\|.*\|\[from\] item: .*)$/.test(line));
+    // After 954c7e8fd the cost is still printed before the target's
+    // AfterMoveSecondary boost, but a faint it causes waits until after.
+    // Leave boosts triggered by the faint itself where they were.
+    const boost = /^\|-ability\|([^|]+)\|([^|]+)\|boost$/.exec(out[own]);
+    if (boost && out[i + 1] === `|faint|${user}` && out[i - 1]?.startsWith(`|-damage|${boost[1]}|`) &&
+        Dex.abilities.get(boost[2]).onAfterMoveSecondary && playedBefore(lines, Date.UTC(2026, 6, 15, 16, 27, 45))) {
+      const after = from(out, own + 1, line => of(line) === boost[1] && /^\|-(?:un)?boost\|/.test(line));
+      if (after > own + 1) out.splice(i + 1, after - i - 1, ...out.slice(own, after), ...out.slice(i + 1, own));
+      i = after - 1;
+      continue;
+    }
     let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
-    const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line));
+    const fell = from(out, end, (line, at) => of(line) !== user && (
+      /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line) ||
+      /^\|-end\|[^|]*\|ability: /.test(line) && out[at - 1] === `|faint|${of(line)}`
+    ));
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
     if (end > own) out.splice(i, end - i, ...out.slice(own, end), ...out.slice(i, own));
     i = Math.max(i, end - 1);
@@ -321,8 +340,15 @@ function balloonFirst(lines) {
   const out = lines.slice();
   for (let i = 2; i < out.length; i++) {
     const holder = /^\|-item\|([^|]*)\|Air Balloon$/.exec(out[i])?.[1];
-    if (holder && out[i - 1].startsWith(`|-start|${holder}|`) && /\|ability: (?:Quark Drive|Protosynthesis)$/.test(out[i - 2]) &&
-      out[i - 2].startsWith(`|-activate|${holder}|`)) out.splice(i - 2, 0, ...out.splice(i, 1));
+    if (!holder || !out[i - 1].startsWith(`|-start|${holder}|`)) continue;
+    const [, who, name] = /^\|-activate\|([^|]+)\|ability: (Quark Drive|Protosynthesis)$/.exec(out[i - 2]) || [];
+    if (who !== holder) continue;
+    // An ability triggered by a new field runs with that change,
+    // before the holder's own entry effects even today.
+    const ability = Dex.abilities.get(name), field = out[i - 3];
+    if (ability.onTerrainChange && field?.startsWith('|-fieldstart|') ||
+        ability.onWeatherChange && field?.startsWith('|-weather|')) continue;
+    out.splice(i - 2, 0, ...out.splice(i, 1));
   }
   return out;
 }
@@ -704,6 +730,44 @@ function crowned(lines) {
   });
 }
 
+// Until 7bb2fd186 slot effects were shuffled by side. A pair of
+// adjacent delayed attacks has two possible readings. Match the first
+// announcement Showdown makes, leaving it to reproduce every line of
+// both hits. Never move an HP line without its own target and effect.
+export function delayedOrder(header, lines) {
+  if (!Array.isArray(header) || !header.includes('|gen|9') || !header.includes('|gametype|singles')) return;
+  const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
+  if (!(stamp > 0 && stamp * 1000 < Date.UTC(2025, 0, 28, 22, 51, 17))) return;
+  function hit(i) {
+    const [, who, move] = /^\|-end\|(p[12]a: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
+    if (!who || !Dex.moves.get(move).flags.futuremove) return;
+    if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
+    let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
+    if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
+    end++;
+    if (lines[end] === `|faint|${who}`) end++;
+    return { who, end };
+  }
+  const pairs = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('|-end|')) continue;
+    const a = hit(i), b = a && hit(a.end);
+    if (!b || a.who[1] === b.who[1]) continue;
+    pairs.push([i, a.end, b.end]);
+    i = b.end - 1;
+  }
+  if (!pairs.length) return;
+  return printed => {
+    let aligned = lines;
+    for (const [i, mid, end] of pairs) {
+      if (printed[i] !== lines[mid]) continue;
+      if (aligned === lines) aligned = lines.slice();
+      aligned.splice(i, end - i, ...lines.slice(mid, end), ...lines.slice(i, mid));
+    }
+    return aligned;
+  };
+}
+
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
 // stat items and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
@@ -970,15 +1034,28 @@ const uncaught = lines => lines.filter((line, i) => {
 const unswapped = lines => lines.filter((line, i) => line !== '|-swapsideconditions' || !lines[i + 1]?.startsWith('|-fail|'));
 
 // Another server showed a move only after the type that Protean gave its user for it.
-const TYPED = /^\|-start\|([^|]*)\|typechange\|[^|]*\|\[from\] ability: (?:Protean|Libero)$/;
+const TYPED = /^\|-start\|([^|]*)\|typechange\|([^|]*)\|\[from\] ability: (?:Protean|Libero)$/;
 function heldStill(lines) {
-  const shown = new Set(), aimed = lines.map((line, i) => {
-    const [, kind, who, move, target] = lines[i + 2]?.split('|') || [];
-    if (line !== `|move|${who}|${move}||[still]` || kind !== '-anim' || TYPED.exec(lines[i + 1])?.[1] !== who) return line;
-    shown.add(i + 2);
-    return `|move|${who}|${move}|${target}`;
-  });
-  return aimed.filter((line, i) => !shown.has(i));
+  const out = lines.slice();
+  for (let i = 1; i + 1 < out.length; i++) {
+    const [, who, type] = TYPED.exec(out[i]) || [];
+    if (!who) continue;
+    const [, kind, actor, move, target, from] = inTodaysWords(out[i + 1]).split('|');
+    if (actor !== who) continue;
+    if (kind === '-anim' && out[i - 1] === `|move|${who}|${move}||[still]`) {
+      out[i - 1] = `|move|${who}|${move}|${target}`;
+      out.splice(i + 1, 1);
+    }
+    // Before 35e5fbbd7 the caller changed type. A called move
+    // of the same type can still announce that change itself.
+    if (kind !== 'move' || !out[i - 1].startsWith(`|move|${who}|`) || !playedBefore(lines, Date.UTC(2024, 5, 22, 3, 15, 38))) continue;
+    const caller = out[i - 1].split('|')[3];
+    if (from === `[from] move: ${caller}` &&
+        Dex.moves.get(caller).callsMove && Dex.moves.get(move).type === type) {
+      [out[i], out[i + 1]] = [out[i + 1], out[i]];
+    }
+  }
+  return out;
 }
 
 // Another server told of Battle Bond before what it raises, without the line that says an ability did it.
@@ -1070,13 +1147,16 @@ function fallenFirst(lines) {
 const NAMES_ITSELF = Date.UTC(2024, 1, 20);
 function switchedAlone(lines) {
   if (!playedBefore(lines, NAMES_ITSELF)) return lines;
-  const fallen = new Set();
+  const singles = lines.includes('|gametype|singles'), fallen = new Set();
   return lines.map((line, i) => {
     const [, kind, who = ''] = line.split('|'), slot = who.slice(0, 3);
     if (kind === 'faint') fallen.add(slot);
     if (kind === 'switch' || kind === 'drag') fallen.delete(slot);
     const ally = slot.slice(0, 2) + (slot[2] === 'a' ? 'b' : 'a');
-    return kind === '-fail' && fallen.has(ally) && line === `|-fail|${who}` && lines[i - 1] === `|move|${who}|Ally Switch||[still]` ? `${line}|move: Ally Switch` : line;
+    if ((!singles && !fallen.has(ally)) || line !== `|-fail|${who}`) return line;
+    // A caller can be named between the empty target and [still].
+    const move = lines[i - 1];
+    return move?.startsWith(`|move|${who}|Ally Switch||`) && move.endsWith('|[still]') ? `${line}|move: Ally Switch` : line;
   });
 }
 

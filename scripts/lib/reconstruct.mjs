@@ -39,6 +39,7 @@ import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
+import { delayedOrder } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
 
 const require = createRequire(import.meta.url);
@@ -136,7 +137,8 @@ export function verifiedReplay(observed, replayed, details = false) {
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
-  const want = hard(observed), got = hard(replayed);
+  const lines = hard(observed), got = hard(replayed);
+  const want = delayedOrder(observed, lines)?.(got) ?? lines;
   let i = 0, opening = 0, start = 0;
   while (i < want.length && got[i] === want[i]) {
     const m = /^\|turn\|(\d+)$/.exec(want[i++]);
@@ -1954,7 +1956,7 @@ const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
 
 // The observed turn stays what it is over every rebuild.
-const observedTurns = new WeakMap();
+const observedTurns = new WeakMap(), delayedTurns = new WeakMap();
 
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
@@ -1970,7 +1972,12 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
   };
   const hard = lines => battleLines(lines).filter(l => !soft(l));
   const seen = segments[k] || [];
-  if (!observedTurns.has(seen)) observedTurns.set(seen, hard(seen));
+  if (!observedTurns.has(seen)) {
+    const lines = hard(seen);
+    observedTurns.set(seen, lines);
+    const order = lines.some(l => l.startsWith('|-end|')) && delayedOrder(segments[0], lines);
+    if (order) delayedTurns.set(seen, order);
+  }
   let wantHard = observedTurns.get(seen);
   let gotHard = hard(onChannel(slice, channel));
   let exactUpTo = 0;
@@ -1984,6 +1991,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     exactUpTo = known.partial ? proved.length : Infinity;
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
+  if (!known) wantHard = delayedTurns.get(seen)?.(gotHard) ?? wantHard;
   if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
@@ -6947,6 +6955,12 @@ async function reconstructOnce({
     const lines = onChannel(run.rawLog, channel), entry = switchAfter(lines, lines.indexOf(last.actual, lines.lastIndexOf(`|turn|${last.turn}`)));
     if (entry) last.entry = entry;
   }
+  const reorderedSlots = complete && segments.findIndex((segment, k) => {
+    const order = delayedTurns.get(segment);
+    if (!order) return false;
+    const printed = battleLines(onChannel(run.rawLog.slice(run.starts[k], run.starts[k + 1]), channel));
+    return order(printed) !== observedTurns.get(segment);
+  });
   const verifiedThroughTurn = complete ? segments.length - 1 : Math.max(0, (run.diffs[0]?.turn ?? 1) - 1);
 
   return {
@@ -6971,6 +6985,7 @@ async function reconstructOnce({
       stop: complete ? 'complete' : stop,
       limits: [...common.limits].sort(),
       verifiedThroughTurn,
+      ...(reorderedSlots > 0 && { reorderedSlots }),
       turns: segments.length - 1,
       attempts: common.tally.plays,
       backtracks,
