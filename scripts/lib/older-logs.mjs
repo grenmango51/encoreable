@@ -741,6 +741,10 @@ export function delayedOrder(header, lines) {
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
   if (!(stamp > 0 && stamp * 1000 < Date.UTC(2025, 0, 28, 22, 51, 17))) return;
   function hit(i) {
+    // When one slot is empty its entire attack is one hint. In singles
+    // the other attack identifies the occupied slot.
+    const missed = /^\|-hint\|([^|]+) did not hit because the target is fainted\.$/.exec(lines[i]);
+    if (missed && Dex.moves.get(missed[1]).flags.futuremove) return { who: '', end: i + 1 };
     const [, who, move] = /^\|-end\|(p[12]a: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
     if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
@@ -752,7 +756,7 @@ export function delayedOrder(header, lines) {
   }
   const pairs = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].startsWith('|-end|')) continue;
+    if (!/^\|-(?:end|hint)\|/.test(lines[i])) continue;
     const a = hit(i), b = a && hit(a.end);
     if (!b || a.who[1] === b.who[1]) continue;
     pairs.push([i, a.end, b.end]);
