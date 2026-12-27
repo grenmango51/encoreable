@@ -6490,7 +6490,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     && serState(p.volatiles) === serState(s.volatiles)
     && serState(p.abilityState) === serState(s.abilityState));
 
-  function buildHitSig(source, target, hit) {
+  function buildHitSig(source, target, hit, maskedSlots = null) {
     const post = snapItems([source, target]);
     restoreItems(hit.items);
     try {
@@ -6513,13 +6513,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const st = ['atk', 'def', 'spa', 'spd', 'spe']
             .map(s => (who && patchedStats.has(`${who}|${s}`) ? '?' : p.storedStats[s]))
             .join(',');
-          const pKeys = Object.keys(p).filter(k => !HIT_SIG_SKIP_POKEMON.has(k)).sort();
+          const mask = maskedSlots?.get(p);
+          const pKeys = Object.keys(p).filter(k => !HIT_SIG_SKIP_POKEMON.has(k)
+            && (!mask?.has('item') || (k !== 'item' && k !== 'itemState'))
+            && (!mask?.has('ability') || (k !== 'ability' && k !== 'abilityState'))).sort();
           parts.push(
             pKeys.map(k => `${k}:${serState(p[k])}`).join(','),
             serState({ nature: p.set?.nature, teraType: p.set?.teraType, ivs: p.set?.ivs }),
             patchHp ? `?/${p.set?.evs ? p.set.evs.hp - p.baseMaxhp : 0}` : `${p.hp}/${p.maxhp}/${p.baseMaxhp}`,
             st,
           );
+          if (mask?.has('item')) parts.push(`mi:${p.itemState?.effectOrder ?? 0}:${p.itemState?.[MOVED] ? 1 : 0}`);
+          if (mask?.has('ability')) parts.push(`ma:${p.abilityState?.effectOrder ?? 0}:${p.abilityState?.[MOVED] ? 1 : 0}`);
         }
       }
       return parts.join('|');
@@ -7292,38 +7297,91 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return out;
     };
+    const canonAssign = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
     const patchShape = `${hit.readers.map(r => `${r.who}:${r.key}`).join(',')}|${hit.targetHp ? 1 : 0}${hit.sourceHp ? 1 : 0}`;
     const patchKey = patches => JSON.stringify(patches.map(p => [p.pokemon === source ? 0 : p.pokemon === target ? 1 : p.pokemon.fullname, p.stats, p.maxhp, p.hp]));
-    const altBuckets = !ev && !readTraining && hit.alts && !checkingHidden && !checkHiddenRows && !hiddenTaint && !hit.onReal
-      ? hit.alts.map(alt => {
-        const sig = withHidden(alt, () => internHitSig(buildHitSig(source, target, hit), pureCache));
-        return alternativeRows(pureCache, `alt|${patchShape}|${sig}`);
-      })
+    const canCacheAlts = !ev && !readTraining && hit.alts && !checkingHidden && !checkHiddenRows && !hiddenTaint && !hit.onReal;
+    const altBuckets = canCacheAlts
+      ? hit.alts.map(alt => alternativeRows(rawCache, JSON.stringify([
+        ord, S.id, T.id, move.id, crit, canonAssign(alt), prepared && canonAssign(prepared.assign), prepared?.startKey || '',
+      ])))
       : null;
+    const canPureAlts = canCacheAlts && rawCache !== pureCache;
+    let pureAltBuckets = null;
+    const getPureAltBucket = i => {
+      if (!canPureAlts) return null;
+      if (!pureAltBuckets) {
+        pureAltBuckets = new Array(hit.alts.length).fill(null);
+        const first = hit.alts[0];
+        const sameSlots = first && hit.alts.every(alt => alt.length === first.length && alt.every(([s], k) => s === first[k][0]));
+        if (sameSlots) {
+          const masked = new Map();
+          for (const [slot] of first) {
+            let kinds = masked.get(slot.rec.pokemon);
+            if (!kinds) masked.set(slot.rec.pokemon, kinds = new Set());
+            kinds.add(slot.kind);
+          }
+          const baseSig = internHitSig(buildHitSig(source, target, hit, masked), pureCache);
+          for (let j = 0; j < hit.alts.length; j++) {
+            pureAltBuckets[j] = alternativeRows(pureCache, `alt|${patchShape}|${baseSig}|${JSON.stringify(canonAssign(hit.alts[j]))}`);
+          }
+        } else {
+          for (let j = 0; j < hit.alts.length; j++) {
+            const sig = withHidden(hit.alts[j], () => internHitSig(buildHitSig(source, target, hit), pureCache));
+            pureAltBuckets[j] = alternativeRows(pureCache, `alt|${patchShape}|${sig}`);
+          }
+        }
+      }
+      return pureAltBuckets[i];
+    };
+    const storeRow = (bucket, k, row, evCost) => {
+      if (bucket?.rows && bucket.state.remaining > 0) {
+        bucket.state.remaining -= 216 + 2 * k.length + 16 * row.length;
+        bucket.rows.set(k, { row, events: evCost });
+      }
+    };
     const readAltRow = (patches, posts) => {
       const useBuckets = altBuckets && !hiddenTaint && !checkingHidden;
-      const key = useBuckets ? patchKey(patches) : null;
+      const localKey = useBuckets ? JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp])) : null;
+      let pKey = null;
       const out = [];
       hiddenSafe++;
       try {
         for (let i = 0; i < hit.alts.length; i++) {
           const bucket = useBuckets ? altBuckets[i] : null;
-          const cached = bucket?.rows?.get(key);
-          const earlier = cached?.row;
-          if (earlier && !VERIFY_ROWS) {
+          const localCached = bucket?.rows?.get(localKey);
+          const localEarlier = localCached?.row;
+          if (localEarlier && !VERIFY_ROWS) {
             count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
-            if (hit.natureUnion) reusedRowEvents += cached.events;
-            for (let j = 0; j < earlier.length; j++) out.push(earlier[j]);
+            if (hit.natureUnion) reusedRowEvents += localCached.events;
+            for (let j = 0; j < localEarlier.length; j++) out.push(localEarlier[j]);
             continue;
           }
-          const from = bucket ? eventsNow() : 0;
+          const pureBucket = useBuckets && canPureAlts ? getPureAltBucket(i) : null;
+          if (pureBucket && pKey === null) pKey = patchKey(patches);
+          const pureCached = pureBucket?.rows?.get(pKey);
+          const pureEarlier = pureCached?.row;
+          if (pureEarlier && !VERIFY_ROWS) {
+            count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
+            if (hit.natureUnion) reusedRowEvents += pureCached.events;
+            if (!localEarlier && !hiddenTaint) storeRow(bucket, localKey, pureEarlier, pureCached.events);
+            for (let j = 0; j < pureEarlier.length; j++) out.push(pureEarlier[j]);
+            continue;
+          }
+          const earlier = localEarlier || pureEarlier;
+          const from = bucket || pureBucket ? eventsNow() : 0;
           const row = withHidden(hit.alts[i], () => dryRow(hit, patches, earlier ? new Map() : posts[i]));
-          if (earlier && (earlier.length !== row.length || earlier.some((v, k) => row[k] !== v))) {
+          if (localEarlier && (localEarlier.length !== row.length || localEarlier.some((v, k) => row[k] !== v))) {
             throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
           }
-          if (!earlier && !hiddenTaint && bucket?.rows && bucket.state.remaining > 0) {
-            bucket.state.remaining -= 216 + 2 * key.length + 16 * row.length;
-            bucket.rows.set(key, { row, events: eventsNow() - from });
+          if (pureEarlier && (pureEarlier.length !== row.length || pureEarlier.some((v, k) => row[k] !== v))) {
+            throw new Error(`VERIFY_ROWS: pure hidden class row changed for ${what}`);
+          }
+          if (!hiddenTaint) {
+            const evCost = eventsNow() - from;
+            if (!localEarlier) storeRow(bucket, localKey, row, evCost);
+            if (!pureEarlier && pureBucket) storeRow(pureBucket, pKey, row, evCost);
           }
           for (let j = 0; j < row.length; j++) out.push(row[j]);
         }
@@ -7340,26 +7398,55 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Another nature can ask Showdown about the exact same raw stat
       // values. A class number is local to the pass. Instead key by the
       // actual patches handed to dryRow, under the same prepared assignment.
-      const shared = !ev && !readTraining && !hit.alts && prepared && !checkingHidden && !checkHiddenRows &&
-        !hiddenTaint && !hit.onReal && alternativeRows(pureCache, `prep|${patchShape}|${internHitSig(buildHitSig(source, target, hit), pureCache)}`);
+      const assignment = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]);
+      const localShared = !ev && !readTraining && !hit.alts && prepared && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
+        !hiddenTaint && !hit.onReal && alternativeRows(cache, JSON.stringify([
+          ord, S.id, T.id, move.id, crit, null, assignment(prepared.assign), prepared.startKey || '',
+        ]));
+      const canPureShared = !ev && !readTraining && !hit.alts && prepared && rawCache !== pureCache && !checkingHidden && !checkHiddenRows &&
+        !hiddenTaint && !hit.onReal;
+      const shared = Boolean(localShared || canPureShared);
+      let pureShared;
+      const getPureShared = () => {
+        if (pureShared !== undefined) return pureShared;
+        pureShared = canPureShared
+          ? alternativeRows(pureCache, `prep|${patchShape}|${internHitSig(buildHitSig(source, target, hit), pureCache)}`)
+          : null;
+        return pureShared;
+      };
       const alternativeRow = (patches, run) => {
-        if (!shared?.rows || hiddenTaint || checkingHidden) return run(false);
-        const key = patchKey(patches);
-        const cached = shared.rows.get(key);
-        const earlier = cached?.row;
-        if (earlier && !VERIFY_ROWS) {
+        if ((!localShared?.rows && !canPureShared) || hiddenTaint || checkingHidden) return run(false);
+        const localKey = localShared?.rows ? JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp])) : null;
+        const localCached = localShared?.rows?.get(localKey);
+        const localEarlier = localCached?.row;
+        if (localEarlier && !VERIFY_ROWS) {
           count('prepared class rows reused');
-          if (hit.natureUnion) reusedRowEvents += cached.events;
-          return earlier;
+          reusedRowEvents += localCached.events;
+          return localEarlier;
         }
+        const ps = canPureShared ? getPureShared() : null;
+        const pKey = ps?.rows ? patchKey(patches) : null;
+        const pureCached = ps?.rows?.get(pKey);
+        const pureEarlier = pureCached?.row;
+        if (pureEarlier && !VERIFY_ROWS) {
+          count('prepared class rows reused');
+          if (hit.natureUnion) reusedRowEvents += pureCached.events;
+          if (!localEarlier && !hiddenTaint && localShared?.rows) storeRow(localShared, localKey, pureEarlier, pureCached.events);
+          return pureEarlier;
+        }
+        const earlier = localEarlier || pureEarlier;
         const from = eventsNow();
         const row = run(!!earlier);
-        if (earlier && (earlier.length !== row.length || earlier.some((v, i) => row[i] !== v))) {
+        if (localEarlier && (localEarlier.length !== row.length || localEarlier.some((v, i) => row[i] !== v))) {
           throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
         }
-        if (!earlier && !hiddenTaint && shared.state.remaining > 0) {
-          shared.state.remaining -= 216 + 2 * key.length + 16 * row.length;
-          shared.rows.set(key, { row, events: eventsNow() - from });
+        if (pureEarlier && (pureEarlier.length !== row.length || pureEarlier.some((v, i) => row[i] !== v))) {
+          throw new Error(`VERIFY_ROWS: pure prepared class row changed for ${what}`);
+        }
+        if (!hiddenTaint) {
+          const evCost = eventsNow() - from;
+          if (!localEarlier && localShared?.rows) storeRow(localShared, localKey, row, evCost);
+          if (!pureEarlier && ps?.rows) storeRow(ps, pKey, row, evCost);
         }
         return row;
       };

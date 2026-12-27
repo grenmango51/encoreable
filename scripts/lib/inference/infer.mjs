@@ -4297,7 +4297,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
         await settleClosedFocus({
           inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
+          focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
         });
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
@@ -4327,7 +4327,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             }
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, focusSet: focusSetFor(pid), ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), ...QUICK_READ,
             });
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
