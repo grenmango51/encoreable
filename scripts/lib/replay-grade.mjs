@@ -251,6 +251,22 @@ function checkSet({ choices, dex, p, initial, read, real, eq }) {
   return { misread, removed };
 }
 
+// A party attack can suggest different orders with and without the unseen
+// species. Grade each visible member in its inference slot. The simulator
+// still plays alternatives in the original order of the supplied team.
+export function gradingOrder(team, sets) {
+  if (!sets.some(set => set.boxes?.species === 'assumed')) return team;
+  if (team.length !== sets.length) throw new Error('Supplied roster size differs from the inferred roster');
+  const left = team.slice();
+  const ordered = sets.map(set => {
+    if (set.boxes?.species === 'assumed') return null;
+    const i = left.findIndex(real => real.species === set.species);
+    if (i < 0) throw new Error('No supplied team member for ' + set.species);
+    return left.splice(i, 1)[0];
+  });
+  return ordered.map(set => set || left.shift());
+}
+
 function gradeEvidence(inf, inputs, truth, witness) {
   const { formatid, battleDate, usageFormat, choices, channel, known, sets } = inputs;
   const dex = Dex.forFormat(formatid);
@@ -493,7 +509,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
       if (inf.built?.report?.diffs?.[0]?.index === -1) row.refused = inf.built.report.diffs[0];
       row.trace = tail;
     }
-    const truth = played?.players.map((p, s) => Teams.unpack(alignedTeam(source, p.team, s)));
+    const truth = played?.players.map((p, s) => gradingOrder(Teams.unpack(alignedTeam(source, p.team, s)), inputs.sets[s]));
     const witness = row.complete ? fresh.players.map(p => Teams.unpack(p.team)) : null;
     // Choice ownership can be settled after the move. Keep the log
     // itself intact for playback of each alternative.
