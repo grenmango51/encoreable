@@ -8210,22 +8210,38 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
 
   function damageEventShared(hit, ctx, T, M, h, x, granted, alt = null) {
-    const run = () => guarded(() => {
+    const run = track => guarded(() => {
       const undo = patchAll([{ pokemon: T.pokemon, maxhp: M, hp: h }]);
       const from = battle.log.length;
       try {
         restoreItems(ctx.items);
-        const run = () => battle.runEvent('Damage', T.pokemon, ctx.source, ctx.effect, x, true);
+        const run = () => {
+          if (track) track.active = true;
+          try { return battle.runEvent('Damage', T.pokemon, ctx.source, ctx.effect, x, true); }
+          finally { if (track) track.active = false; }
+        };
         const value = withRoll(0, () => ctx.watchEvent ? ctx.watchEvent(run) : run(), granted ? null : ctx.dice);
         return { value, lines: shownLines(battle.log.slice(from)) };
       } finally {
         undo();
       }
     });
-    // On a cache hit there is no event to dispatch. Install a hidden
-    // assignment only around a fresh simulator question.
-    return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`,
-      alt === null ? run : () => withHidden(hit.alts[alt], run));
+    const read = track => alt === null ? run(track) : withHidden(hit.alts[alt], () => run(track));
+    return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`, () => {
+      const track = ctx.eventInputs;
+      if (!track || !Number.isInteger(x) || h <= 0 || hiddenTaint || checkingHidden) return read(null);
+      const key = `${alt}|${x}|${granted}`;
+      const old = track.shared.get(key);
+      if (old) {
+        count('Damage events independent of HP');
+        if (!VERIFY_ROWS) return old;
+      }
+      track.read = false;
+      const out = read(track);
+      if (old && !sameAnswer(out, old)) throw new Error('VERIFY_ROWS changed a Damage event shared across HP');
+      if (!track.read && !hiddenTaint && track.shared.size < 8192) track.shared.set(key, out);
+      return out;
+    });
   }
 
   /**
@@ -8664,6 +8680,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const hasBackMasks = !!(hit.backGroupMasks && (!fixedParty || hit.backUncertain) &&
       hit.backGroupMasks.every(m => m > 0));
     const backMasks = hasBackMasks ? new Map() : null;
+    // A hidden assignment can install a Damage handler. Across one
+    // hit, amount, assignment and set of dice, share a positive-HP
+    // answer only when the handler read none of patchAll's varying
+    // fields. Include the EV on the set, and watch every nested event.
+    const stop = [];
+    if (ev && hiddenSlots.length && !ctx.preparedEvent && !ctx.watchEvent && !checkingHidden && !T.kn.known) {
+      const track = { shared: new Map(), active: false, read: false };
+      const p = T.pokemon;
+      const fields = [[p, 'hp'], [p, 'maxhp'], [p, 'baseMaxhp']];
+      if (typeof p.set?.evs?.hp === 'number') fields.push([p.set.evs, 'hp']);
+      for (const [obj, k] of fields) {
+        const undo = watchProp(obj, k,
+          () => { if (track.active && !livenessDepth) track.read = true; },
+          () => { if (track.active) track.read = true; });
+        if (undo) stop.push(undo);
+      }
+      if (stop.length === fields.length) ctx = { ...ctx, eventInputs: track };
+    }
     rowRun = { restore: null };
     try {
     if (hit.classInfo && !hasBackMasks && !hit.alts && !ctx.preparedEvent) {
@@ -9173,6 +9207,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     } finally {
       rowRun = null;
+      for (const undo of stop) undo();
     }
     const via = !hit.off || hit.A.kn.known ? null
       : hit.offDim ? { rec: hit.A, dim: hit.off } : { rec: hit.A, stat: hit.off };
