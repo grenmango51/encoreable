@@ -3,7 +3,6 @@
 import { createRequire } from 'module';
 import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { SPAN } from './inference/knowledge.mjs';
-import { unmaskIllusion } from './protocol.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -302,19 +301,10 @@ function rejectedPreview(validator, set, lines, side) {
   return first;
 }
 
-function rejectedChoice(validator, set, lines, side) {
+function rejectedChoice(validator, set) {
   // A format-wide move ban can reject a public choice independently
-  // of guesses about the species or its moveset. Called moves and
-  // choices attributed only provisionally cannot establish this.
-  if (!set.boxes.shownMoves?.length) return;
-  // One that transformed into it shows its moves as well.
-  const itself = ident => ident?.startsWith(side) && ident.endsWith(': ' + set.name), copies = new Set();
-  for (const line of unmaskIllusion(lines).lines) {
-    const [, kind, ident = '', called = ''] = line.split('|'), name = called.replace(/^Z-/, '');
-    if (['switch', 'drag'].includes(kind)) copies.delete(ident.slice(0, 3));
-    if (kind === '-transform' && itself(name)) copies.add(ident.slice(0, 3));
-    if (kind !== 'move' || line.includes('|[from]')) continue;
-    if (!itself(ident) && !copies.has(ident.slice(0, 3)) || !set.boxes.shownMoves.includes(name)) continue;
+  // of guesses about the species or its moveset.
+  for (const [name, line] of set.choices || []) {
     const move = validator.dex.moves.get(name);
     if (!move.exists || !validator.ruleTable.check('move:' + move.id)) continue;
     const reason = validator.checkMove(set, move, {});
@@ -555,7 +545,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     if (retry || trial) return null;
     // A failed starting guess by itself cannot establish a rules conflict.
     // Ask about the public preview separately, with no guess supplied.
-    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side) ||
+    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set) ||
       // One that showed no move is asked about with each it could have.
       rejectedShown(validator, set, sets.filter(x => canHide(dex, x)).length > 1, without => abilities.some(ability => (moves.length ? [moves] : guesses.map(m => [m.name])).some(shown => !without.validateSet(copySet({
         ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...shown], nature: 'Serious', evs: { hp: 1 },

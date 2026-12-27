@@ -1772,7 +1772,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const disguisers = expandedFormat(formatid) ? mons.filter(m => canHave(m, 'Illusion')) : [];
   const pools = disguisers.length > 1 && new Map(disguisers.map(mon =>
     [mon, replayMovePool(dex, formatid, dex.species.get(mon.species).id)]));
-  const addMove = (ms, name, assumed = false) => {
+  const addMove = (ms, name, assumed = false, choice) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
     if (ms.acquired?.has(move.id)) return;
@@ -1786,7 +1786,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       }
       return;
     }
-    if (mon && !mon.moves.includes(move.name)) mon.moves.push(move.name);
+    if (!mon) return;
+    if (!mon.moves.includes(move.name)) mon.moves.push(move.name);
+    // Keep the actual choice with its original slot. Its public name may
+    // be a disguise, or belong to someone who copied this moveset.
+    if (choice) (mon.choices ??= new Map()).set(move.name, choice);
   };
   const isMega = (details) => {
     const species = details ? dex.species.get(parseDetails(details).species) : null;
@@ -1944,11 +1948,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
           if (options.length && mon) mon.zOptions = options;
         }
         // A status Z-Move also names the underlying move in the log.
-        if (tags.anim) addMove(ms, tags.anim);
+        if (tags.anim) addMove(ms, tags.anim, false, !from && p[3] === 'Z-' + tags.anim && lines[idx]);
       } else if (!from || broughtForward(from)) {
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
-        addMove(movesetOf(sKey), p[3]);
+        addMove(movesetOf(sKey), p[3], false, !from && lines[idx]);
         // A called move may have locked the user between choosing and
         // acting. A failure before naming a target need not set a lock.
         if (!from && sKey && binding.length && (p[4] || tags.still === undefined)) choseWith(sKey, dex.moves.get(p[3]));
@@ -2214,6 +2218,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     Object.defineProperty(set, 'boxes', {
       value: { ...boxes[boxes.length - 1], fallbackMove },
     });
+    if (mon.choices) Object.defineProperty(set, 'choices', { value: mon.choices });
     sets.push(set);
     assumed.push({ name, notes });
   }
