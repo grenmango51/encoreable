@@ -4791,8 +4791,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const { questions } = await inspectStats(base);
         const asked = new Map();
         for (const slot of slots) {
+          const set = base.sets[slot.s][slot.i], checked = questions.get(`${slot.side}:${slot.i}`);
+          // Even a confirmed extender can be disabled by a guessed ability.
+          if (!slot.pinned && checked?.has(toID(set.item)) && slot.working.length && !slot.working.includes(set.ability) &&
+              await tryChange(slot, { ability: slot.working[0] }, base)) return true;
           if (!slot.items.length || changed.has(`${slot.side}:${slot.i}:item`)) continue;
-          for (const id of questions.get(`${slot.side}:${slot.i}`) || []) asked.set(id, [...asked.get(id) || [], slot]);
+          for (const id of checked || []) asked.set(id, [...asked.get(id) || [], slot]);
         }
         // Showdown asks everyone about some items, and only whoever set the
         // effect about the one that makes it last.
