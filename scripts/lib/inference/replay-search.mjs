@@ -3886,7 +3886,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (fits.some(move => set.moves.includes(move.name))) continue;
           const { isChoice, onDisableMove } = slot.items.length ? dex.items.get(set.item) : {};
           for (const move of fits.slice(0, 4)) {
-            const moves = [...required, move.name];
+            // An earlier flinch can already depend on the priority
+            // of a guessed attack. Keep it alongside the new choice.
+            const prior = set.moves.find(m => optional.includes(m) && dex.moves.get(m).priority !== move.priority);
+            const moves = prior && required.length < 3 ? [...required, prior, move.name] : [...required, move.name];
             if (await tryChange(slot, { moves })) return true;
             // What it is only guessed to hold can keep it from choosing that (Assault Vest, a Choice item),
             // and its hits then need something else.
