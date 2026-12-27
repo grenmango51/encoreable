@@ -1273,7 +1273,12 @@ function thrown(lines) {
   if (!playedBefore(lines, THROWN)) return lines;
   return lines.map((line, i) => {
     const [, eater, berry] = /^\|-heal\|([^|]*)\|[^|]*\|\[from\] item: ([^|]* Berry)$/.exec(line) || [];
-    const thrower = eater && new RegExp(`^\\|-enditem\\|([^|]*)\\|${berry}\\|\\[from\\] move: Fling`).exec(lines.slice(i + 1, i + 4).find(line => line.startsWith('|-enditem|')) || '')?.[1];
+    if (!eater) return line;
+    // The target's own item can activate between the heal and the
+    // thrower's loss. Stay within the same action and match the Berry.
+    const end = from(lines, i + 1, l => !NEXT_ACTION.test(l));
+    const thrower = lines.slice(i + 1, end).find(l => l.startsWith('|-enditem|') &&
+      l.endsWith(`|${berry}|[from] move: Fling`))?.split('|')[2];
     return thrower && thrower !== eater ? `${line}|[of] ${thrower}` : line;
   });
 }
