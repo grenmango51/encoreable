@@ -211,8 +211,6 @@ function focus(diff, turns, slots, log = []) {
 
 // The weather a hit was made in, where that makes some types stronger or weaker.
 function weatherAt(diff, turns, dex) {
-  const lines = [diff.expected, diff.actual].map(String);
-  if (diff.index < 0 || !lines.every(line => line.startsWith('|-damage|') && !tagsOf(line).from) || lines[0].split('|')[2] !== lines[1].split('|')[2]) return;
   const said = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)].findLast(line => line.startsWith('|-weather|'));
   const weather = dex.conditions.get(said?.split('|')[2]);
   return weather.onWeatherModifyDamage && weather;
@@ -220,10 +218,11 @@ function weatherAt(diff, turns, dex) {
 
 // How well a move did tells the type of one whose name in the log leaves it open
 // (Hidden Power), and with that whom to change first: its user, not the one it hit.
-// So does how much, in a weather that goes by the type.
-function mistypedBy(diff, turns, slots, dex) {
-  if (!weatherAt(diff, turns, dex) && (diff.index < 0 ||
-    ![diff.expected, diff.actual].some(line => /^\|-(?:supereffective|resisted|immune)\|/.test(line)))) return;
+// The amount can distinguish variants with the same announcement.
+function mistypedBy(diff, turns, slots) {
+  const lines = [diff.expected, diff.actual].map(String);
+  const direct = lines.every(line => line.startsWith('|-damage|') && !tagsOf(line).from) && lines[0].split('|')[2] === lines[1].split('|')[2];
+  if (diff.index < 0 || !direct && !lines.some(line => /^\|-(?:supereffective|resisted|immune)\|/.test(line))) return;
   const [, , who = '', name] = (turns[diff.turn] || []).slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|') || [];
   return slots.find(x => x.side === identSide(who) && x.name === identName(who) && x.variants.some(v => v.name.startsWith(`${name} `)));
 }
@@ -5979,11 +5978,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      const mistyped = mistypedBy(diff, turns, slots, validator.dex);
+      const mistyped = mistypedBy(diff, turns, slots);
       if (mistyped && !mistyped.pinned) {
         const { dex } = validator, made = [], { moves: held, ivs, hpType: own } = best.sets[mistyped.s][mistyped.i];
         const hit = best.sets[Number(want[2]?.[1]) - 1]?.find(set => (set.name || set.species) === identName(want[2]));
-        const { types } = dex.species.get(hit?.species), weather = weatherAt(diff, turns, dex);
+        const damage = want[1] === '-damage' && got[1] === '-damage';
+        const { types } = dex.species.get(hit?.species), weather = damage && weatherAt(diff, turns, dex);
         const effect = ({ type }) => dex.getImmunity(type, types) ? Math.sign(dex.getEffectiveness(type, types)) : null;
         const inWeather = move => {
           let times = 1;
@@ -5995,7 +5995,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const j = moves?.findIndex(move => !held.includes(move)), now = own || dex.getHiddenPower({ hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31, ...ivs }).type;
           const [move, before] = (moves ? [moves[j], held[j]] : [hpType, now].map(type => `Hidden Power ${type}`)).map(name => dex.moves.get(name));
           if (!hit) return false;
-          if (weather) return effect(move) === effect(before) && Math.sign(inWeather(move) - inWeather(before)) === Math.sign(parseFloat(got[3]) - parseFloat(want[3]));
+          if (damage) {
+            // The same effectiveness line covers both a single and a
+            // double weakness or resistance. Try the other magnitude.
+            if (effect(move) !== effect(before)) return false;
+            const direction = Math.sign(parseFloat(got[3]) - parseFloat(want[3]));
+            return direction && (Math.sign(dex.getEffectiveness(move, types) - dex.getEffectiveness(before, types)) === direction ||
+              weather && Math.sign(inWeather(move) - inWeather(before)) === direction);
+          }
           return effect(move) === (want[1] === '-immune' ? null : { '-supereffective': 1, '-resisted': -1 }[want[1]] ?? 0);
         };
         // An ability of the one it hit can go by the type as well (Thick Fat).
