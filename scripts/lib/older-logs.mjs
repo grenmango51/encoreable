@@ -940,13 +940,16 @@ function fallenFirst(lines) {
 const NAMES_ITSELF = Date.UTC(2024, 1, 20);
 function switchedAlone(lines) {
   if (!playedBefore(lines, NAMES_ITSELF)) return lines;
-  const fallen = new Set();
+  const singles = lines.includes('|gametype|singles'), fallen = new Set();
   return lines.map((line, i) => {
     const [, kind, who = ''] = line.split('|'), slot = who.slice(0, 3);
     if (kind === 'faint') fallen.add(slot);
     if (kind === 'switch' || kind === 'drag') fallen.delete(slot);
     const ally = slot.slice(0, 2) + (slot[2] === 'a' ? 'b' : 'a');
-    return kind === '-fail' && fallen.has(ally) && line === `|-fail|${who}` && lines[i - 1] === `|move|${who}|Ally Switch||[still]` ? `${line}|move: Ally Switch` : line;
+    if ((!singles && !fallen.has(ally)) || line !== `|-fail|${who}`) return line;
+    // A caller can be named between the empty target and [still].
+    const move = lines[i - 1];
+    return move?.startsWith(`|move|${who}|Ally Switch||`) && move.endsWith('|[still]') ? `${line}|move: Ally Switch` : line;
   });
 }
 
