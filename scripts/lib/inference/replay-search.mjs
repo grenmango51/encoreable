@@ -5589,8 +5589,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return move !== name && validator.dex.moves.get(move).category === validator.dex.moves.get(selected).category;
         }))) {
           const own = TeamValidator.fillStats(training.settled(set).ivs, training.ivCap);
-          for (const stat of STAT_IDS) {
-            if (await tryChange(slot, { ivs: { ...own, [stat]: own[stat] ^ 2 } })) break experiments;
+          const singles = STAT_IDS.map(stat => ({ ...own, [stat]: own[stat] ^ 2 }));
+          for (const ivs of singles) if (await tryChange(slot, { ivs })) break experiments;
+          // Two IVs can change the power further while leaving the
+          // stat used by the earlier attack intact.
+          for (const [i, ivs] of singles.entries()) for (const stat of STAT_IDS.slice(0, i)) {
+            if (await tryChange(slot, { ivs: { ...ivs, [stat]: own[stat] ^ 2 } })) break experiments;
           }
         }
       }
