@@ -94,6 +94,9 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       else {
         fallen[side] = one && { ...pace(active[side], { bare: true }) };
         if (!fallen[side]?.mon) delete fallen[side];
+        // A faint can finish one residual before the other side's
+        // effect, even when a silent drain healed it in between.
+        if (last?.side === side && last.kind !== 'switch') continue;
         last = null;
       }
     } else if (kind === '-boost' || kind === '-unboost') {
