@@ -54,6 +54,38 @@ Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
   onBegin() { roundDown(this); },
 };
 
+// Before efe494857 Showdown announced a redirection on release only.
+// A move that finishes on the first turn can still announce it then.
+export const SILENT_CHARGE = 'Silent Charge Mod';
+function drawn(line) {
+  const name = /^\|-activate\|[^|]*\|ability: (.*)$/.exec(line)?.[1];
+  if (!name) return false;
+  const ability = Dex.abilities.get(name);
+  return Boolean(ability.onAnyRedirectTarget || ability.onFoeRedirectTarget);
+}
+export function chargeWasSilent(lines, date) {
+  if (!(date < Date.UTC(2026, 8, 9, 14, 50, 30))) return false;
+  return lines.some((line, i) => {
+    if (!line.startsWith('|move|') || !/\|\[from\] ?lockedmove/.test(line) || !drawn(lines[i + 1])) return false;
+    const [, , who, move] = line.split('|');
+    const at = lines.lastIndexOf(`|-prepare|${who}|${move}`, i);
+    return at > 0 && lines[at - 1].startsWith(`|move|${who}|${move}|`);
+  });
+}
+function silentCharge(battle) {
+  const { attrLastMove } = battle;
+  battle.attrLastMove = function (...tags) {
+    const at = this.lastMoveLine + 1;
+    if (tags.includes('[still]') && this.activePokemon?.volatiles.twoturnmove &&
+        drawn(this.log[at]) && this.log[at + 1]?.startsWith('|-prepare|')) this.log.splice(at, 1);
+    return attrLastMove.apply(this, tags);
+  };
+}
+Dex.data.Rulesets[toID(SILENT_CHARGE)] = {
+  effectType: 'Rule', name: SILENT_CHARGE, desc: 'Omits a redirection announcement while charging a move',
+  onBegin() { silentCharge(this); },
+};
+
 // Before Showdown a9042fb1a, a status inflicted by contact with a
 // protecting move named its condition as source. Safeguard still stopped
 // it, silently. Only change the printing: an absent line doesn't prove
@@ -187,6 +219,7 @@ export function printAsBefore(battle) {
   if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
+  if (battle.ruleTable.has(toID(SILENT_CHARGE))) silentCharge(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
   if (battle.ruleTable.has(toID(SHARE_FIRST))) shareFirst(battle);
