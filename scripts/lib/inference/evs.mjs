@@ -1755,7 +1755,9 @@ function commonItem(axes, omitted, rec) {
     for (const id of ids) omitted.add(id);
     groups.delete(key);
   }
-  if (axes.length < 3) return;
+  // Even with just HP and one defence, the item that permits the
+  // maximum may not permit this defence at that same maximum.
+  if (axes.length < 3 && !stats[0].links) return;
   // Split first on the flat stats. Only then distinguish maxima,
   // so an unchanged offensive mask can be counted once across them.
   const dependent = stats.findIndex(a => a.links);
@@ -1809,6 +1811,16 @@ function commonItem(axes, omitted, rec) {
   for (const [h, parts] of products.entries()) {
     products[h] = Array.from(slots, ([slot, empty]) => parts.get(slot) || empty.slice());
   }
+  // Keep the compact link where the HP walk already joined these
+  // same two inputs. There is only one union per maximum here.
+  if (stats.length === 1 && rec.kn.link?.stat === stats[0].stat) {
+    const prior = rec.links?.get(stats[0].stat);
+    if (prior?.maximum === hp.space && prior.axis.space === stats[0].space) {
+      const support = products.map((parts, h) => (prior.support[h] & parts[0][0]).toString(16));
+      if (support.every((mask, h) => mask === rec.kn.link.support[h])) return { axes: [] };
+      return { link: { ...rec.kn.link, support } };
+    }
+  }
   // Merge rectangles that differ in only one dimension.
   let branches = sequence(length);
   for (let col = stats.length - 2; col >= 0; col--) {
@@ -1820,7 +1832,7 @@ function commonItem(axes, omitted, rec) {
     }
     branches = [...merged.values()];
   }
-  return packedBranches(hp?.space, stats, products, branches);
+  return { axes: packedBranches(hp?.space, stats, products, branches) };
 }
 
 // A branch names a disjoint product at each maximum. Record which
@@ -1899,10 +1911,10 @@ function heldLinks(heldStats, refused, events, turn, summaries) {
     const { kn } = rec;
     axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
     const omitted = refused.get(rec.id);
-    const rows = commonItem(axes, omitted, rec) || heldPairs(axes, omitted);
-    if (!rows.length) continue;
+    const reading = commonItem(axes, omitted, rec) || { axes: heldPairs(axes, omitted) };
+    if (!reading.link && !reading.axes.length) continue;
     const before = lastSummary(kn, summaries);
-    intersectEVs(kn, { axes: rows, pairs: {} });
+    intersectEVs(kn, { ...reading, pairs: {} });
     const change = cut(rec, before, summaries);
     if (change.after < change.before) events.push({
       turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
