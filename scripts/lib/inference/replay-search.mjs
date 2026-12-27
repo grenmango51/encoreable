@@ -2833,7 +2833,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The effects at the end of a turn run by Speed too, whatever each prints.
       const residual = training.evs && announced && (order === 'repair' || base !== best) &&
         turns[d.turn].indexOf('|upkeep') > d.index;
-      if (!actions && !switching && !leads && !residual && !(announced && lines[0][1] === lines[1][1])) return false;
+      // An actor that moved first may announce an effect second in
+      // another sort on this turn. A Speed tie can explain both.
+      const reversed = training.evs && announced && d.index >= 0 && isLater(d) &&
+        turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|'))?.startsWith(`|move|${lines[1][2]}|`);
+      if (!actions && !switching && !leads && !residual && !reversed && !(announced && lines[0][1] === lines[1][1])) return false;
       if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
       // A switch announces the incoming set, and goes by the Speed of the other.
       const active = switching && standing(d, turns, slots);
@@ -2903,7 +2907,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if ((base === best || refused) && order === 'repair' && !done() && actions) {
+      if ((base === best || refused) && !done() && (reversed || order === 'repair' && actions)) {
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         for (const { changes: [edit, other] } of tied.slice(0, 12)) {
