@@ -2484,6 +2484,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (training.evs) team[i] = withBoxes(team[i], { evs: { ...evs, hp: 1 } });
       else if (nature === 'Serious') team[i] = withBoxes(team[i], { nature: 'Hardy' });
     }
+    // A guessed move may be legal only with the old ability. Keep the
+    // moves the log requires and let the team validator check the edit.
+    if (!slot.pinned && !patch.moves && patch.ability && patch.ability !== was.ability) {
+      const moves = withoutFillers(team[i]);
+      if (moves && !legalSet(validator, team[i])) team[i] = withBoxes(team[i], { moves });
+    }
     // A fitted spread can lose the EV that told the validator the lower
     // level was intentional. Restore it only on a refused trial spread.
     if (training.evs && patch.evs && !slot.pinned && was.level < validator.ruleTable.maxLevel &&
