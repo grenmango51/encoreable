@@ -189,6 +189,17 @@ function paidLast(lines) {
     if (!user) continue;
     const of = line => line.split('|')[2];
     const own = from(out, i + 1, line => line === `|faint|${user}` || of(line) === user && /^\|-(?:end\|.*\|\[silent\]|enditem\|.*\|\[eat\]|\w+\|.*\|\[from\] item: .*)$/.test(line));
+    // After 954c7e8fd the cost is still printed before the target's
+    // AfterMoveSecondary boost, but a faint it causes waits until after.
+    // Leave boosts triggered by the faint itself where they were.
+    const boost = /^\|-ability\|([^|]+)\|([^|]+)\|boost$/.exec(out[own]);
+    if (boost && out[i + 1] === `|faint|${user}` && out[i - 1]?.startsWith(`|-damage|${boost[1]}|`) &&
+        Dex.abilities.get(boost[2]).onAfterMoveSecondary && playedBefore(lines, Date.UTC(2026, 6, 15, 16, 27, 45))) {
+      const after = from(out, own + 1, line => of(line) === boost[1] && /^\|-(?:un)?boost\|/.test(line));
+      if (after > own + 1) out.splice(i + 1, after - i - 1, ...out.slice(own, after), ...out.slice(i + 1, own));
+      i = after - 1;
+      continue;
+    }
     let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
     const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line));
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
