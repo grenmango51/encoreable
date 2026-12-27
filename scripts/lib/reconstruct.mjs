@@ -1518,6 +1518,9 @@ export function snapItems(list) {
     usedItemThisTurn: p.usedItemThisTurn,
     ateBerry: p.ateBerry,
     volatiles: { ...p.volatiles },
+    // A power callback can advance a counter in an existing volatile.
+    // The effect handler can hold its state by identity across the probe.
+    states: Object.values(p.volatiles).map(state => [state, { ...state }]),
     abilityState: { ...p.abilityState },
   }]);
 }
@@ -1535,6 +1538,7 @@ export function restoreItems(snap) {
     p.usedItemThisTurn = s.usedItemThisTurn;
     p.ateBerry = s.ateBerry;
     restoreInPlace(p.volatiles, s.volatiles);
+    for (const [state, fields] of s.states) restoreInPlace(state, fields);
     restoreInPlace(p.abilityState, s.abilityState);
   }
 }
@@ -2471,7 +2475,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     return damage.apply(this, arguments);
   };
   actions.getDamage = function (source, target, move, suppress) {
-    if (at.k !== turn || st.dry || draws || typeof move !== 'object' || !move || move.category === 'Status') {
+    // A callback can ask for damage silently and apply a different amount to
+    // someone else. Neither the critical hit nor the roll is announced then.
+    if (suppress || at.k !== turn || st.dry || draws || typeof move !== 'object' || !move || move.category === 'Status') {
       return origGetDamage.call(this, source, target, move, suppress);
     }
     const seen = expect(target);
@@ -4745,20 +4751,25 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           // A message names no Pokemon or effect, so no line shows a die that came
           // closer to one. The die thrown after it can decide that: which status a
           // contact ability gives, and with it whether Sleep Clause stops it.
-          if (run.diffs[0]?.expected?.startsWith('|-message|') && draw.chance && probes + 2 <= budget &&
-            rec.score[0] === score[0] && rec.diffs[0]?.actual !== run.diffs[0].actual) {
+          // A silent critical hit can change an HP figure and still need a
+          // different roll. In either case try that chance with the next die.
+          const first = run.diffs[0], changed = draw.chance && rec.diffs?.[0]?.actual;
+          const hp = changed && first?.expected?.startsWith('|-damage|') && changed !== first.actual &&
+            sameButHp(first.expected, first.actual) && sameButHp(first.actual, changed);
+          if (draw.chance && probes + 2 <= budget && rec.score[0] === score[0] &&
+            (hp || first?.expected?.startsWith('|-message|') && changed !== first.actual)) {
             const next = { ...subs, [draw.i]: v };
             const flipped = await runTo(common, next, t, t);
             probes++;
             const later = drawsOf(flipped.trace, t).find(d => d.i > draw.i);
-            for (const face of later && !later.chance && later.hi - later.lo < 8 ? candidates(later, flipped.steer, false) : []) {
+            for (const face of later && !later.chance && later.hi - later.lo < (hp ? ROLLS : 8) ? candidates(later, flipped.steer, false) : []) {
               if (probes >= budget) break;
               const paired = await ask.get({ ...next, [later.i]: face });
               probes++;
               if (scoreOf(paired, t)[0] <= score[0]) continue;
               commit(draw.i, v, shapeOf(draw));
               commit(later.i, face, shapeOf(later));
-              count('messages reached by two dice');
+              count(hp ? 'damage reached by two dice' : 'messages reached by two dice');
               committed = true;
               break single;
             }
@@ -5826,7 +5837,11 @@ async function reconstructOnce({
     checkedEffects.add(key);
     const changes = { ...subs, [row.i]: candidates(drawsOf([row], row.mark)[0])[0] };
     const probe = await playThrough({ ...common, why: 'the roll for a Quick Claw', subs: changes });
-    if (scoreOf(probe, t)[0] <= diff.index) return false;
+    // Fixing the order can put the right move here but still leave
+    // its [miss] tag for this turn's accuracy draw to settle.
+    const passed = scoreOf(probe, t)[0];
+    if (passed < diff.index || (passed === diff.index &&
+        (sameMoveHead(diff.expected, diff.actual) || !sameMoveHead(diff.expected, probe.diffs[0]?.actual)))) return false;
     count('stops passed by the roll for a Quick Claw');
     spent[t] = 0;
     if (subs[row.i] === undefined) forcedDraws++;

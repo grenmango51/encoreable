@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { dancedAlong, inTodaysWords } from './protocol.mjs';
 
-const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played. A server can run an older version than
@@ -88,6 +88,9 @@ function announced(lines) {
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
+    if (line === '|-message|Sleep Clause Mod activated.' && !lines[i + 1]?.startsWith('|-hint|Sleep Clause Mod ')) {
+      return [line, "|-hint|Sleep Clause Mod prevents players from putting more than one of their opponent's Pokemon to sleep at a time"];
+    }
     // Some versions of Gen 3 told both abilities a Skill Swap moved, in lines of their own.
     if (/^\|-(?:end)?ability\|.*\|\[from\] move: Skill Swap$/.test(line)) return [];
     if (/^\|-activate\|[^|]*\|(?:move: )?Skill Swap$/.test(line) && target) line = `${line.replace('move: ', '')}|||[of] ${target}`;
@@ -274,6 +277,31 @@ function gen3(lines) {
   // Some servers name the setter on entry damage. Read the same
   // wording before grouping the announcements with each switch.
   const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
+  // Until 7bb2fd186 a slot's delayed heal belonged to the side and two
+  // were shuffled. Today the recipients give the order. The same two
+  // taking status damage immediately after show a compatible order,
+  // even where a tie could have put either heal first.
+  if (playedBefore(lines, Date.UTC(2025, 0, 28, 22, 51, 17))) {
+    const recipient = line => /^\|-heal\|(p[12]a: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
+    const hurt = line => /^\|-damage\|(p[12]a: [^|]+)\|[^|]*\|\[from\] (?:brn|psn)$/.exec(line)?.[1];
+    for (const [i, line] of out.entries()) {
+      const first = recipient(line), second = first && recipient(out[i + 1]);
+      if (!second || first.slice(0, 2) === second.slice(0, 2)) continue;
+      const at = i + (/^\|-weather\|[^|]*\|\[upkeep\]$/.test(out[i + 2]) ? 3 : 2);
+      if (hurt(out[at]) === second && hurt(out[at + 1]) === first) [out[i], out[i + 1]] = [out[i + 1], line];
+    }
+  }
+  // An entry ability used to leave a stat lowered until after the
+  // residuals. Only move the restoration up if nobody acted in between.
+  if (sooner) for (const [i, line] of out.entries()) {
+    const holder = /^\|-enditem\|([^|]*)\|White Herb$/.exec(line)?.[1];
+    if (!holder || out[i + 1] !== `|-clearnegativeboost|${holder}|[silent]`) continue;
+    const drop = out.findLastIndex((l, k) => k < i && (l.startsWith('|-unboost|') || l !== '|' && NEXT_ACTION.test(l)));
+    if (drop >= 2 && drop + 1 < i && out[drop].startsWith(`|-unboost|${holder}|`) &&
+        /^\|-ability\|[^|]*\|[^|]*\|boost$/.test(out[drop - 1]) && out[drop - 2]?.startsWith('|switch|')) {
+      out.splice(drop + 1, 0, ...out.splice(i, 2));
+    }
+  }
   let turn = 0, began = 0;
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
@@ -298,10 +326,20 @@ function gen3(lines) {
       const end = from(out, i + 3, line => !NEXT_ACTION.test(line));
       out.splice(i, end - i, ...out.slice(i + 2, end), out[i + 1]);
     }
-    const next = /^\|faint\|(.*)$/.exec(out[i + 1])?.[1];
-    if (next && (out[i] === LATE_SWITCH)) out.splice(i, 2, out[i + 1], out[i]);
-    const fell = /^\|faint\|(.*)$/.exec(out[i])?.[1];
-    if (fell && (out[i + 1] === `|-activate|${fell}|move: Destiny Bond` || /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[i + 1]))) out.splice(i, 2, out[i + 1], out[i]);
+    // The hint follows the entire faint sequence, including an
+    // activation that can take the attacker down as well.
+    const late = out[i] === LATE_SWITCH;
+    const at = late ? i + 1 : i;
+    const fell = /^\|faint\|(.*)$/.exec(out[at])?.[1];
+    if (fell) {
+      const active = out[at + 1] === `|-activate|${fell}|move: Destiny Bond` ||
+        /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[at + 1]);
+      if (active) out.splice(at, 2, out[at + 1], out[at]);
+      if (late) {
+        out.splice(i, 1);
+        out.splice(from(out, active ? i + 1 : i, line => line.startsWith('|faint|')), 0, LATE_SWITCH);
+      }
+    }
     if (!/^\|(?:switch|drag)\|/.test(out[i])) continue;
     const last = from(out, i, line => /^\|(?:switch|drag)\|/.test(line)), end = from(out, last, line => !NEXT_ACTION.test(line));
     const entered = [];
@@ -311,6 +349,15 @@ function gen3(lines) {
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
     const moved = new Set(entered.flatMap(([, own]) => own)), rest = out.slice(last, end).filter(line => !moved.has(line));
+    // On simultaneous entrances the copy used to print as soon as
+    // its holder entered. It now waits for the copied ability's drop.
+    if (entered.length === 2 && rest[0]?.includes('|[from] ability: ')) {
+      const [, , who, ability, source, from, of] = rest[0].split('|');
+      if (from === '[from] ability: ' + source && of?.startsWith('[of] ') &&
+        rest[1] === `|-ability|${of.slice(5)}|${ability}|boost` && rest[2]?.startsWith(`|-unboost|${who}|`)) {
+        rest.splice(0, 3, rest[1], rest[2], rest[0]);
+      }
+    }
     // Where two bring the same weather, the first one to enter has started it before the other.
     for (const [k, [, own]] of turn ? entered.entries() : []) {
       const at = own.findIndex(line => WEATHER.test(line)), ability = /\[from\] ability: ([^|]*)/.exec(own[at])?.[1];
@@ -637,13 +684,16 @@ const shed = lines => lines.map((line, i) =>
 const FREED = Date.UTC(2025, 3, 18), OWN_END = /\|\[from\] (?:item: Leftovers|Leech Seed|brn|psn|tox|Nightmare|Curse)(?:\||$)/;
 function freed(lines) {
   const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5));
-  if (!(gen <= 5) || !playedBefore(lines, FREED) || !lines.some(line => line.endsWith('|[partiallytrapped]'))) return lines;
+  if (!Number.isInteger(gen) || gen < 1 || gen > 5 || !playedBefore(lines, FREED)) return lines;
   const held = new Map(), out = [], place = who => String(who).split(':')[0];
   let acted = 0;
   for (const [i, line] of lines.entries()) {
     const [, kind, who, what, of] = line.split('|');
-    if (kind === '-activate' && what?.startsWith('move: ') && of?.startsWith('[of] ') && lines.slice(i, from(lines, i, line => !line.startsWith('|turn|'))).some(line =>
-      line.startsWith(`|-damage|${who}|`) && line.endsWith(`|[from] ${what}|[partiallytrapped]`))) held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
+    // Its user can leave before the very first residual damage line.
+    if (kind === '-activate' && what?.startsWith('move: ') && of?.startsWith('[of] ') &&
+        Dex.mod(`gen${gen}`).moves.get(what.slice(6)).volatileStatus === 'partiallytrapped') {
+      held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
+    }
     if (kind === '-end' && line.includes('|[partiallytrapped]')) held.delete(who);
     if (['switch', 'drag', 'faint'].includes(kind)) {
       for (const [one, trap] of held) {
@@ -807,9 +857,19 @@ function tookOver(lines) {
   return lines.map((line) => {
     const [, kind, side, name] = line.split('|');
     if (kind === 'player' && name) { if (!first.has(side)) first.set(side, name); now.set(side, name); }
-    if (kind === 'win') return `|win|${first.get([...now].find(([, called]) => called === side)?.[0]) ?? side}`;
+    if (kind === 'win') {
+      // A reconnect can change only the spelling of an account.
+      // Prefer the exact name and accept only an unambiguous ID.
+      const id = toID(side), players = [...now];
+      const exact = players.filter(([, called]) => called === side);
+      const winner = exact.length || !id ? exact : players.filter(([, called]) => toID(called) === id);
+      return winner.length === 1 ? `|win|${first.get(winner[0][0])}` : line;
+    }
     const of = /^\|-side(?:start|end)\|(p[1-4]): ([^|]*)/.exec(line);
-    return of && of[2] === now.get(of[1]) ? line.replace(`${of[1]}: ${of[2]}`, `${of[1]}: ${first.get(of[1])}`) : line;
+    if (!of || !now.has(of[1])) return line;
+    const id = toID(of[2]);
+    if (of[2] !== now.get(of[1]) && (!id || id !== toID(now.get(of[1])))) return line;
+    return line.replace(`${of[1]}: ${of[2]}`, () => `${of[1]}: ${first.get(of[1])}`);
   });
 }
 

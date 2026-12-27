@@ -204,9 +204,15 @@ function roundedDown(dex, lines, server) {
   return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? during(...ROUNDED[server] || []);
 }
 
-// Until 25 June 2025 a few whole percentages were printed as the next one. Only a log with one of those needs to know.
-const SHARED_FIRST = Date.UTC(2025, 5, 26), NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
-const sharedFirst = (dex, lines) => Date.parse(battleDateOf(lines)) < SHARED_FIRST && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
+// 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
+// next one. The main server still printed the old way at 11:47:05 UTC
+// the following day. Keep the previous cutoff for other servers.
+const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
+function sharedFirst(dex, lines, server) {
+  const date = Date.parse(battleDateOf(lines));
+  const old = server ? date < Date.UTC(2025, 5, 26) : date <= Date.UTC(2025, 5, 26, 11, 47, 5);
+  return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
+}
 
 // Gen 3 OU allowed Quick Claw until 12 June 2026.
 const CLAWS_GONE = Date.UTC(2026, 5, 13);
@@ -227,12 +233,13 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
   // A tournament can put everyone at one level.
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
+  const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
   const lifted = [
     ...clausesThen(dex, rules, lines),
-    ...(roundedDown(dex, lines, /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '') ? [toID(ROUNDED_DOWN)] : []),
+    ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
-    ...(sharedFirst(dex, lines) ? [toID(SHARE_FIRST)] : []),
+    ...(sharedFirst(dex, lines, server) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
@@ -1344,7 +1351,13 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
     return { at: next.size ? next : null, fits: Math.log(Math.max(1e-6, sum)) };
   };
   const lead = { mon: mons[0] }, unseen = Array.from({ length: Math.max(0, (size || 0) - mons.length) }, () => ({}));
-  const hits = steps.flatMap(({ use }) => use?.hits || []), through = new Map();
+  // Follow each use in hit order, but take the first hit of every
+  // use before the second of any. A later call to the same party
+  // member can settle its strength before the next unseen member
+  // multiplies the guesses and pushes it out of the shortlist.
+  const hits = steps.flatMap(({ use }) => use?.hits.map((hit, rank) => ({ hit, rank, use })) || [])
+    .map((x, i) => ({ ...x, i })).sort((a, b) => a.rank - b.rank);
+  const through = new Map();
   let best;
   for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
     const order = [lead, ...rest], party = order.slice();
@@ -1360,7 +1373,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
     // Orders with the same members behind every hit are alike, and so are those never seen.
     const hidden = [...new Set(calls)].filter(x => x && !x.mon);
     let ways = [{ fits: 0, targets: new Map(), behind: new Map() }], key = '';
-    for (const [i, hit] of hits.entries()) {
+    for (const { i, hit, use } of hits) {
       const x = calls[i], next = [];
       if (!hit || !x) continue;
       key += `|${x.mon ? attack(x.mon) : `unseen ${hidden.indexOf(x)}`}`;
@@ -1374,9 +1387,10 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
         const known = way.targets.get(hit.target);
         for (const target of known ? [known] : [...hit.shows.keys()].map(max => ({ max }))) {
           for (const attacks of alike.values()) {
-            const { at, fits } = follow(hit, target, attacks[0]);
+            const { at, fits } = follow(hit, { max: target.max, at: target.byUse?.get(use) }, attacks[0]);
             next.push({ fits: way.fits + fits + (x.mon ? 0 : Math.log(share(attacks) / share(among))),
-              targets: new Map(way.targets).set(hit.target, { max: target.max, at }), behind: x.mon ? way.behind : new Map(way.behind).set(hidden.indexOf(x), attacks) });
+              targets: new Map(way.targets).set(hit.target, { max: target.max, byUse: new Map(target.byUse).set(use, at) }),
+              behind: x.mon ? way.behind : new Map(way.behind).set(hidden.indexOf(x), attacks) });
           }
         }
       }

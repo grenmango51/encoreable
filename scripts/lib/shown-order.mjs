@@ -14,7 +14,7 @@ const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3,
  * True where no such Speeds allow the orders in `lines`, a singles battle of a generation
  * that settles the order of a turn before it begins. An order counts when it goes by
  * Speed alone: two moves of one priority, two switches, and two lines that one
- * weather or effects of one place at the end of a turn wrote, or a move and the knock-out
+ * weather or effects of one place at the end of a turn wrote, or a move and the interrupted choice
  * of one that could only have chosen a move of that priority or a higher one. `slowest` is the least
  * priority a species can choose: one that an Encore made use another move had not chosen it.
  */
@@ -39,7 +39,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
   };
   const paces = options => ({ p1: pace(active.p1, options), p2: pace(active.p2, options) });
   const before = (a, b, strictly = false) => { if (a && b && a.mon !== b.mon) rules.push([a, b, strictly]); };
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', on = ''] = line.split('|'), side = who.slice(0, 2), from = /\|\[from\] ?([^|]*)/.exec(line)?.[1] || '';
     const one = active[side];
     // What the first of two replacements met as it came in stands before the other one.
@@ -73,16 +73,26 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       const [a, b] = turn.acts;
       if (b && turn.encored === b.side && a.priority !== null) b.priority = one && slowest(one.mon.species) >= a.priority ? a.priority : null;
       if (b && !turn.off && turn.acts.length === 2 && a.side !== b.side && a.priority !== null && a.priority === b.priority) before(turn.before?.[a.side], turn.before?.[b.side]);
-    } else if (kind === 'cant') {
-      turn.off = true;
-    } else if (kind === 'faint') {
-      fallen[side] = one && { ...pace(active[side], { bare: true }) };
-      // One knocked out before it acted, all four of whose moves are known, had chosen one of those.
-      const [first] = turn.acts, known = one && !one.changed && one.mon.moves.size > 3 ? [...one.mon.moves] : ['mimic'];
-      if (first && turn.acts.length === 1 && first.side !== side && !turn.off && turn.encored !== side && first.priority !== null && !known.includes('mimic') &&
-        known.every(id => dex.moves.get(id).priority >= first.priority)) before(turn.before?.[first.side], turn.before?.[side]);
-      if (!fallen[side]?.mon) delete fallen[side];
-      last = null;
+    } else if (kind === 'cant' || kind === 'faint') {
+      // A choice cut short before it was shown still came after the
+      // first move. Ask about the whole move pool if the set is incomplete.
+      const [first] = turn.acts, start = turn.before?.[side];
+      if (first && turn.acts.length === 1 && first.side !== side && !turn.off && turn.encored !== side && first.priority !== null &&
+        start && start.mon === one?.mon && !one.changed && !one.mon.moves.has('mimic')) {
+        const { moves, species } = one.mon;
+        // With moves still unseen, require a visible interruption:
+        // a bare faint need not be the result of the first attack.
+        const stopped = kind === 'cant' || lines[i - 1] === `|-damage|${who}|0 fnt`;
+        const certain = moves.size === 4 ? [...moves].every(id => dex.moves.get(id).priority >= first.priority) :
+          stopped && slowest(species) >= first.priority;
+        if (certain) before(turn.before[first.side], start);
+      }
+      if (kind === 'cant') turn.off = true;
+      else {
+        fallen[side] = one && { ...pace(active[side], { bare: true }) };
+        if (!fallen[side]?.mon) delete fallen[side];
+        last = null;
+      }
     } else if (kind === '-boost' || kind === '-unboost') {
       const by = (kind === '-boost' ? 1 : -1) * Number(on);
       if (what === 'spe' && one) one[one.lately ? 'later' : 'stage'] = one.lately ? by : Math.max(-6, Math.min(6, one.stage + by));

@@ -83,7 +83,7 @@ const OLD_WORDING = [
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
   [/^(\|-damage\|.*\|\[from\] Recoil)\|\[of\] [^|]*$/, '$1'],
-  [/^(\|-damage\|[^|]*\|[^|]*\|\[from\] (?:psn|brn|Salt Cure|Spikes|Stealth Rock))\|\[of\] [^|]*$/, '$1'],
+  [/^(\|-damage\|[^|]*\|[^|]*\|\[from\] (?:psn|brn|Salt Cure|Spikes|Stealth Rock|Sandstorm|Hail))\|\[of\] [^|]*$/, '$1'],
   [/^(\|-start\|[^|]*\|)move: Salt Cure\|\[of\] [^|]*$/, '$1Salt Cure'],
   [/^(\|-end\|[^|]*\|)move: (?=Disable$)/, '$1'],
   [/^(\|-start\|[^|]*\|)move: (?=Mud Sport$)/, '$1'],
