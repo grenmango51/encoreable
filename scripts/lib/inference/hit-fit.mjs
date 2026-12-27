@@ -1284,6 +1284,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
   // An ability can change the hits of others alone (Friend Guard).
   for (const slot of gear?.keys() || []) stateOf(slot);
+  // An effect can have compared stats that no hit used.
+  const told = ranks.filter(rank => !rank.sums).flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
   const totals = ranks.filter(rank => rank.sums);
   for (const { slot } of totals.flatMap(({ sums }) => sums.flat())) stateOf(slot);
   if (!states.size) return Object.assign([], { unfit: 0, unpaced: 0, fewest: 0, still: true });
@@ -1317,8 +1319,6 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (part.ends.length) parts.push(part);
     for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
   }
-  // An effect can have compared stats that no hit used.
-  const told = ranks.filter(rank => !rank.sums).flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
   const all = [...states.values()];
   for (const state of all) {
     const missed = health && unshown?.(state.slot), counts = new Map(), body = hits.findLast(hit => hit.target === state.slot)?.body;
