@@ -108,7 +108,11 @@ Random battles and Gen 9 VGC are out of scope.
   A powered move under an unresolved disguise suggests crystals and moves
   on either possible user without requiring them on either. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
-  A possible disguise still skips the EV equipment refuter. A complete
+  A possible disguise still skips the EV equipment refuter.
+  Completed EV damage and order tables can require a common starting item.
+  The reader groups inputs that permit the same partner values, including
+  the bands for an announced highest stat, and keeps one HP input across hits.
+  Spectators and players trace an item used on receipt back to its donor. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates.
