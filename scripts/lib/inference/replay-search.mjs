@@ -1892,6 +1892,26 @@ function stopsItem(formatid, set, ability) {
   } finally { battle.destroy(); }
 }
 
+// A guessed item can announce itself, refuse a choice or force one. An
+// earlier hit can hide the announcement until the new spreads fit it.
+// Rotate the guesses for this search only, keeping every candidate in evidence.
+export async function retryEquipment(gear, start, first, { dex, difference, refit }) {
+  const showsItself = ({ sets, ...trial }) => {
+    if (!trial.built.report.diffs.length) return false;
+    const { actual, refused = [] } = difference(trial), says = String(actual);
+    return [...gear].some(([slot, worn]) => {
+      const set = sets[slot.s][slot.i], field = ['item', 'ability'].find(field => set[field] !== start.sets[slot.s][slot.i][field]), name = set[field];
+      const by = name && (says.includes(name) || refused.includes(`${slot.side}:${slot.i}`) || field === 'item' && dex.items.get(name).isChoice &&
+        new RegExp(`^\\|move\\|${slot.side}[a-d]: `).test(says) && identName(says.split('|')[2]) === slot.name) && worn.find(x => x.patch[field] === name);
+      if (!by) return false;
+      by.names.shift();
+      const left = worn.filter(x => x.names.length);
+      return left.length ? gear.set(slot, left) : gear.delete(slot);
+    });
+  };
+  return showsItself(first) || showsItself(await refit(first));
+}
+
 function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked }) {
   const dex = Dex.forFormat(formatid);
   const usage = formatGuesses(formatid, battleDate);
@@ -5139,21 +5159,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const by = new Map(others.map(move => [set.moves.includes(move.name) ? set.moves : [...shown, move.name, ...guessed].slice(0, 4), move.zMove.basePower / base.zMove.basePower]));
           offer(slot, 'moves', by.keys(), own, own.map(({ turn, at, target }) => ({ turn, at, target: target && `${target.s}:${target.i}`, weights: by })));
         }
-        // An item can print a line of its own that the replay does not have (Life Orb), get
-        // a choice refused (Choice Band) or force one (Choice Specs). The next one that does as much takes its place then,
-        // or the hits ask for another.
-        const showsItself = ({ sets, ...trial }) => {
-          if (!trial.built.report.diffs.length) return false;
-          const { actual, refused = [] } = difference(trial), says = String(actual);
-          return [...gear].some(([slot, worn]) => {
-            const set = sets[slot.s][slot.i], field = ['item', 'ability'].find(field => set[field] !== start.sets[slot.s][slot.i][field]), name = set[field];
-            const by = name && (says.includes(name) || refused.includes(`${slot.side}:${slot.i}`) || field === 'item' && validator.dex.items.get(name).isChoice &&
-              new RegExp(`^\\|move\\|${slot.side}[a-d]: `).test(says) && identName(says.split('|')[2]) === slot.name) && worn.find(x => x.patch[field] === name);
-            if (!by) return false;
-            by.names.shift();
-            const left = worn.filter(x => x.names.length);
-            return left.length ? gear.set(slot, left) : gear.delete(slot);
-          });
+        const refit = async first => {
+          const played = await otherDice(first);
+          if (better(played.score, next.score)) next = played;
+          return !further() && readable(played) ? solveHits(played) : played;
         };
         const alone = new Set();
         const swapEach = async () => {
@@ -5174,15 +5183,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             for (const sets of found.splice(0).slice(0, 6)) {
               if (done()) return true;
-              const first = await sparedByAbility(await test(sets, start), start), shown = first && showsItself(first), played = first && !shown && await otherDice(first);
-              again ||= shown;
-              if (!played) continue;
-              if (better(played.score, next.score)) next = played;
-              // The earlier hit can hide the line that gives the item away
-              // until the new spreads fit it. Try the next candidate then too.
-              const fitted = !further() && readable(played) ? await solveHits(played) : played;
+              const first = await sparedByAbility(await test(sets, start), start);
+              if (first && await retryEquipment(gear, start, first, { dex: validator.dex, difference, refit })) again = true;
               if (further()) return true;
-              if (showsItself(fitted)) again = true;
             }
           }
           return done();
