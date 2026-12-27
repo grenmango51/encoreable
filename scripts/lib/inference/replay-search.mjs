@@ -3313,6 +3313,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return heldSpread(model, set, 'hp', wanted, options.sets[slot.s][slot.i].nature ? [set.nature] :
         model.dex.natures.all().map(n => n.name), training) || patch;
     };
+    const guessedHeal = (slot, sets) => slot?.items.length && !slot.pinned &&
+      validator.dex.items.get(sets[slot.s][slot.i].item).onTryHeal;
     const chase = async (from = [{ trial: best, moved: [] }]) => {
       if (!from.length) return false;
       const begun = trials(), limit = begun + (from[0].moved.length ? 160 : 320) * budgetScale;
@@ -3402,7 +3404,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 return { ...made, ...scaledStat(model, next, s, now / then, options.sets[slot.s][slot.i].nature, training,
                   moved.includes(`${slot.side}:${slot.i}:spe`)) };
               }, patch);
-              for (const patch of shared.length ? patches.flatMap(patch => [bulky(patch), patch]) : patches) {
+              const edits = shared.length ? patches.flatMap(patch => [bulky(patch), patch]) : patches;
+              // A new maximum can undo the need for the guessed item
+              // that made an earlier drain fit on the other participant.
+              if (stat === 'hp' && hit?.shares && slot === hit.target && guessedHeal(slot, trial.sets)) {
+                edits.unshift(...edits.map(patch => ({ ...patch, item: '' })));
+              }
+              for (const patch of edits) {
                 if (done() || trials() >= limit) return false;
                 let edited = await test(replace(trial.sets, slot, patch), trial);
                 if (!edited) continue;
@@ -4027,8 +4035,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Of a heal that gave another amount: the item that makes it so (Big Root), and with it
     // the stats that every line before needs.
     const tryHealers = async () => {
-      const slot = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      if (!slot || slot.pinned || !slot.items.length || !Number.isFinite(best.score[2])) return false;
+      if (want[1] !== '-heal' || got[1] !== '-heal' || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
+      const { from, of } = tagsOf(diff.expected);
+      if (order === 'guided' && from === 'drain' && of && guessedHeal(shownBy(of), best.sets) && await chase()) return true;
+      const slot = shownBy(want[2]);
+      if (!slot || slot.pinned || !slot.items.length) return false;
       for (const item of await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
         // Stats alone move a heal by a point or two, which is less than the item does.
@@ -4039,7 +4050,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // The one it was guessed to have for an earlier heal can be what is wrong with this one.
       // Everything since is then solved again without it.
-      if (validator.dex.items.get(best.sets[slot.s][slot.i].item).onTryHeal && !done()) {
+      if (guessedHeal(slot, best.sets) && !done()) {
         const bare = await test(replace(best.sets, slot, { item: '' }), best, 'redraw');
         if (better(bare.score, next.score)) next = bare;
         const fitted = !further() && readable(bare) && await solveHits(bare);
