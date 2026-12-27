@@ -3047,8 +3047,8 @@ console.log('PASS: two hits on a supplied team keep the earlier stat announcemen
 
 // The recipient's item could change preparation, the calculation or
 // the Damage event. Keep the union under every eligible assignment.
-// An unresolved preparation sets aside that hit, leaving the
-// independent hit in the other direction available.
+// A possible item use can check that the recipient is standing.
+// Keep both the completed table and the independent return hit.
 if (mine()) {
   for (const [formatid, species, move, seed, hp, item] of [
     [adv, 'Alakazam', 'Psychic', 4, 0, 'Focus Band'],
@@ -3079,7 +3079,8 @@ if (mine()) {
     assert(choices.abilities.length > 1 && choices.abilities.some(v => toID(v) === toID(real.ability)));
     const hits = result.events.filter(e => e.damage);
     if (move === 'Focus Blast') {
-      assert.deepEqual(hits.map(e => e.what), ["Snorlax's Body Slam hit Gardevoir"]);
+      assert.deepEqual(hits.map(e => e.what), ["Gardevoir's Focus Blast hit Snorlax", "Snorlax's Body Slam hit Gardevoir"]);
+      assert(!recipient.contains({ ...fullEvs(real.evs), spd: 0 }, real.nature, real.ivs));
     } else {
       assert(hits.some(e => e.what.startsWith(species)));
       assert(recipient.spreads < recipient.from);
