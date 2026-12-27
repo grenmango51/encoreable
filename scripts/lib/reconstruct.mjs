@@ -1417,6 +1417,10 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const offered = action.zMove ? slot.canZMove || [] : slot.moves;
+    // A hidden disable can force Struggle without rejecting the
+    // request. Its missing action may first show up on the partner.
+    const actor = side.active[i];
+    if (actor?.moveSlots.some(m => m.id === action.moveid && m.disabled === 'hidden')) (state.disabled ||= []).push(actor);
     const matches = [];
     for (const [j, m] of offered.entries()) {
       if (!m) continue;
@@ -3808,6 +3812,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
         ...(state.refused?.length ? { refused: state.refused, accepted: state.accepted, locked: state.locked } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
+    if (diff && state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
     if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
     if (reading && diff) {
       const other = firstDivergence(wantHard, pastHp(wantHard, gotHard));
