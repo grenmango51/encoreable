@@ -44,6 +44,16 @@ export default async () => {
   const reverse = JSON.parse(JSON.stringify(one));
   intersectEVs(reverse, { pairs: {}, conditional: {}, axes: [{ by: 'def', stat: 'spe',
     groups: [{ natures: plain, support: table((d, s) => s >= 60 || d < 20) }] }] });
+  // The same condition as two disjoint products. Intersect readings
+  // with different partitions, so a supported set may need a different
+  // branch in each. Neither the IVs nor the vector can count twice.
+  const split = JSON.parse(JSON.stringify(one));
+  const mask = (branch, stat, fits) => ({ branch, stat,
+    groups: [{ natures: plain, support: table((h, v) => fits(v)).slice(0, 1) }] });
+  for (const axes of [
+    [mask(0, 'spe', s => s >= 60), mask(1, 'spe', s => s < 60), mask(1, 'def', d => d < 20)],
+    [mask(0, 'def', d => d < 20), mask(1, 'def', d => d >= 20), mask(1, 'spe', s => s >= 60)],
+  ]) intersectEVs(split, { pairs: {}, conditional: {}, axes });
   const vectors = new Set();
   let sets = 0, joined = 0;
   for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
@@ -62,6 +72,7 @@ export default async () => {
       const fits = prior && (speed >= 60 || defence < 20);
       assert.equal(acceptsEVs(linked, evs, nature, actual), fits);
       assert.equal(acceptsEVs(reverse, evs, nature, actual), fits);
+      assert.equal(acceptsEVs(split, evs, nature, actual), fits);
       if (fits) {
         vectors.add(JSON.stringify(evs));
         joined++;
@@ -72,9 +83,12 @@ export default async () => {
   assert.equal(evSets(one), sets);
   assert.equal(evSets(linked), joined);
   assert.equal(evSets(reverse), joined);
+  assert.equal(evSets(split), joined);
+  assert.deepEqual(evSummary(split), evSummary(linked));
   assert.deepEqual(evSummary(reverse), evSummary(linked));
   assert.equal(evSummary(linked).spreads, vectors.size);
-  const values = evValues(linked), panel = evSliders(linked);
+  const values = evValues(linked), panel = evSliders(linked), splitPanel = evSliders(split);
+  assert.deepEqual(splitPanel.values, values);
   assert.deepEqual(panel.values, values);
   const allVectors = [...vectors].map(v => JSON.parse(v));
   for (const [stat, list] of Object.entries(values)) {
@@ -83,6 +97,10 @@ export default async () => {
       const { spread, reach } = moveEV(linked, values, allVectors[0], stat, value);
       assert.deepEqual(panel.move(allVectors[0], stat, value), { spread, reach });
       assert.deepEqual(panel.reach(spread), reach);
+      const moved = splitPanel.move(allVectors[0], stat, value);
+      assert.equal(moved.spread[stat], value);
+      assert(vectors.has(JSON.stringify(moved.spread)));
+      assert.deepEqual(moved.reach, evReach(linked, values, moved.spread));
       assert.equal(spread[stat], value);
       assert(vectors.has(JSON.stringify(spread)));
       const seeds = evSeeds(linked, spread, 'Hardy');
