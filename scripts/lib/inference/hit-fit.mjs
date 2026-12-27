@@ -1165,8 +1165,18 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
   const typeOf = ivs => model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs }).type;
+  // The damage rows were read with this move power. A stat refit
+  // that restores full power would no longer describe the same hit.
+  const fittingIVs = (set, stat) => {
+    const own = set.ivs?.[stat] ?? training.ivCap;
+    if (model.gen < 6 && set.moves?.some(m => model.dex.moves.get(m).id === 'hiddenpower')) {
+      const same = training.ivsOf?.(set, stat, true).filter(iv => !((iv ^ own) & 2));
+      if (same?.length) return same;
+    }
+    return training.ivsOf?.(set, stat);
+  };
   const raised = set => STAT_IDS.reduce((set, s) => {
-    const iv = set.ivs?.[s] ?? training.ivCap, top = under && training.ivsOf?.(set, s).at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
+    const iv = set.ivs?.[s] ?? training.ivCap, top = under && fittingIVs(set, s)?.at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
     return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
   }, set);
   // An event leaves only some of them to choose from, and then the nearest of those counts.
@@ -1175,7 +1185,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!training.ivsOf) return iv;
     if (!legal.has(s)) {
       const typed = model.gen < 7 && set.moves?.some(move => model.dex.moves.get(move).id.startsWith('hiddenpower')), own = set.ivs?.[s] ?? training.ivCap;
-      legal.set(s, training.ivsOf(set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
+      legal.set(s, fittingIVs(set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
     }
     return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
   };
@@ -1187,7 +1197,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const least = -under, set = raised(given);
       // The highest that the type allows takes nothing off.
       const invested = (s, ev) => {
-        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== training.ivsOf?.(set, s).at(-1) ? training.ivCap - iv : 0;
+        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== fittingIVs(set, s)?.at(-1) ? training.ivCap - iv : 0;
         return less ? ev - ev % step - less * step : ev;
       };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };

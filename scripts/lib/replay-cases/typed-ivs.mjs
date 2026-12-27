@@ -22,5 +22,12 @@ export default () => {
   assert.deepEqual([found.unfit, model.dex.getHiddenPower(ivs || {}).type], [0, 'Grass'], JSON.stringify(found));
   assert(ivs.atk < 30 && ivs.atk % 2 === 0, JSON.stringify(ivs));
   assert(!validator.validateSet({ ...zapdos, ivs }, {})?.length);
+  // A lower power was needed for a previous hit. Changing Attack
+  // must not quietly raise the unused IVs back to full power.
+  const weaker = { ...zapdos, ivs: { ...zapdos.ivs, spd: 29, spe: 29 } };
+  const refit = fitHits(model, [hit], [[weaker], [blissey]], { training, fixed: () => true });
+  const changed = refit.find(({ slot }) => slot === one).patch.ivs;
+  assert.equal(refit.unfit, 0);
+  assert.deepEqual(model.dex.getHiddenPower(changed), model.dex.getHiddenPower(weaker.ivs));
   model.destroy();
 };
