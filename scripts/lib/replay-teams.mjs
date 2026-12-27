@@ -340,8 +340,10 @@ function rejectedShown(validator, set, hidden, legal) {
   if (reason) return { rule: `+item:${item.id}`, reason };
   // The validator itself holds what an event Pokemon has to be (a Terapagos could be female).
   for (const id of [...ruleTable.keys()].filter(id => id !== 'obtainablemisc').concat(ruleTable.has('obtainablemisc') ? 'obtainablemisc' : [])) {
-    const { onBegin, onValidateSet, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
-    if (onBegin || !onValidateSet && id !== 'obtainablemisc') continue;
+    // A team clause can also be enforced on individual sets inside
+    // validateSet, even when its only callback checks the whole team.
+    const { onBegin, onValidateSet, onValidateTeam, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
+    if (onBegin || !onValidateSet && !onValidateTeam && id !== 'obtainablemisc') continue;
     const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
     if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
   }
