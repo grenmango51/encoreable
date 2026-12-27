@@ -1618,28 +1618,82 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   };
 }
 
+// A held item can fit each stat in isolation but require two
+// different natures or too many EVs. For each completed item class,
+// try every nature at every surviving maximum. The cheapest allowed
+// pair per simulator value suffices: we leave unrelated links free.
+function affordableItem(axes, kn) {
+  const costs = axes.map(({ stat, space }) => space.sets.map(({ byPair }) => {
+    const seen = new Uint8Array(space.values.length), values = [];
+    let at = 0;
+    for (let ev = 0; ev <= kn.cap; ev++) {
+      const mask = kn.pairs[stat]?.[ev] ?? allIVs;
+      for (let iv = 0; iv <= kn.ivCap; iv++, at++) {
+        const i = byPair[at];
+        if (seen[i] || !(mask & bit(iv))) continue;
+        seen[i] = 1;
+        values.push({ ev, i, bit: storedBit(i) });
+      }
+    }
+    return values;
+  }));
+  const profiles = new Map(), hp = axes.findIndex(a => a.stat === 'hp');
+  for (const name of axes[0].space.sets.flatMap(g => g.natures)) {
+    const indices = axes.map(a => a.space.sets.findIndex(g => g.natures.includes(name)));
+    profiles.set(indices.join(), indices.map((j, i) => costs[i][j]));
+  }
+  return id => {
+    const masks = axes.map(a => a.possible.get(id) ?? -1n);
+    const links = axes.map(a => a.links?.get(id));
+    for (const row of profiles.values()) {
+      starts: for (const h of row[hp] || [{ ev: 0, bit: 1n }]) {
+        if (hp >= 0 && !(masks[hp] & h.bit)) continue;
+        let spent = h.ev;
+        for (let i = 0; i < axes.length; i++) {
+          if (i === hp) continue;
+          const best = row[i].find(v => (masks[i] & v.bit) && (!links[i] || (links[i][v.i] & h.bit)));
+          if (!best) continue starts;
+          spent += best.ev;
+          if (spent > kn.budget) continue starts;
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+}
+
 // For each maximum, an item's completed readings give a product of
 // stat masks. Split on the items that still fit each value, leaving
 // the last stat as their union. This makes the products disjoint even
 // when several items explain the same set. A wide product falls back
 // to the pairwise links without using any partial results.
-function commonItem(axes, omitted) {
-  if (axes.length < 3) return;
+function commonItem(axes, omitted, rec) {
   const hp = axes.find(a => a.stat === 'hp');
   const stats = axes.filter(a => a !== hp).sort((a, b) => !!a.links - !!b.links);
-  const items = [...axes[0].possible.keys()].filter(id => !omitted?.has(id));
+  if (!hp && stats.some(a => a.links)) return;
+  const items = [...axes[0].possible.keys()].filter(id => !omitted.has(id));
   const groups = new Map();
   for (const id of items) {
     const row = axes.map(a => a.possible.get(id) ?? -1n);
     const key = row.concat(stats.map(a => a.links?.get(id)?.join(','))).join('|');
-    if (!groups.has(key)) groups.set(key, id);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(id);
   }
   if (groups.size < 2 || groups.size > 24) return;
+  const fits = affordableItem(axes, rec.kn);
+  const lost = [...groups].filter(([, ids]) => !fits(ids[0]));
+  if (lost.length === groups.size || lost.some(([, ids]) => ids.includes(toID(rec.pokemon.set.item)))) return;
+  for (const [key, ids] of lost) {
+    for (const id of ids) omitted.add(id);
+    groups.delete(key);
+  }
+  if (axes.length < 3) return;
   // Split first on the flat stats. Only then distinguish maxima,
   // so an unchanged offensive mask can be counted once across them.
   const dependent = stats.findIndex(a => a.links);
   const flat = dependent < 0 ? stats.length - 1 : dependent;
-  const ids = [...groups.values()];
+  const ids = [...groups.values()].map(ids => ids[0]);
   const products = [];
   const size = hp?.space.values.length || 1;
   const classes = new Map(), slots = new Map();
@@ -1733,7 +1787,7 @@ function heldLinks(heldStats, refused, events, turn) {
     const { kn } = rec;
     const [first, ...others] = axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
     const omitted = refused.get(rec.id);
-    const joint = commonItem(axes, omitted);
+    const joint = commonItem(axes, omitted, rec);
     const rows = joint || [];
     if (!joint) for (const other of others) {
       const pairs = new Map();
