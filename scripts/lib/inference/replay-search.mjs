@@ -3996,9 +3996,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // An item one Pokemon needs can bring back what the one it had kept away before: what an
     // item did that another was only guessed to hold (Rocky Helmet). Without that one as well,
     // the hits can need other stats.
-    const solveWithout = async (trial, slot) => {
+    const solveWithout = async (trial, slot, field = 'item') => {
       const kept = [];
-      if (await tryAnnouncement(trial, new Set([`${slot.side}:${slot.i}:item`]), kept)) return true;
+      if (await tryAnnouncement(trial, new Set([`${slot.side}:${slot.i}:${field}`]), kept)) return true;
       for (const { trial } of kept.filter(x => Number.isFinite(x.trial.score[2])).sort((a, b) => (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, 2)) {
         await solveHits(trial);
         if (further()) return true;
@@ -4082,6 +4082,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         if (better(best.score, trial.score)) {
           const d = difference(trial);
+          // Restoring the secondary can also expose the attacker's
+          // guessed item after a previous hit.
+          const holder = tagsOf(String(d.actual)).from?.startsWith('item: ') && shownBy(d.actual.split('|')[2]);
+          if (holder && sets[holder.s][holder.i].ability !== base.sets[holder.s][holder.i].ability &&
+              await solveWithout(trial, holder, 'ability')) return true;
           if (!readable(trial) || d.turn !== diff.turn && d.expected?.split('|')[2] !== who) continue;
         }
         if (better(trial.score, next.score)) next = trial;
