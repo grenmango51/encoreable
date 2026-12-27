@@ -2140,6 +2140,10 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
       for (const key of Object.keys(work)) work[key] += trial.work[key];
       capped ||= trial.capped;
+      if (!best || better(trial.resume.score,best.resume.score)) {
+        const { sets, sampleSeed, score } = trial.resume;
+        console.log('POINT',JSON.stringify({order,sets,boxes:sets.map(team=>team.map(set=>set.boxes)),pins:trial.built.pins,sampleSeed,score,diff:trial.built.report.diffs?.[0]}));
+      }
       if (!best || better(trial.resume.score, best.resume.score)) best = trial;
       if (best.built.report.complete) break;
       yield;
@@ -2816,6 +2820,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
+          console.log('ORDER',base.score, JSON.stringify(pairs.map(p=>[p.first?.name,p.second?.name,p.strict])),JSON.stringify([...(speeds||[])].map(([slot,sp])=>[slot.name,sp.value,sp.set.nature])),played?.score);
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1 };
         };
         let step = await meet();
