@@ -1376,19 +1376,28 @@ export function attachSpeed(battle, {
     // A cached Speed used to order handlers and a Speed read at
     // queue sort can come from the same item. Handler and switch
     // orders already have a fixed priority. Keep ties possible.
-    const heldOrder = (X, Y, speeds, actor, priority) => {
-      if (!speedInputs || !X || !Y || X.kn.known === Y.kn.known) return;
-      const fast = Y.kn.known;
-      const rec = fast ? X : Y;
-      const speed = speeds.get(rec)?.held;
-      if (!speed) return;
-      const queue = actor?.moves?.held;
-      if (actor && (!queue || queue.id !== actor.action.move.id || queue.state !== speed.state)) return;
-      const other = speeds.get(fast ? Y : X);
-      const fixed = fast ? other?.lo || other : other?.hi || other;
-      if (fixed?.table.length !== 1) return;
-      if (!heldOrders.has(speed.state)) heldOrders.set(speed.state, []);
-      heldOrders.get(speed.state).push({ rec, fast, speed, queue, fixed: fixed.table[0], priority });
+    const heldOrder = (X, Y, speeds, u, v, pu, pv) => {
+      if (!speedInputs || !X || !Y || X === Y) return;
+      // Either participant can be hidden. For a given holder, let
+      // the other have any Speed and priority the simulator allowed
+      // at this sort, independently at every comparison.
+      const keep = (rec, opponent, fast, actor, priorities) => {
+        if (rec.kn.known) return;
+        const speed = speeds.get(rec)?.held;
+        if (!speed) return;
+        const queue = actor?.moves?.held;
+        if (actor && (!queue || queue.id !== actor.action.move.id || queue.state !== speed.state)) return;
+        const other = speeds.get(opponent);
+        const bound = fast ? other?.lo || other : other?.hi || other;
+        if (!bound?.table.length || bound.owner !== opponent.id) return;
+        const extreme = fast ? Math.min : Math.max;
+        const fixed = extreme(...bound.table), priority = priorities && extreme(...priorities);
+        if (!Number.isFinite(fixed)) return;
+        if (!heldOrders.has(speed.state)) heldOrders.set(speed.state, []);
+        heldOrders.get(speed.state).push({ rec, fast, speed, queue, fixed, priority });
+      };
+      keep(X, Y, true, u, pv);
+      keep(Y, X, false, v, pu);
     };
     const pushPairRule = ({ u, v, S }) => {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
@@ -1399,7 +1408,7 @@ export function attachSpeed(battle, {
       const Y = byPokemon.get(v.pokemon);
       if (speedInputs && u.action.choice === 'move' && v.action.choice === 'move' &&
           shown.get(u.action)?.on && shown.get(v.action)?.on) {
-        heldOrder(X, Y, S.speeds, Y?.kn.known ? u : v, Y?.kn.known ? Math.min(...pv) : Math.max(...pu));
+        heldOrder(X, Y, S.speeds, u, v, pu, pv);
       }
       if (Math.max(...pu) !== Math.min(...pv)) return;
       const rule = X && Y && X !== Y ? ruleOf(X, Y, S.speeds, S.turn, `${label(X)} ${verbOf(u.action)} before ${label(Y)}`) : null;
