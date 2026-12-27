@@ -248,7 +248,9 @@ function paidLast(lines) {
 const EFFECT_ORDER = Date.UTC(2025, 0, 30);
 const WAITING = [
   { item: 'White Herb', since: Date.UTC(2025, 4, 17), then: (line, holder) => line === `|-clearnegativeboost|${holder}|[silent]` },
-  { item: 'Mirror Herb', since: EFFECT_ORDER, then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && line.endsWith('|[from] item: Mirror Herb') },
+  // A capped stat in the same group prints zero without the source.
+  { item: 'Mirror Herb', since: EFFECT_ORDER, then: (line, holder) => line.startsWith(`|-boost|${holder}|`) &&
+    (line.endsWith('|[from] item: Mirror Herb') || line.endsWith('|0')) },
   { item: 'Opportunist', since: EFFECT_ORDER, then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && !line.includes('|[from]') },
   { item: 'Eject Pack', since: Date.UTC(2025, 4, 17), then: () => false },
 ];
