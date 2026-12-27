@@ -1208,7 +1208,23 @@ function askedFirst(lines) {
   return out;
 }
 
+// ROM printed a status Z-Move's boosts ahead of the move and tagged
+// both. Keep all the boosts, in order, just after the move as on Showdown.
+function powered(lines) {
+  if (!lines.some(l => l.startsWith('|-zpower|'))) return lines;
+  const out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    if (!line.startsWith('|-zpower|')) continue;
+    const user = line.split('|')[2];
+    const at = from(lines, i + 1, l => l.startsWith(`|-boost|${user}|`) && l.endsWith('|[zeffect]'));
+    if (at === i + 1 || !lines[at]?.startsWith(`|move|${user}|Z-`) || !/\|\[anim\][^|]+\|\[zeffect\]$/.test(lines[at])) continue;
+    out.splice(at, 1);
+    out.splice(i + 1, 0, lines[at].replace(/\|\[zeffect\]$/, ''));
+  }
+  return out;
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
