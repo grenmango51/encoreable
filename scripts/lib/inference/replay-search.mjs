@@ -4056,9 +4056,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Of a heal that gave another amount: the item that makes it so (Big Root), and with it
     // the stats that every line before needs.
     const tryHealers = async () => {
-      const slot = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      if (!slot || slot.pinned || !slot.items.length || !Number.isFinite(best.score[2])) return false;
-      for (const item of await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
+      const slot = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && shownBy(want[2]);
+      if (!slot || !Number.isFinite(best.score[2])) return false;
+      const { from, of } = tagsOf(diff.expected);
+      const donor = from === 'drain' && of && shownBy(of);
+      const free = !slot.pinned && slot.items.length;
+      for (const item of !free ? [] : await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
         // Stats alone move a heal by a point or two, which is less than the item does.
         if (!trial || better(best.score, trial.score)) continue;
@@ -4066,13 +4069,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
       }
-      // The one it was guessed to have for an earlier heal can be what is wrong with this one.
-      // Everything since is then solved again without it.
-      if (validator.dex.items.get(best.sets[slot.s][slot.i].item).onTryHeal && !done()) {
-        const bare = await test(replace(best.sets, slot, { item: '' }), best, 'redraw');
+      // If the two drained each other, an item guessed for an earlier heal
+      // on either one may have forced the wrong pair of HP maxima.
+      for (const holder of [slot, donor]) {
+        if (!holder || holder.pinned || !holder.items.length || done() ||
+            !validator.dex.items.get(best.sets[holder.s][holder.i].item).onTryHeal) continue;
+        const bare = await test(replace(best.sets, holder, { item: '' }), best, 'redraw');
         if (better(bare.score, next.score)) next = bare;
         const fitted = !further() && readable(bare) && await solveHits(bare);
         if (fitted && !further()) await solveSwapped(fitted);
+        if (further()) return true;
       }
       return further();
     };
