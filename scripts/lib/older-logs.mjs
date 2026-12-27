@@ -355,6 +355,14 @@ function waited(lines) {
       else held.push({ after: waiting.indexOf(use), item, holder, told });
       continue;
     }
+    if (held.length && lines[i].startsWith('|replace|')) {
+      const shown = lines[i].split('|')[2];
+      for (const use of held) {
+        if (use.holder.slice(0, 3) !== shown.slice(0, 3)) continue;
+        use.told = use.told.map(line => line.replace(`|${use.holder}|`, () => `|${shown}|`));
+        use.holder = shown;
+      }
+    }
     if (held.length && over(lines[i])) {
       const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
       const at = mover ? beforeMoving(out, out.length, mover) : beforeLeaving(out, out.length, lines[i]);
