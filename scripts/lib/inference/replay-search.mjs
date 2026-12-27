@@ -4419,6 +4419,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return [];
+        // A newly dominant stat can reverse the order of entry effects.
+        // Keep that spread and try moving the other lead.
+        if (diff.turn === 0 && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
         // A Speed that is its best stat can put it ahead of one it moved after, which then
