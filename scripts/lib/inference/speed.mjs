@@ -1031,9 +1031,10 @@ export function attachSpeed(battle, {
 
   let scaffoldOrders = [];
   let cutoffSpeeds = [];
-  const heldOrders = new Map();
+  const heldOrders = new Map(), pairedOrders = new Map();
   function speedRules() {
     heldOrders.clear();
+    pairedOrders.clear();
     const upTo = Math.min(prefix.cutoffAt, battle.log.length);
     const firstAt = (at) => {
       let lo = 0;
@@ -1394,10 +1395,16 @@ export function attachSpeed(battle, {
         const fixed = extreme(...bound.table), priority = priorities && extreme(...priorities);
         if (!Number.isFinite(fixed)) return;
         if (!heldOrders.has(speed.state)) heldOrders.set(speed.state, []);
-        heldOrders.get(speed.state).push({ rec, fast, speed, queue, fixed, priority });
+        const order = { rec, fast, speed, queue, fixed, priority, bound };
+        heldOrders.get(speed.state).push(order);
+        return order;
       };
-      keep(X, Y, true, u, pv);
-      keep(Y, X, false, v, pu);
+      const a = keep(X, Y, true, u, pv), b = keep(Y, X, false, v, pu);
+      if (X.kn.known || Y.kn.known || !(a || b)) return;
+      const key = [X.id, Y.id].sort().join();
+      if (!pairedOrders.has(key)) pairedOrders.set(key, []);
+      const pair = [a || { rec: X, fast: true, other: b }, b || { rec: Y, fast: false, other: a }];
+      pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
     };
     const pushPairRule = ({ u, v, S }) => {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
@@ -1767,6 +1774,70 @@ export function attachSpeed(battle, {
     return moved;
   }
 
+  // If two hidden actors trade places, the two extrema alone may
+  // have needed different items or different investments on the
+  // other side. Keep one stored Speed and one item on each side.
+  // All other choices, including abilities, can vary at each sort.
+  const pairedSpeeds = pairs => {
+    if (!pairs.some(([a]) => a.fast !== pairs[0][0].fast)) return;
+    // Count the whole product before using any of it. A large pair
+    // stays at the independent bounds already read.
+    const cells = pairs.length * pairs[0][0].rec.flat.spe.length * pairs[0][1].rec.flat.spe.length;
+    const limit = 8_000_000;
+    if (cells > limit) return;
+    const profiles = side => {
+      const orders = pairs.map(pair => pair[side]), { rec } = orders[0];
+      const read = orders.filter(o => o.speed);
+      if (read.some(o => o.speed.state !== read[0].speed.state)) return;
+      const ids = new Set(['']);
+      for (const { speed, queue } of read) {
+        for (const id of speed.groups.keys()) ids.add(id);
+        if (queue) for (const id of queue.groups.keys()) ids.add(id);
+      }
+      const classes = new Map();
+      for (const id of ids) {
+        const profile = orders.map(({ speed, queue, fast, other }) => {
+          if (other) return { p: other.priority ?? 0, table: other.bound.table };
+          const rows = speed.groups.get(id) || speed.groups.get('');
+          const ps = queue ? queue.groups.get(id) || queue.groups.get('') : [0];
+          if (!rows?.length || !ps?.length) return;
+          const best = fast ? Math.max : Math.min;
+          return { p: best(...ps), table: Float64Array.from(rows[0].table, (_, i) => best(...rows.map(r => r.table[i]))) };
+        });
+        if (profile.some(row => !row || row.table.length !== rec.flat.spe.length)) return;
+        classes.set(profile.map(({ p, table }) => p + ':' + table.join()).join('|'), profile);
+      }
+      return { rec, classes: [...classes.values()], live: new Uint8Array(rec.flat.spe.length) };
+    };
+    const a = profiles(0), b = profiles(1);
+    if (!a || !b || cells * a.classes.length * b.classes.length > limit) return;
+    for (const left of a.classes) for (const right of b.classes) {
+      const checks = [];
+      let possible = true;
+      for (const [k, [first]] of pairs.entries()) {
+        const [fast, slow] = first.fast ? [left[k], right[k]] : [right[k], left[k]];
+        if (fast.p < slow.p) { possible = false; break; }
+        if (fast.p === slow.p) checks.push({ fast: first.fast, x: left[k].table, y: right[k].table });
+      }
+      if (!possible) continue;
+      for (let i = 0; i < a.live.length; i++) if (a.rec.flat.spe[i]) {
+        for (let j = 0; j < b.live.length; j++) if (b.rec.flat.spe[j]) {
+          if (checks.every(({ fast, x, y }) => !(fast ? outOfOrder(x[i], y[j]) : outOfOrder(y[j], x[i])))) {
+            a.live[i] = b.live[j] = 1;
+          }
+        }
+      }
+    }
+    if (!a.live.some(Boolean)) return;
+    for (const { rec, live } of [a, b]) {
+      if (!live.some((v, i) => v !== rec.flat.spe[i])) continue;
+      const before = measure(rec);
+      rec.flat.spe.set(live);
+      const cut = cutOf(rec, before);
+      if (cut) events.push({ turn: battle.turn, what: `${label(rec)}'s orders against one opponent`, cuts: [cut] });
+    }
+  };
+
   /**
    * Every order read, each first on its own, then all of them again until
    * none moves a bound: two hidden Pokemon ordered against each other and
@@ -1817,6 +1888,7 @@ export function attachSpeed(battle, {
       const cut = cutOf(rec, before);
       if (cut) events.push({ turn: battle.turn, what: `${label(rec)}'s orders with one held item`, cuts: [cut] });
     }
+    for (const pair of pairedOrders.values()) pairedSpeeds(pair);
     for (const rule of rules) {
       // Counting all spreads and collecting the two grids costs far
       // more than applying an order. Only measure when the rule drops a
