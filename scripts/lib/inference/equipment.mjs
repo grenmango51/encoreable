@@ -21,7 +21,7 @@ const GROUNDED_META = (() => {
     && /hasItem\s*\(\s*["']Ability Shield["']\s*\)/.test(sSrc)
     && !/\b(?:runEvent|singleEvent)\b/.test(sSrc);
   if (!ok) return null;
-  const items = new Set(['ironball', 'airballoon', 'abilityshield']);
+  const items = new Set(['ironball', 'airballoon', 'abilityshield', 'heavydutyboots']);
   const abilities = new Set(['klutz']);
   for (const m of gSrc.matchAll(/hasAbility\s*\(\s*(\[[^\]]+\]|["'][^"']+["'])/g)) {
     for (const q of m[1].matchAll(/["']([^"']+)["']/g)) abilities.add(toID(q[1]));
@@ -76,7 +76,7 @@ function eventOf(name) {
  * instrumentation for every closed run that reads it: install it on the battle
  * at its start, then hook each Pokemon once the teams are in.
  */
-export function installClosedLookups(battle, sink) {
+export function installClosedLookups(battle, sink, { exactGrounded = false } = {}) {
   const misses = rememberEmptyHandlers(battle, !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES);
   let inMove = 0;
   let dispatching = 0;
@@ -135,14 +135,19 @@ export function installClosedLookups(battle, sink) {
     };
     const origGrounded = mon.isGrounded;
     mon.isGrounded = function (neg = false) {
-      if (GROUNDED_META) {
+      dispatching++;
+      let res;
+      try { res = origGrounded.call(this, neg); } finally { dispatching--; }
+      const ungroundedByVarEquip = !res && (this.item === 'airballoon'
+        || ((this.ability === 'levitate' || this.ability === 'eelevate')
+          && Object.keys(this.species?.abilities || {}).length > 1));
+      if (exactGrounded && GROUNDED_META && !ungroundedByVarEquip) {
         for (let i = 0; i < GROUNDED_META.items.length; i++) sink(pid, `#item:${GROUNDED_META.items[i]}`);
         for (let i = 0; i < GROUNDED_META.abilities.length; i++) sink(pid, `#ability:${GROUNDED_META.abilities[i]}`);
       } else {
         sink(pid, '#grounded');
       }
-      dispatching++;
-      try { return origGrounded.call(this, neg); } finally { dispatching--; }
+      return res;
     };
     const itemDesc = Object.getOwnPropertyDescriptor(mon, 'item');
     if (itemDesc && 'value' in itemDesc) {

@@ -1297,7 +1297,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     if (line.startsWith('>start') && stream.battle) {
       const battle = stream.battle;
       dice = traceDice(battle);
-      lookups = installClosedLookups(battle, addLooked);
+      lookups = installClosedLookups(battle, addLooked, { exactGrounded: true });
       const origRunEvent = battle.runEvent;
       battle.runEvent = function (eventid, target, source, effect, ...rest) {
         if (this.field?.terrain) seenTerrains.add(this.field.terrain);
@@ -2215,7 +2215,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           };
         }
         // What Showdown asks the equipment for: the baseline's instrumentation.
-        lookups = installClosedLookups(battle, addOtherLooked);
+        lookups = installClosedLookups(battle, addOtherLooked, { exactGrounded: true });
         const origRunEventC = battle.runEvent;
         battle.runEvent = function (eventid, target, source, effect, ...rest) {
           if (this.field?.terrain) seenTerrains.add(this.field.terrain);
