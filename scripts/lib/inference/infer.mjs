@@ -1301,7 +1301,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
       const origRunEvent = battle.runEvent;
       battle.runEvent = function (eventid, target, source, effect, ...rest) {
         if (this.field?.terrain) seenTerrains.add(this.field.terrain);
-        if ((eventid === 'BasePower' || eventid === 'ModifyDamage') && effect?.effectType === 'Move') {
+        if ((eventid === 'BasePower' || eventid === 'ModifyDamage' || eventid === 'ModifyAtk' || eventid === 'ModifySpA') && effect?.effectType === 'Move') {
           const aPid = pidOfMon(target);
           const dPid = pidOfMon(source);
           if (aPid) recordMoveEvent(moveInfoOf(aPid), 'attack', effect);
@@ -2219,7 +2219,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         const origRunEventC = battle.runEvent;
         battle.runEvent = function (eventid, target, source, effect, ...rest) {
           if (this.field?.terrain) seenTerrains.add(this.field.terrain);
-          if ((eventid === 'BasePower' || eventid === 'ModifyDamage') && effect?.effectType === 'Move') {
+          if ((eventid === 'BasePower' || eventid === 'ModifyDamage' || eventid === 'ModifyAtk' || eventid === 'ModifySpA') && effect?.effectType === 'Move') {
             const aPid = pidOfMonC(target);
             const dPid = pidOfMonC(source);
             if (aPid) recordMoveEvent(moveInfoOfC(aPid), 'attack', effect);
@@ -2955,18 +2955,19 @@ function staticDexMeta(dex) {
     if (!item?.exists || item.condition) continue;
     const fns = Object.keys(item).filter(k => k.startsWith('on') && typeof item[k] === 'function');
     if (!fns.length) continue;
-    if (fns.includes('onBasePower') && fns.every(k => k === 'onBasePower' || k === 'onTakeItem')) {
-      const src = String(item.onBasePower);
+    const atkHook = fns.find(k => k === 'onBasePower' || k === 'onModifyAtk' || k === 'onModifySpA');
+    if (atkHook && fns.every(k => k === atkHook || k === 'onTakeItem')) {
+      const src = String(item[atkHook]);
       const cond = wholeBodyIfCondition(src);
       if (cond) {
         const tm = /^move\??\.type\s*===\s*["']([A-Z][a-z]+)["']$/.exec(cond);
         if (tm) {
-          itemGuards.set(item.id, { kind: 'atkType', type: tm[1], events: new Set(['BasePower']), pure: !NON_MOD_ACTION.test(src) });
+          itemGuards.set(item.id, { kind: 'atkType', type: tm[1], events: new Set([atkHook.slice(2)]), pure: !NON_MOD_ACTION.test(src) });
           continue;
         }
         const cm = /^move\??\.category\s*===\s*["'](Physical|Special)["']$/.exec(cond);
         if (cm) {
-          itemGuards.set(item.id, { kind: 'atkCat', cat: cm[1], events: new Set(['BasePower']), pure: !NON_MOD_ACTION.test(src) });
+          itemGuards.set(item.id, { kind: 'atkCat', cat: cm[1], events: new Set([atkHook.slice(2)]), pure: !NON_MOD_ACTION.test(src) });
           continue;
         }
       }
@@ -3171,11 +3172,12 @@ function refuteClosedEquipment({
     for (const a of survivingAbilities.get(pid) || []) checkMutator('ability', a);
     for (const it of survivingItems.get(pid) || []) checkMutator('item', it);
   }
-  const staticGuardStatus = (val, looked, moveInfo, terrains = base.seenTerrains, forOther = false) => {
+  const staticGuardStatus = (val, looked, moveInfo, terrains = base.seenTerrains, forOther = false, baseInert = true) => {
     if (!val || !looked || !moveInfo) return null;
     const id = toID(val);
     const guard = dexMeta.itemGuards.get(id);
     if (!guard) return null;
+    if (!baseInert && (guard.kind === 'status' || guard.kind === 'confusion' || guard.kind === 'anyStatus' || guard.kind === 'terrain' || guard.kind === 'damaged')) return null;
     if (looked.has('#item:*') || looked.has(`#item:${id}`) || looked.has('#grounded')
       || looked.has('TakeItem') || looked.has('EatItem') || looked.has('Fling')) return null;
     const item = dex.items.get(id);
@@ -3486,24 +3488,24 @@ function refuteClosedEquipment({
       return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
         && !effectMatchesLooked(dex, field, val, rb.targetLooked);
     });
-    const staticInert = val => field === 'item' && Boolean(val)
-      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains) === 'inert'
+    const staticInert = (val, baseInert = true) => field === 'item' && Boolean(val)
+      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains, false, baseInert) === 'inert'
       && holderAbilities.every(abil => {
         if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
         const rb = baseRun(abil);
         return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
           && (!effectMatchesLooked(dex, 'item', val, rb.targetLooked)
-            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains) === 'inert');
+            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains, false, baseInert) === 'inert');
       });
-    const staticActivePure = val => field === 'item' && Boolean(val)
-      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains) === 'activePure'
+    const staticActivePure = (val, baseInert = true) => field === 'item' && Boolean(val)
+      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains, false, baseInert) === 'activePure'
       && holderAbilities.every(abil => {
         if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
         const rb = baseRun(abil);
         return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
           && !stage2ARefutable(dex, 'item', val, rb.targetLooked)
           && (!effectMatchesLooked(dex, 'item', val, rb.targetLooked)
-            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains) === 'activePure');
+            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains, false, baseInert) === 'activePure');
       });
 
     // Whether the rebuild's own value did anything: one that did nothing
@@ -3557,13 +3559,13 @@ function refuteClosedEquipment({
           debug(pid, field, val, 'never looked at');
           continue;
         }
-        if (val && baseIsInert && staticInert(val)) {
+        if (val && staticInert(val, baseIsInert)) {
           inertSet.add(toID(val));
           count('closed items statically inert by guard');
           debug(pid, field, val, 'statically inert by guard');
           continue;
         }
-        if (val && baseIsInert && staticActivePure(val)) {
+        if (val && staticActivePure(val, baseIsInert)) {
           count('closed pure modifiers skipped by matched guard');
           debug(pid, field, val, 'active pure modifier skipped');
           continue;
