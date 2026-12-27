@@ -2924,10 +2924,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       });
       const actions = [d.expected, d.actual].every(opensMoveAct);
       const switching = lines.every(p => p[1] === 'switch');
-      // Different effects can announce the two leads. Treat their
+      // Different effects can announce simultaneous entrants. Treat their
       // public subjects as order hints, whatever each line calls them.
       const announced = lines.every(p => p[1]?.startsWith('-'));
-      const leads = d.turn === 0 && expandedFormat(formatid) && announced;
+      const leads = announced && expandedFormat(formatid) && (d.turn === 0 || fixed && arriving(d));
       // The effects at the end of a turn run by Speed too, whatever each prints.
       const residual = training.evs && announced && (order === 'repair' || base !== best) &&
         turns[d.turn].indexOf('|upkeep') > d.index;
@@ -2953,7 +2953,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const [i, slot] of actors.entries()) {
           if (!slot || slot.pinned || fixed.includes(slot)) continue;
           const set = base.sets[slot.s][slot.i];
-          for (const value of [i === 0 ? training.cap : 0, training.cap >> 1]) {
+          for (const value of [i === 0 ? training.cap : 0, training.cap >> 1, i === 0 ? 0 : training.cap]) {
             const evs = invest(set.evs, 'spe', value, training.budget);
             if (await tryChange(slot, { evs }, base)) return true;
           }
@@ -4485,8 +4485,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) return [];
         }
         // A newly dominant stat can reverse the order of entry effects.
-        // Keep that spread and try moving the other lead.
-        if (diff.turn === 0 && await tryOrder(trial, false, [slot])) return [];
+        // Keep that spread and try moving the other entrant.
+        if ((diff.turn === 0 || arriving(difference(trial))) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
         // A Speed that is its best stat can put it ahead of one it moved after, which then
