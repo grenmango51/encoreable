@@ -6099,6 +6099,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const extras = new Map(relevant.map(slot => [slot, slot.extraItems(equipment.get(`${slot.side}:${slot.i}`))]));
       const missedBy = missedHit(best, diff, turns, slots);
+      // When changing either stat alone falls short, try both ends
+      // together. Showdown decides whether any roll then fits.
+      if (missedBy && training.evs) {
+        const pair = reads.readings(missedBy.target).filter(r => r.calculation);
+        if (pair.length === 2 && pair[0].slot !== pair[1].slot) {
+          const [a, b] = pair.map(({ slot, stat, raises }) => ({ slot,
+            patch: extremes(slot, best.sets[slot.s][slot.i], stat, validator.dex,
+              options.sets[slot.s][slot.i].nature, training)[raises === missedBy.more ? 0 : 1] }));
+          if (a.patch && b.patch && await tryChange(a.slot, a.patch, best, b)) break experiments;
+        }
+      }
       for (const { by, at } of missedBy ? reads.readings(missedBy.target) : []) {
         const list = extras.get(by);
         if (list?.length > 1) extras.set(by, [...new Set([...await itemsFor(best, by, missedBy, diff.turn, at, list), ...list])]);
