@@ -1605,7 +1605,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const off = part => {
     scores++;
     if (part.pace) {
-      const [fast, slow] = part.pace.map(({ state, table, by, speed }) => speed ?? by * Math.round(Math.exp(table(state.evs, state.nature))));
+      const p0 = part.pace[0], p1 = part.pace[1];
+      const fast = p0.speed ?? p0.by * Math.round(Math.exp(p0.table(p0.state.evs, p0.state.nature)));
+      const slow = p1.speed ?? p1.by * Math.round(Math.exp(p1.table(p1.state.evs, p1.state.nature)));
       part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : 0;
       return part.wrong && part.wrong + 0.03;
     }
@@ -1766,6 +1768,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     state.ends = new Map();
     for (const part of state.hits) for (const end of part.ends) if (end.state === state) state.ends.set(end.stat, end);
     state.donors = [...donors].sort((a, b) => state.ends.has(a) - state.ends.has(b));
+    state.tied = ties.length ? [...new Set(state.chains.flatMap(chain => chain.ties))] : [];
   }
   const levelled = (state, to, { ends, donors: order } = state) => {
     const { evs, nature, least, first } = state, next = { ...evs, hp: bounded(to, least) };
@@ -1783,10 +1786,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // The accepted score still holds if a single edit leaves every
   // table input unchanged. Gear and dependent rolls can read more.
   // The wrong flags are refreshed in full before anyone reads them.
-  const edited = (part, state, was) => {
+  const edited = (part, state, prevEvs, prevNature) => {
     if (part.of || part.worn?.length) return off(part);
-    for (const { state: owner, stat } of part.ends) {
-      if (owner === state && (was.evs[stat] !== state.evs[stat] || was.nature.signs[stat] !== state.nature.signs[stat])) return off(part);
+    const ends = part.ends;
+    for (let i = 0; i < ends.length; i++) {
+      const { state: owner, stat } = ends[i];
+      if (owner === state && (prevEvs[stat] !== state.evs[stat] || prevNature.signs[stat] !== state.nature.signs[stat])) return off(part);
     }
     if (verify && !Object.is(part.cost, off(part))) throw new Error('VERIFY_FITS changed a constraint score');
     reused++;
@@ -1794,12 +1799,54 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   // Changes these together, unless it costs more than this heat allows.
   const change = (changes, heat) => {
-    const was = changes.map(([{ evs, nature, worn }]) => ({ evs, nature, worn })), one = changes.length < 2;
-    const { hits, chains } = one ? changes[0][0] : { hits: new Set(changes.flatMap(([state]) => state.hits)), chains: new Set(changes.flatMap(([state]) => state.chains)) };
+    if (changes.length === 1) {
+      const [state, evs, nature, worn = state.worn] = changes[0];
+      const prevEvs = state.evs, prevNature = state.nature, prevWorn = state.worn;
+      let more = -cost(state), least = 0;
+      state.evs = evs; state.nature = nature; state.worn = worn;
+      more += cost(state);
+      const most = -heat * Math.log(1 - random());
+      const hits = state.hits, chains = state.chains, tied = state.tied;
+      const rolls = tied.length ? chains.map(chain => [chain, chain.rolls]) : null;
+      for (let i = 0; i < hits.length; i++) least -= hits[i].cost;
+      for (let i = 0; i < chains.length; i++) least -= chains[i].cost;
+      for (let i = 0; i < tied.length; i++) least -= 0.03 * tied[i].wrong;
+      for (let i = 0; i < hits.length; i++) {
+        if (more + least > most) break;
+        const part = hits[i];
+        more += part.next = edited(part, state, prevEvs, prevNature);
+      }
+      for (let i = 0; i < chains.length; i++) {
+        if (more + least > most) break;
+        const chain = chains[i];
+        more += chain.next = 0.03 * splits(chain);
+      }
+      if (more + least <= most) {
+        for (let i = 0; i < tied.length; i++) {
+          const tie = tied[i];
+          more += 0.03 * (tie.next = apartBy(tie));
+        }
+      }
+      more += least;
+      if (more > most) {
+        state.evs = prevEvs; state.nature = prevNature; state.worn = prevWorn;
+        if (rolls) for (let i = 0; i < rolls.length; i++) rolls[i][0].rolls = rolls[i][1];
+        return;
+      }
+      for (let i = 0; i < hits.length; i++) hits[i].cost = hits[i].next;
+      for (let i = 0; i < chains.length; i++) chains[i].cost = chains[i].next;
+      for (let i = 0; i < tied.length; i++) tied[i].wrong = tied[i].next;
+      now += more;
+      if (now < best - 1e-9) { best = now; at = tries; kept = all.map(({ evs: e, nature: n, worn: w }) => ({ evs: e, nature: n, worn: w })); }
+      return;
+    }
+    const was = changes.map(([{ evs, nature, worn }]) => ({ evs, nature, worn }));
+    const hits = new Set(changes.flatMap(([state]) => state.hits));
+    const chains = new Set(changes.flatMap(([state]) => state.chains));
     let more = 0, least = 0;
     for (const [state, evs, nature, worn = state.worn] of changes) {
       more -= cost(state);
-      Object.assign(state, { evs, nature, worn });
+      state.evs = evs; state.nature = nature; state.worn = worn;
       more += cost(state);
     }
     // What costs the most comes last, and only where this one can still be worth it: none of
@@ -1811,7 +1858,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const tie of tied) least -= 0.03 * tie.wrong;
     for (const part of hits) {
       if (more + least > most) break;
-      more += part.next = one ? edited(part, changes[0][0], was[0]) : off(part);
+      more += part.next = off(part);
     }
     for (const chain of chains) {
       if (more + least > most) break;
