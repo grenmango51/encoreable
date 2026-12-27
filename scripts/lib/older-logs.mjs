@@ -630,6 +630,21 @@ function blocked(lines) {
   });
 }
 
+// From 9 to 14 March 2025 a blocked heal also printed a refusal
+// for the user and blanked its target. The failure names the recipient.
+function refusedHeal(lines) {
+  if (!playedBefore(lines, Date.UTC(2025, 2, 15))) return lines;
+  const out = [];
+  for (const [i, line] of lines.entries()) {
+    const [, user, move] = /^\|cant\|([^|]+)\|move: Heal Block\|([^|]+)$/.exec(line) || [];
+    const target = user && /^\|-fail\|([^|]+)\|heal$/.exec(lines[i + 1])?.[1];
+    if (target && target !== user && out.at(-1) === `|move|${user}|${move}||[still]`) {
+      out[out.length - 1] = `|move|${user}|${move}|${target}`;
+    } else out.push(line);
+  }
+  return out;
+}
+
 // A Pollen Puff at an ally with all its HP said that it is immune, until 9 March 2025.
 const full = lines => lines.filter((line, i) => {
   const [, user, ally] = /^\|move\|(p\d)[a-d]: [^|]*\|Pollen Puff\|(p\d[a-d]: [^|]*)/.exec(lines[i - 1]) || [];
@@ -1320,5 +1335,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, refusedHeal, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
