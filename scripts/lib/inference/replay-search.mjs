@@ -3598,7 +3598,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const held = [];
       for (const item of slot.items.length ? validator.dex.items.all() : []) {
         if (!item.isChoice || !canHold(validator, current, item)) continue;
-        const trial = !done() && await test(replace(best.sets, slot, { item: item.name }), best);
+        // The same item may have failed on a hit before the lock
+        // was visible. Revisit it with the later choices and rolls.
+        const sets = replace(best.sets, slot, { item: item.name });
+        const trial = !done() && (await test(sets, best) || !done() && await test(sets, best, 'redraw'));
         if (!trial) continue;
         if (better(trial.score, next.score)) { next = trial; return true; }
         if (readable(trial)) held.push({ trial, moved: [`${id}:item`] });
@@ -4753,6 +4756,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const rest = (turns[diff.turn] || []).slice(Math.max(0, diff.index)), before = turns.slice(0, diff.turn).flat();
       const struggled = slots.find(x => rest.some(line => /^\|move\|[^|]*\|Struggle\|/.test(line) && names(line, x)));
       if (!struggled) return false;
+      // A legal alternative may have played instead of a refusal.
+      if (want[1] === 'move' && want[3] === 'Struggle' && got[1] === 'move' && got[2] === want[2] &&
+          got[3] !== want[3] && !struggled.pinned && await tryLocked(struggled)) return true;
       const shown = ({ s, i }) => { const { moves, boxes } = best.sets[s][i]; return moves.filter(move => !boxes?.standIns?.includes(move)); };
       const last = before.findLast(line => line.startsWith('|move|') && names(line, struggled))?.split('|')[3];
       const { dex } = validator;
