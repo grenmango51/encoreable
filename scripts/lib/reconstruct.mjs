@@ -1992,7 +1992,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
   if (!observedTurns.has(seen)) {
     const lines = hard(seen);
     observedTurns.set(seen, lines);
-    const order = lines.some(l => l.startsWith('|-end|')) && delayedOrder(segments[0], lines);
+    const order = lines.some(l => l.startsWith('|-end|') || l.startsWith('|-terastallize|')) && delayedOrder(segments[0], lines);
     if (order) delayedTurns.set(seen, order);
     if (lines.some(l => l.endsWith('|[unplaced]'))) looseTurns.add(seen);
   }
