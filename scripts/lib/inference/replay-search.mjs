@@ -2468,7 +2468,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A change that needs a second one can stop long before the trial it was made to. The two
     // together start from the dice of the one that got further: the other never threw the later ones.
     const furtherOf = (trial, prior) => (better(prior.score, trial.score) ? prior : trial);
-    const shownBy = name => slots.find(x => x.side === name?.slice(0, 2) && x.name === name.slice(5));
+    const shownBy = name => slots.find(x => x.side === identSide(name) && x.name === identName(name));
     // What its item was thought to spare it from (Safety Goggles in a Sandstorm) can have been its ability's
     // doing (Sand Rush), so that it was free to hold another. One answer goes for all that show the same line.
     const sparing = new Map();
@@ -5583,10 +5583,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // other can tell of itself there.
       const bared = async (from, before = '') => {
         const { actual } = difference(from), told = String(actual).split('|'), { from: cause, of: giver } = tagsOf(String(actual));
-        // What it did to another one names its holder last (Rough Skin).
-        const does = x => x && ['ability', 'item'].some(field => cause === `${field}: ${from.sets[x.s][x.i][field]}`);
-        const teller = [shownBy(giver)].find(does) || shownBy(told[2]);
+        // A damaging ability and a taken item can both name their
+        // holder last, even without a position after a knockout.
         const said = [cause, ['-item', '-enditem'].includes(told[1]) && `item: ${told[3]}`, told[1] === '-ability' && `ability: ${told[3]}`];
+        const by = shownBy(giver);
+        const teller = by && ['ability', 'item'].some(field => said.includes(`${field}: ${from.sets[by.s][by.i][field]}`)) ? by : shownBy(told[2]);
         for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
           const { [field]: now, ability } = from.sets[teller.s][teller.i], abilities = teller.abilities.filter(other => toID(other) !== toID(ability)).map(ability => ({ ability }));
           // One that it is known to hold can say nothing beside another ability (Sheer Force).
@@ -5596,6 +5597,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           solved.add(key);
           for (const other of others) {
             const bare = await test(replace(from.sets, teller, other), from, 'redraw');
+            if (bare && better(bare.score, next.score)) next = bare;
+            if (further()) return true;
             if (bare && readable(bare)) {
               const fitted = await solveHits(bare);
               if (!further()) await solveSwapped(fitted);
@@ -5605,7 +5608,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         return false;
       };
-      if (chaining && await bared(best)) break experiments;
+      if ((chaining || got[1] === '-item' && giver) && await bared(best)) break experiments;
       // What was announced may have been guessed for an earlier amount, which
       // then needs other stats.
       if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;
