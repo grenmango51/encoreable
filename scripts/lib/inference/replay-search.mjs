@@ -20,6 +20,7 @@ import { healthDisplays } from './evs.mjs';
 import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
+import { count } from './census.mjs';
 import { fitHits, fittingRolls, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -2192,7 +2193,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
-  const tried = new Set(), halves = {};
+  const tried = new Set(), halves = {}, readings = new WeakMap();
+  // Several fits start at the very same trial, with the same dice
+  // and first difference. A later drain or recoil can teach us how a
+  // share is rounded. Re-read the trial if either answer has changed.
+  const hitsOf = async (trial, diff) => {
+    let saved = readings.get(trial);
+    if (!saved || saved.gain !== halves[1] || saved.loss !== halves[-1]) {
+      const read = await readHits(trial, slots, turns, channel, diff, halves);
+      readings.set(trial, saved = { read, gain: halves[1], loss: halves[-1] });
+    } else count('hit readings reused');
+    // Keep each fit's scratch tables off the saved observations.
+    const { read } = saved;
+    return { ...read, hits: read.hits.map(hit => hit.exact ? { ...hit, exact: { ...hit.exact } } : hit) };
+  };
   const work = searchWork();
   // Don't commit the whole pass to a local HP improvement.
   // Change to stat edits promptly and keep the other orders available.
@@ -4884,7 +4898,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // The same spreads with other rolls can be enough. What a roll does is
     // only worked out until it is played, so an equal trial can teach the next.
     const otherRolls = async (trial, reach) => {
-      let d = difference(trial), read = await readHits(trial, slots, turns, channel, d, halves);
+      let d = difference(trial), read = await hitsOf(trial, d);
       const refused = new Set();
       for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
         const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
@@ -4904,7 +4918,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else same++;
         trial = again;
         d = difference(trial);
-        read = await readHits(trial, slots, turns, channel, d, halves);
+        read = await hitsOf(trial, d);
       }
       return { trial, d, read };
     };
@@ -5137,7 +5151,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // fit costs a trial.
     const solveSwapped = async (start) => {
       if (!readable(start) && (start.built.report.complete || !sameButStat(difference(start)))) return;
-      const missed = difference(start), read = await readHits(start, slots, turns, channel, missed, halves), model = new Battle({ formatid }), unshown = unshownIn();
+      const missed = difference(start), read = await hitsOf(start, missed), model = new Battle({ formatid }), unshown = unshownIn();
       // What an effect compared the other way there is asked for as well.
       const ranks = [...read.ranks, ...sameButStat(missed) && read.turned ? [read.turned] : []];
       const struck = [...new Set(read.hits.map(hit => hit.target))].filter(slot => slot && !slot.pinned && !slot.max);
@@ -5285,12 +5299,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // says which two stats its hits go by. Of those that go by the same, one is enough.
     const solveTyped = async (start, paired = false) => {
       if (!readable(start) || !slots.some(slot => slot.variants.length)) return;
-      const { dex } = validator, { hits } = await readHits(start, slots, turns, channel, difference(start), halves);
+      const { dex } = validator, { hits } = await hitsOf(start, difference(start));
       const moveOf = hit => toID(turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3]);
       const model = new Battle({ formatid }), unshown = unshownIn();
       // How many of its hits no spreads fit. That costs far less than to play the answers.
       const amiss = async (trial) => {
-        const read = await readHits(trial, slots, turns, channel, difference(trial), halves);
+        const read = await hitsOf(trial, difference(trial));
         return fitHits(model, read.hits, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health: !paired, unshown,
           paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits }).unfit;
       };
