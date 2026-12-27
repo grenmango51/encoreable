@@ -114,10 +114,13 @@ function tightened(dex, lines) {
  * items Showdown asks its source for when it sets how long it lasts, each by the line
  * that tells of the start. With them what made a trap stronger.
  */
-function lengthened(dex, lines) {
+function lengthened(dex, lines, unfinished) {
   const since = new Map(), items = tightened(dex, lines);
-  let turn = 0, start;
-  const source = { hasItem: id => { items.set(start.at, id); return false; }, hasAbility: () => false };
+  let turn = 0;
+  const ask = ({ at, effect }, pool) => {
+    const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
+    effect.durationCallback.call({}, source, source, null);
+  };
   for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
     if (kind === '-swapsideconditions') {
@@ -140,11 +143,18 @@ function lengthened(dex, lines) {
       else since.delete(key);
       continue;
     }
-    start = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key);
+    const active = kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key;
+    const start = since.get(active);
     // It ends in the last of its turns, and is still up at the end of any earlier one.
     const ended = kind !== '-weather' || name === 'none';
+    if (ended) since.delete(active);
     if (!start?.effect.durationCallback || turn - start.turn + (ended ? 0 : 1) < start.effect.duration) continue;
-    start.effect.durationCallback.call({}, source, source, null);
+    ask(start, items);
+  }
+  // With no end line before the recording stops, a missing announcement
+  // can suggest a longer duration. Keep the item a guess.
+  if (unfinished) for (const start of since.values()) {
+    if (start.effect.durationCallback && turn - start.turn >= start.effect.duration) ask(start, unfinished);
   }
   return items;
 }
@@ -1819,7 +1829,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
 
-  const lasting = lengthened(dex, unmasked);
+  const unfinished = expandedFormat(formatid) && new Map();
+  const lasting = lengthened(dex, unmasked, unfinished);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
     const kind = p[1];
@@ -1829,6 +1840,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     const oKey = keyOf(identOf(tags.of));
     // Only what its user held then lets a screen, a weather or a terrain last that long.
     if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
+    else if (unfinished && unfinished.has(idx)) nameItem({ ...holding(oKey || lastMover), uncertain: true }, unfinished.get(idx));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
