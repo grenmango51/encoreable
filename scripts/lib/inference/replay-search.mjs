@@ -4431,7 +4431,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // One of its abilities can change its Speed as well (Slush Rush), and says more than an
         // item that makes up for it on the other one (Iron Ball).
         for (const ability of slot && !slot.pinned ? slot.abilities : []) {
-          if (!dex.abilities.get(ability).onModifySpe || toID(ability) === toID(set.ability)) continue;
+          // A copied ability can turn a Speed item on or off for its
+          // new holder, even when its original holder never used one.
+          if (toID(ability) === toID(set.ability)) continue;
+          if (!dex.abilities.get(ability).onModifySpe && slot.working.includes(ability) === slot.working.includes(set.ability)) continue;
           const trial = !done() && await test(replace(best.sets, slot, { ability }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
