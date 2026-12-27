@@ -800,7 +800,9 @@ const shed = lines => lines.map((line, i) =>
 const FREED = Date.UTC(2025, 3, 18), OWN_END = /\|\[from\] (?:item: Leftovers|Leech Seed|brn|psn|tox|Nightmare|Curse)(?:\||$)/;
 function freed(lines) {
   const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5));
-  if (!Number.isInteger(gen) || gen < 1 || gen > 5 || !playedBefore(lines, FREED)) return lines;
+  if (!Number.isInteger(gen) || gen < 1 || gen > 5) return lines;
+  const silentExit = playedBefore(lines, FREED);
+  if (!silentExit && !lines.some(line => line.startsWith('|-activate|') && line.includes('|[of] '))) return lines;
   const held = new Map(), out = [], place = who => String(who).split(':')[0];
   let acted = 0;
   for (const [i, line] of lines.entries()) {
@@ -828,7 +830,7 @@ function freed(lines) {
       }
     }
     if (['move', 'switch', 'drag', 'cant', 'faint'].includes(kind)) acted = out.length;
-    if (kind === 'upkeep') for (const [one, { what, left }] of held) {
+    if (silentExit && kind === 'upkeep') for (const [one, { what, left }] of held) {
       if (!left) continue;
       const last = out.findLastIndex((line, k) => k > acted && line.split('|')[2] === one && OWN_END.test(line));
       // With no residual of its own, the old log cannot place the

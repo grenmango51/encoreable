@@ -9,8 +9,10 @@ export default ({ played, spare }) => {
     ], ['move 1', 'move 1'], [[action, 'move 2']], 0);
     const end = '|-end|p2a: Regice|Wrap|[partiallytrapped]|[silent]';
     assert.equal(observed[observed.indexOf('|-start|p2a: Regice|Substitute') + 1], end);
-    const dated = observed.map(l => l.startsWith('|t:|') ? '|t:|1700000000' : l);
-    assert.deepEqual(inTodaysLines(dated), dated);
-    assert.deepEqual(inTodaysLines(dated.filter(l => l !== end)), dated);
+    for (const time of [1700000000, 1762622757]) {
+      const dated = observed.map(l => l.startsWith('|t:|') ? `|t:|${time}` : l);
+      assert.deepEqual(inTodaysLines(dated), dated);
+      assert.deepEqual(inTodaysLines(dated.filter(l => l !== end)), dated);
+    }
   }
 };
