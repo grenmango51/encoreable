@@ -29,5 +29,11 @@ export default () => {
   const changed = refit.find(({ slot }) => slot === one).patch.ivs;
   assert.equal(refit.unfit, 0);
   assert.deepEqual(model.dex.getHiddenPower(changed), model.dex.getHiddenPower(weaker.ivs));
+  // The retry may trade that power for another spread of the same
+  // type. Only a replay of every hit can accept the new power.
+  const retry = fitHits(model, [hit], [[weaker], [blissey]], { training, fixed: () => true, refitPower: true });
+  const alternative = model.dex.getHiddenPower(retry.find(({ slot }) => slot === one).patch.ivs);
+  assert.equal(alternative.type, 'Grass');
+  assert.notEqual(alternative.power, model.dex.getHiddenPower(weaker.ivs).power);
   model.destroy();
 };
