@@ -1306,7 +1306,10 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
       if (use) steps.push({ use });
     } else if (use && kind === '-crit') use.crit = true;
     // A Substitute takes a hit without showing how strong it was.
-    else if (use && !own && (kind === '-activate' || kind === '-end') && /Substitute$/.test(what)) use.hits.push(null);
+    else if (use && !own && (kind === '-activate' || kind === '-end') && /Substitute$/.test(what)) {
+      use.hits.push(null);
+      use.crit = false;
+    }
     const entry = kind === 'switch' || kind === 'drag';
     if (entry) shown.set(who, parseDetails(what));
     if (entry || kind === '-damage' || kind === '-heal') {
