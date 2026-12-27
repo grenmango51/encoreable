@@ -1560,6 +1560,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // Four HP values and the next roll fit in one exact integer.
   const histories = new Set();
   for (const { parts, chains } of ties) {
+    if (chains[0] === chains[1]) continue;
     const joined = [...histories].filter(group => chains.some(chain => group.chains.includes(chain)));
     const all = [...new Set([...joined.flatMap(group => group.chains), ...chains])];
     if (all.length > 4) {
@@ -1578,7 +1579,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return sets.get(own.key);
   };
   for (const { chains, pairs } of histories) {
-    if (pairs.length < 2 || chains[0] === chains[1]) continue;
+    if (pairs.length < 2) continue;
     const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), told = chains.flatMap(chain => chain.told);
     const lines = chains.flatMap((chain, k) => chain.lines.map((line, i) => ({ ...line, k, i }))).sort((a, b) => a.at - b.at || a.k - b.k);
     const simple = ties.filter(tie => !tie.count && tie.chains.every(chain => chains.includes(chain)));
@@ -1602,17 +1603,17 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
         const each = part && eachAt(part), first = firsts.has(part), second = then.has(part);
         for (const state of states) {
           const was = Math.floor(state / place) % 4096, given = Math.floor(state / rollsAt), left = second ? 0 : given;
-          const add = (state, hp, roll) => next.add(state % rollsAt + (hp - was) * place + roll * rollsAt);
-          if (!span || span[1] < 1) { add(state, 0, left); continue; }
+          const add = (hp, roll) => next.add(state % rollsAt + (hp - was) * place + roll * rollsAt);
+          if (!span || span[1] < 1) { add(0, left); continue; }
           const shows = hp => hp >= span[0] && hp <= span[1];
-          if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(state, hp, left); }
+          if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(hp, left); }
           else if (was && part) {
             const pinned = second && given && given <= each.length;
             for (let roll = pinned ? given - 1 : 0, end = pinned ? given : each.length; roll < end; roll++) {
-              for (const some of each[roll]) { const hp = gain ? Math.min(whole, was + some) : was - some; if (shows(hp)) add(state, hp, first ? roll + 1 : left); }
+              for (const some of each[roll]) { const hp = gain ? Math.min(whole, was + some) : was - some; if (shows(hp)) add(hp, first ? roll + 1 : left); }
             }
-          } else if (was && by) { for (let hp = span[0]; hp <= span[1]; hp++) if (hp - was >= by[0] && hp - was <= by.at(-1) || by.at(-1) > 0 && hp === whole && was + by.at(-1) >= whole) add(state, hp, left); }
-          else for (let hp = span[0]; hp <= span[1]; hp++) add(state, hp, left);
+          } else if (was && by) { for (let hp = span[0]; hp <= span[1]; hp++) if (hp - was >= by[0] && hp - was <= by.at(-1) || by.at(-1) > 0 && hp === whole && was + by.at(-1) >= whole) add(hp, left); }
+          else for (let hp = span[0]; hp <= span[1]; hp++) add(hp, left);
         }
         if (!next.size) return { count: 1, parts: [before, part || before] };
         if (next.size > 3000) break;
