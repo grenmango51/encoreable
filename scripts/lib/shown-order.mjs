@@ -19,7 +19,7 @@ const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3,
  * priority a species can choose: one that an Encore made use another move had not chosen it.
  */
 export function outOfOrder(dex, lines, slowest = () => -Infinity) {
-  const mons = new Map(), active = {}, rules = [], turn = { acts: [], before: null, off: false };
+  const mons = new Map(), active = {}, rules = [], interrupted = [], turn = { acts: [], before: null, off: false };
   let weather = '', ended = false, last = null, fallen = {};
   const statOf = (species, level, [iv, ev, nature]) => Math.floor(Math.floor((2 * species.baseStats.spe + iv + ev) * level / 100 + 5) * nature);
   const effectOf = from => (from.startsWith('item: ') ? dex.items.get(from.slice(6)) : from === 'Leech Seed' ? dex.moves.get(from).condition : dex.conditions.get(from));
@@ -88,6 +88,15 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       // A status can print before the chosen move on the very same
       // action. Read its priority from that move, not the whole pool.
       if (kind === 'cant' && lines[i + 1]?.startsWith(`|move|${who}|`)) continue;
+      // If the first choice was stopped, a later turn can still
+      // complete its moveset and tell us how early it could act.
+      if (kind === 'cant' && !turn.off && !turn.acts.length && turn.encored !== side && one && !one.changed) {
+        const [, next, foe, name] = (lines[i + 1] || '').split('|');
+        const move = next === 'move' && dex.moves.get(name);
+        if (move?.exists && !lines[i + 1].includes('[from]') && foe.slice(0, 2) !== side && turn.before?.[side]?.mon === one.mon) {
+          interrupted.push([turn.before[side], turn.before[foe.slice(0, 2)], move.priority]);
+        }
+      }
       // A choice cut short before it was shown still came after the
       // first move. Ask about the whole move pool if the set is incomplete.
       const [first] = turn.acts;
@@ -150,6 +159,10 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
     } else if (!met && !/^(?:switch|)$/.test(kind) && !line.includes('[silent]')) last = null;
+  }
+  for (const [first, second, priority] of interrupted) {
+    const { moves } = first.mon;
+    if (moves.size === 4 && !moves.has('mimic') && [...moves].every(id => dex.moves.get(id).priority <= priority)) before(first, second);
   }
   // Every order bounds the two it names by one another. A changed Speed is cut to a whole
   // number at each step, so it can be up to 2 less than what the multipliers say.

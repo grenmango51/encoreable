@@ -5916,8 +5916,14 @@ async function reconstructOnce({
     // its [miss] tag for this turn's accuracy draw to settle. It can
     // also put the right holder first with only its HP left to fit.
     const passed = scoreOf(probe, t)[0];
-    if (passed < diff.index || (passed === diff.index && !sameButHp(diff.expected, probe.diffs[0]?.actual) &&
-        (sameMoveHead(diff.expected, diff.actual) || !sameMoveHead(diff.expected, probe.diffs[0]?.actual)))) return false;
+    const now = probe.diffs[0]?.actual;
+    // Once the right actor goes first, this turn's status roll can
+    // still decide whether the move begins.
+    const actor = line => /^\|(?:move|cant)\|([^|]+)\|/.exec(line)?.[1];
+    const restored = actor(diff.expected) && actor(diff.expected) !== actor(diff.actual) && actor(diff.expected) === actor(now) &&
+      (diff.expected.startsWith('|cant|') || now.startsWith('|cant|'));
+    if (passed < diff.index || (passed === diff.index && !restored && !sameButHp(diff.expected, now) &&
+        (sameMoveHead(diff.expected, diff.actual) || !sameMoveHead(diff.expected, now)))) return false;
     count('stops passed by the roll for a Quick Claw');
     spent[t] = 0;
     if (subs[row.i] === undefined) forcedDraws++;
