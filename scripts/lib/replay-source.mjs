@@ -26,7 +26,7 @@ import { createRequire } from 'module';
 import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
+import { blockedCopy, delayedEnergy, inTodaysLines } from './older-logs.mjs';
 import { SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
@@ -2106,7 +2106,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         nameAbility(abilityOf(sKey), 'Trace');
         if (oKey) nameAbility(abilityOf(oKey), p[3]);
         abilities.set(sKey, oKey ? abilityOf(oKey) : { origin: null });
-      } else if (!from) nameAbility(abilityOf(sKey), p[3]);
+      } else if (!from) {
+        const copy = blockedCopy(unmasked, idx);
+        nameAbility(abilityOf(copy ? keyOf(identOf(copy.holder)) : sKey), p[3]);
+      }
     }
     // `-activate|X|Skill Swap|A|B|[of] Y`: X had B and Y had A, and they swap;
     // between allies both are left blank. Wandering Spirit swaps the same way.

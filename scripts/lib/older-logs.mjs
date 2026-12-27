@@ -134,9 +134,25 @@ function announced(lines) {
 const LOST = /^\|-endability\|([^|]*)\|([^|]+)\|\[from\] ?move: ([^|]*)$/;
 const GAINED = /^\|-ability\|[^|]*\|([^|]*)\|\[from\] ?move: [^|]*(\|\[of\].*)?$/;
 const COPIED = /^\|-ability\|([^|]*)\|([^|]*)\|(?:[^|[]*\|)?\[from\] ?ability: (?:Trace|Receiver|Power of Alchemy)\|/;
+// A blocked copy prints the ally that fainted as the source, though
+// the ability belongs to the survivor. Before 3a67660d9 that field was empty.
+export function blockedCopy(lines, i) {
+  const [, source, ability] = /^\|-ability\|([^|]*)\|([^|]+)$/.exec(lines[i]) || [];
+  if (!ability || !lines[i - 1]?.startsWith('|faint|') || !Dex.abilities.get(ability).onAllyFaint) return;
+  const fainted = lines[i - 1].split('|')[2];
+  const [, holder, item] = /^\|-block\|([^|]+)\|item: (.+)$/.exec(lines[i + 1]) || [];
+  if ((!source || source === fainted) && holder && holder !== fainted && holder.slice(0, 2) === fainted.slice(0, 2) && Dex.items.get(item).onSetAbility) {
+    return { fainted, holder, ability };
+  }
+}
+
 function replaced(lines) {
   const out = lines.slice();
   for (let i = 0; i < out.length; i++) {
+    if (out[i].startsWith('|-ability||')) {
+      const copy = blockedCopy(out, i);
+      if (copy) out[i] = `|-ability|${copy.fainted}|${copy.ability}`;
+    }
     const [, holder, old, move] = LOST.exec(out[i]) || [];
     if (move) {
       const end = from(out, i + 1, line => !NEXT_ACTION.test(line));
