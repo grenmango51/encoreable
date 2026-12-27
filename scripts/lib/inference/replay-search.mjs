@@ -4751,8 +4751,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // choose. An Encore put the move of the log in its place.
         const { dex } = validator, attacks = move => dex.moves.get(move).category !== 'Status';
         const own = moves || (current.boxes?.standIns?.length ? [] : current.moves);
-        if (struggled && !refused.pinned && own.length < 4 && !current.moves.some(attacks)) {
-          const pool = [...replayMovePool(dex, formatid, dex.species.get(current.species).id)].map(id => dex.moves.get(id)).filter(move => attacks(move) && !move.priority && !move.flags.charge);
+        // Even its only known attack may be disabled.
+        if (struggled && !refused.pinned && own.length < 4) {
+          const pool = [...replayMovePool(dex, formatid, dex.species.get(current.species).id)].map(id => dex.moves.get(id))
+            .filter(move => attacks(move) && !move.priority && !move.flags.charge && !current.moves.includes(move.name));
           for (const { name } of pool.slice(0, 2)) if (await tryChange(refused, { moves: [...own, name] })) return true;
         }
         // One that left while something held it there got out by an item (Shed Shell), or was
