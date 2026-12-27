@@ -796,6 +796,16 @@ function freed(lines) {
         Dex.mod(`gen${gen}`).moves.get(what.slice(6)).volatileStatus === 'partiallytrapped') {
       held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
     }
+    // A new volatile can release the target before the end of the turn.
+    // Ask which starts print that release, even after the trapper left.
+    if (kind === '-start' && held.get(who)?.left && !lines[i + 1]?.startsWith(`|-end|${who}|`)) {
+      const start = Dex.mod(`gen${gen}`).conditions.get(what).onStart;
+      if (String(start).includes('[partiallytrapped]')) {
+        out.push(line, `|-end|${who}|${held.get(who).what}|[partiallytrapped]|[silent]`);
+        held.delete(who);
+        continue;
+      }
+    }
     if (kind === '-end' && line.includes('|[partiallytrapped]')) held.delete(who);
     if (['switch', 'drag', 'faint'].includes(kind)) {
       for (const [one, trap] of held) {
