@@ -4976,6 +4976,29 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
       return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
     };
+    // `by` says how many times larger each hit gets with each of them.
+    const offer = (gear, slot, field, names, own, times) => {
+      const alike = new Map();
+      for (const name of names) {
+        // One whose set is known has no slot here.
+        const on = target => id => (target ? id === `${target.s}:${target.i}` : !slots.some(x => id === `${x.s}:${x.i}`));
+        const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(name) ?? 1);
+        const key = by.map(x => x.toFixed(3)).join();
+        if (alike.has(key)) alike.get(key).names.push(name);
+        else if (by.some(x => x !== 1) && by.every(x => x > 0)) {
+          alike.set(key, { names: [name], get patch() { return { [field]: this.names[0] }; }, own, by: new Map(own.map(({ key }, i) => [key, by[i]])) });
+        }
+      }
+      if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
+    };
+    const offerItems = async (gear, start, slot, own) => {
+      const line = turns[own[0].turn][own[0].index];
+      const { equipment } = await statHints(start, slots, channel, { turn: own[0].turn, index: own[0].index, expected: line, actual: line }, false);
+      const asked = new Set([...equipment.get(`${slot.side}:${slot.i}`)?.values() || []].flatMap(looked => [...looked]));
+      // One that does nothing can be what a hit asks for as well.
+      const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
+      offer(gear, slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
+    };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
@@ -5003,6 +5026,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const rolled = await otherRolls(trial, reach), { d, read } = rolled;
             trial = rolled.trial;
             if (rolled.reached || done()) return top;
+            // With both orders visible, taking points for Speed can
+            // spoil an earlier hit. Refit that one holder with its item
+            // while every other spread still plays the matched turns.
+            if (read.reversed && paced && !health && !round) {
+              for (const { slot } of [read.reversed[1].fast, read.reversed[1].slow]) {
+                if (!slot || slot.pinned || !slot.items.length) continue;
+                const own = read.hits.filter(hit => hit.at !== undefined && (hit.raises?.slot === slot || hit.target === slot));
+                if (!own.length) continue;
+                const gear = new Map();
+                await offerItems(gear, trial, slot, own);
+                if (!gear.size) continue;
+                const fit = fitHits(model, read.hits, trial.sets, { training, only: slot, gear, paces: read.reversed,
+                  fixed: x => Boolean(options.sets[x.s][x.i].nature), ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
+                if (!fit.length || fit.unpaced || fit.unfit) continue;
+                const edited = await test(replace(trial.sets, slot, fit[0].patch), trial, 'speeds');
+                if (edited && reach(edited) || done()) return top;
+              }
+            }
             for (const hit of read.hits) known.set(hit.key, hit);
             // Drop conflicting guesses from earlier trials before adding
             // this reading, which can have seen both orders.
@@ -5220,30 +5261,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // What each other item would have made of the hits. Those that do the same to every
         // one are one question.
         const gear = new Map();
-        // `by` says how many times larger each hit gets with each of them.
-        const offer = (slot, field, names, own, times) => {
-          const alike = new Map();
-          for (const name of names) {
-            // One whose set is known has no slot here.
-            const on = target => id => (target ? id === `${target.s}:${target.i}` : !slots.some(x => id === `${x.s}:${x.i}`));
-            const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(name) ?? 1);
-            const key = by.map(x => x.toFixed(3)).join();
-            if (alike.has(key)) alike.get(key).names.push(name);
-            else if (by.some(x => x !== 1) && by.every(x => x > 0)) {
-              alike.set(key, { names: [name], get patch() { return { [field]: this.names[0] }; }, own, by: new Map(own.map(({ key }, i) => [key, by[i]])) });
-            }
-          }
-          if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
-        };
         for (const slot of found.length ? [] : slots) {
           const own = slot.pinned || !slot.items.length ? [] : partOf(slot);
-          if (!own.length) continue;
-          const line = turns[own[0].turn][own[0].index];
-          const { equipment } = await statHints(start, slots, channel, { turn: own[0].turn, index: own[0].index, expected: line, actual: line }, false);
-          const asked = new Set([...equipment.get(`${slot.side}:${slot.i}`)?.values() || []].flatMap(looked => [...looked]));
-          // One that does nothing can be what a hit asks for as well.
-          const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
-          offer(slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
+          if (own.length) await offerItems(gear, start, slot, own);
         }
         // No log shows which move a crystal powered, only what became of it: another one has another power.
         for (const slot of found.length ? [] : slots) {
@@ -5257,7 +5277,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             .filter(move => move.id !== base.id && move.category === base.category && move.zMove?.basePower && (set.moves.includes(move.name) || shown.length < 4))
             .sort((a, b) => set.moves.includes(b.name) - set.moves.includes(a.name));
           const by = new Map(others.map(move => [set.moves.includes(move.name) ? set.moves : [...shown, move.name, ...guessed].slice(0, 4), move.zMove.basePower / base.zMove.basePower]));
-          offer(slot, 'moves', by.keys(), own, own.map(({ turn, at, target }) => ({ turn, at, target: target && `${target.s}:${target.i}`, weights: by })));
+          offer(gear, slot, 'moves', by.keys(), own, own.map(({ turn, at, target }) => ({ turn, at, target: target && `${target.s}:${target.i}`, weights: by })));
         }
         const refit = async first => {
           const played = await otherDice(first);
@@ -5296,7 +5316,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           names: slot.abilities.filter(ability => toID(ability) !== toID(start.sets[slot.s][slot.i].ability)) })).filter(({ names }) => names.length);
         const dealt = read.hits.filter(hit => hit.at !== undefined), before = [...gear.values()].flat().length;
         const times = dealt.length && asked.length ? await timesOf(start, asked, Math.max(...dealt.map(hit => hit.turn))) : [];
-        times.forEach((times, k) => offer(asked[k].slot, 'ability', asked[k].names, dealt, times));
+        times.forEach((times, k) => offer(gear, asked[k].slot, 'ability', asked[k].names, dealt, times));
         if ([...gear.values()].flat().length > before) await swapEach();
       } finally { model.destroy(); }
     };

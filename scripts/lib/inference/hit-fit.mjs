@@ -712,14 +712,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const turned = summed ? sumOf(summed, true) : choice && rankOf(choice, (stats, top) => (stats.some(x => x.stat === stat) ? stats.findIndex(x => x.stat === stat) : stats.length === 2 ? 1 - top : -1));
     // The one time that asks the most of each two.
     const paces = new Map(), overtaken = queued.findLast(entry => !entry || indexOf(entry.turn, entry.at) <= lastIndex);
-    const keep = ({ turn, at, pair: [fast, slow] }) => {
+    const keep = entry => {
+      const { turn, at, pair: [fast, slow] } = entry;
       if (turn === lastTurn && indexOf(turn, at) > lastIndex || fast.slot === slow.slot) return;
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
-      if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, asked: was?.asked || at === overtaken?.at });
+      if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, asked: was?.asked || entry === overtaken });
+      else if (entry === overtaken) was.asked = true;
     };
     // A sort before the missed move can have shown nothing. Where the
     // two actually acted the other way round on an earlier turn, fit
     // both orders together. With unchanged Speeds they need a tie.
+    let reversed;
     const [faster, slower] = overtaken?.pair || [];
     const denied = ({ turn, pair: [fast, slow], acts: [first, second] }) => {
       if (!overtaken || fast.slot !== slower.slot || slow.slot !== faster.slot) return false;
@@ -728,7 +731,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (switching || !acts(first, crossed[1]) || !acts(second, crossed[0])) return true;
       const moves = turns[turn].filter(opensMoveAct);
       const at = action => moves.findIndex(line => acts(action, line.split('|')[2]));
-      return at(first) < 0 || at(first) >= at(second);
+      if (at(first) < 0 || at(first) >= at(second)) return true;
+      reversed = [{ fast, slow }, { fast: faster, slow: slower, asked: true }];
+      return false;
     };
     for (const entry of sorted) if (!entry.redone && !denied(entry)) keep(entry);
     if (overtaken) keep(overtaken);
@@ -749,7 +754,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
-    return { hits: found, lines, ranks, turned, paces: [...paces.values()], overtaken: Boolean(overtaken), chains, splits };
+    return { hits: found, lines, ranks, turned, paces: [...paces.values()], reversed, overtaken: Boolean(overtaken), chains, splits };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -1153,7 +1158,7 @@ function dice(seed) {
  * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, only, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -1189,7 +1194,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   const states = new Map(), linked = [];
   const stateOf = slot => {
-    if (!slot || slot.pinned) return null;
+    if (!slot || slot.pinned || only && slot !== only) return null;
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
       const least = -under, set = raised(given);
