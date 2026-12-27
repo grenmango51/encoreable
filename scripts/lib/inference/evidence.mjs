@@ -6069,16 +6069,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     live: p => liveSlots().some(slot => slot.rec.pokemon === p),
     // The speeds `compute` gives under each, as the highest and the lowest at
     // each Stat Point (`hi`, `lo`), beside the rebuild's own: null where one
-    // gives none, or bears on it in a way a dry run cannot ask. `under` is what
-    // to read there where that is not `read` itself.
-    speeds(read, compute, under = read) {
-      const alts = hiddenAlternatives(() => guarded(under));
+    // gives none, or bears on it in a way a dry run cannot ask. Keep
+    // both outcomes of a silent draw under the very same held item.
+    speeds(read, compute, under = read, other) {
+      const alts = hiddenAlternatives(() => guarded(other ? () => [under(), other()] : under));
       hiddenSafe++;
       try {
         const base = compute(read);
-        if (alts === null || !base) return base;
+        if (!base || (alts === null && !other)) return base;
         if (alts === false) return null;
-        const each = alts.map(alt => withHidden(alt, () => compute(under)));
+        const rows = fn => alts ? alts.map(alt => withHidden(alt, () => compute(fn))) : [compute(fn)];
+        const each = rows(under);
+        if (other) each.push(...rows(other));
         if (each.some(r => !r || r.owner !== base.owner || !!r.tables !== !!base.tables)) return null;
         const fold = (pick) => {
           const table = Float64Array.from(base.table, (_, v) => pick(each.map(r => r.table[v])));
@@ -6092,9 +6094,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         const hi = fold(v => Math.max(...v));
         const lo = fold(v => Math.min(...v));
-        // A separate upper-bound read can force a silent priority
-        // draw. It is not the item's only possible Speed at this sort.
-        const held = under === read ? heldRows(alts, each, base.owner) : undefined;
+        const held = alts && heldRows(other ? alts.concat(alts) : alts, each, base.owner);
         return hi && lo ? { ...base, hi, lo, held } : null;
       } finally {
         hiddenSafe--;

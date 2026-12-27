@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { inferSpreads } from '../inference/infer.mjs';
 
 export default async ({ played }) => {
-  const race = async (formatid, first, second, seed) => {
-    const game = played(formatid, [[first], [second]], ['move 1', 'move 1'], [], 1, seed);
+  const race = async (formatid, first, second, again = false) => {
+    const both = ['move 1', 'move 1'];
+    const game = played(formatid, [[first], [second]], both, again ? [both] : [], 1, '1,2,3,4');
     const hidden = game.sets[1].map(s => ({ ...s, boxes: { item: 'assumed' } }));
     const r = await inferSpreads({ ...game, sets: [game.sets[0], hidden], known: [true, false] });
     assert(r.complete);
@@ -24,7 +25,10 @@ export default async ({ played }) => {
 
   // In an older ruleset the same order has a different explanation.
   // The unannounced draw can also go the other way with the same item.
-  const earlier = seed => race('gen3ou@@@+item:quickclaw', light, { ...heavy, item: 'Quick Claw' }, seed);
-  assert.match((await earlier('5,2,3,4')).moves[0], /Snorlax/);
-  assert.match((await earlier('1,2,3,4')).moves[0], /Jolteon/);
+  const earlier = again => race('gen3ou@@@+item:quickclaw', light, { ...heavy, item: 'Quick Claw' }, again);
+  assert((await earlier(false)).items.includes(''));
+  const reversed = await earlier(true);
+  assert.match(reversed.moves[0], /Jolteon/);
+  assert.match(reversed.moves[2], /Snorlax/);
+  assert.deepEqual(reversed.items, ['Quick Claw']);
 };

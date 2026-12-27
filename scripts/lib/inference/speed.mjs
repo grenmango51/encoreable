@@ -222,12 +222,17 @@ export function attachSpeed(battle, {
   // With items and abilities unshown, the speeds under each that bears on
   // them: a bound takes the faster Pokemon's highest and the slower one's
   // lowest (`hi`, `lo`), so it holds whichever was real. Gens 2 and 3 roll for every
-  // Quick Claw at once and print nothing: under one of those the roll came up.
-  const clawed = read => (battle.gen > 3 || battle.ruleTable.isBanned('item:quickclaw') ? read : () => {
-    const undo = override(battle, 'quickClawRoll', true);
+  // Quick Claw at once and print nothing. Ask about both draws at every sort.
+  const clawed = (read, roll) => () => {
+    const undo = override(battle, 'quickClawRoll', roll);
     try { return read(); } finally { undo(); }
-  });
-  const speedsUnder = (rec, read) => (hidden ? hidden.speeds(read, r => speedsOf(rec, r), clawed(read)) : speedsOf(rec, read));
+  };
+  const speedsUnder = (rec, read) => {
+    if (!hidden) return speedsOf(rec, read);
+    const compute = r => speedsOf(rec, r);
+    if (battle.gen > 3 || battle.ruleTable.isBanned('item:quickclaw')) return hidden.speeds(read, compute);
+    return hidden.speeds(read, compute, clawed(read, true), clawed(read, false));
+  };
   const speedMemo = (prefixKey, rec, read) => {
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
       readNature(rec, SPEED_READ);
