@@ -1642,7 +1642,7 @@ function commonItem(axes, omitted) {
   const ids = [...groups.values()];
   const products = [];
   const size = hp?.space.values.length || 1;
-  const classes = new Map();
+  const classes = new Map(), slots = new Map();
   function split(h, ids, prefix, parts) {
     const col = prefix.length, a = stats[col];
     const masks = ids.map(id => {
@@ -1654,8 +1654,15 @@ function commonItem(axes, omitted) {
       return mask;
     });
     if (col === stats.length - 1) {
-      parts.push([...prefix, masks.reduce((m, n) => m | n, 0n)]);
-      return parts.length <= 8;
+      // Each flat prefix gets the same slots at every maximum. A
+      // varying number of defence branches would otherwise make
+      // unrelated stats (often Speed) appear to vary with HP.
+      const fixed = prefix.slice(0, flat);
+      let slot = fixed.join(',');
+      while (parts.has(slot)) slot += '+';
+      if (!slots.has(slot)) slots.set(slot, [...fixed, ...Array(stats.length - flat).fill(0n)]);
+      parts.set(slot, [...prefix, masks.reduce((m, n) => m | n, 0n)]);
+      return slots.size <= 8;
     }
     const key = col + ':' + masks.join();
     if (!classes.has(key)) {
@@ -1673,13 +1680,15 @@ function commonItem(axes, omitted) {
     return true;
   }
   for (let h = 0; h < size; h++) {
-    const parts = [];
+    const parts = new Map();
     if (!split(h, ids, [], parts)) return;
     products.push(parts);
   }
-  // Merge rectangles that differ in only one dimension. Keep the
-  // same numbering over all maxima to share unchanged masks.
-  const length = Math.max(...products.map(p => p.length));
+  const length = slots.size;
+  for (const [h, parts] of products.entries()) {
+    products[h] = Array.from(slots, ([slot, empty]) => parts.get(slot) || empty.slice());
+  }
+  // Merge rectangles that differ in only one dimension.
   let branches = sequence(length);
   for (let col = stats.length - 2; col >= 0; col--) {
     const merged = new Map();
