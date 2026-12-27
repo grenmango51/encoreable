@@ -5511,13 +5511,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             return all;
           });
-          // Only what it gives counts of the one it is taken from: the nearest maximum with each amount.
+          // A share in the opposite direction can separate donor maxima
+          // giving the same amount. Keep the high end as well when it does.
+          const read = await hitsOf(start, diff);
+          const back = read.hits.some(hit => hit.target === by && getters.has(hit.given?.slot));
           const gifts = new Map(), key = `${by.side} ${by.name}`;
           for (const one of theirs) {
-            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), was = gifts.get(amount), wrong = one.wrong(one.max);
-            if (!was || wrong < was.wrong || wrong === was.wrong && one.off < was.off) gifts.set(amount, { ...one, wrong });
+            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), wrong = one.wrong(one.max);
+            if (!gifts.has(amount)) gifts.set(amount, []);
+            gifts.get(amount).push({ ...one, wrong, amount });
           }
-          const all = [...gifts].flatMap(([amount, one]) => {
+          const donors = [...gifts.values()].flatMap(choices => {
+            const [near] = choices.sort((a, b) => a.wrong - b.wrong || a.off - b.off);
+            const high = back && choices.reduce((top, x) => x.wrong === near.wrong && x.max > top.max ? x : top, near);
+            return high && high !== near ? [near, high] : [near];
+          });
+          const all = donors.flatMap(one => {
+            const { amount } = one;
             const given = new Map([[key, { amount, max: one.max }]]);
             return each.reduce((some, own) => {
               const read = own.map(x => ({ ...x, wrong: x.wrong(x.max, given) })), least = Math.min(...read.map(x => x.wrong));
@@ -5528,12 +5538,30 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           });
           const now = all.find(x => x.parts.every(part => !part.patch)) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
           if (least >= now.wrong) continue;
-          for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
+          for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, read: back && read, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
         }
-        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
+        const gear = new Map();
+        for (const { patches, read } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
           if (done()) return;
           const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
+          if (read) {
+            // Refit an earlier attack with both maxima fixed. A new
+            // attack item can be needed to reach the new damage range.
+            const maxima = new Map(patches.map(([slot]) => [slot, sets[slot.s][slot.i].evs.hp]));
+            const sources = new Set(read.hits.filter(hit => maxima.has(hit.target)).map(hit => hit.raises?.slot));
+            for (const slot of sources) if (slot && !slot.pinned && slot.items.length && !gear.has(slot)) {
+              await offerItems(gear, start, slot, read.hits.filter(hit => hit.raises?.slot === slot));
+            }
+            const fit = fitHits(model, read.hits, sets, { training, health: true, maxima, gear,
+              fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), chains: read.chains, splits: read.splits, steps: 8700 });
+            if (fit.length && !fit.unfit) {
+              const changed = fit.reduce((sets, { slot, patch }) => replace(sets, slot, patch), sets);
+              const trial = await testFit(model, read, start, changed);
+              if (trial && better(trial.score, next.score)) next = trial;
+              if (further() || done()) return;
+            }
+          }
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;
           if (!further() && readable(paired)) {

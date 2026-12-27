@@ -1715,6 +1715,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   })();
   // One held at a maximum can still have any other that prints as many lines.
   const alike = state => state.alike ??= (() => {
+    // Without a display test the caller has already chosen the pair.
+    if (!unshown) return [state.evs.hp];
     const { evs } = state, every = [];
     for (let hp = Math.min(0, evs.hp); hp <= cap; hp += step) every.push(hp);
     const counts = every.map(hp => { state.evs = { ...evs, hp }; return state.missed(); });
