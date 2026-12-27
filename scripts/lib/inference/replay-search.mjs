@@ -5539,7 +5539,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (user?.items.length && best.sets[user.s][user.i].item) {
           const bare = await test(replace(best.sets, user, { item: '' }), best);
           if (bare && better(bare.score, next.score)) next = bare;
-          if (bare && !further() && readable(bare) && !await mend(bare)) await solveHits(bare);
+          if (bare && !further() && readable(bare)) {
+            await solveHolding(bare, undefined, [`${user.side}:${user.i}:item`]);
+            if (!further() && !await mend(bare)) await solveHits(bare);
+          }
           if (further()) break experiments;
         }
       }
