@@ -5913,9 +5913,10 @@ async function reconstructOnce({
     const changes = { ...subs, [row.i]: candidates(drawsOf([row], row.mark)[0])[0] };
     const probe = await playThrough({ ...common, why: 'the roll for a Quick Claw', subs: changes });
     // Fixing the order can put the right move here but still leave
-    // its [miss] tag for this turn's accuracy draw to settle.
+    // its [miss] tag for this turn's accuracy draw to settle. It can
+    // also put the right holder first with only its HP left to fit.
     const passed = scoreOf(probe, t)[0];
-    if (passed < diff.index || (passed === diff.index &&
+    if (passed < diff.index || (passed === diff.index && !sameButHp(diff.expected, probe.diffs[0]?.actual) &&
         (sameMoveHead(diff.expected, diff.actual) || !sameMoveHead(diff.expected, probe.diffs[0]?.actual)))) return false;
     count('stops passed by the roll for a Quick Claw');
     spent[t] = 0;
