@@ -2771,7 +2771,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // An action that sleep, a flinch or its own confusion stopped shows no move at
     // all: one of each other priority is enough to find its place.
     const tryStopped = async (base, lines, actors) => {
-      const d = difference(base), hurt = tagsOf(turns[d.turn]?.[d.index + 1] || '').from === 'confusion';
+      const d = difference(base);
       // A choice replaced before execution is invisible too. The
       // observed move need not have the priority of the chosen one.
       const actions = trialPlan.plain?.plans[d.turn]?.actions;
@@ -2779,7 +2779,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // need a later move even when the first set is known.
       for (const [i, l] of lines.entries()) {
         const hidden = l[1] === 'cant' && !l[4] ||
-          i === 0 && hurt && l[1] === '-activate' && l[3] === 'confusion' ||
+          i === 0 && l[1] === '-activate' && unsaid(d.turn, l[2]) ||
           l[1] === 'move' && actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]);
         if (hidden && await tryPriority(base, actors[i], i)) return true;
       }
