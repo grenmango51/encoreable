@@ -148,7 +148,7 @@ function focus(diff, turns, slots, log = []) {
     if (actor) found.add(actor);
   }
   // A move that reached other targets names them only by their places.
-  for (const slot of changedTargets(diff, turns, slots)) found.add(slot);
+  for (const slot of spreadParticipants(diff, turns, slots)) found.add(slot);
   const met = new Set();
   const read = line => {
     for (const [who, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
@@ -1264,13 +1264,21 @@ function otherHits(diff) {
   return want[0].startsWith('|move|') && want[0] === got[0] && want.length === 2 && got.length === 2;
 }
 
-function* changedTargets(diff, turns, slots) {
+function* spreadParticipants(diff, turns, slots) {
   // One recipient can make the move fail and blank its named target.
   // Both lists still tell us whose equipment to try.
   const lines = [diff.expected, diff.actual].map(String);
   if (!sameMove(...lines.map(line => line.split('|')))) return;
   const [want, got] = lines.map(line => tagsOf(line).spread?.split(','));
-  if (!want || !got) return;
+  if (!want && !got) return;
+  // If the move itself gained or lost its spread, Showdown can
+  // have checked the user's footing while choosing its targets.
+  if (!want || !got) {
+    const user = lines[0].split('|')[2];
+    const slot = slots.find(x => x.side === identSide(user) && x.name === identName(user));
+    if (slot) yield slot;
+    return;
+  }
   for (const [place, slot] of standing(diff, turns, slots)) if (slot && want.includes(place) !== got.includes(place)) yield slot;
 }
 
@@ -5345,7 +5353,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         want[1] === '-damage' && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
       const effect = onEntry && validator.dex.conditions.get(onEntry);
       const entrant = effect?.onSwitchIn && shownBy(want[2]);
-      for (const slot of entrant ? [entrant] : changedTargets(diff, turns, slots)) {
+      for (const slot of entrant ? [entrant] : spreadParticipants(diff, turns, slots)) {
         if (!slot.items.length) continue;
         let items;
         await playedAgain(best, diff.turn, b => {
