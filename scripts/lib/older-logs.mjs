@@ -1089,7 +1089,8 @@ function unheld(lines) {
     if (kind === 'move' && trappingHits.has(what) && !line.includes('|[spread]')) {
       const foe = field.get(to.slice(0, 3));
       if (!foe || foe.who !== to || foe.held || foe.behind || canTrap(foe)) continue;
-      const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l));
+      const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l) ||
+        l.startsWith(`|-enditem|${to}|`));
       const trap = `|-activate|${to}|trapped`;
       if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
           !lines[hit + 1]?.startsWith('|replace|')) {
