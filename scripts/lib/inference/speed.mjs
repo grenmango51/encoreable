@@ -174,14 +174,21 @@ export function attachSpeed(battle, {
         ownSpe = read();
         if (ownSpe === real) {
           const byStat = new Map();
+          const byMod = new Map();
           const tables = {};
           for (const n of rec.kn.natures.keys()) {
-            const t = new Float64Array(SPAN);
-            for (let s = 0; s < SPAN; s++) {
-              const st = rec.statFor(n, 'spe', s, forme);
-              let v = byStat.get(st);
-              if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
-              t[s] = v;
+            const nat = battle.dex.natures.get(n);
+            const mod = nat.plus === 'spe' ? 1 : nat.minus === 'spe' ? -1 : 0;
+            let t = byMod.get(mod);
+            if (!t) {
+              t = new Float64Array(SPAN);
+              for (let s = 0; s < SPAN; s++) {
+                const st = rec.statFor(n, 'spe', s, forme);
+                let v = byStat.get(st);
+                if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
+                t[s] = v;
+              }
+              byMod.set(mod, t);
             }
             tables[n] = t;
           }

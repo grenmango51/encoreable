@@ -3,7 +3,7 @@ import { inferSpreads } from '../inference/infer.mjs';
 import { setsFromLog } from '../replay-source.mjs';
 import { clearCensus, takeCensus } from '../inference/census.mjs';
 
-export default async ({ played }) => {
+export default async ({ played, bench }) => {
   // 1. Holder-scoped isOurs: p1 holds Leftovers (heals on turn 1) and Choice
   // Band (locks on turn 1), while p2 switches in a second Pokemon on turn 2
   // that takes damage without healing and uses two different moves. Another
@@ -133,4 +133,41 @@ export default async ({ played }) => {
   assert(r7.equipment.get('p2:0').items.includes('Fairy Feather'), 'Pixilate + Fairy Feather must remain possible');
   const mon7 = r7.pokemon.find(p => p.id === 'p2:0');
   assert(mon7.contains(game7.sets[1][0].evs, game7.sets[1][0].nature, game7.sets[1][0].ivs), 'real Pixilate Sylveon spread must survive');
+
+  // 8. Stage 2B probeCache reuse (and abilityOnly direct probe) + empty-handler
+  // and O(1) measure parity under VERIFY_ROWS + VERIFY_PROBES.
+  const prevVR = process.env.ENCOREABLE_VERIFY_ROWS;
+  const prevVP = process.env.ENCOREABLE_VERIFY_PROBES;
+  process.env.ENCOREABLE_VERIFY_ROWS = '1';
+  process.env.ENCOREABLE_VERIFY_PROBES = '1';
+  try {
+    clearCensus();
+    const game8 = played('gen9championsou', [
+      [
+        { species: 'Vaporeon', ability: 'Water Absorb', item: 'Leftovers', nature: 'Calm', evs: { hp: 32, def: 16, spd: 18 }, moves: ['Surf', 'Protect'] },
+        { species: 'Corviknight', ability: 'Pressure', nature: 'Impish', evs: { hp: 32, def: 32, spd: 2 }, moves: ['Protect'] },
+        ...bench,
+      ],
+      [
+        { species: 'Clefable', ability: 'Unaware', item: '', nature: 'Bold', evs: { hp: 32, def: 32, spd: 2 }, moves: ['Moonblast', 'Protect'] },
+        { species: 'Incineroar', ability: 'Intimidate', nature: 'Careful', evs: { hp: 32, spd: 32, def: 2 }, moves: ['Protect'] },
+        ...bench,
+      ],
+    ], ['team 123456', 'team 123456'], [
+      ['move 1', 'move 1'],
+      ['move 2', 'move 2'],
+    ], 1);
+    const p2Read8 = setsFromLog(game8.observed, 'p2', game8.formatid, { standIn: true, channel: 1 }).sets;
+    const r8 = await inferSpreads({ ...game8, sets: [game8.sets[0], p2Read8], known: [true, false], battleDate: '2026-12-20' });
+    const c8 = takeCensus().counts;
+    assert(r8.complete, `expected complete rebuild for game8, got ${r8.stop}`);
+    assert((c8['closed candidate probes reused from cache'] || 0) > 0, 'expected Stage 2B to reuse Stage 2A candidate probes from cache');
+    const eq8 = r8.equipment.get('p2:0');
+    assert(eq8.items.includes('') && eq8.abilities.includes('Unaware'), 'real Clefable equipment must survive');
+    const mon8 = r8.pokemon.find(p => p.id === 'p2:0');
+    assert(mon8.contains(game8.sets[1][0].evs, game8.sets[1][0].nature), 'real Clefable spread must survive');
+  } finally {
+    if (prevVR === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS; else process.env.ENCOREABLE_VERIFY_ROWS = prevVR;
+    if (prevVP === undefined) delete process.env.ENCOREABLE_VERIFY_PROBES; else process.env.ENCOREABLE_VERIFY_PROBES = prevVP;
+  }
 };

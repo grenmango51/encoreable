@@ -355,6 +355,10 @@ let gStamp = 0;
 const mcStamp = new Uint32Array(HP_BITS * 2);
 const mcSlot = new Int32Array(HP_BITS * 2);
 let mStamp = 0;
+const unionHpStamp = new Uint32Array(HP_BITS);
+const unionHpLethal = new Uint8Array(HP_BITS);
+const unionHpList = new Int32Array(HP_BITS);
+let unionHpVer = 0;
 
 // A transition row is immutable. Most walks only need the grouped
 // masks, while a lethal mask needs every original pair in order. Make
@@ -500,6 +504,7 @@ class KeyChain {
     this.groups = groups;
     this._size = -1;
     this._byKey = null;
+    this._ver = 0;
   }
   get size() {
     if (this._size < 0) {
@@ -533,6 +538,7 @@ class KeyChain {
     if (arr[k] === undefined && this._size >= 0) this._size++;
     arr[k] = v;
     this.groups = null;
+    this._ver++;
   }
   delete(k) {
     const arr = this._ensureMap();
@@ -540,6 +546,7 @@ class KeyChain {
     arr[k] = undefined;
     this.groups = null;
     if (this._size >= 0) this._size--;
+    this._ver++;
     return true;
   }
   toKeys() {
@@ -2167,8 +2174,14 @@ function applySourceTiedBits(S, stat, sourceTiedLo, sourceTiedHi, membersOf, all
       }
     }
     const had = S.ties[name];
-    if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-    else S.ties[name] = m;
+    let pairChanged = !had;
+    if (had) {
+      for (let i = 0; i < had.length; i++) {
+        const next = had[i] & m[i];
+        if (next !== had[i]) { had[i] = next; pairChanged = true; }
+      }
+    } else S.ties[name] = m;
+    if (bumpTieVer && pairChanged) S.tieVer = (S.tieVer || 0) + 1;
   }
   if (!allowSet && !sDimEx) return;
   const anyHp = [];
@@ -2886,8 +2899,14 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
           m[first ? x * SPAN + y : y * SPAN + x] = 1;
         }
         const had = R.ties[name];
-        if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-        else R.ties[name] = m;
+        let pairChanged = !had;
+        if (had) {
+          for (let i = 0; i < had.length; i++) {
+            const next = had[i] & m[i];
+            if (next !== had[i]) { had[i] = next; pairChanged = true; }
+          }
+        } else R.ties[name] = m;
+        if (pairChanged) R.tieVer = (R.tieVer || 0) + 1;
       }
       for (const ex of exList) {
         if (ex.dim && ex.rec !== S) {
@@ -4552,10 +4571,14 @@ function keep(obj, depth, shallow = null) {
   try { return keepNow(obj, depth, shallow); } finally { ownReads--; }
 }
 function keepNow(obj, depth, shallow) {
-  const subs = [];
+  let subs = null;
   if (Array.isArray(obj)) {
     const vals = obj.slice();
-    if (depth > 0) for (let i = 0; i < vals.length; i++) if (isPlain(vals[i])) subs.push(keepNow(vals[i], depth - 1, null));
+    if (depth > 0) {
+      for (let i = 0; i < vals.length; i++) {
+        if (isPlain(vals[i])) (subs ||= []).push(keepNow(vals[i], depth - 1, null));
+      }
+    }
     return { obj, keys: null, vals, subs };
   }
   const keys = Object.keys(obj);
@@ -4564,7 +4587,7 @@ function keepNow(obj, depth, shallow) {
     const k = keys[i];
     const v = obj[k];
     vals[i] = v;
-    if (depth > 0 && isPlain(v) && !shallow?.has(k)) subs.push(keepNow(v, depth - 1, null));
+    if (depth > 0 && isPlain(v) && !shallow?.has(k)) (subs ||= []).push(keepNow(v, depth - 1, null));
   }
   return { obj, keys, vals, subs };
 }
@@ -4578,20 +4601,25 @@ function putBackNow({ obj, keys, vals, subs }) {
     if (obj.length !== vals.length) obj.length = vals.length;
     for (let i = 0; i < vals.length; i++) if (obj[i] !== vals[i]) obj[i] = vals[i];
   } else {
-    const now = Object.keys(obj);
     const nKeys = keys.length;
-    let same = now.length === nKeys;
-    for (let i = 0; same && i < nKeys; i++) same = now[i] === keys[i];
-    if (!same) {
-      const had = new Set(keys);
-      for (let i = 0; i < now.length; i++) if (!had.has(now[i])) delete obj[now[i]];
+    let i = 0;
+    let same = true;
+    for (const k in obj) {
+      if (!Object.hasOwn(obj, k)) continue;
+      if (i >= nKeys || k !== keys[i]) { same = false; break; }
+      i++;
     }
-    for (let i = 0; i < nKeys; i++) {
-      const k = keys[i];
-      if (obj[k] !== vals[i]) obj[k] = vals[i];
+    if (!same || i !== nKeys) {
+      const had = new Set(keys);
+      const now = Object.keys(obj);
+      for (let j = 0; j < now.length; j++) if (!had.has(now[j])) delete obj[now[j]];
+    }
+    for (let j = 0; j < nKeys; j++) {
+      const k = keys[j];
+      if (obj[k] !== vals[j]) obj[k] = vals[j];
     }
   }
-  for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
+  if (subs) for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
 }
 
 // The battle's own fields an event can move: what is acting, the last damage,
@@ -4660,9 +4688,11 @@ function snapshotDiff(a, b) {
         if (v !== w && !(Number.isNaN(v) && Number.isNaN(w))) return `${path}.${i}: ${String(v).slice(0, 40)} / ${String(w).slice(0, 40)}`;
       }
     }
-    if (x.subs.length !== y.subs.length) return `${path}: ${x.subs.length} / ${y.subs.length} parts`;
-    for (let i = 0; i < x.subs.length; i++) {
-      const d = diff(x.subs[i], y.subs[i], `${path}>${i}`);
+    const xSubs = x.subs || [];
+    const ySubs = y.subs || [];
+    if (xSubs.length !== ySubs.length) return `${path}: ${xSubs.length} / ${ySubs.length} parts`;
+    for (let i = 0; i < xSubs.length; i++) {
+      const d = diff(xSubs[i], ySubs[i], `${path}>${i}`);
       if (d) return d;
     }
     return null;
@@ -4942,6 +4972,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         chain: null,
         flat: readTraining ? null : { atk: kn.dom.atk.slice(), spa: kn.dom.spa.slice(), spe: kn.dom.spe.slice() },
         ties: Object.fromEntries(Object.entries(kn.ties || {}).map(([x, t]) => [x, t.slice()])),
+        tieVer: 0,
         pending: [],
         history: [],
         shown: [],
@@ -5175,17 +5206,26 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
     return true;
   };
+  const recordFor = rec => record && (!natureOf || rec.id === natureOf);
   const measure = rec => {
-    const keys = rec.chain instanceof KeyChain ? rec.chain.toKeys() :
-      rec.chain ? [...rec.chain.keys()] : rec.knKeys.slice();
-    const names = Reflect.ownKeys(rec.ties);
     const spent = rec.kn.spent;
     const saved = measurements.get(rec);
-    const numeric = names.every(s => ArrayBuffer.isView(rec.ties[s]) && typeof rec.ties[s].slice === 'function');
-    const reusable = numeric && saved && saved.spent === spent && saved.names.length === names.length &&
-      FLAT.every(s => sameNumbers(saved.flat[s], rec.flat[s])) && sameNumbers(saved.keys, keys) &&
-      names.every(s => sameNumbers(saved.ties[s], rec.ties[s]));
-    if (reusable && !VERIFY_ROWS) return saved.result;
+    const chain = rec.chain;
+    const isKC = !chain || chain instanceof KeyChain;
+    const chainVer = chain instanceof KeyChain ? chain._ver : 0;
+    const sameMeta = Boolean(saved && isKC && saved.spent === spent && saved.tieVer === rec.tieVer
+      && FLAT.every(s => sameNumbers(saved.flat[s], rec.flat[s])));
+    const fastHit = Boolean(sameMeta && saved.chain === chain && saved.chainVer === chainVer && saved.knKeys === rec.knKeys);
+    if (fastHit && !VERIFY_ROWS) return saved.result;
+    const keys = chain instanceof KeyChain ? chain.toKeys() :
+      chain ? [...chain.keys()] : rec.knKeys.slice();
+    const reusable = fastHit || Boolean(sameMeta && sameNumbers(saved.keys, keys));
+    if (reusable && !VERIFY_ROWS) {
+      saved.chain = chain;
+      saved.chainVer = chainVer;
+      saved.knKeys = rec.knKeys;
+      return saved.result;
+    }
     const { values, grids } = valuesOf(keys, rec.flat, spent, rec.ties);
     const count = spreadCount(keys, rec.flat, rec.ties);
     const result = { count: spent ? count.spent : count.total, keyCount: keys.length,
@@ -5193,11 +5233,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (reusable && JSON.stringify(saved.result) !== JSON.stringify(result)) {
       throw new Error(`VERIFY_ROWS different measurements of ${rec.id}`);
     }
-    if (numeric) {
+    if (isKC) {
       measurements.set(rec, {
-        keys, spent, names, result,
+        chain, chainVer, knKeys: rec.knKeys, keys, spent, tieVer: rec.tieVer, result,
         flat: Object.fromEntries(FLAT.map(s => [s, rec.flat[s].slice()])),
-        ties: Object.fromEntries(names.map(s => [s, rec.ties[s].slice()])),
       });
     }
     return result;
@@ -5229,8 +5268,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const sameRange = (a, b) => (a === null ? b === null : b !== null && a.min === b.min && a.max === b.max);
   const sameGrid = (a, b) => a.every((v, i) => v === b[i]);
   function cutOf(rec, before) {
+    if (!before) return null;
     const after = measure(rec);
-    if (after.count === before.count) return null;
+    if (after === before || after.count === before.count) return null;
     const paired = after.keyCount !== before.keyCount
       && (!sameGrid(after.grids.def, before.grids.def) || !sameGrid(after.grids.spd, before.grids.spd));
     return {
@@ -5529,10 +5569,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const desc = Object.getOwnPropertyDescriptor(p, prop);
           if (!desc || !('value' in desc)) continue;
           let cur = desc.value;
+          const wild = `#${kind}:*`;
           Object.defineProperty(p, prop, {
             configurable: true, enumerable: desc.enumerable,
             get: function get() {
-              if (!dispatching && !ownReads && lookupsNow() && !readHere(get)) asked(this, `#${kind}:*`);
+              if (!dispatching && !ownReads) {
+                const into = lookupsNow();
+                if (into && !into.get(this)?.has(wild) && !readHere(get)) asked(this, wild);
+              }
               return cur;
             },
             set(v) {
@@ -6215,9 +6259,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const table = Float64Array.from(base.table, (_, v) => pick(each.map(r => r.table[v])));
           if (!base.tables) return { owner: base.owner, table };
           const tables = {};
+          const done = [];
           for (const n of Object.keys(base.tables)) {
             if (each.some(r => !r.tables[n])) return null;
-            tables[n] = Float64Array.from(base.tables[n], (_, v) => pick(each.map(r => r.tables[n][v])));
+            const prev = done.find(d => d.base === base.tables[n] && d.refs.every((t, k) => t === each[k].tables[n]));
+            if (prev) { tables[n] = prev.out; continue; }
+            const out = Float64Array.from(base.tables[n], (_, v) => pick(each.map(r => r.tables[n][v])));
+            tables[n] = out;
+            done.push({ base: base.tables[n], refs: each.map(r => r.tables[n]), out });
           }
           return { owner: base.owner, table, tables };
         };
@@ -7379,10 +7428,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     const flushVerifyAlts = () => {
       if (!pendingVerify.length) return;
-      const vhTrace = !!globalThis.process?.env?.ENCOREABLE_VH_TRACE;
-      const t0 = vhTrace ? Date.now() : 0;
-      const nPending = pendingVerify.length;
-      let checksRun = 0;
       hiddenSafe++;
       try {
         for (const slot of hit.liveAt) {
@@ -7395,7 +7440,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               try {
                 for (let pi = 0; pi < pendingVerify.length; pi++) {
                   const item = pendingVerify[pi];
-                  checksRun++;
                   const got = dryRow(hit, item.patches, new Map());
                   const miss = got.find(x => !item.have.has(x));
                   if (miss !== undefined) {
@@ -7419,7 +7463,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
       } finally {
-        if (vhTrace) globalThis.process.stderr.write(`[vh-alts] ${what} ord=${ord} rows=${nPending} checks=${checksRun} ms=${Date.now() - t0}\n`);
         pendingVerify.length = 0;
         pendingVerifyKeys.clear();
         hiddenSafe--;
@@ -8965,9 +9008,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           ? JSON.stringify([original.ord, Srec.id, T.id, original.clone.id, original.crit, ctx.startAt, ctx.drawAt, ctx.before, ctx.effect?.id || '', shownSig])
           : null;
         const canonRefKey = ref => ref.map(([s, v]) => `${s.rec.id}:${s.kind}:${v}`).sort().join('|');
-        const vhTrace = !!globalThis.process?.env?.ENCOREABLE_VH_TRACE;
-        const vhT0 = vhTrace ? Date.now() : 0;
-        let vhRun = 0, vhSkip = 0, vhFast = 0;
         checkingHidden++;
         try {
           const checked = alternatives || [prep.slots.map(slot => [slot, ''])];
@@ -9004,18 +9044,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   if (covered && eHit.vhMeta.sStates) {
                     for (const ss of eHit.vhMeta.sStates) if (!pEntry.sStates.has(ss)) { covered = false; break; }
                   }
-                  if (covered) { vhSkip++; continue; }
+                  if (covered) continue;
                 }
-                vhRun++;
                 let res;
                 try {
                   res = replay(reference, true, runs.length, null, expectedBranch);
                 } catch (error) {
                   if (error !== UNRESOLVED_DRY) throw error;
                 }
-                if (res?.verifiedSame) {
-                  vhFast++;
-                } else if (!sameExpected(res?.change, expected)) {
+                if (!res?.verifiedSame && !sameExpected(res?.change, expected)) {
                   throw new Error(`${original.clone.name}: ${slot.rec.id}'s hidden ${slot.kind} ${alternative} changes the rows of its move preparation`);
                 }
                 if (pKey && hasCoverageData && !hiddenTaint && res?.verifiedSame) {
@@ -9047,7 +9084,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
         } finally {
-          if (vhTrace) globalThis.process.stderr.write(`[vh-prep] ${original.clone.name} ord=${original.ord} natureOf=${natureOf} run=${vhRun} fast=${vhFast} skip=${vhSkip} ms=${Date.now() - vhT0}\n`);
           checkingHidden--;
           if (ev && Number.isFinite(natureHits?.until)) natureHits.until += eventsNow() - verifyStart;
         }
@@ -9060,30 +9096,64 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const sameAxes = changes.every(c => c.dim === first.dim && sameAnswer(c.via, first.via)
         && sameAnswer(c.sourceStates, first.sourceStates) && sameAnswer(c.sourceMembers, first.sourceMembers)
         && sameAnswer(c.extras, first.extras));
-      const unionRow = groups => {
-        const pairs = new Map();
-        for (const [c, g] of groups) {
-          const row = c.table.get(g);
-          const lethal = c.lethal.get(g);
-          for (let i = 0; i < (row?.length || 0); i++) {
-            const p = sameAxes ? row[i] : row[i] % HP_BITS;
-            pairs.set(p, (pairs.get(p) || 0) | lethal[i]);
+      let table;
+      let lethal;
+      if (sameAxes && changes.length === 1) {
+        table = first.table;
+        lethal = first.lethal;
+      } else if (sameAxes) {
+        table = new Map();
+        lethal = new Map();
+        for (const g of first.table.keys()) {
+          const pairs = new Map();
+          for (let ci = 0; ci < changes.length; ci++) {
+            const c = changes[ci];
+            const row = c.table.get(g);
+            if (!row) continue;
+            const leth = c.lethal.get(g);
+            for (let i = 0; i < row.length; i++) {
+              const p = row[i];
+              pairs.set(p, (pairs.get(p) || 0) | leth[i]);
+            }
           }
+          const n = pairs.size;
+          const outRow = new Int32Array(n);
+          const outLeth = new Uint8Array(n);
+          let idx = 0;
+          for (const [p, l] of pairs) { outRow[idx] = p; outLeth[idx++] = l; }
+          table.set(g, outRow);
+          lethal.set(g, outLeth);
         }
-        return pairs;
-      };
-      const table = new Map();
-      const lethal = new Map();
-      const addRow = (g, pairs) => {
-        table.set(g, Int32Array.from(pairs.keys()));
-        lethal.set(g, Uint8Array.from(pairs.values()));
-      };
-      if (sameAxes) {
-        for (const g of first.table.keys()) addRow(g, unionRow(changes.map(c => [c, g])));
       } else {
         if (T.chain.size > 4096) return null;
+        table = new Map();
+        lethal = new Map();
         for (const [k, hs] of T.chain) for (const h of hs) {
-          addRow(k * HP_BITS + h, unionRow(changes.map(c => [c, keyGroup(c, k) * HP_BITS + h])));
+          if (++unionHpVer >= 0xffffffff) { unionHpStamp.fill(0); unionHpVer = 1; }
+          let n = 0;
+          for (let ci = 0; ci < changes.length; ci++) {
+            const c = changes[ci];
+            const cg = keyGroup(c, k) * HP_BITS + h;
+            const row = c.table.get(cg);
+            if (!row) continue;
+            const leth = c.lethal.get(cg);
+            for (let i = 0; i < row.length; i++) {
+              const p = row[i] % HP_BITS;
+              if (unionHpStamp[p] !== unionHpVer) {
+                unionHpStamp[p] = unionHpVer;
+                unionHpLethal[p] = leth[i];
+                unionHpList[n++] = p;
+              } else {
+                unionHpLethal[p] |= leth[i];
+              }
+            }
+          }
+          const g = k * HP_BITS + h;
+          const outRow = unionHpList.slice(0, n);
+          const outLeth = new Uint8Array(n);
+          for (let i = 0; i < n; i++) outLeth[i] = unionHpLethal[outRow[i]];
+          table.set(g, outRow);
+          lethal.set(g, outLeth);
         }
       }
       // Never inherit just the first branch's stat proof. Each branch
@@ -11187,7 +11257,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const noted = record && (token !== null || change.gate);
     // Each Pokemon this event can move, measured before it moves it.
     const befores = new Map();
-    const touch = (r) => { if (noted && r && !befores.has(r)) befores.set(r, measure(r)); };
+    const touch = (r) => { if (noted && r && recordFor(r) && !befores.has(r)) befores.set(r, measure(r)); };
     touch(rec);
     if (token !== null && change.via) touch(change.via.rec);
     if (token !== null && change.sourceStates) {
@@ -11607,8 +11677,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           m[first ? x * SPAN + y : y * SPAN + x] = 1;
         }
         const had = R.ties[name];
-        if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-        else R.ties[name] = m;
+        let pairChanged = !had;
+        if (had) {
+          for (let i = 0; i < had.length; i++) {
+            const next = had[i] & m[i];
+            if (next !== had[i]) { had[i] = next; pairChanged = true; }
+          }
+        } else R.ties[name] = m;
+        if (pairChanged) R.tieVer = (R.tieVer || 0) + 1;
       }
       for (const ex of exList) {
         if (ex.dim && ex.rec !== S) {
@@ -11636,7 +11712,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function narrowDealt(V, vChange, ok, by) {
     const entry = V?.history.at(-1);
     if (!entry || entry.change !== vChange || V.pending.length || !vChange.table) return;
-    const before = record ? measure(V) : null;
+    const before = recordFor(V) ? measure(V) : null;
     if (entry.pre instanceof KeyChain && entry.pre.groups && V.chain instanceof KeyChain && V.chain.groups
       && !vChange.byKey
       && V.chain.groups.every(g => g.parent && g.parentChainId === entry.pre.id && (!vChange.dim || g[vChange.dim] >= 0))) {
@@ -15008,8 +15084,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const m = new Uint8Array(SPAN * SPAN);
         for (const [x, y] of kept) m[x * SPAN + y] = 1;
         const had = rec.ties[name];
-        if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-        else rec.ties[name] = m;
+        let pairChanged = !had;
+        if (had) {
+          for (let i = 0; i < had.length; i++) {
+            const next = had[i] & m[i];
+            if (next !== had[i]) { had[i] = next; pairChanged = true; }
+          }
+        } else rec.ties[name] = m;
+        if (pairChanged) rec.tieVer = (rec.tieVer || 0) + 1;
       }
       const cut = record ? cutOf(rec, before) : null;
       if (cut) events.push({ turn, what: said, cuts: [cut] });
@@ -15140,8 +15222,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const m = new Uint8Array(SPAN * SPAN);
         for (const [x, y] of kept) m[x * SPAN + y] = 1;
         const had = rec.ties[name];
-        if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-        else rec.ties[name] = m;
+        let pairChanged = !had;
+        if (had) {
+          for (let i = 0; i < had.length; i++) {
+            const next = had[i] & m[i];
+            if (next !== had[i]) { had[i] = next; pairChanged = true; }
+          }
+        } else rec.ties[name] = m;
+        if (pairChanged) rec.tieVer = (rec.tieVer || 0) + 1;
       }
       const cut = record ? cutOf(rec, before) : null;
       if (cut) events.push({ turn, what: said, cuts: [cut] });
@@ -15652,17 +15740,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (let a = 0; a < SPAN; a++) for (let b = 0; b < SPAN; b++) if (won(a, b)) m[x === best ? a * SPAN + b : b * SPAN + a] = 1;
         const name = pairName(x, y);
         const had = rec.ties[name];
-        if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-        else rec.ties[name] = m;
+        let pairChanged = !had;
+        if (had) {
+          for (let i = 0; i < had.length; i++) {
+            const next = had[i] & m[i];
+            if (next !== had[i]) { had[i] = next; pairChanged = true; }
+          }
+        } else rec.ties[name] = m;
+        if (pairChanged) rec.tieVer = (rec.tieVer || 0) + 1;
       } else if (FLAT.includes(best) || FLAT.includes(o)) {
         const [flat, keyed] = FLAT.includes(best) ? [best, o] : [o, best];
-        const byKey = new Map();
-        for (const k of keys()) {
-          const d = KEY_DIM[keyed][k];
+        const vsByD = Array.from({ length: SPAN }, (_, d) => {
           const vs = [];
           for (let v = 0; v < SPAN; v++) if (flat === best ? won(v, d) : won(d, v)) vs.push(v);
-          byKey.set(k, vs);
-        }
+          return vs;
+        });
+        const byKey = new Map();
+        const dim = KEY_DIM[keyed];
+        for (const k of keys()) byKey.set(k, vsByD[dim[k]]);
         tie(rec, flat, byKey);
       } else {
         dropKeys(k => won(KEY_DIM[best][k], KEY_DIM[o][k]));
@@ -17055,7 +17150,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     const scopedRecs = wholeScope ? recs.filter(r => wholeScope.has(r)) : recs;
-    const before = record ? new Map(scopedRecs.map(rec => [rec, measure(rec)])) : null;
+    const before = record ? new Map(scopedRecs.filter(recordFor).map(rec => [rec, measure(rec)])) : null;
     for (const rec of scopedRecs) {
       for (const h of rec.history) {
         delete h.backEnterOk;

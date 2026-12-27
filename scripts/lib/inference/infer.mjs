@@ -1357,7 +1357,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     }
     return { everDamaged, lastHpStr, lastHpVisIdx, lastHpLine };
   };
-  return { rawInput, rawLog, visLines, trustedLen, wantTurns, lineTurn, baseDice, lookedByPid, moveInfoByPid, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close };
+  return { rawInput, rawLog, visLines, trustedLen, wantTurns, lineTurn, baseDice, lookedByPid, moveInfoByPid, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close, sets, probeCache: new Map() };
 }
 
 function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = true) {
@@ -1484,11 +1484,30 @@ const dieOthers = d => {
  * past the cap, or on a run read no further, nothing is proved.
  */
 function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
+  const canCache = Boolean(base?.probeCache && candSets === base.sets
+    && !opts.preForced && !opts.sweptDice && !opts.hpInject && !opts.ohkoBoost && !opts.forceDice?.size);
+  const hasWithin = Boolean(opts.within);
+  let cacheKey = '';
+  if (canCache) {
+    cacheKey = `${targetSide}:${targetIdx}:${field}:${toID(val)}|${extraPatches.length ? JSON.stringify(extraPatches) : ''}`;
+    const hit = base.probeCache.get(cacheKey);
+    if (hit && (hit.hasWithin || !hasWithin || !/(?:pre|post)-dice>/.test(hit.res.why || ''))) {
+      count('closed candidate probes reused from cache');
+      return hit.res;
+    }
+  }
+  const storeCache = (res) => {
+    if (canCache && !res.why?.includes('budget')) {
+      const prev = base.probeCache.get(cacheKey);
+      if (!prev || (hasWithin && !prev.hasWithin)) base.probeCache.set(cacheKey, { hasWithin, res });
+    }
+    return res;
+  };
   const top = guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, opts);
   // A run inside another's sweep is covered by that sweep.
-  if (!top.contradicted || opts.preForced || opts.sweptDice || opts.hpInject) return top;
-  const cap = opts.within ? 512 : 64;
-  const unproved = why => ({ ...top, contradicted: false, why, otherLooked: new Map() });
+  if (!top.contradicted || opts.preForced || opts.sweptDice || opts.hpInject) return storeCache(top);
+  const cap = hasWithin ? 512 : 64;
+  const unproved = why => storeCache({ ...top, contradicted: false, why, otherLooked: new Map() });
   const actOf = r => (r.kind === 'choice' ? r.actRawChoice : r.actRawLine);
   const actMoveOf = r => (r.kind === 'choice' ? r.actUseMoveChoice : r.actUseMoveLine);
   let runs = 0;
@@ -1540,7 +1559,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
     }
   }
   if (runs) count('closed pre-act dice runs', runs);
-  return { ...top, otherLooked: looked };
+  return storeCache({ ...top, otherLooked: looked });
 }
 
 function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
@@ -4617,15 +4636,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             focusSet: focusSetFor(pid), ...QUICK_READ,
           });
           if (!res.empty && res.focusKn) {
-            intersectKnowledge(prunedBaseKn.get(pid), maskKeys(res.focusKn.keys), res.focusKn.dom, res.focusKn.ties, res.focusKn.natures);
+            intersectKnowledge(prunedBaseKn.get(pid), res.focusKn.keys, res.focusKn.dom, res.focusKn.ties, res.focusKn.natures);
             tighten(prunedBaseKn.get(pid));
             if (spreadsLeft(prunedBaseKn.get(pid)) < beforeSp) stage2bChanged = true;
           }
           let complete = !patches.length;
           if (!complete) {
-            const extraPatches = patches.filter(([cs, ci]) => cs !== s || ci !== i);
-            if (toID(only.repAbil) !== toID(baseAbil)) extraPatches.push([s, i, { ability: only.repAbil }]);
-            const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'item', only.repItem, extraPatches);
+            const others = patches.filter(([cs, ci]) => cs !== s || ci !== i);
+            const abilityOnly = toID(only.repItem) === toID(baseItem);
+            const own = abilityOnly ? [] : (toID(only.repAbil) !== toID(baseAbil) ? [[s, i, { ability: only.repAbil }]] : []);
+            const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i,
+              abilityOnly ? 'ability' : 'item', abilityOnly ? only.repAbil : only.repItem, [...others, ...own]);
             complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
           }
           count(`closed 2B single-class reads, ${spreadsLeft(prunedBaseKn.get(pid)) < beforeSp ? 'narrower' : 'as wide'} events`, eventsNow() - oneEv);
@@ -4693,24 +4714,20 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         // Read with the stage's budget left: a class past it is kept unread.
         const probeEv = eventsNow();
         if (!complete && withinStage2()) {
-          const extraPatches = patches.filter(([cs, ci]) => cs !== s || ci !== i);
-          if (toID(cls.repAbil) !== toID(baseAbil)) extraPatches.push([s, i, { ability: cls.repAbil }]);
-          const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'item', cls.repItem, extraPatches);
-          complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
           // Its members play as its representative: a contradiction that
           // holds whatever the other hidden slots hold refutes them all. The
           // probe guards the handlers of one changed value: with the item as
           // the rebuild's, that is the ability; with both changed, only the
           // item's own line counts.
+          const others = patches.filter(([cs, ci]) => cs !== s || ci !== i);
           const abilityOnly = toID(cls.repItem) === toID(baseItem);
+          const own = abilityOnly ? [] : (toID(cls.repAbil) !== toID(baseAbil) ? [[s, i, { ability: cls.repAbil }]] : []);
           const field = abilityOnly ? 'ability' : 'item';
           const val = abilityOnly ? cls.repAbil : cls.repItem;
-          const others = patches.filter(([cs, ci]) => cs !== s || ci !== i);
-          const own = abilityOnly ? [] : extraPatches.filter(([cs, ci]) => cs === s && ci === i);
-          const verdict = !probe.contradicted || !withinStage2() ? null
-            : abilityOnly ? guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, 'ability', val, others) : probe;
-          if (verdict?.contradicted && (!(own.length || others.length) || verdict.ours)
-            && prove(s, i, field, val, verdict, [...others, ...own], withinStage2).refuted) {
+          const probe = guardedClosedCandidate(formatid, dex, refBase, bestSets, channel, known, s, i, field, val, [...others, ...own]);
+          complete = probe.divIdx >= refBase.visLines.length && !probe.contradicted;
+          if (probe.contradicted && withinStage2() && (!(own.length || others.length) || probe.ours)
+            && prove(s, i, field, val, probe, [...others, ...own], withinStage2).refuted) {
             count('closed 2B class probes, refuted events', eventsNow() - probeEv);
             entry.events += eventsNow() - probeEv;
             count('closed equipment class refuted by simulator');
@@ -4750,7 +4767,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         tighten(unionKn);
         if (!isEmptiedKn(unionKn)) {
           const bkn = prunedBaseKn.get(pid);
-          intersectKnowledge(bkn, maskKeys(unionKn.keys), unionKn.dom, unionKn.ties, unionKn.natures);
+          intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures);
           tighten(bkn);
           for (const c of surviving) c.knowledge = clampTo(c.knowledge, bkn);
           const nextItems = [...new Set(surviving.flatMap(c => c.items))];
@@ -4820,7 +4837,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         tighten(unionKn);
         if (!isEmptiedKn(unionKn)) {
           const bkn = prunedBaseKn.get(pid);
-          intersectKnowledge(bkn, maskKeys(unionKn.keys), unionKn.dom, unionKn.ties, unionKn.natures);
+          intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures);
           tighten(bkn);
           for (const c of classes) c.knowledge = clampTo(c.knowledge, bkn);
           stage2bChanged = true;
@@ -4852,7 +4869,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const [pid, tkn] of teamFinal.knowledge) {
         const bkn = prunedBaseKn.get(pid);
         if (bkn && !bkn.known && tkn && !isEmptiedKn(tkn)) {
-          intersectKnowledge(bkn, maskKeys(tkn.keys), tkn.dom, tkn.ties, tkn.natures);
+          intersectKnowledge(bkn, tkn.keys, tkn.dom, tkn.ties, tkn.natures);
           tighten(bkn);
           const classes = equipClasses.get(pid);
           if (classes) {
@@ -5552,7 +5569,7 @@ async function inferOnce({
           const movedSet = new Set();
           const byNat = new Map();
           const readNature = natureReader(dex, id);
-          const subFocus = !needRecord ? subFocusSetFor(id) : null;
+          const subFocus = subFocusSetFor(id);
           for (const [n, sub] of kn.natures) {
             if (runOnly && !runOnly.has(n)) continue;
             const seedSub = needRecord ? preBase.get(id).natures.get(n) : sub;
