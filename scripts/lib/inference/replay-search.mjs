@@ -4027,9 +4027,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A guessed item on either end of this transfer may have
       // changed an earlier heal. Refit those hits without the item.
-      const source = tagsOf(diff.expected).of;
-      const other = source && slots.find(x => x.side === identSide(source) && x.name === identName(source));
-      for (const holder of new Set([slot, other])) {
+      for (const holder of new Set([slot, shownBy(tagsOf(diff.expected).of)])) {
         if (done() || further() || !hidden(holder) || !validator.dex.items.get(best.sets[holder.s][holder.i].item).onTryHeal) continue;
         const bare = await test(replace(best.sets, holder, { item: '' }), best, 'redraw');
         if (!bare) continue;
