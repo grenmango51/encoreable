@@ -2105,7 +2105,6 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let firstSeed = options.sampleSeed ?? 1;
   // Every order has run out once, so solve the hits before chasing any one.
   let searchedOnce = false;
-  const alternatives = new WeakMap();
   const advance = async function* (orders, openingTrials = 0, restart = null) {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
@@ -2115,8 +2114,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
       }
       const resume = restart ?? best?.resume ?? null;
-      const keep = restart && start.slots.filter(({ s, i }) => restart.sets[s][i].ability !== best.resume.sets[s][i].ability);
-      const search = { ...options, alternatives, keep, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
+      const keepAbilities = restart && start.slots.filter(({ s, i }) => restart.sets[s][i].ability !== best.resume.sets[s][i].ability);
+      const search = { ...options, keepAbilities, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
       const suggest = order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
       for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -2163,8 +2162,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     // A later secondary can call for an ability that changes a much
     // earlier hit. Give that trial a turn at the linked edits, keeping
     // the longest replay if the earlier damage cannot be fitted again.
-    const other = alternatives.get(best.resume);
-    if (other) yield* advance(['chain'], 0, other);
+    if (best.resume.secondary) yield* advance(['chain'], 0, best.resume.secondary);
     if (!priorityPools && options.maxTrials == null) yield* afresh();
     scale *= WIDER;
     for (let pass = 1, turn = -1; pass < MOST_PASSES; pass++) {
@@ -2285,7 +2283,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const test = async (sets, base, retry, prior = base) => {
     // Within this additional pass, repairing an earlier HP must not
     // undo the very change being tried for the later observation.
-    if (options.keep?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
+    if (options.keepAbilities?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
@@ -3987,8 +3985,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = !done() && await test(sets, best);
         if (trial && training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
             sets.some((team, s) => team.some((set, i) => set.ability !== best.sets[s][i].ability))) {
-          const prior = options.alternatives.get(best);
-          if (!prior || better(trial.score, prior.score)) options.alternatives.set(best, trial);
+          if (!best.secondary || better(trial.score, best.secondary.score)) best.secondary = trial;
         }
         // Preparing the move differently can change the preceding hit.
         if (!trial || better(best.score, trial.score) && !(readable(trial) && difference(trial).turn === diff.turn)) continue;
