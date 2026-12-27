@@ -2951,9 +2951,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The recipient of an item can be the same in both logs. The
       // donors can race, and lose their position letters on fainting.
       const donors = String(d.expected).startsWith('|-item|') && String(d.actual).startsWith(`|-item|${d.expected.split('|')[2]}|`);
-      const lines = [d.expected, d.actual].map(line => {
-        const parts = String(line).split('|');
-        if (donors || !/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(String(line)).of;
+      // Abilities starting again can announce their effects on a
+      // partner. Order the two sources when both effects are present.
+      const effects = [d.expected, d.actual].map(String);
+      const abilities = training.evs && d.turn > 0 && effects.every(line => line.startsWith('|-') &&
+        (line.startsWith('|-ability|') || line.includes('|ability: ') || tagsOf(line).from?.startsWith('ability: '))) && isLater(d);
+      const lines = effects.map(line => {
+        const parts = line.split('|');
+        if (abilities) parts[2] = holderOf(line);
+        else if (donors || !/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(line).of;
         return parts;
       });
       const actions = [d.expected, d.actual].every(opensMoveAct);
@@ -2969,7 +2975,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // another sort on this turn. A Speed tie can explain both.
       const reversed = training.evs && announced && d.index >= 0 && isLater(d) &&
         turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|'))?.startsWith(`|move|${lines[1][2]}|`);
-      if (!actions && !switching && !leads && !residual && !reversed && !(announced && lines[0][1] === lines[1][1])) return false;
+      if (!actions && !switching && !leads && !residual && !reversed && !abilities && !(announced && lines[0][1] === lines[1][1])) return false;
       if (!lines.every(p => /^p[12][a-d]?: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
       // A switch announces the incoming set, and goes by the Speed of the other.
       const active = switching && standing(d, turns, slots);
