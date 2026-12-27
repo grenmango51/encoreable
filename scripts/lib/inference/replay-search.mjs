@@ -343,7 +343,9 @@ function nearbyHp(formatid, set, training, most = 16) {
       add(hpAt(model, species, set, hp), { evs }, cost);
     }
     if (training.evs) {
-      for (const hp of training.ivsOf(set, 'hp')) {
+      // A sequence of recoveries can require a maximum attainable
+      // only by giving up power on a typed move.
+      for (const hp of training.ivsOf(set, 'hp', most === Infinity)) {
         const ivs = { ...set.ivs, hp };
         const cost = 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap));
         add(hpAt(model, species, set, investment, hp), { ivs }, cost);
@@ -1884,15 +1886,15 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   // An event or the type of a Hidden Power can fix IVs. An edit that asks for
   // another is no legal set, so the lowest one to ask for is not always zero.
   const allowed = new Map();
-  const ivsOf = (set, stat) => {
+  const ivsOf = (set, stat, all = false) => {
     const key = JSON.stringify([set.species, set.moves, stat, { ...set.ivs, [stat]: undefined }]);
     if (!allowed.has(key)) {
       const legal = legalIvs(current, set, stat, training.ivCap);
-      // Through Gen 5 the second bit of each IV makes the power of a Hidden Power, and nobody gives that away.
+      // Through Gen 5 the second bit of each IV makes the power of a Hidden Power, so prefer it at full power.
       const strong = dex.gen < 6 && set.moves?.some(move => dex.moves.get(move).id.startsWith('hiddenpower')) ? legal.filter(iv => iv & 2) : [];
-      allowed.set(key, strong.length ? strong : legal);
+      allowed.set(key, { legal, preferred: strong.length ? strong : legal });
     }
-    return allowed.get(key);
+    return all ? allowed.get(key).legal : allowed.get(key).preferred;
   };
   const training = { ...trainingFor(formatid), ivsOf };
   // Edits start from the IVs the set has in battle, also where it leaves them to Showdown.
