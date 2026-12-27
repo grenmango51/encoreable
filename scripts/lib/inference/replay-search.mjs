@@ -2114,6 +2114,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
       }
       const resume = best?.resume ?? null;
+      if (resume) console.log('RESUMED',order,JSON.stringify({sets:resume.sets,pins:resume.built.pins,sampleSeed:resume.sampleSeed}));
       const search = { ...options, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
       const suggest = order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
@@ -2328,6 +2329,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
+    if (order === 'chain') console.log('TRIAL',work.rebuilds,JSON.stringify({sets,pins:built.pins}));
     const trial = { sets, built, score: rank, sampleSeed };
     // An edit can move the dice after it. Durations drawn before then come out
     // another length, which says nothing about the edit: draw them again. The
