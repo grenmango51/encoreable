@@ -2735,7 +2735,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return { ...patch, evs: next.evs, ...(training.evs && { ivs: next.ivs }) };
     };
-    const fitOrder = async (model, { trial: base, moved }) => {
+    const fitOrder = async (model, { trial: base, moved, tie = false }) => {
       const known = new Map(), pairs = [], formes = new Set();
       // Another item can put an earlier turn out of order. The hits
       // matched before that change still need their investments.
@@ -2777,7 +2777,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') :
           !!entry || !early && !evolving && lines.every(line => line.startsWith('|-'));
         const closing = !switching && over && atClose(d, turns);
-        const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing, entry }, actors);
+        const paced = await paces(trial, d.turn, { ended: !tie && over && !closing, moves: lines.every(opensMoveAct), closing, entry }, actors);
         if (!paced) return reached;
         const { tables, tied } = paced;
         for (const [k, { slot }] of actors.entries()) if (slot && paced.changed[k]) formes.add(slot);
@@ -2788,6 +2788,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (told && (told.strict || !tied)) return reached;
         if (told) told.strict = true;
         else pairs.push(pair);
+        if (tie) {
+          // Require support in both directions for this pair only.
+          pairs.push({ first: pair.second, second: pair.first, tables: [tables[1], tables[0]] });
+          tie = false;
+        }
         // A shared end-of-turn effect can run in the opposite order
         // to the moves. Let the closest Speeds tie on the first try.
         const prior = closing && turns[d.turn].slice(0, d.index).filter(opensMoveAct).map(holderOf);
@@ -3003,6 +3008,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if ((base === best || refused) && !done() && (reversed || donors || order === 'repair' && actions)) {
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
+        // The two may only meet with different IVs or natures.
+        if (donors && !tied.length && training.evs && !done()) {
+          const model = new Battle({ formatid });
+          try {
+            const step = await fitOrder(model, { trial: base, moved: [], tie: true });
+            if (step && better(step.trial.score, next.score)) next = step.trial;
+            if (further()) return true;
+          } finally { model.destroy(); }
+        }
         for (const { changes: [edit, other] } of tied.slice(0, 12)) {
           if (await tryChange(edit.slot, edit.patch, base, other, tiedOrders)) return true;
         }
