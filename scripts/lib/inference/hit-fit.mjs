@@ -1555,20 +1555,29 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     [chain.split, chain.rolls] = [own.split, own.rolls];
     return own.count;
   };
-  // Where two such hits or more tie the same two, the rolls that suit each hit can still leave no HP
-  // of both that goes on to the next one. Both are followed together then, where nothing else is wrong.
-  const twos = new Map();
+  // The rolls that fit each pair can still put a shared recipient on
+  // different HP between hits. Follow its connected histories together.
+  // Four HP values and the next roll fit in one exact integer.
+  const histories = new Set();
   for (const { parts, chains } of ties) {
-    const key = chains.map(chain => linked.indexOf(chain)).sort((a, b) => a - b).join();
-    if (!twos.has(key)) twos.set(key, { chains: key.split(',').map(i => linked[i]), pairs: [] });
-    twos.get(key).pairs.push(parts);
+    const joined = [...histories].filter(group => chains.some(chain => group.chains.includes(chain)));
+    const all = [...new Set([...joined.flatMap(group => group.chains), ...chains])];
+    if (all.length > 4) {
+      // Keep following repeated pairs beyond the packing limit.
+      const pair = joined.find(group => chains.every(chain => group.chains.includes(chain)));
+      if (pair) pair.pairs.push(parts);
+      else histories.add({ chains, pairs: [parts] });
+      continue;
+    }
+    for (const group of joined) histories.delete(group);
+    histories.add({ chains: all, pairs: [...joined.flatMap(group => group.pairs), parts] });
   }
   const eachAt = part => {
     const own = windowOf(part), sets = memoOf(own.exact, 'each', own);
     if (!sets.has(own.key)) sets.set(own.key, byRoll(own));
     return sets.get(own.key);
   };
-  for (const { chains, pairs } of twos.values()) {
+  for (const { chains, pairs } of histories) {
     if (pairs.length < 2 || chains[0] === chains[1]) continue;
     const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), told = chains.flatMap(chain => chain.told);
     const lines = chains.flatMap((chain, k) => chain.lines.map((line, i) => ({ ...line, k, i }))).sort((a, b) => a.at - b.at || a.k - b.k);
@@ -1583,16 +1592,17 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       tie.parts = parts;
       return count;
     } };
-    // The HP of both and the roll that the next line of the other goes by, as one number.
+    const rollsAt = 4096 ** chains.length;
     const goThrough = wholes => {
       const rows = chains.map((chain, k) => chain.wholes.get(wholes[k]));
       let states = new Set([0]), before = pairs[0][0];
       for (const { k, i, part, gain, portion } of lines) {
         const { span, by } = rows[k][i], next = new Set(), whole = wholes[k];
-        const add = (state, hp, roll) => next.add(k ? hp * 4096 + state % 4096 + roll * 16777216 : Math.floor(state / 4096) % 4096 * 4096 + hp + roll * 16777216);
+        const place = 4096 ** k;
         const each = part && eachAt(part), first = firsts.has(part), second = then.has(part);
         for (const state of states) {
-          const was = k ? Math.floor(state / 4096) % 4096 : state % 4096, given = Math.floor(state / 16777216), left = second ? 0 : given;
+          const was = Math.floor(state / place) % 4096, given = Math.floor(state / rollsAt), left = second ? 0 : given;
+          const add = (state, hp, roll) => next.add(state % rollsAt + (hp - was) * place + roll * rollsAt);
           if (!span || span[1] < 1) { add(state, 0, left); continue; }
           const shows = hp => hp >= span[0] && hp <= span[1];
           if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(state, hp, left); }
@@ -1605,6 +1615,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
           else for (let hp = span[0]; hp <= span[1]; hp++) add(state, hp, left);
         }
         if (!next.size) return { count: 1, parts: [before, part || before] };
+        if (next.size > 3000) break;
         states = next;
         if (part) before = part;
       }
