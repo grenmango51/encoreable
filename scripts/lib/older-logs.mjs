@@ -328,17 +328,18 @@ function balloonFirst(lines) {
 }
 
 // Through Gen 4 what a move takes with a hit (Thief, Knock Off, Rapid Spin) comes before what
-// an ability does to whoever touched its holder, since 11 April 2026. It came after that before.
+// the resulting ability announces, since 11 April 2026. It came after that before.
 const TAKES_FIRST = Date.UTC(2026, 3, 12), TAKES = /\|\[from\] move: (?:Thief|Covet|Knock Off|Rapid Spin)(?:\||$)/;
 const TOUCHED = /^\|-(?:status|start|damage)\|([^|]*)\|.*\|\[from\] ability: (?:Static|Poison Point|Flame Body|Effect Spore|Cute Charm|Rough Skin)\|\[of\] /;
 function takesFirst(lines) {
   if (!lines.some(line => /^\|gen\|[1-4]$/.test(line)) || !playedBefore(lines, TAKES_FIRST)) return lines;
   const out = lines.slice();
   for (let i = 0; i < out.length; i++) {
-    const user = TOUCHED.exec(out[i])?.[1];
-    if (!user) continue;
+    const affected = TOUCHED.exec(out[i])?.[1] ||
+      /^\|-start\|([^|]*)\|typechange\|[^|]*\|\[from\] ability: /.exec(out[i])?.[1];
+    if (!affected) continue;
     const at = from(out, i + 1, line => line.startsWith('|-') && !TAKES.test(line)), end = from(out, at, line => TAKES.test(line));
-    if (end === at || !out.slice(at, end).some(line => line.includes(`|[of] ${user}`) || line.split('|')[2] === user)) continue;
+    if (end === at || !out.slice(at, end).some(line => line.includes(`|[of] ${affected}`) || line.split('|')[2] === affected)) continue;
     out.splice(i, end - i, ...out.slice(at, end), ...out.slice(i, at));
     i = end - 1;
   }
