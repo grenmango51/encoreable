@@ -2105,7 +2105,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let firstSeed = options.sampleSeed ?? 1;
   // Every order has run out once, so solve the hits before chasing any one.
   let searchedOnce = false;
-  const advance = async function* (orders, openingTrials = 0) {
+  const alternatives = new WeakMap();
+  const advance = async function* (orders, openingTrials = 0, restart = null) {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
       if (best) {
@@ -2113,8 +2114,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
           chain: 'edits that follow each other through the earlier hits' };
         options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
       }
-      const resume = best?.resume ?? null;
-      const search = { ...options, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
+      const resume = restart ?? best?.resume ?? null;
+      const search = { ...options, alternatives, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
       const suggest = order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
       for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -2158,6 +2159,11 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   };
   const whole = async function* (first = orders) {
     yield* advance(first);
+    // A later secondary can call for an ability that changes a much
+    // earlier hit. Give that trial a turn at the linked edits, keeping
+    // the longest replay if the earlier damage cannot be fitted again.
+    const other = alternatives.get(best.resume);
+    if (other) yield* advance(['chain'], 0, other);
     if (!priorityPools && options.maxTrials == null) yield* afresh();
     scale *= WIDER;
     for (let pass = 1, turn = -1; pass < MOST_PASSES; pass++) {
@@ -3975,6 +3981,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       for (const sets of others) {
         const trial = !done() && await test(sets, best);
+        if (trial && training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
+            sets.some((team, s) => team.some((set, i) => set.ability !== best.sets[s][i].ability))) {
+          const prior = options.alternatives.get(best);
+          if (!prior || better(trial.score, prior.score)) options.alternatives.set(best, trial);
+        }
         // Preparing the move differently can change the preceding hit.
         if (!trial || better(best.score, trial.score) && !(readable(trial) && difference(trial).turn === diff.turn)) continue;
         if (better(trial.score, next.score)) next = trial;
