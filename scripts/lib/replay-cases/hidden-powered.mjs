@@ -8,7 +8,7 @@ export default async ({ played, readOff, searchReplay }) => {
       nature: 'Modest', evs: { spa: 252 } }],
   ], ['team 1', 'team 1'], [['move 1', 'move 2'], ['move 2', 'move 1'], ['move 2 zmove', 'move 2']], 0);
   assert(game.inputLog.includes('>p1 move swordsdance zmove'));
-  assert(!game.observed.some(l => l.includes('|zpower|')));
+  assert(!game.observed.some(l => l.includes('|-zpower|')));
   const known = await searchReplay({ ...game, known: [true, true], maxTrials: 1 });
   assert(known.built.report.complete);
   assert(known.built.inputLog.includes('>p1 move swordsdance zmove'));
