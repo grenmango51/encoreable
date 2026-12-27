@@ -1885,7 +1885,9 @@ function stopsItem(formatid, set, ability) {
 function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked }) {
   const dex = Dex.forFormat(formatid);
   const usage = formatGuesses(formatid, battleDate);
-  const maxima = maxHpFromLog(observed);
+  // A proposed disguise can give the same displayed name two
+  // distinct maxima. Seed each set from its own entrance.
+  const maxima = maxHpFromLog(unmasked ?? observed);
   const model = new Battle({ formatid });
   const current = TeamValidator.get(formatid);
   // An event or the type of a Hidden Power can fix IVs. An edit that asks for
@@ -3810,13 +3812,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2])), id = slot && `${slot.side}:${slot.i}`;
       const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
-      if (!hurt && (from || !(got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]))) ||
-        !slot || slot.pinned || before.includes(id) || got[1] === want[1] && got[2] === want[2]) return false;
-      const set = base.sets[slot.s][slot.i], events = [...SPARING, ...hurt ? ['Damage'] : []];
+      // A move's activation may come before the entrant's own ability.
+      // Ask about the items checked there before a guess hides that check.
+      const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
+      if (!slot || slot.pinned || before.includes(id)) return false;
+      const effect = got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]);
+      if (!activated && (!hurt && (from || !effect) || got[1] === want[1] && got[2] === want[2])) return false;
+      const set = base.sets[slot.s][slot.i], events = activated ? [] : [...SPARING, ...hurt ? ['Damage'] : []];
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
       const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
-      const items = slot.items.length ? [...await askedByName(base, slot), ...hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
+      const items = slot.items.length ? [...await askedByName(base, slot), ...activated || hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)] : [];
       const spared = [];
       for (const { by, patch } of [...[...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability, '')).map(ability => ({ ability }))].map(patch => ({ by: slot, patch })), ...allies]) {
         const trial = !done() && await test(replace(base.sets, by, patch), furtherOf(base, prior));
@@ -3827,7 +3833,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         spared.push({ by, patch, trial });
       }
       for (const { by, patch, trial } of spared) {
-        const solved = chaining && readable(trial) ? await solveHits(trial) : trial;
+        // Removing the activation can cost the item used to fit an earlier hit.
+        const solved = (chaining || activated) && readable(trial) ? await solveHits(trial) : trial;
         if (further() || chaining && !readable(trial) && await solveWithout(trial, by)) return true;
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(by, trial, patch);

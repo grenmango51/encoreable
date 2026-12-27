@@ -1003,6 +1003,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           const hp = state.hps[k], [from, to] = after > before.now ? [was + least(hp), was + most(hp)] : [was - most(hp), was - least(hp)];
           if (!fits || to >= fits[0] - 1e-9 && from <= fits[1] + 1e-9) add(now, state.changes, state);
         }
+      } else if (states && last?.max === max && now === max && room?.[1] < 1 && line.healed && !line.shared && !line.left) {
+        // Only the trial reached full HP. Keep the earlier rolls that
+        // fit the amount Showdown offered before it capped the heal.
+        for (const state of states.values()) add(state.hps[k] + line.by, state.changes, state);
       } else if (!states || !last || max !== last.max || now === max || !now || line.kind === '-sethp') {
         // From any HP before it. The rolls that led there still count.
         for (const before of any()) add(now, before?.changes || 0, before);

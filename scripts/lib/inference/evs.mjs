@@ -974,11 +974,15 @@ function residualReader(context, spaceOf, displaysFor, chains) {
           if (!ends.includes(result)) continue;
           if (j === own && hp === p.hp && result === possible[0]) control = result;
           if (transfers) transfers.push([j, hp, result]);
-          else path.keep(j, hp, result);
+          path.keep(j, hp, result);
         }
       }
     }
     if (transfers) {
+      // The next callback only needs starts reached by this one. Asking
+      // again about every HP that rounds to the same display can exhaust
+      // the trial budget before it reaches the change we want to fit.
+      path.remember();
       suggest.history.set(at, { transfers });
       return;
     }
