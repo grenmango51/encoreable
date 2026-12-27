@@ -3541,7 +3541,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         reads ??= await inspectStats(best);
         const model = new Battle({ formatid });
         try {
-          const lowered = [];
+          const lowered = [], tied = [];
+          // Neither participant alone may be enough. Pair changes that
+          // reach the same comparison without disturbing earlier hits.
+          const compare = async (slot, patch) => {
+            const same = [];
+            const advanced = await tryChange(slot, patch, best, null, same);
+            if (same.length) tied.push({ slot, patch: same[0].sets[slot.s][slot.i] });
+            return advanced;
+          };
           for (const { slot, stat } of reads.amounts) {
             const set = best.sets[slot.s][slot.i];
             const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
@@ -3552,7 +3560,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (done() || next.built.report.complete) return further();
               const patch = heldEnd(model, set, stat, most, natures, training, free);
               if (!most && patch) lowered.push({ slot, stat, low: patch, natures, free });
-              if (patch) await tryChange(slot, patch);
+              if (patch) await compare(slot, patch);
             }
           }
           // A guessed item may have paid for an earlier hit. Trade
@@ -3562,7 +3570,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (!set.item || !slot.items.includes('')) continue;
             const fixed = options.sets[slot.s][slot.i].nature;
             for (const patch of levels(set, stat, model.dex, fixed, training)) {
-              if (done() || await tryChange(slot, { ...patch, item: '' })) return further();
+              if (done() || await compare(slot, { ...patch, item: '' })) return further();
             }
           }
           // A comparison can require both stats of one participant to
@@ -3571,7 +3579,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const other of reads.amounts) {
               if (other.slot !== slot || other.stat === stat || done()) continue;
               const high = heldEnd(model, { ...best.sets[slot.s][slot.i], ...low }, other.stat, true, natures, training, free);
-              if (high && await tryChange(slot, high)) return true;
+              if (high && await compare(slot, high)) return true;
+            }
+          }
+          if (!further()) for (const [i, { slot, patch }] of tied.entries()) {
+            for (const other of tied.slice(0, i)) {
+              if (other.slot !== slot && await tryChange(slot, patch, best, other)) return further();
             }
           }
         } finally { model.destroy(); }
