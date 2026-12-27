@@ -457,6 +457,25 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (cuts.length) line.gift = { ...broken.maker,
           amounts: max => cuts.map(cut => (raised ? raised.apply(cut(max)) : cut(max))) };
       }
+      // A drain or recoil off what was left of the Substitute can instead
+      // tell us how much an earlier hit took, even when that hit printed no HP.
+      if (broken?.maker && !line.gift && broken.amount >= broken.behind && shown && last?.shown && line.now && line.now !== max) {
+        const earlier = hits.findLast(x => x.at < broken.at && x.maker === broken.maker && x.behind - x.amount === broken.behind);
+        const gained = line.by > 0, [part, of] = (gained ? broken.drain : broken.recoil) || [];
+        if (earlier && part && !(gained && FULL.test(tokenOf(line.line)))) {
+          const step = raisedStep(line.healed?.raised, broken.behind, Math.abs(line.by), { share: part / of }, true);
+          const [a, b] = gained ? [last.shown, shown] : [shown, last.shown];
+          const from = Math.ceil(b[0] * max - 1e-6) - Math.floor(a[1] * max + 1e-6);
+          const to = Math.floor(b[1] * max + 1e-6) - Math.ceil(a[0] * max - 1e-6);
+          const fits = [];
+          for (let left = 1; left < earlier.behind; left++) {
+            const amount = [step(left)].flat();
+            if (amount.some(x => x >= from && x <= to)) fits.push(earlier.behind - left);
+          }
+          if (fits.length) earlier.spent = { turn: line.turn, index: line.index, gained, leaves: true,
+            takes: [Math.min(...fits) / earlier.max, Math.max(...fits) / earlier.max] };
+        }
+      }
       // That is no share of its own maximum, but one of whatever maximum the giver can have.
       if (line.gift && !apart) {
         const [mon, slot] = [...owners].find(([mon]) => `${mon.side.id} ${mon.name}` === line.gift.who) || [];
@@ -638,9 +657,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const index = indexOf(hit.turn, at), shown = SUBSTITUTE.exec(turns[hit.turn]?.[index]);
       if (!shown || shown[2] !== played[2] || hit.turn === lastTurn && index > lastIndex) continue;
       const [raises, against] = hit.reads;
-      found.push({ key: `${hit.turn}|${index}`, turn: hit.turn, index, target: owners.get(hit.target), max: hit.max,
-        raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
-        takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] });
+      const id = hit.spent || { turn: hit.turn, index,
+        takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] };
+      found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
+        raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1 });
     }
     // A move that only reaches a target with more HP than its user's (Endeavor) says which of
     // the two had more, and with it how many times the one maximum is the other.
