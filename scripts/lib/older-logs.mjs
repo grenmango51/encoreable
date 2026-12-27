@@ -798,7 +798,7 @@ function freed(lines) {
     }
     // A new volatile can release the target before the end of the turn.
     // Ask which starts print that release, even after the trapper left.
-    if (kind === '-start' && held.get(who)?.left && !lines[i + 1]?.startsWith(`|-end|${who}|`)) {
+    if (kind === '-start' && held.has(who) && !lines[i + 1]?.startsWith(`|-end|${who}|`)) {
       const start = Dex.mod(`gen${gen}`).conditions.get(what).onStart;
       if (String(start).includes('[partiallytrapped]')) {
         out.push(line, `|-end|${who}|${held.get(who).what}|[partiallytrapped]|[silent]`);
