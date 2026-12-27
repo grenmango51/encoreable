@@ -73,6 +73,17 @@ const STAT_ID = { Attack: 'atk', Defense: 'def' };
 // Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off,
 // and battles of 500 turns had another one about a tie.
 const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|(?:In Gens 3-4, Knock Off only makes|If you want to tie earlier,) /;
+
+// Some older public logs contain a private ability announcement.
+// Its absence tells nothing, but a printed one must have happened.
+export function* publishedAbilities(log) {
+  let turn = 0;
+  for (const line of Array.isArray(log) ? log : log.split('\n')) {
+    if (line.startsWith('|turn|')) turn = Number(line.slice(6));
+    if (line.startsWith('|-ability|') && UNTOLD.test(line)) yield { turn, line };
+  }
+}
+
 // The same event in the words of 2023 to early 2026, and in today's.
 const OLD_WORDING = [
   [/\|\[from\](?=\w)/, '|[from] '],

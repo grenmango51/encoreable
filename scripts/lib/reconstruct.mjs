@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, publishedAbilities, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -148,7 +148,7 @@ function placeReleases(want, got) {
 
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
-export function verifiedReplay(observed, replayed, details = false) {
+export function verifiedReplay(observed, replayed, details = false, full = replayed) {
   function hard(log) {
     const lines = battleLines(log);
     const start = lines.findIndex(line => line.startsWith('|turn|'));
@@ -162,6 +162,17 @@ export function verifiedReplay(observed, replayed, details = false) {
     if (m) { opening = Number(m[1]); start = i; }
   }
   const match = i === want.length && i === got.length;
+  if (match) {
+    const actual = publishedAbilities(full);
+    for (const { turn, line } of publishedAbilities(observed)) {
+      for (;;) {
+        const event = actual.next().value;
+        if (!event || event.turn > turn) return { opening: turn, match: false,
+          ...(details && { diff: { turn, index: -1, expected: line, actual: null } }) };
+        if (event.turn === turn && event.line === line) break;
+      }
+    }
+  }
   return { opening, match, ...(!match && details && { diff: {
     turn: opening, index: i - start, expected: want[i] ?? null, actual: got[i] ?? null,
   } }) };
