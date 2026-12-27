@@ -1817,6 +1817,7 @@ function readTraining(context) {
       const masks = spaces.map(({ values }) => new Uint8Array(values.length));
       const conditions = stats.map(() => new Map());
       const winner = stats.indexOf(best);
+      let viable = 0;
       for (const nature of favored[0].keys()) {
         const options = favored.map(m => m.get(nature));
         for (const [i, stat] of stats.entries()) probe.storedStats[stat] = spaces[i].values[options[i].order[0].index];
@@ -1831,6 +1832,7 @@ function readTraining(context) {
             if (i === winner) {
               if (getBestStat.call(probe, unboosted, true) !== best) continue;
               masks[i][index] = 1;
+              viable++;
               allowed |= storedBit(input);
             } else {
               while (at < order.length) {
@@ -1846,6 +1848,10 @@ function readTraining(context) {
           conditions[i].set(nature, i === winner ? [allowed] : support);
         }
       }
+      // Each winning input can multiply every HP row of this nature.
+      // Keep narrow comparisons exact. Group broader ones in divisions
+      // of the old 24-input bands, retaining every answer in a group.
+      const width = [1, 2, 3, 4, 6, 8, 12].find(w => viable <= 8 * NATURES * w) || 24;
       // Check the live set with its own nature and winning input.
       const own = favored[winner].get(p.set.nature)?.byInput;
       if (!own?.some((index, w) => spaces[winner].values[index] === p.storedStats[best] &&
@@ -1867,7 +1873,9 @@ function readTraining(context) {
           const groups = new Map();
           let tighter = false, joint = false;
           for (const [nature, rows] of conditions[i]) {
-            const masksByWinner = earlier && earlier !== best ? [rows.reduce((a, b) => a | b)] : rows;
+            const step = earlier && earlier !== best ? rows.length : width;
+            const masksByWinner = [];
+            for (let j = 0; j < rows.length; j += step) masksByWinner.push(rows.slice(j, j + step).reduce((a, b) => a | b));
             const varies = masksByWinner.some(x => x !== masksByWinner[0]);
             joint ||= varies;
             const support = (varies ? masksByWinner : masksByWinner.slice(0, 1)).map(x => x.toString(16));
@@ -1876,7 +1884,7 @@ function readTraining(context) {
             groups.get(key).natures.push(nature);
             tighter ||= favored[i].get(nature).byInput.some((index, j) => masks[i][index] && !(masksByWinner[0] & storedBit(j)));
           }
-          if (tighter || joint) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()], ...(joint && { by: best, width: 1 }) });
+          if (tighter || joint) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()], ...(joint && { by: best, width }) });
         }
         const change = cut(rec, before);
         if (change.initialStats || change.narrowed.length || change.after < change.before) events.push({
