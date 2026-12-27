@@ -5613,6 +5613,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (!patch.moves) continue;
               const after = effect(patch.moves[index]);
               if (after === before || Math.sign(after) !== Math.sign(before)) continue;
+              if (Math.sign(after - before) !== Math.sign(parseFloat(got[3]) - parseFloat(want[3]))) continue;
               const trial = await test(replace(best.sets, slot, patch), best);
               if (!trial || !better(trial.score, best.score)) continue;
               if (better(trial.score, next.score)) next = trial;
