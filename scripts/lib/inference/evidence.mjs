@@ -11654,7 +11654,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // invoking any item callbacks. Only that first HP read is shared
   // across strictly positive starts. The callbacks themselves may
   // depend on the exact value, and must still see the ordinary watch.
-  function watchStanding(p, undo, uncertain) {
+  function watchStanding(p, undo, uncertain, proceed) {
     let first = false;
     for (const name of ['eatItem', 'useItem']) {
       const original = p[name];
@@ -11665,8 +11665,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }));
     }
     const restore = watchProp(p, 'hp', () => {
-      if (first) first = false;
-      else if (calculating && !livenessDepth) uncertain();
+      const guard = first;
+      first = false;
+      if (calculating && !livenessDepth) {
+        if (guard) proceed();
+        else uncertain();
+      }
     }, () => { if (calculating && !ownReads) uncertain(); });
     if (restore) undo.push(restore);
     else uncertain();
@@ -11686,7 +11690,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const p = rec.pokemon;
       if (p !== ownHP && (!rec.kn.known || !rec.exact)) {
         for (const k of ['hp', 'maxhp', 'baseMaxhp']) {
-          if (k === 'hp' && p === standing && p.isActive && p.hp > 0) watchStanding(p, undo, uncertain);
+          if (k === 'hp' && p === standing?.holder && p.isActive && p.hp > 0) watchStanding(p, undo, uncertain, standing.proceed);
           else watch(p, k, () => { if (!livenessDepth) uncertain(); });
         }
       }
@@ -11743,12 +11747,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // preparation for the possible opening condition of a held item.
   const forFixed = preparationBudget(MAX_HIDDEN_COMBOS * 2);
   const forKnockout = preparationBudget();
+  // Once a check of the holder's HP would have abandoned a table,
+  // finish it on a separate allowance. Leave later hits their full
+  // share of the ordinary reader and the shared HP projection.
+  const forStanding = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
     const fixedDamage = !!hit.move.damage;
     if (fixedDamage && target.kn.known) return;
-    const budget = knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
+    let budget = knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
     if (!budget.rows || !budget.branches) {
@@ -11757,7 +11765,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : reader.damageStarts(target, knockout);
     if (!starts?.length) return;
-    const standing = starts.every(([, hp]) => hp > 0) ? hit.target : null;
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
@@ -11776,6 +11783,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
+    const standing = !ev && !fixedDamage && !target.kn.known && starts.every(([, hp]) => hp > 0) ?
+      { holder: hit.target, proceed() { if (!verifying) budget = forStanding; } } : null;
     // Each new assignment needs at least one branch. Without a loss
     // or knockout shortcut the same input space is read in full on
     // every branch. Leave the budget for later hits if this table
@@ -11902,7 +11911,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return reader.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, budget.skipped);
+    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, budget.skipped || budget === forStanding);
   }
 
   // Keep the original amount as well as every returned amount across
