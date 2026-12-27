@@ -5616,8 +5616,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const previous = turns[diff.turn][diff.index - 1]?.split('|');
         if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
           const { hits, splits } = await hitsOf(best, diff);
-          const giver = hits.find(h => h.turn === diff.turn && h.index === diff.index)?.given?.slot;
-          if (giver && !giver.pinned && !giver.max) {
+          const transfer = hits.find(h => h.turn === diff.turn && h.index === diff.index);
+          const giver = transfer?.given?.slot;
+          // Preserve an earlier hit on the giver while the target's maximum
+          // is still free. The repair order can revisit both together.
+          const keep = transfer?.target && !transfer.target.pinned && !transfer.target.max &&
+            order !== 'repair' && hits.some(h => h.target === giver);
+          if (giver && !giver.pinned && !giver.max && !keep) {
             const nearby = slot => nearbyHp(formatid, best.sets[slot.s][slot.i], training);
             const patches = nearby(giver);
             for (const patch of patches) if (await tryChange(giver, patch)) break experiments;

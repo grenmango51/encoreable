@@ -146,25 +146,28 @@ function placeReleases(want, got) {
   return placed;
 }
 
-// A failed release can append [still] to an earlier turn's move. The
-// update for that turn already went out with its target, which the miss
-// itself still names. Compare and plan from that published line.
-function publishedMiss(lines) {
+// A failed release can append [still] to an earlier turn's move,
+// clearing its target after that turn's update went out. Recover the
+// published line only where the log or the move itself names the target.
+function publishedMoves(lines) {
+  let last = -1, later = false;
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].endsWith('||[miss]|[still]')) continue;
-    const [, user, move] = /^\|move\|([^|]+)\|([^|]+)\|\|\[miss\]\|\[still\]$/.exec(lines[i]) || [];
-    const [, kind, actor, target] = (lines[i + 1] || '').split('|');
-    if (!user || kind !== '-miss' || actor !== user || !target) continue;
-    let later = false;
-    for (let j = i + 2; j < lines.length; j++) {
-      if (/^\|(?:move|-anim)\|/.test(lines[j])) break;
-      if (lines[j].startsWith('|turn|')) later = true;
-      if (!later || lines[j + 1] !== `|-fail|${target}` || lines[j + 2] !== lines[j] + '|[silent]') continue;
-      const [, who, name] = /^\|-end\|([^|]+)\|move: ([^|]+)$/.exec(lines[j]) || [];
-      const condition = who === target && Dex.moves.get(name).condition;
-      if (condition?.onLockMove && condition.onBeforeMove) lines[i] = `|move|${user}|${move}|${target}|[miss]`;
-      break;
+    const line = lines[i];
+    if (line.startsWith('|turn|')) later = true;
+    if (line.startsWith('|move|') || line.startsWith('|-anim|')) {
+      last = i;
+      later = false;
     }
+    if (!later || last < 0 || !line.startsWith('|-end|') || lines[i + 2] !== line + '|[silent]') continue;
+    const [, who, name] = /^\|-end\|([^|]+)\|move: ([^|]+)$/.exec(line) || [];
+    if (!who || lines[i + 1] !== `|-fail|${who}`) continue;
+    const condition = Dex.moves.get(name).condition;
+    if (!condition?.onLockMove || !condition.onBeforeMove) continue;
+    const [, user, move, tag] = /^\|move\|([^|]+)\|([^|]+)\|(\|\[(?:miss|still)\])?\|\[still\]$/.exec(lines[last]) || [];
+    if (!user) continue;
+    if (tag === '|[miss]' && lines[last + 1] === `|-miss|${user}|${who}`) lines[last] = `|move|${user}|${move}|${who}${tag}`;
+    else if (tag === '|[still]' && lines[last + 1] === `|-fail|${user}`) lines[last] = lines[last].slice(0, -tag.length);
+    else if (!tag && Dex.moves.get(move).target === 'self' && !lines[last + 1].startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
   }
   return lines;
 }
@@ -173,7 +176,7 @@ function publishedMiss(lines) {
  * commands. A difference within turn N still permits a branch at its start. */
 export function verifiedReplay(observed, replayed, details = false) {
   function hard(log) {
-    const lines = publishedMiss(battleLines(log));
+    const lines = publishedMoves(battleLines(log));
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
@@ -5505,7 +5508,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
     count('trial turn plans reused');
     return prior;
   }
-  const lines = publishedMiss(observed.filter(l => typeof l === 'string'));
+  const lines = publishedMoves(observed.filter(l => typeof l === 'string'));
   const fullSegments = splitTurns(lines);
   if (fullSegments.length < 2) throw new Error('observed log has no complete turn');
 
