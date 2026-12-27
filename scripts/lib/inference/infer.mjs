@@ -2632,7 +2632,7 @@ function natureReader(dex, id) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, cache = new Map(), simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null, focusRows = false,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -2644,7 +2644,7 @@ async function settleClosedFocus({
     if (pass > 0 && (Date.now() >= deadline || eventsNow() >= eventDeadline)) break;
     const basePass = await readEvidence({
       inputLog, observed, channel, knowledge: kn, cache, simCache, record: false,
-      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates,
+      joints: false, hidden: activeHidden, natureHits: { project: focusId || true, focus: focusRows ? focusId : null }, disguiseCandidates,
     });
     orders = basePass.orders || [];
     let moved = false;
@@ -4032,8 +4032,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               hidden = prunedHiddenOf(candSets, pid, true);
               if (abilities) hidden[pid] = { abilities };
             }
+            // In a player view only this holder's bounds enter the
+            // union. Leave hits that read only other open natures wide.
             const read = await settleClosedFocus({
-              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
+              inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, focusRows: true,
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, ...QUICK_READ,
             });
             if (!withinGroups()) break targets;
