@@ -24,7 +24,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, shownChoice, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
 import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
@@ -2295,7 +2295,7 @@ export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) 
         if (ta) transformed.add(b); else transformed.delete(b);
       }
     }
-    const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
+    const shown = shownChoice(p);
     if (!shown || transformed.has(pos)) continue;
     const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
     if (from) continue;

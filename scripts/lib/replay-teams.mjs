@@ -302,6 +302,13 @@ function rejectedPreview(validator, set, lines, side) {
   return first;
 }
 
+// A refusal can name the stopped choice. An ability's refusal instead
+// names the holder that stopped someone else's choice.
+export function shownChoice([, kind, , action, stopped]) {
+  if (kind === 'move') return action;
+  if (kind === 'cant' && !action?.startsWith('ability: ')) return stopped;
+}
+
 function rejectedChoice(validator, set, lines, side) {
   // A format-wide move ban can reject a public choice independently
   // of guesses about the species or its moveset. Called moves and
@@ -310,10 +317,11 @@ function rejectedChoice(validator, set, lines, side) {
   // One that transformed into it shows its moves as well.
   const itself = ident => ident?.startsWith(side) && ident.endsWith(': ' + set.name), copies = new Set();
   for (const line of unmaskIllusion(lines).lines) {
-    const [, kind, ident = '', called = ''] = line.split('|'), name = called.replace(/^Z-/, '');
+    const parts = line.split('|'), [, kind, ident = '', target] = parts;
     if (['switch', 'drag'].includes(kind)) copies.delete(ident.slice(0, 3));
-    if (kind === '-transform' && itself(name)) copies.add(ident.slice(0, 3));
-    if (kind !== 'move' || line.includes('|[from]')) continue;
+    if (kind === '-transform' && itself(target)) copies.add(ident.slice(0, 3));
+    const name = shownChoice(parts)?.replace(/^Z-/, '');
+    if (!name || line.includes('|[from]')) continue;
     if (!itself(ident) && !copies.has(ident.slice(0, 3)) || !set.boxes.shownMoves.includes(name)) continue;
     const move = validator.dex.moves.get(name);
     if (!move.exists || !validator.ruleTable.check('move:' + move.id)) continue;
