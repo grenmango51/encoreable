@@ -493,6 +493,7 @@ function givenFirst(lines) {
     // ability's announcement, even when it names the one that blocked it.
     const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (
       x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
+      x === `|-activate|${who}|ability: ${ability}` ||
       x.includes(`|[from] ability: ${ability}`) && (x.startsWith(`|-copyboost|${who}|`) ||
         !x.startsWith('|-fail|') && x.endsWith(`|[of] ${who}`))));
     const [first, second] = [startOf(user, one), startOf(target, two)];
