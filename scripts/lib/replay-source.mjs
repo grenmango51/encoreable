@@ -2077,8 +2077,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     }
     if (idx !== receivedAt && (kind === '-item' || kind === '-activate')) {
       const gain = gainOf(p, tags);
-      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
-      else if (gain) receiveItem(gain);
+      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) {
+        // A silent transfer before the exchange can leave no origin to
+        // follow. The announced receipt still fills this slot.
+        if (!holding(sKey)) changeHolding(sKey, { origin: null });
+        nameItem(holding(sKey), p[3]);
+      } else if (gain) receiveItem(gain);
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
