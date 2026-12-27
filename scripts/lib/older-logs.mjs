@@ -900,7 +900,10 @@ function freed(lines) {
     if (kind === 'upkeep') for (const [one, { what, left }] of held) {
       if (!left) continue;
       const last = out.findLastIndex((line, k) => k > acted && line.split('|')[2] === one && OWN_END.test(line));
-      out.splice(last < 0 ? out.length : last + 1 + /^\|-heal\|.*\|\[silent\]$/.test(out[last + 1] || ''), 0, `|-end|${one}|${what}|[partiallytrapped]|[silent]`);
+      // With no residual of its own, the old log cannot place the
+      // release relative to the other side's last item heal.
+      const loose = last < 0 && out.at(-1)?.split('|')[2] !== one && /^\|-heal\|[^|]*\|[^|]*\|\[from\] item: /.test(out.at(-1));
+      out.splice(last < 0 ? out.length : last + 1 + /^\|-heal\|.*\|\[silent\]$/.test(out[last + 1] || ''), 0, `|-end|${one}|${what}|[partiallytrapped]|[silent]${loose ? '|[unplaced]' : ''}`);
       held.delete(one);
     }
     out.push(line);

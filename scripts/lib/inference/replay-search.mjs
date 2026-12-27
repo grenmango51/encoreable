@@ -5534,6 +5534,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // A one-turn priority roll can reverse both moves and residuals.
+      // Fitting the moves by a Speed tie first can strand the residuals.
+      if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
+        const slot = actors[0], set = best.sets[slot.s][slot.i];
+        const item = pacingItems(slot, set).get('quickclaw');
+        if (item && await tryChange(slot, { item })) break experiments;
+      }
       if (await tryFailedMove() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // A guessed item can change what weather the user sees, so it
       // prepares without attacking. Refit earlier hits without it.
