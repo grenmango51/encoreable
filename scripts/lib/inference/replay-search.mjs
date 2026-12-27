@@ -3597,6 +3597,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Resort): the guesses for the ones not shown are what it failed for.
     const tryFailedMove = async () => {
       if (!failedOnlyIn(got, want) && !failedOnlyIn(want, got)) return false;
+      // A side-wide callback can check the ability of any active
+      // member, even when the move line names only its user.
+      const move = validator.dex.moves.get(want[3]);
+      if (/\.hasAbility\b/.test(String(move.onHitSide))) {
+        for (const by of standing(diff, turns, slots).values()) {
+          if (!by || by.pinned || move.target === 'allySide' && by.side !== identSide(want[2])) continue;
+          for (const ability of by.abilities) {
+            if (ability !== best.sets[by.s][by.i].ability && await tryChange(by, { ability })) return true;
+          }
+        }
+      }
       const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       if (!slot || slot.pinned) return false;
       if (want.includes('[still]')) {
@@ -3606,7 +3617,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = best.sets[slot.s][slot.i], optional = set.boxes?.standIns || [];
       const moves = set.moves.filter(m => !optional.includes(m));
       return moves.length > 0 && moves.length < set.moves.length &&
-        /\.moveSlots\b/.test(String(validator.dex.moves.get(want[3]).onTry)) && await tryChange(slot, { moves });
+        /\.moveSlots\b/.test(String(move.onTry)) && await tryChange(slot, { moves });
     };
     // Some moves are told of before anybody acts (Focus Punch). Where only the trial tells of
     // one, for a Pokemon that was stopped or knocked out before it showed its choice, it had
