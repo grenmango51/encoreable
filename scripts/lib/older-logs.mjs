@@ -118,7 +118,12 @@ function announced(lines) {
     if (stays && lines[i - 1] !== trapped) return [trapped, line];
     if (/^\|-enditem\|.*\|\[from\] move: Knock Off$/.test(line)) return [`${line}|[of] ${user}`];
     if (/^\|-ability\|.*\|\[from\] move: Entrainment$/.test(line)) return [`${line}|[of] ${user}`];
-    if (/^\|-enditem\|.*\|\[from\] gem$/.test(line)) return [`${line}|[move] ${move}`];
+    // Since 5e8ead64b a condition that stops an attempted move names it too.
+    const stopped = /^\|-activate\|([^|]+)\|move: ([^|]+)$/.exec(line);
+    if (/^\|-enditem\|.*\|\[from\] gem$/.test(line) ||
+        stopped && stopped[1] === user && lines[i - 1] === `|move|${user}|${move}||[still]` && Dex.moves.get(stopped[2]).condition?.onTryMove) {
+      return [`${line}|[move] ${move}`];
+    }
     if (move === 'Axe Kick' && /^\|-damage\|.*\|\[from\] highjumpkick$/.test(line)) return [line.replace('highjumpkick', 'axekick')];
     return ALLIES.test(line) && lines[i + 1] !== SWAP_HINT ? [line, SWAP_HINT] : [line];
   });
