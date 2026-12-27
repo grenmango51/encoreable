@@ -5494,6 +5494,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // A Pokemon that fainted in disguise can first show its own name
+      // as the inactive target of the next move. Try it on the slot the
+      // simulator named, leaving the reading of the disguise alone.
+      if (sameMove(want, got) && want.includes('[notarget]') && got.includes('[notarget]') &&
+          /^p[12]: ./.test(want[4]) && identSide(want[4]) === identSide(got[4]) && want[4] !== got[4]) {
+        const slot = slots.find(x => x.side === identSide(got[4]) && x.name === identName(got[4]));
+        if (slot && !slot.pinned && await tryChange(slot, { name: identName(want[4]) })) break experiments;
+      }
       if (await tryFailedMove() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
