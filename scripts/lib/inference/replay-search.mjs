@@ -2787,8 +2787,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           tagsOf(lines[0]).from === tagsOf(lines[1]).from;
         // Both meet halfway. Where that undoes an earlier hit, one of them alone
         // may still have the room.
-        const meet = async held => {
-          const speeds = !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
+        const meet = async (held, tiedGroup = null) => {
+          const speeds = tiedGroup || !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
             orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
           let { sets } = base;
           const changed = [];
@@ -2804,11 +2804,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, through)) ||
               { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
           }
+          // A previous tie may have settled several residual orders.
+          // Move its other participants with the one that has to slow down.
+          if (tiedGroup) {
+            const before = changed.length;
+            const value = speeds.get(pair.second).value;
+            for (const slot of slots) {
+              if (slot.pinned || known.has(slot)) continue;
+              const set = training.settled(sets[slot.s][slot.i]);
+              if (model.statModify(model.dex.species.get(set.species).baseStats, set, 'spe') !== known.get(pair.second).now) continue;
+              const patch = heldSpread(model, set, 'spe', value, [set.nature], training);
+              if (!patch) continue;
+              sets = replace(sets, slot, patch);
+              changed.push(`${slot.side}:${slot.i}:spe`);
+            }
+            if (changed.length === before) return;
+          }
           const played = changed.length && await test(sets, trial, 'speeds', base);
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1 };
         };
         let step = await meet();
         if (!step) return reached;
+        if (closing && training.evs && pair.first && pair.second && pairs.length === 1 && better(base.score, step.trial.score)) {
+          // Move the leader as far as possible to disturb the tie as little as possible.
+          const leader = known.get(pair.first);
+          const speeds = orderedSpeeds(pairs, new Map(known).set(pair.first, { ...leader, now: leader.speeds.at(-1).value }));
+          const together = speeds && await meet(null, speeds);
+          if (together && better(together.trial.score, step.trial.score)) step = together;
+        }
         for (const held of step.both ? [pair.first, pair.second] : []) {
           if (!held || !better(base.score, step.trial.score) || done()) continue;
           const alone = await meet(held);
