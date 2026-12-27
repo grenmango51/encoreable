@@ -1772,15 +1772,15 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
 // The IVs decide the type of a Hidden Power. Those nearest this set's that give
 // it another one, with every stat the battle has read left as it is, or as near as
 // they can: a Speed as low as it gets is one more with the odd IV of a Grass.
-export function typedSpread(battle, set, name, training, free) {
+export function typedSpread(battle, set, name, training, free, toggle = []) {
   if (!training.evs || !set.ivs) return;
   const { baseStats } = battle.dex.species.get(set.species), { type } = battle.dex.moves.get(name);
   const used = category => (set.moves || []).some(m => battle.dex.moves.get(m).category === category);
   const value = (s, v, iv) => battle.statModify(baseStats, { ...set, evs: { ...set.evs, [s]: v }, ivs: { [s]: iv } }, s);
   const own = s => set.ivs[s] ?? training.ivCap;
   const loose = STAT_IDS.filter(s => free?.has(s) || (s === 'atk' || s === 'spa') && !used(s === 'atk' ? 'Physical' : 'Special'));
-  const other = new Map(STAT_IDS.map(s => {
-    const iv = own(s) ^ 1, goal = value(s, set.evs[s], own(s));
+  const adjusted = (s, flip) => {
+    const iv = own(s) ^ flip ^ (toggle.includes(s) ? 2 : 0), goal = value(s, set.evs[s], own(s));
     if (loose.includes(s)) return [s, { iv, v: set.evs[s], off: 0 }];
     let found;
     for (let v = 0; v <= training.cap; v += 4) {
@@ -1788,18 +1788,23 @@ export function typedSpread(battle, set, name, training, free) {
       if (nearer < 0 || nearer === 0 && Math.abs(v - set.evs[s]) < Math.abs(found.v - set.evs[s])) found = { iv, v, off };
     }
     return [s, found];
-  }));
+  };
+  const other = new Map(STAT_IDS.map(s => adjusted(s, 1)));
+  const fixed = new Map(toggle.map(s => adjusted(s, 0)));
   let best;
   for (let mask = 0; mask < 64; mask++) {
     const changed = STAT_IDS.filter((_, k) => mask >> k & 1);
     const ivs = Object.fromEntries(STAT_IDS.map(s => [s, changed.includes(s) ? other.get(s).iv : own(s)]));
+    for (const [s, x] of fixed) if (!changed.includes(s)) ivs[s] = x.iv;
     if (battle.dex.getHiddenPower(ivs).type !== type) continue;
     const evs = { ...set.evs };
+    for (const [s, x] of fixed) evs[s] = x.v;
     for (const s of changed) evs[s] = other.get(s).v;
     let over = STAT_IDS.reduce((sum, s) => sum + evs[s], -training.budget);
     for (const s of loose) { const take = Math.max(0, Math.min(over, evs[s])); evs[s] -= take; over -= take; }
     if (over > 0) continue;
-    const off = changed.reduce((sum, s) => sum + other.get(s).off, 0);
+    let off = changed.reduce((sum, s) => sum + other.get(s).off, 0);
+    for (const [s, x] of fixed) if (!changed.includes(s)) off += x.off;
     const cost = off * 1e4 + changed.length * 4 + STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
     if (!best || cost < best.cost) best = { cost, patch: { ivs, evs } };
   }
@@ -5572,6 +5577,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const slot = shownBy(who), set = slot && !slot.pinned && best.sets[slot.s][slot.i];
         const selected = set && set.moves.find(move => move.startsWith(`${name} `) && validator.dex.moves.get(move).id === toID(name));
+        // The first hit can fit either category until a stat changes.
+        // On a repeat try the other category with its power adjusted too.
+        const repeated = `|move|${who}|${name}|${want[2]}`;
+        if (selected && turns.slice(0, diff.turn).some(lines => lines.some(line => line === repeated || line.startsWith(repeated + '|')))) {
+          const index = set.moves.indexOf(selected);
+          for (const patch of typed(slot)) {
+            if (!patch.moves || validator.dex.moves.get(patch.moves[index]).category === validator.dex.moves.get(selected).category) continue;
+            const model = new Battle({ formatid });
+            try {
+              for (const [i, stat] of STAT_IDS.entries()) for (const second of STAT_IDS.slice(0, i)) {
+                const edited = typedSpread(model, training.settled(set), patch.moves[index], training, unread(slot, diff), [stat, second]);
+                if (edited && await tryChange(slot, { ...patch, ...edited })) break experiments;
+              }
+            } finally { model.destroy(); }
+            break;
+          }
+        }
         // Another type can change which attacking stat Showdown reads.
         // Try the user's other abilities with that change before fitting IVs.
         if (selected && slot.abilities.length > 1) {
