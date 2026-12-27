@@ -2235,11 +2235,13 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   }
 
   // The observed lines belonging to the hit that just dealt damage, stopping
-  // before the next strike of a multi-hit move.
-  const NEXT_HIT = new Set(['-anim', '-supereffective', '-resisted', '-crit', '-hitcount']);
+  // before the next strike of a multi-hit move. A replace can reveal
+  // the recipient before the same hit announces a contact effect.
+  const NEXT_HIT = new Set([...ACTION_START, '-anim', '-supereffective', '-resisted', '-crit', '-hitcount']);
+  NEXT_HIT.delete('replace');
   const hitSlice = (now) => {
     let end = now.from;
-    while (end < now.end) {
+    while (end < now.wantHard.length) {
       const parts = now.wantHard[end].split('|');
       if (NEXT_HIT.has(parts[1]) || (parts[1] === '-damage' && parts.length === 4)) break;
       end++;
