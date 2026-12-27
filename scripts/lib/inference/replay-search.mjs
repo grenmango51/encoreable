@@ -3575,20 +3575,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const first = edits.shift();
       return first && tryChange(first.slot, first.patch, best, edits);
     };
-    // A move that failed only in the trial can go by every move its user knows (Last
-    // Resort): the guesses for the ones not shown are what it failed for.
+    // The user's other moves can make a choice fail, or give it a move
+    // to call when the recording had none.
     const tryFailedMove = async () => {
       if (!failedOnlyIn(got, want) && !failedOnlyIn(want, got)) return false;
       const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       if (!slot || slot.pinned) return false;
-      if (want.includes('[still]')) {
-        return !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
-          line.startsWith(`|move|${want[2]}|`) && line.split('|')[3] !== want[3]) && tryLocked(slot);
-      }
-      const set = best.sets[slot.s][slot.i], optional = set.boxes?.standIns || [];
-      const moves = set.moves.filter(m => !optional.includes(m));
-      return moves.length > 0 && moves.length < set.moves.length &&
-        /\.moveSlots\b/.test(String(validator.dex.moves.get(want[3]).onTry)) && await tryChange(slot, { moves });
+      if (want.includes('[still]') && !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
+          line.startsWith(`|move|${want[2]}|`) && line.split('|')[3] !== want[3]) && await tryLocked(slot)) return true;
+      const move = validator.dex.moves.get(want[3]);
+      const moves = withoutFillers(best.sets[slot.s][slot.i]);
+      return moves && [move.onTry, move.onTryHit, move.onHit].some(fn => /\.moveSlots\b/.test(String(fn))) &&
+        await tryChange(slot, { moves });
     };
     // Some moves are told of before anybody acts (Focus Punch). Where only the trial tells of
     // one, for a Pokemon that was stopped or knocked out before it showed its choice, it had
