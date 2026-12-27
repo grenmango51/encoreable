@@ -489,19 +489,28 @@ function gen3(lines) {
 // Before 239efba02, Champions still reported the attempt to raise a
 // stat after the commanding partner fainted. Only a printed zero can
 // disappear without changing what happened in the battle.
+// Before 7aa073fb2, a spread move could also print a miss on the
+// commanding partner. Drop it only immediately after the partner's
+// move and with two other targets still printed. With one remaining
+// target the change can affect damage, not just the log.
 function commanded(lines) {
   if (!lines.some(line => line.includes('|ability: Commander|')) ||
       !lines.some(line => line.startsWith('|tier|[Gen 9 Champions]')) ||
-      !playedBefore(lines, Date.UTC(2026, 11, 3, 5, 0, 41))) return lines;
+      !playedBefore(lines, Date.UTC(2026, 11, 5, 6, 45, 41))) return lines;
+  const printedZero = playedBefore(lines, Date.UTC(2026, 11, 3, 5, 0, 41));
   const partners = new Map();
   let user;
-  return lines.filter(line => {
+  return lines.filter((line, i) => {
     const [, kind, who, what, of] = line.split('|');
     if (kind === '-activate' && what === 'ability: Commander' && of?.startsWith('[of] ')) partners.set(of.slice(5), who);
     if (kind === 'faint') for (const [out, by] of partners) if (by === who) partners.set(out, null);
     if (kind === 'switch' || kind === 'drag') partners.delete(who);
+    if (kind === '-miss' && what && of === undefined && partners.get(who) === what && lines[i - 1]?.startsWith(`|move|${who}|`)) {
+      const foes = who.startsWith('p1') ? 'p2' : 'p1';
+      if (lines[i - 1].endsWith(`|[spread] ${foes}a,${foes}b`)) return false;
+    }
     if (NEXT_ACTION.test(line) && kind !== 'faint') {
-      user = kind === 'move' && what === 'Order Up' && partners.get(who) === null ? who : null;
+      user = printedZero && kind === 'move' && what === 'Order Up' && partners.get(who) === null ? who : null;
     }
     return !(user && who === user && kind === '-boost' && /\|(?:atk|def|spe)\|0$/.test(line));
   });
