@@ -1387,7 +1387,7 @@ function choiceFor(side, plan, state, notes) {
       }
       if (!options.length) return 'pass';
       const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
-      state.invisiblePrios.push({ key: ownKey, prio: picked.prio, miss: picked.miss,
+      state.invisiblePrios.push({ key: ownKey, ability: side.active[i]?.ability, prio: picked.prio, miss: picked.miss,
         lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
     }

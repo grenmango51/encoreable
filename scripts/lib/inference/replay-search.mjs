@@ -2811,8 +2811,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = base.sets[slot.s][slot.i];
       const optional = set.boxes?.standIns || [];
       const required = set.moves.filter(m => !optional.includes(m));
-      // An ability can move some of them forward (Gale Wings).
-      const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, set)]; };
+      // A stolen or copied ability can split a bracket that the
+      // original set already covers. Ask with the one at this request.
+      const actor = slot.side + ':' + identSlot(line[2]);
+      const request = base.built.variantsTried?.hidden.find(p => p.key === actor);
+      const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, request || set)]; };
       // The refused replacement might not have been selectable. Try
       // another move of its priority even if the set already shows it.
       const refused = line[1] === 'cant' && line[4];
