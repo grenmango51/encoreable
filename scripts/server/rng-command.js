@@ -804,6 +804,16 @@ function withTargets(line, battle) {
 		if (!action || action.choice !== 'move' || !action.targetLoc || segment !== action.originalChoice) return segment;
 		const words = segment.split(' ');
 		if (/^[+-]?\d+$/.test(words[2] || '')) return segment;
+		// The lock can inherit a self-target from a move that called
+		// another. By id Showdown checks a missing target type as normal.
+		// When that target is invalid, keep the index the request offered.
+		const moves = side.activeRequest?.active?.[i]?.moves;
+		if (moves?.length === 1 && moves[0].id === words[1] && !moves[0].target &&
+			!battle.validTargetLoc(action.targetLoc, action.pokemon, 'normal')) {
+			changed = true;
+			words[1] = '1';
+			return words.join(' ');
+		}
 		words.splice(2, 0, `${action.targetLoc > 0 ? '+' : ''}${action.targetLoc}`);
 		changed = true;
 		return words.join(' ');
