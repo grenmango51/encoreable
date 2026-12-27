@@ -4129,9 +4129,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const spread = reached(got).filter(place => place && !reached(want).includes(place)).map(place => at.get(place));
       for (const slot of new Set(spread.length ? spread : [slots.find(x => x.side === identSide(want[4] || '') && x.name === identName(want[4] || ''))])) {
         const set = slot && !slot.pinned && best.sets[slot.s][slot.i];
-        if (!set || dodges(dex.items.get(set.item)) || dodges(dex.abilities.get(set.ability))) continue;
-        const item = slot.items.length && dex.items.all().find(item => dodges(item) && canHold(validator, set, item));
-        for (const patch of [...slot.abilities.filter(ability => dodges(dex.abilities.get(ability))).map(ability => ({ ability })), ...item ? [{ item: item.name }] : []]) {
+        if (!set) continue;
+        // An ability may only change accuracy for some moves or weather.
+        // Its presence doesn't settle what the holder carried.
+        const item = slot.items.length && !dodges(dex.items.get(set.item)) &&
+          dex.items.all().find(item => dodges(item) && canHold(validator, set, item));
+        const abilities = slot.abilities.filter(ability => ability !== set.ability && dodges(dex.abilities.get(ability)));
+        for (const patch of [...abilities.map(ability => ({ ability })), ...item ? [{ item: item.name }] : []]) {
           const trial = !done() && await test(replace(best.sets, slot, patch), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
