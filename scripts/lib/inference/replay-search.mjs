@@ -4012,7 +4012,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
       if (!slot || slot.pinned || before.includes(id)) return false;
       const effect = got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]);
-      if (!activated && (!hurt && (from || !effect) || got[1] === want[1] && got[2] === want[2])) return false;
+      // A prevented weather loss can leave another loss on the same
+      // holder, even with exactly the same displayed HP.
+      const same = got[1] === want[1] && got[2] === want[2] && (!hurt || from === tagsOf(d.expected).from);
+      if (!activated && (!hurt && (from || !effect) || same)) return false;
       const set = base.sets[slot.s][slot.i], events = activated ? [] : [...SPARING, ...hurt ? ['Damage'] : []];
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
