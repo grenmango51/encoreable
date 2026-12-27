@@ -5004,13 +5004,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             trial = rolled.trial;
             if (rolled.reached || done()) return top;
             for (const hit of read.hits) known.set(hit.key, hit);
+            // Drop conflicting guesses from earlier trials before adding
+            // this reading, which can have seen both orders.
+            for (const { fast, slow, asked } of read.paces) if (asked) {
+              for (const [key, other] of paces) {
+                if (other.fast.slot === slow.slot && other.slow.slot === fast.slot && other.fast.by / other.slow.by <= slow.by / fast.by + 1e-9) paces.delete(key);
+              }
+            }
             for (const pace of read.paces) {
               const { fast, slow, asked } = pace, was = paces.get(pace.key);
               if (!was || slow.by / fast.by >= was.slow.by / was.fast.by) paces.set(pace.key, { ...pace, asked: asked || was?.asked });
-              // An order that an earlier trial had where nothing showed it.
-              for (const [key, other] of asked ? paces : []) {
-                if (other.fast.slot === slow.slot && other.slow.slot === fast.slot && other.fast.by / other.slow.by <= slow.by / fast.by + 1e-9) paces.delete(key);
-              }
             }
             for (const chain of read.chains) {
               const key = `${chain.slot.side}:${chain.slot.i} ${chain.body} ${read.chains.filter(x => x.slot === chain.slot).indexOf(chain)}`;
