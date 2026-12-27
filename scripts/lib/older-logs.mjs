@@ -750,6 +750,12 @@ function hosted(lines) {
     if (mover) end = Math.max(at, beforeMoving(out, end, mover));
     end = beforeLeaving(out, end, out[end], at);
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
+    // A hazard knockout finishes, including the silent end of the
+    // entrant's ability, before the held-back effects of the others.
+    const fallen = /^\|faint\|(.+)$/.exec(out[end])?.[1];
+    if (entered.has(fallen) && out[end - 1].startsWith(`|-damage|${fallen}|0 fnt`)) {
+      end = from(out, end + 1, line => line.startsWith(`|-end|${fallen}|`) && line.endsWith('|[silent]'));
+    }
     const ranks = [[], [], [], [], []];
     // What the weather or the terrain itself set off came right after it, as it does today.
     let roused = false, onArrival = true;
