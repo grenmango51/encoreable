@@ -678,6 +678,36 @@ function crowned(lines) {
   });
 }
 
+// Before 7bb2fd186 simultaneous slot effects were shuffled by side. For
+// two adjacent delayed hits try the order in which the recipients acted.
+// Keep each hit intact: Showdown must still reproduce it, including rolls.
+// As with simultaneous Wishes this order gives no Speed evidence.
+function pairedDelays(lines) {
+  if (!lines.includes('|gen|9') || !lines.includes('|gametype|singles') || !playedBefore(lines, SWITCHES_TOGETHER)) return lines;
+  const out = lines.slice();
+  function hit(i) {
+    const [, who, move] = /^\|-end\|(p[12]a: [^|]+)\|move: (.+)$/.exec(out[i]) || [];
+    if (!who || !Dex.moves.get(move).flags.futuremove) return;
+    let end = from(out, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
+    if (!out[end]?.startsWith(`|-damage|${who}|`) || out[end].includes('|[from]')) return;
+    end++;
+    if (out[end] === `|faint|${who}`) end++;
+    return { who, end };
+  }
+  let actions = [];
+  for (const [i, line] of out.entries()) {
+    if (/^\|(?:turn|switch|drag|replace)\|/.test(line)) actions = [];
+    if (/^\|(?:move|cant)\|/.test(line)) actions.push(line.split('|'));
+    if (!line.startsWith('|-end|') || actions.length !== 2) continue;
+    const a = hit(i), b = a && hit(a.end);
+    if (!b || a.who[1] === b.who[1] || actions[0][2] !== b.who || actions[1][2] !== a.who) continue;
+    if (actions.some(([, kind,, move]) => kind === 'move' && Dex.moves.get(move).priority)) continue;
+    out.splice(i, b.end - i, ...out.slice(a.end, b.end), ...out.slice(i, a.end));
+    actions = [];
+  }
+  return out;
+}
+
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
 // seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
@@ -1098,5 +1128,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed, pairedDelays].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
