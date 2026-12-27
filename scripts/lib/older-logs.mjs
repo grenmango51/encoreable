@@ -525,8 +525,15 @@ function gen3(lines) {
     const down = turn ? entered.findIndex(([line, own], k) => k < entered.length - 1 && own.includes(`|-damage|${line.split('|')[2]}|0 fnt|[from] Spikes`)) : -1;
     const loser = down >= 0 && entered[down][0].split('|')[2];
     if (loser && out[end] === `|faint|${loser}`) {
-      const next = from(out, end + 1, line => !/^\|(?:switch|move|turn|win|tie)\|/.test(line));
-      const relief = out[next]?.startsWith(`|switch|${loser.slice(0, 3)}`) ? from(out, next + 1, line => !NEXT_ACTION.test(line)) : next;
+      // A replacement can fall to the same entry hazard. Finish
+      // that side's requests before admitting the waiting opponent.
+      let next = end, relief;
+      do {
+        next = from(out, next + 1, line => !/^\|(?:switch|move|turn|win|tie)\|/.test(line));
+        relief = out[next]?.startsWith(`|switch|${loser.slice(0, 3)}`) ? from(out, next + 1, line => !NEXT_ACTION.test(line)) : next;
+        if (relief === next || out[relief] !== `|faint|${out[next].split('|')[2]}`) break;
+        next = relief;
+      } while (next < out.length);
       const before = entered.slice(0, down + 1).flat(2);
       if (relief > next || /^\|(?:win|tie)\|/.test(out[next] || '')) {
         const others = relief > next ? [...entered.slice(down + 1).flat(2), ...rest] : [];
