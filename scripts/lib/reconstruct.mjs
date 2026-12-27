@@ -128,11 +128,34 @@ export function splitTurns(lines) {
   return segments;
 }
 
+// A failed release can append [still] to an earlier turn's move. The
+// update for that turn already went out with its target, which the miss
+// itself still names. Compare and plan from that published line.
+function publishedMiss(lines) {
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].endsWith('||[miss]|[still]')) continue;
+    const [, user, move] = /^\|move\|([^|]+)\|([^|]+)\|\|\[miss\]\|\[still\]$/.exec(lines[i]) || [];
+    const [, kind, actor, target] = (lines[i + 1] || '').split('|');
+    if (!user || kind !== '-miss' || actor !== user || !target) continue;
+    let later = false;
+    for (let j = i + 2; j < lines.length; j++) {
+      if (/^\|(?:move|-anim)\|/.test(lines[j])) break;
+      if (lines[j].startsWith('|turn|')) later = true;
+      if (!later || lines[j + 1] !== `|-fail|${target}` || lines[j + 2] !== lines[j] + '|[silent]') continue;
+      const [, who, name] = /^\|-end\|([^|]+)\|move: ([^|]+)$/.exec(lines[j]) || [];
+      const condition = who === target && Dex.moves.get(name).condition;
+      if (condition?.onLockMove && condition.onBeforeMove) lines[i] = `|move|${user}|${move}|${target}|[miss]`;
+      break;
+    }
+  }
+  return lines;
+}
+
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
 export function verifiedReplay(observed, replayed, details = false) {
   function hard(log) {
-    const lines = battleLines(log);
+    const lines = publishedMiss(battleLines(log));
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
@@ -5439,7 +5462,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
     count('trial turn plans reused');
     return prior;
   }
-  const lines = observed.filter(l => typeof l === 'string');
+  const lines = publishedMiss(observed.filter(l => typeof l === 'string'));
   const fullSegments = splitTurns(lines);
   if (fullSegments.length < 2) throw new Error('observed log has no complete turn');
 
