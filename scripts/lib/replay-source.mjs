@@ -205,12 +205,13 @@ function roundedDown(dex, lines, server) {
 }
 
 // 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
-// next one. The main server still printed the old way at 11:47:05 UTC
-// the following day. Keep the previous cutoff for other servers.
+// next one. The main server still printed the old way at 00:32:40 UTC
+// on 28 June. Keep the previous cutoffs for unknown and other servers.
 const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
-function sharedFirst(dex, lines, server) {
+function sharedFirst(dex, lines, server, id) {
   const date = Date.parse(battleDateOf(lines));
-  const old = server ? date < Date.UTC(2025, 5, 26) : date <= Date.UTC(2025, 5, 26, 11, 47, 5);
+  const old = server ? date < Date.UTC(2025, 5, 26) :
+    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 28, 0, 32, 40) : Date.UTC(2025, 5, 26, 11, 47, 5));
   return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 }
 
@@ -241,7 +242,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
-    ...(sharedFirst(dex, lines, server) ? [toID(SHARE_FIRST)] : []),
+    ...(sharedFirst(dex, lines, server, id) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
