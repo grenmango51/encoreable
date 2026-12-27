@@ -3640,10 +3640,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Resort): the guesses for the ones not shown are what it failed for.
     const tryFailedMove = async () => {
       if (!failedOnlyIn(got, want) && !failedOnlyIn(want, got)) return false;
-      // A side-wide callback can check the ability of any active
-      // member, even when the move line names only its user.
+      // A failed move can omit the target whose ability it checked.
+      // A side-wide callback can also check any active member.
       const move = validator.dex.moves.get(want[3]);
-      if (/\.hasAbility\b/.test(String(move.onHitSide))) {
+      if (/\.hasAbility\b/.test(String(move.onHitSide)) || /\.getAbility\b/.test(String(move.onTryHit))) {
         for (const by of standing(diff, turns, slots).values()) {
           if (!by || by.pinned || move.target === 'allySide' && by.side !== identSide(want[2])) continue;
           for (const ability of by.abilities) {
