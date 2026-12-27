@@ -5202,13 +5202,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const sooner = trial => (trial.score[0] - start.score[0] || trial.score[1] - start.score[1]) < 0;
       // An ability can have kept out what an item then has to (Magic Guard).
       const covered = async (slot, trial) => {
-        if (!trial || !slot.items.length || moved.includes(`${slot.side}:${slot.i}:item`) || !sooner(trial)) return trial;
-        const asked = (await inspectStats(trial)).equipment.get(`${slot.side}:${slot.i}`) || [];
-        const events = new Set([...asked].sort((a, b) => b[0] - a[0]).slice(0, 2).flatMap(([, looked]) => [...looked]));
+        if (!trial || done() || !slot.items.length || moved.includes(`${slot.side}:${slot.i}:item`) || !sooner(trial)) return trial;
         // The new ability and the guessed item can both boost an earlier
         // hit. Its spread may need refitting even with the item removed.
         const bare = trial.sets[slot.s][slot.i].item && await test(replace(trial.sets, slot, { item: '' }), trial);
         if (bare && !sooner(bare)) return bare;
+        const asked = (await inspectStats(trial)).equipment.get(`${slot.side}:${slot.i}`) || [];
+        const events = new Set([...asked].sort((a, b) => b[0] - a[0]).slice(0, 2).flatMap(([, looked]) => [...looked]));
         for (const item of [...askedItems(slot, events)].slice(0, 8)) {
           if (done()) break;
           const other = await test(replace(trial.sets, slot, { item }), trial);
