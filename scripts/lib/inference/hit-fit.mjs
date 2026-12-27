@@ -551,9 +551,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // cuts to whole numbers after the roll as well.
         takes: [was[0] - is[1] - 1 / hit.max, is[1] === 0 ? Infinity : was[1] - is[0] + 1 / hit.max],
         // One that reads no stat and rolls no die takes the same from anyone (Seismic Toss).
-        ...(line.hit && is[1] > 0 && (hit.raw && hit.roll || !raises && !against && !hit.roll) && { exact: { room: max => {
-          const [was, is] = [wholes(last, max), wholes(line, max)];
-          return was && is && [was[0] - is[1], was[1] - is[0]];
+        ...(line.hit && (is[1] > 0 || line.now) && (hit.raw && hit.roll || !raises && !against && !hit.roll) && { exact: { room: max => {
+          const before = wholes(last, max);
+          // Where only the replay shows a knockout, a whole roll
+          // still has to take at least the last whole HP shown.
+          if (!is[1]) return before && [before[0], Infinity];
+          const after = wholes(line, max);
+          return before && after && [before[0] - after[1], before[1] - after[0]];
         }, amounts: hit.roll ? amountsOf(hit) : () => hit.faces || [hit.amount] } }) });
     }
     // Off a knockout, a drain is a share of the HP that was left, which any roll
