@@ -8175,7 +8175,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // every amount. With no handler (including the move's own), only the
     // amount is passed through the event. Reuse Showdown's answer for
     // that amount from this hit, after checking the new HP too.
-    const simple = rowRun && !ctx.watchEvent && !hiddenSlots.length && !hit.alts && n !== null;
+    // A prepared branch installs one equipment assignment around
+    // this whole hit. Check the handlers at each HP under it too.
+    const fixed = ctx.preparedBare || rowRun && !hiddenSlots.length;
+    const simple = fixed && !ctx.watchEvent && !hit.alts && n !== null;
     let shared = null;
     if (simple && ctx.effect && ctx.effect.onDamage === undefined && byPokemon.has(ctx.source)) {
       const checks = hit.damageChecks ||= new Map();
@@ -8476,7 +8479,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const shown = provenLines(ctx.lines, ctx.dice);
     const replay = preparedReplay(original, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent }) => {
       const items = snapItems([target]);
-      const altCtx = { ...ctx, effect, items, shown };
+      const altCtx = { ...ctx, effect, items, shown, preparedBare: !hasEvent };
       const prepared = { assign, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}`, assignments };
       if (hasEvent) {
         const events = new Map();
