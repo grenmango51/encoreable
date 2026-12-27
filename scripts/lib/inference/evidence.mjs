@@ -6043,7 +6043,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The empty id covers every item the question never looked up.
   // A change of item state breaks the link between two readings.
   const heldRows = (alts, rows, id) => {
-    if (!readTraining || battle.gen <= 3) return; // the silent priority draw can change on each turn
+    if (!readTraining) return;
     const k = alts[0].findIndex(([slot]) => slot.kind === 'item' && slot.rec.id === id);
     if (k < 0) return;
     const [slot] = alts[0][k];
@@ -6092,7 +6092,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         const hi = fold(v => Math.max(...v));
         const lo = fold(v => Math.min(...v));
-        return hi && lo ? { ...base, hi, lo, held: heldRows(alts, each, base.owner) } : null;
+        // A separate upper-bound read can force a silent priority
+        // draw. It is not the item's only possible Speed at this sort.
+        const held = under === read ? heldRows(alts, each, base.owner) : undefined;
+        return hi && lo ? { ...base, hi, lo, held } : null;
       } finally {
         hiddenSafe--;
       }
@@ -6104,9 +6107,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hiddenSafe++;
       try {
         if (alts === false) return null;
-        if (alts === null) return [fn()];
-        const rows = alts.map(alt => withHidden(alt, fn));
-        if (mode?.unannounced && readTraining) mode.held = heldRows(alts, rows, byPokemon.get(mode.unannounced)?.id);
+        const rows = alts === null ? [fn()] : alts.map(alt => withHidden(alt, fn));
+        if (mode?.unannounced && readTraining) {
+          // No lookup in the queue question means every initial
+          // item gave this fraction. A later sort can still read it.
+          const assignments = alts ?? [liveSlots().map(slot => [slot, ''])];
+          mode.held = heldRows(assignments, rows, byPokemon.get(mode.unannounced)?.id);
+        }
         return rows;
       } finally {
         hiddenSafe--;
