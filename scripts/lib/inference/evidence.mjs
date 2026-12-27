@@ -8685,7 +8685,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // answer only when the handler read none of patchAll's varying
     // fields. Include the EV on the set, and watch every nested event.
     const stop = [];
-    if (ev && hiddenSlots.length && !ctx.preparedEvent && !ctx.watchEvent && !checkingHidden && !T.kn.known) {
+    if (hiddenSlots.length && !ctx.preparedEvent && !ctx.watchEvent && !checkingHidden && !T.kn.known) {
       const track = { shared: new Map(), active: false, read: false };
       const p = T.pokemon;
       const fields = [[p, 'hp'], [p, 'maxhp'], [p, 'baseMaxhp']];
