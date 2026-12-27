@@ -5610,6 +5610,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const move = line.split('|')[3];
           return move !== name && validator.dex.moves.get(move).category === validator.dex.moves.get(selected).category;
         }))) {
+          // One message can cover different effectiveness multipliers.
+          // Try changing that before disturbing the earlier hit's IVs.
+          if (/^\|-(supereffective|resisted)\|/.test(turns[diff.turn][diff.index - 1])) {
+            const target = best.sets[Number(want[2][1]) - 1]?.find(s => (s.name || s.species) === identName(want[2]));
+            if (target) {
+              const { dex } = validator, { types } = dex.species.get(target.species);
+              const effect = name => dex.getEffectiveness(dex.moves.get(name).type, types);
+              const before = effect(selected), index = set.moves.indexOf(selected);
+              for (const patch of typed(slot)) {
+                if (!patch.moves) continue;
+                const after = effect(patch.moves[index]);
+                if (after !== before && Math.sign(after) === Math.sign(before) && await tryChange(slot, patch)) break experiments;
+              }
+            }
+          }
           const own = TeamValidator.fillStats(training.settled(set).ivs, training.ivCap);
           const singles = STAT_IDS.map(stat => ({ ...own, [stat]: own[stat] ^ 2 }));
           for (const ivs of singles) if (await tryChange(slot, { ivs })) break experiments;
