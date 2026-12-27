@@ -282,7 +282,7 @@ function gradeEvidence(inf, inputs, truth, witness) {
       }
       if (witness) {
         const trial = witness[s]?.[i];
-        if (!trial || !p.contains(...packedSpread(trial))) invalid.push(id);
+        if (!trial || !p.contains(...packedSpread(trial))) {console.error("INVALID",id,JSON.stringify([p.spreads,p.used,packedSpread(trial),p.contains(p.used),p.contains(trial.evs)]));invalid.push(id);}
       }
       const left = evs && evSets(inf.knowledge.get(id));
       pokemon.push({

@@ -3568,16 +3568,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
       };
       const basePassCache = cacheFor(builtPhaseA.inputLog);
+      const witnessTruth = Object.fromEntries(finalPlayback.picks.flatMap((team,s) => team.map((set,i)=>['p'+(s+1)+':'+i,set])));
+      console.error("WITNESS", JSON.stringify({sets:bestSets,picks:finalPlayback.picks,log:builtPhaseA.inputLog}));
       const readRes = absorb(await inferSpreads({
         ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
         hypotheses: false, noRestarts: true, readings: false,
         finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false,
-        simCache, finalCache: basePassCache,
+        simCache, finalCache: basePassCache, truth: witnessTruth,
       }));
       if (!playback) {
         readRes.work.events = (readRes.work.events || 0) + climbEvents;
         if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
       }
+      console.error("READOUT", JSON.stringify({lost:readRes.lost,seen:readRes.pokemon.map(p=>[p.id,p.spreads,p.contains(p.used),p.used])}));
       best = readRes;
     }
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
