@@ -4878,7 +4878,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
       }
-      return false;
+      // A replacement for a disabled move can be accepted by the trial
+      // even though the replay's holder was locked into that move.
+      return last && !struggled.pinned && want[1] === '-activate' && want[3] === 'move: Struggle' &&
+        names(diff.expected, struggled) && tryLocked(struggled);
     };
     const namesActor = /p[12][a-d]: /.test([diff.expected, diff.actual].join(' '));
     // Either log can announce a field change while the other names
