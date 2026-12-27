@@ -7326,6 +7326,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
     const patchShape = `${hit.readers.map(r => `${r.who}:${r.key}`).join(',')}|${hit.targetHp ? 1 : 0}${hit.sourceHp ? 1 : 0}`;
     const patchKey = patches => JSON.stringify(patches.map(p => [p.pokemon === source ? 0 : p.pokemon === target ? 1 : p.pokemon.fullname, p.stats, p.maxhp, p.hp]));
+    // Under `--verify hidden` on a prepared branch, record every raw patch row
+    // evaluated so `preparedMoveChange` can verify alternatives directly against
+    // the exact rows and reuse verified patch coverage across nature passes.
+    const vhRows = prepared && verifyHidden() ? (hit.vhRows = new Map()) : null;
     // Check an actual stat row against every single hidden item and ability,
     // including the ones the lookup probe found irrelevant. Batch across rows
     // so each (slot, id) takes one battle snapshot via `rowRun`, and reuse
@@ -8262,6 +8266,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               return out;
             };
             const out = shared ? alternativeRow(patches, read) : read(false);
+            if (vhRows) vhRows.set(patchKey(patches), out);
             return checkHiddenRows ? queueVerifyAlts(out, patches) : out;
           });
           try {
@@ -8312,6 +8317,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
       hit.classInfo = { nTC, nSC, nAC, nDC, tIdxOf, sIdxOf, aIdxOf, dIdxOf, classRows };
+      if (vhRows) {
+        hit.vhMeta = {
+          shape: JSON.stringify([hit.off, hit.def, hit.extras, hit.targetHp, hit.sourceHp, hit.tOnlyMod, hit.tPureBp, hit.sPurePre,
+            hit.readers.map(r => [r.who, r.key, r.bys])]),
+          tStates: hit.targetHp ? targetStates.map(t => `${t[0]}:${t[1]}`) : null,
+          sStates: hit.sourceHp ? hit.sStates.map(s => (s ? `${s[0]}:${s[1]}` : '-')) : null,
+          dims: `${nTC}|${nSC}|${nAC}|${nDC}`,
+        };
+      }
       hit.rowAt = (a, d, hp, h, si) => {
         const ti = tIdxOf(hp, h);
         const ai = aIdxOf[a];
@@ -8378,6 +8392,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               note(what, 'its power was read off a Pokemon in the back of the party, whose place there the replay does not show, so it was not used');
               return hit;
             }
+            if (vhRows) vhRows.set(`${statVals.join(':')}|${hpKey}`, row);
             rows.set(rowKey(a, d, t && t[0], t && t[1], si), row);
           }
         }
@@ -8388,6 +8403,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     flushVerifyAlts();
     hit.classInfo = null;
+    if (vhRows) {
+      hit.vhMeta = {
+        shape: JSON.stringify([hit.off, hit.def, hit.extras, hit.targetHp, hit.sourceHp, hit.tOnlyMod, hit.tPureBp, hit.sPurePre,
+          hit.readers.map(r => [r.who, r.key, r.bys])]),
+        tStates: hit.targetHp ? targetStates.map(t => `${t[0]}:${t[1]}`) : null,
+        sStates: hit.sourceHp ? hit.sStates.map(s => (s ? `${s[0]}:${s[1]}` : '-')) : null,
+        dims: 'raw',
+      };
+    }
     hit.rowAt = (a, d, hp, h, si) => rows.get(rowKey(a, d, hp, h, si)) || null;
     return hit;
   }
@@ -8572,7 +8596,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const end = {};
     const realLines = shownLines(battle.log.slice(prep.logAt, ctx.startAt));
     const expectedDice = prep.dice().filter(d => d.i < ctx.drawAt);
-    const run = (assign, read, assignments, start, test) => guarded(() => {
+    const run = (assign, read, assignments, start, test, verifyTarget = null) => guarded(() => {
       // The rewind cuts the log and hint set. Give it its own copies so the
       // suspended real move still has the lines and hints it already wrote.
       const log = battle.log;
@@ -8742,7 +8766,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget });
         throw end;
       }));
       try {
@@ -8781,10 +8805,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (active && activeCopy) restoreMove(active, activeCopy);
       }
     }, prep.pokemon);
-    return (assign, read, assignments, start = null) => {
+    return (assign, read, assignments, start = null, verifyTarget = null) => {
       const test = training || original.stored ? {} : null;
-      const result = run(assign, read, assignments, start, test);
-      if (test?.check) run(assign, read, assignments, start, { flip: true });
+      const result = run(assign, read, assignments, start, test, verifyTarget);
+      if (test?.check) run(assign, read, assignments, start, { flip: true }, verifyTarget);
       return result;
     };
   }
@@ -8793,13 +8817,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
     const shown = provenLines(ctx.lines, ctx.dice);
-    const replay = preparedReplay(original, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start }) => {
+    const sameStat = (a, b) => a === b || (a && b && a.attack === b.attack && a.dep.owner === b.dep.owner
+      && a.dep.stat === b.dep.stat && a.dep.forme === b.dep.forme);
+    const replay = preparedReplay(original, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget }) => {
       const items = snapItems([target]);
       const altCtx = { ...ctx, effect, items, shown, preparedNoEvent: !hasEvent };
       const startKey = start ? `${start.event}:${start.repeats || 0}` : '';
       const prepared = { assign, startKey, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}${startKey ? `:${startKey}` : ''}`, assignments };
+      let prepEvents = null;
       if (hasEvent) {
         const events = new Map();
+        prepEvents = events;
         altCtx.watchEvent = watchEvent;
         altCtx.preparedEvent = (M, h, x) => {
           const key = `${M}|${h}|${x}`;
@@ -8824,7 +8852,38 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const hit = analyseHit(source, target, branch.move, branch.clone, branch.crit, branch.raw,
         branch.items, original.getDamage, branch.draws, branch.hpBefore, false, prepared);
       if (!hit.supported || hit.backSets) throw UNRESOLVED_DRY;
-      return { hit, change: moveChange(T, hit, branch.raw, altCtx) };
+      if (verifyTarget) {
+        const tHit = verifyTarget.hit;
+        const branchSame = (effect?.id || '') === verifyTarget.effectId && branch.raw === verifyTarget.raw
+          && branch.crit === verifyTarget.crit && hasEvent === verifyTarget.hasEvent;
+        const shapeSame = branchSame && hit.vhMeta && tHit.vhMeta && hit.vhRows && tHit.vhRows
+          && hit.vhMeta.shape === tHit.vhMeta.shape && hit.vhMeta.dims === tHit.vhMeta.dims
+          && hit.natureUnion === tHit.natureUnion && hit.sStatesSig === tHit.sStatesSig
+          && hit.aVals.length === tHit.aVals.length && hit.aVals.every((v, k) => v === tHit.aVals[k])
+          && sameStat(hit.natureAxis, tHit.natureAxis)
+          && hit.vhRows.size === tHit.vhRows.size;
+        let rowsSame = shapeSame;
+        if (rowsSame) {
+          for (const [k, expRow] of tHit.vhRows) {
+            const gotRow = hit.vhRows.get(k);
+            if (!gotRow || gotRow.length !== expRow.length || gotRow.some((v, m) => v !== expRow[m])) {
+              rowsSame = false;
+              break;
+            }
+          }
+        }
+        let eventsSame = rowsSame;
+        if (eventsSame && hasEvent && verifyTarget.prepEvents) {
+          for (const [evKey, expEv] of verifyTarget.prepEvents) {
+            const [M, h, x] = evKey.split('|').map(Number);
+            const gotEv = altCtx.preparedEvent(M, h, x);
+            if (!sameAnswer(gotEv, expEv)) { eventsSame = false; break; }
+          }
+        }
+        if (eventsSame) return { hit, verifiedSame: true };
+      }
+      const change = moveChange(T, hit, branch.raw, altCtx);
+      return { hit, change, effectId: effect?.id || '', raw: branch.raw, crit: branch.crit, hasEvent, prepEvents };
     });
     if (!replay) return null;
     hiddenSafe++;
@@ -8882,8 +8941,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (error !== UNRESOLVED_DRY) throw error;
         return runPreparedStat();
       }
-      const sameStat = (a, b) => a === b || (a && b && a.attack === b.attack && a.dep.owner === b.dep.owner
-        && a.dep.stat === b.dep.stat && a.dep.forme === b.dep.forme);
       try {
       if (verifyHidden()) {
         // With nothing found bearing on it, the one replay stands for no
@@ -8899,106 +8956,26 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           && sameAnswer(a.lethal, b.lethal)
           && sameStat(a.natureAxis, b.natureAxis)
           && sameAnswer(a.natureAxis?.support, b.natureAxis?.support));
-        const rleInts = (arr) => {
-          const n = arr.length;
-          if (!n) return '';
-          let out = '';
-          let start = arr[0];
-          let prev = start;
-          for (let k = 1; k < n; k++) {
-            const v = arr[k];
-            if (v === prev + 1) { prev = v; continue; }
-            out += (out ? ',' : '') + (start === prev ? `${start}` : `${start}-${prev}`);
-            start = prev = v;
-          }
-          out += (out ? ',' : '') + (start === prev ? `${start}` : `${start}-${prev}`);
-          return out;
-        };
-        const maskBits = (arr) => {
-          let out = '';
-          let start = -1;
-          for (let k = 0; k <= arr.length; k++) {
-            const on = k < arr.length && arr[k];
-            if (on && start < 0) start = k;
-            else if (!on && start >= 0) {
-              out += (out ? ',' : '') + (start === k - 1 ? `${start}` : `${start}-${k - 1}`);
-              start = -1;
-            }
-          }
-          return out;
-        };
-        const chainSig = (rec) => {
-          const c = rec.chain;
-          if (!c) return '';
-          if (c instanceof KeyChain) {
-            if (c.groups) {
-              return 'G:' + c.groups.map(g => `${rleInts(g.keys)}=${Array.from(g.val).join('.')}`).join(';');
-            }
-            const arr = c._byKey;
-            if (!arr) return '';
-            let out = '';
-            let start = -1, prev = -1, prevV = null;
-            for (let k = 0; k <= KEYS; k++) {
-              const v = k < KEYS ? arr[k] : undefined;
-              if (v !== undefined && v === prevV && k === prev + 1) { prev = k; continue; }
-              if (start >= 0) {
-                out += (out ? ';' : '') + (start === prev ? `${start}` : `${start}-${prev}`) + '=' + Array.from(prevV).join('.');
-                start = -1;
-              }
-              if (v !== undefined) { start = prev = k; prevV = v; }
-            }
-            return 'K:' + out;
-          }
-          const parts = [];
-          for (const [k, v] of c) parts.push(`${k}=${Array.from(v).join('.')}`);
-          parts.sort();
-          return 'M:' + parts.join(';');
-        };
-        const recSig = (rec) => {
-          const kn = rec.kn;
-          let kSig;
-          if (kn.known) kSig = 'K';
-          else if (kn.nature) kSig = `N:${kn.nature}:${maskBits(kn.keys)}:${FLAT.map(x => maskBits(kn.dom[x])).join('/')}`;
-          else if (kn.natures) {
-            const ns = [];
-            for (const [name, sub] of kn.natures) {
-              if (!sub.keys.includes(1) || !FLAT.every(x => sub.dom[x].includes(1))) continue;
-              ns.push(`${name}:${maskBits(sub.keys)}:${FLAT.map(x => maskBits(sub.dom[x])).join('/')}`);
-            }
-            kSig = `U:${ns.join(';')}`;
-          } else {
-            kSig = `F:${maskBits(kn.keys)}:${FLAT.map(x => maskBits(kn.dom[x])).join('/')}`;
-          }
-          return `${kSig}|${chainSig(rec)}`;
-        };
         const Srec = byPokemon.get(source);
-        const canCachePrep = !ev && !readTraining && !checkingHidden && !hiddenTaint && Srec;
-        const verifiedPrep = canCachePrep ? (rawCache.__verifiedPrep ||= new Map()) : null;
-        const natFocusTag = natureFocus === null ? 'all' : (natureFocus === Srec?.id || natureFocus === T.id ? natureFocus : 'other');
-        const projTag = !projectNature ? '' : (projectNature === true ? '*' : (projectNature === Srec?.id || projectNature === T.id ? projectNature : 'other'));
+        const canCachePrep = !ev && !readTraining && !original.stored && !checkingHidden && !hiddenTaint && Srec;
+        const verifiedPrep = canCachePrep ? (rawCache.__verifiedPrepPatches ||= new Map()) : null;
         const shownSig = shown ? shown.join('\n') : (shown === null ? 'null' : '');
         const prepBaseKey = verifiedPrep
-          ? JSON.stringify([original.ord, Srec.id, T.id, original.clone.id, original.crit, runs.length,
-            Boolean(natureHits), natFocusTag, projTag, ctx.startAt, ctx.drawAt, ctx.before, ctx.effect?.id || '', shownSig,
-            recSig(Srec), recSig(T)])
+          ? JSON.stringify([original.ord, Srec.id, T.id, original.clone.id, original.crit, ctx.startAt, ctx.drawAt, ctx.before, ctx.effect?.id || '', shownSig])
           : null;
         const canonRefKey = ref => ref.map(([s, v]) => `${s.rec.id}:${s.kind}:${v}`).sort().join('|');
         const vhTrace = !!globalThis.process?.env?.ENCOREABLE_VH_TRACE;
         const vhT0 = vhTrace ? Date.now() : 0;
-        let vhRun = 0, vhSkip = 0;
+        let vhRun = 0, vhSkip = 0, vhFast = 0;
         checkingHidden++;
         try {
           const checked = alternatives || [prep.slots.map(slot => [slot, ''])];
           for (const [i, assign] of checked.entries()) {
-            const expected = branches[baseBranchIndex[i]].change;
-            const entryKey = prepBaseKey ? `${prepBaseKey}|${canonRefKey(assign)}` : null;
-            let cacheEntry = entryKey ? verifiedPrep.get(entryKey) : null;
-            const cacheMatches = Boolean(cacheEntry && sameExpected(cacheEntry.expected, expected));
-            if (entryKey && !cacheMatches) {
-              if (verifiedPrep.size >= 2048) evictOldest(verifiedPrep);
-              cacheEntry = { expected, refs: new Set() };
-              verifiedPrep.set(entryKey, cacheEntry);
-            }
+            const expectedBranch = branches[baseBranchIndex[i]];
+            const expected = expectedBranch.change;
+            const eHit = expectedBranch.hit;
+            const assignKey = prepBaseKey ? `${prepBaseKey}|${canonRefKey(assign)}` : null;
+            const hasCoverageData = Boolean(eHit?.vhMeta && eHit?.vhRows?.size);
             for (const [j, [slot, id]] of assign.entries()) {
               if (id !== '') continue;
               for (const alternative of slot.ids) {
@@ -9007,24 +8984,69 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   && assign.some(([s2, value]) => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && value === alternative)) continue;
                 const reference = assign.slice();
                 reference[j] = [slot, alternative];
-                const refKey = cacheEntry ? canonRefKey(reference) : null;
-                if (cacheMatches && cacheEntry.refs.has(refKey)) { vhSkip++; continue; }
+                const pKey = assignKey ? `${assignKey}|${canonRefKey(reference)}` : null;
+                let pEntry = pKey ? verifiedPrep.get(pKey) : null;
+                if (pEntry && hasCoverageData
+                  && pEntry.effectId === expectedBranch.effectId
+                  && pEntry.raw === expectedBranch.raw
+                  && pEntry.crit === expectedBranch.crit
+                  && pEntry.hasEvent === expectedBranch.hasEvent
+                  && pEntry.shape === eHit.vhMeta.shape) {
+                  let covered = true;
+                  for (const k of eHit.vhRows.keys()) if (!pEntry.patches.has(k)) { covered = false; break; }
+                  if (covered && expectedBranch.hasEvent && expectedBranch.prepEvents) {
+                    for (const ek of expectedBranch.prepEvents.keys()) if (!pEntry.events.has(ek)) { covered = false; break; }
+                  }
+                  if (covered && eHit.vhMeta.tStates) {
+                    for (const ts of eHit.vhMeta.tStates) if (!pEntry.tStates.has(ts)) { covered = false; break; }
+                  }
+                  if (covered && eHit.vhMeta.sStates) {
+                    for (const ss of eHit.vhMeta.sStates) if (!pEntry.sStates.has(ss)) { covered = false; break; }
+                  }
+                  if (covered) { vhSkip++; continue; }
+                }
                 vhRun++;
-                let change;
+                let res;
                 try {
-                  change = replay(reference, true, runs.length).change;
+                  res = replay(reference, true, runs.length, null, expectedBranch);
                 } catch (error) {
                   if (error !== UNRESOLVED_DRY) throw error;
                 }
-                if (!sameExpected(change, expected)) {
+                if (res?.verifiedSame) {
+                  vhFast++;
+                } else if (!sameExpected(res?.change, expected)) {
                   throw new Error(`${original.clone.name}: ${slot.rec.id}'s hidden ${slot.kind} ${alternative} changes the rows of its move preparation`);
                 }
-                if (cacheEntry && !hiddenTaint) cacheEntry.refs.add(refKey);
+                if (pKey && hasCoverageData && !hiddenTaint && res?.verifiedSame) {
+                  if (!pEntry || pEntry.effectId !== expectedBranch.effectId || pEntry.raw !== expectedBranch.raw
+                    || pEntry.crit !== expectedBranch.crit || pEntry.hasEvent !== expectedBranch.hasEvent
+                    || pEntry.shape !== eHit.vhMeta.shape) {
+                    if (verifiedPrep.size >= 8192) evictOldest(verifiedPrep);
+                    pEntry = {
+                      effectId: expectedBranch.effectId,
+                      raw: expectedBranch.raw,
+                      crit: expectedBranch.crit,
+                      hasEvent: expectedBranch.hasEvent,
+                      shape: eHit.vhMeta.shape,
+                      patches: new Set(),
+                      events: new Set(),
+                      tStates: new Set(),
+                      sStates: new Set(),
+                    };
+                    verifiedPrep.set(pKey, pEntry);
+                  }
+                  for (const k of eHit.vhRows.keys()) pEntry.patches.add(k);
+                  if (expectedBranch.hasEvent && expectedBranch.prepEvents) {
+                    for (const ek of expectedBranch.prepEvents.keys()) pEntry.events.add(ek);
+                  }
+                  if (eHit.vhMeta.tStates) for (const ts of eHit.vhMeta.tStates) pEntry.tStates.add(ts);
+                  if (eHit.vhMeta.sStates) for (const ss of eHit.vhMeta.sStates) pEntry.sStates.add(ss);
+                }
               }
             }
           }
         } finally {
-          if (vhTrace) globalThis.process.stderr.write(`[vh-prep] ${original.clone.name} ord=${original.ord} natureOf=${natureOf} run=${vhRun} skip=${vhSkip} ms=${Date.now() - vhT0}\n`);
+          if (vhTrace) globalThis.process.stderr.write(`[vh-prep] ${original.clone.name} ord=${original.ord} natureOf=${natureOf} run=${vhRun} fast=${vhFast} skip=${vhSkip} ms=${Date.now() - vhT0}\n`);
           checkingHidden--;
           if (ev && Number.isFinite(natureHits?.until)) natureHits.until += eventsNow() - verifyStart;
         }
