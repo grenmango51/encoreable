@@ -3637,10 +3637,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // What stops one kind of move can say so without the move it stopped (Throat Chop): its own
     // handler says which of those that its victim can know it was.
     const tryBlocked = async () => {
-      const { dex } = validator, [, cause] = want[1] === 'cant' && !want[4] && /^move: (.*)/.exec(want[3]) || [], by = cause && dex.moves.get(cause).condition?.onBeforeMove;
-      const slot = by && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      if (want[1] !== 'cant' || want[4]) return false;
+      const { dex } = validator, [, cause] = /^move: (.*)/.exec(want[3]) || [], by = cause && dex.moves.get(cause).condition?.onBeforeMove;
+      const blocked = got[1] === 'cant' && got[2] === want[2] && got[4];
+      const slot = (by || blocked) && slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
       if (!guessed.length || slot.pinned) return false;
+      // A guessed move may be stopped before the check seen in the log.
+      // Keep its category and priority for the actions already matched.
+      if (blocked && guessed.includes(blocked)) {
+        const prior = dex.moves.get(blocked);
+        const alternatives = [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id))
+          .filter(m => m.category === prior.category && m.priority === prior.priority && !set.moves.includes(m.name));
+        for (const move of alternatives.slice(0, 4)) {
+          if (await tryChange(slot, { moves: set.moves.map(m => m === blocked ? move.name : m) })) return true;
+        }
+      }
+      if (!by) return false;
       const stops = name => {
         const move = dex.moves.get(name);
         try { return by.call({ dex, add() {} }, { volatiles: {} }, null, { ...move, flags: { ...move.flags } }) === false; } catch { return false; }
