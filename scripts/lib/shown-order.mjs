@@ -77,8 +77,9 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       if (from && from !== 'lockedmove') continue;
       const move = dex.moves.get(what);
       if (move.exists && move.id !== 'struggle') one?.mon.moves.add(move.id);
-      // Pursuit at one that leaves comes before the turn's own order.
-      if (move.id === 'pursuit') turn.off = true;
+      // A switch interception can precede the ordinary actions. When
+      // the foe has already acted, it counted first either way.
+      if (!turn.acts.length && move.condition?.onFoeBeforeSwitchOut) turn.off = true;
       turn.acts.push({ side, priority: move.exists ? move.priority : null });
       const [a, b] = turn.acts;
       if (b && turn.encored === b.side && a.priority !== null) b.priority = one && slowest(one.mon.species) >= a.priority ? a.priority : null;
