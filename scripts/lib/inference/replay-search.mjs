@@ -5535,6 +5535,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // An expiry can come after both holders healed, even though its
+      // holder healed first. Try the earlier duration draw with equal
+      // action Speeds so the simulator can interleave the effects.
+      if (want[1] === '-end' && got[1] === 'upkeep' && validator.dex.conditions.get(want[3]).durationCallback) {
+        const [first, second] = turns[diff.turn].slice(diff.index - 2, diff.index).map(line => line.split('|'));
+        if (first?.[1] === '-heal' && second?.[1] === '-heal' && first[2] === want[2] && second[2] !== first[2]) {
+          const actors = [first, second].map(p => pacedBy(p[2], diff, turns, slots));
+          for (const { changes } of (await tiedInvestments(best, actors, diff.turn, training)).slice(0, 3)) {
+            const sets = changes.reduce((sets, { slot, patch }) => replace(sets, slot, patch), best.sets);
+            if (done()) break experiments;
+            const trial = await test(sets, best, 'redraw');
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (further()) break experiments;
+          }
+        }
+      }
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
