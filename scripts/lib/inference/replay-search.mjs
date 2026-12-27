@@ -2205,6 +2205,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const key = Teams.pack(team);
     if (!valid.has(key)) {
       const legal = checkedTeam(formatid, team, `p${s + 1}`, { trial: true });
+      // Before 7ad9c4519 the validator retained an explicit gender even
+      // on a genderless species. Keep the public entrance after validation
+      // so the simulator sees the same gender throughout the battle.
+      if (legal && validator.dex.gen <= 5 && options.battleDate && options.battleDate < '2025-09-25T19:28:06.000Z') {
+        for (const [i, set] of legal.entries()) {
+          const shown = options.sets[s][i];
+          if (set.gender !== 'N' || shown?.species !== set.species || !['M', 'F'].includes(shown.gender)) continue;
+          if (observed.some(line => {
+            const [, kind, who, details] = line.split('|');
+            return (kind === 'switch' || kind === 'drag') && identSide(who) === `p${s + 1}` &&
+              identName(who) === (shown.name || shown.species) && details.split(', ').includes(shown.gender);
+          })) set.gender = shown.gender;
+        }
+      }
       valid.set(key, legal && Teams.pack(legal));
     }
     return valid.get(key);
