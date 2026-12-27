@@ -626,6 +626,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }, amounts: (times, stats, rest = 1) => [[Math.floor(amountAt(stats?.[0] ?? raises?.value) * rest + 1e-6)]] } }) });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
+    const sustained = new Map();
     for (const hit of hits) {
       if (!hit.behind || !starts.has(hit.turn)) continue;
       const who = `${hit.target.side.id} ${hit.target.name}`;
@@ -638,6 +639,18 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       found.push({ key: `${hit.turn}|${index}`, turn: hit.turn, index, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
         takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] });
+      if (hit.maker && shown[1] === 'activate') {
+        // If this hit broke it too soon, make room by shrinking the
+        // earlier hits on the same Substitute in proportion as well.
+        const group = sustained.get(hit.maker) || [];
+        group.push({ row: found.at(-1), amount: hit.amount });
+        sustained.set(hit.maker, group);
+        if (group.length > 1 && played[1] === 'end') {
+          const total = group.reduce((sum, h) => sum + h.amount, 0);
+          const scale = (total - hit.amount + hit.behind - 1) / total;
+          for (const { row, amount } of group) row.takes[1] = amount * scale / row.max;
+        }
+      }
     }
     // A move that only reaches a target with more HP than its user's (Endeavor) says which of
     // the two had more, and with it how many times the one maximum is the other.
