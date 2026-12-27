@@ -190,7 +190,10 @@ function paidLast(lines) {
     const of = line => line.split('|')[2];
     const own = from(out, i + 1, line => line === `|faint|${user}` || of(line) === user && /^\|-(?:end\|.*\|\[silent\]|enditem\|.*\|\[eat\]|\w+\|.*\|\[from\] item: .*)$/.test(line));
     let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
-    const fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line));
+    let fell = from(out, end, line => of(line) !== user && /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line));
+    // An ability ending as its holder faints belongs to that knockout.
+    if (fell > end && out[fell - 1].startsWith('|faint|') &&
+        out[fell]?.startsWith(`|-end|${of(out[fell - 1])}|ability: `)) fell++;
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
     if (end > own) out.splice(i, end - i, ...out.slice(own, end), ...out.slice(i, own));
     i = Math.max(i, end - 1);
