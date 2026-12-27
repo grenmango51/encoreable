@@ -5693,6 +5693,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // A consumed item can select the first eligible move in the set.
+      // Try the reported move first without changing the pool.
+      if (want[1] === '-activate' && want[4] !== got[4] && [1, 2, 3].every(i => want[i] === got[i])) {
+        const slot = shownBy(want[2]);
+        const moves = slot && !slot.pinned && best.sets[slot.s][slot.i].moves;
+        if (moves && moves.includes(got[4]) && moves.indexOf(want[4]) > 0 &&
+            await tryChange(slot, { moves: [want[4], ...moves.filter(m => m !== want[4])] })) break experiments;
+      }
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
