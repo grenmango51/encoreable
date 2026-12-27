@@ -1596,20 +1596,40 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (mon && mon.item === null) mon.item = resolved;
   };
   // Whom each Pokemon has touched since it was left with nothing: a Sticky Barb went over
-  // to it then without a line. One that ended a turn unhurt by any did not hold one then, so
-  // the one that hurts it later came to it since, and it had brought nothing.
+  // to it then without a line. An unhurt turn only separates an earlier
+  // contact from a later one while the same effects were in force.
   const touched = new Map(), unhurt = new Map();
+  const steadyItems = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line));
+  const traceBarb = lines.some(l => l.includes('|[from] item: Sticky Barb'));
+  const steady = traceBarb && steadyItems && !lines.some(l => l.startsWith('|-endability|') || l.includes('Neutralizing Gas'));
   const barbedBy = (key) => {
-    const own = holding(key), since = own && unhurt.get(key);
-    let givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    const own = holding(key), previous = own && unhurt.get(key);
+    const since = previous && previous.ability === abilityOf(key) && previous.at;
+    let givers = [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x);
     // One that is known to hold the Barb gave it, whoever else was touched.
     const known = givers.filter(x => monOf(holding(x).origin)?.item === 'Sticky Barb');
     if (known.length === 1) givers = known;
     // It holds one from here on, until it ends another turn unhurt.
     unhurt.delete(key);
-    if (own && givers.length) nameItem(own, '');
+    if (own && givers.length) {
+      // On first contact either Pokemon could have brought it. A later
+      // loss by the recipient cannot resolve its origin either.
+      if (!since) {
+        own.uncertain = true;
+        nameItem(own, 'Sticky Barb');
+        for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('');
+        givers.push(key);
+      }
+      nameItem(own, '');
+    }
     if (givers.length !== 1) {
-      for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
+      // A later exchange can show that a possible donor has nothing
+      // now. It could have brought the item that passed without a line.
+      for (const giver of givers) {
+        const token = holding(giver);
+        token.maybeSpent = true;
+        monOf(token.origin)?.assumedItems.add('Sticky Barb');
+      }
       return givers.length > 1;
     }
     const barb = holding(givers[0]);
@@ -1620,7 +1640,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   };
   // An Assault Vest leaves its holder no status move, and a Choice item only one move for as long
   // as it stays in. So what a Pokemon chose with the item it brought says which ones that is not.
-  const binding = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line)) ?
+  const binding = steadyItems ?
     dex.items.all().filter(item => item.isChoice || item.onDisableMove) : [];
   const refuses = (item, move) => {
     let no = false;
@@ -1855,8 +1875,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (['switch', 'drag', 'replace'].includes(kind) && sKey) standing.set(p[2].slice(0, 3), sKey);
     if (['switch', 'drag', 'replace', '-transform'].includes(kind)) chosen.delete(sKey);
     if (kind === '-damage' && from === 'item: Sticky Barb') barbed.add(sKey);
-    if (kind === 'upkeep') {
-      for (const key of standing.values()) if (!barbed.has(key)) unhurt.set(key, idx);
+    if (steady && kind === 'upkeep') {
+      for (const key of standing.values()) if (!barbed.has(key)) unhurt.set(key, { at: idx, ability: abilityOf(key) });
       barbed.clear();
     }
 
@@ -2071,8 +2091,12 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     }
     if (idx !== receivedAt && (kind === '-item' || kind === '-activate')) {
       const gain = gainOf(p, tags);
-      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
-      else if (gain) receiveItem(gain);
+      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) {
+        // A silent transfer before the exchange can leave no origin to
+        // follow. The announced receipt still fills this slot.
+        if (!holding(sKey)) changeHolding(sKey, { origin: null });
+        nameItem(holding(sKey), p[3]);
+      } else if (gain) receiveItem(gain);
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) {
@@ -2087,7 +2111,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     // An effect credited to an item: with `[of]` naming another Pokemon, that
     // one holds it - Rocky Helmet, Destiny Knot, a flung Berry - except where
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
-    if (kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
+    if (traceBarb && kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
       if (!touched.has(lastMover)) touched.set(lastMover, new Map());
       touched.get(lastMover).set(sKey, idx);
     }
