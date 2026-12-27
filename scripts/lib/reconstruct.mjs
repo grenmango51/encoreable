@@ -1369,9 +1369,12 @@ function choiceFor(side, plan, state, notes) {
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
           const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
-          return { ...m, j, prio, miss };
+          // A powered choice can be offered even when its ordinary
+          // slot is disabled. Being knocked out hides it completely.
+          const powered = m.disabled && !action && !transform && slot.canZMove?.[j];
+          return { ...m, j, prio, miss, powered };
         })
-        .filter(m => !m.disabled && (!named || m.id === hint))
+        .filter(m => (!m.disabled || m.powered) && (!named || m.id === hint))
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
           || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
           || (shown ? Number(b.id === action.moveid) - Number(a.id === action.moveid) : 0)
@@ -1380,15 +1383,16 @@ function choiceFor(side, plan, state, notes) {
           || a.j - b.j);
       const options = [];
       for (const m of usable) {
-        for (const suffix of targetOptions(side, i, m.target, loc)) {
+        const mode = m.powered ? ' zmove' : transform;
+        for (const suffix of targetOptions(side, i, m.powered?.target || m.target, loc)) {
           const target = suffix && /^ [+-]\d+$/.test(suffix) ? suffix : null;
-          options.push({ str: `move ${m.j + 1}${suffix}${transform}`, base: `move ${m.j + 1}${transform}`, target, prio: m.prio, miss: m.miss });
+          options.push({ str: `move ${m.j + 1}${suffix}${mode}`, base: `move ${m.j + 1}${mode}`, target, prio: m.prio, miss: m.miss });
         }
       }
       if (!options.length) return 'pass';
       const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
       state.invisiblePrios.push({ key: ownKey, ability: side.active[i]?.ability, prio: picked.prio, miss: picked.miss,
-        lowest: Math.min(...usable.map(m => m.prio)) });
+        disabled: slot.moves.filter(m => m.disabled).map(m => m.id), lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
     }
 
