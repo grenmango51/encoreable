@@ -165,7 +165,10 @@ function replaced(lines) {
       while (at && out[at - 1].startsWith('|faint|')) at--;
       const entered = /^\|(?:switch|drag)\|([^|]*)\|/.exec(out[at - 1])?.[1];
       if (entered && entered !== copier && entered !== by) at--;
-      if (by && /^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(out[at - 1])) first = at;
+      // Another holder can have restarted its weather before the
+      // switch. Keep that announcement ahead of the copy.
+      const prior = /^\|-weather\|[^|]*\|\[from\] ability: /.test(out[at - 1]) ? at - 2 : at - 1;
+      if (by && /^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(out[prior])) first = at;
     }
     if (first < i) out.splice(first, 0, ...out.splice(i, 1));
     // Before 5ead2874e an earlier entrance could leave a copy pending.
@@ -629,7 +632,9 @@ function givenFirst(lines) {
     if (!user) continue;
     let end = i + 1;
     // An Eject Pack waits for both of them, and so does a White Herb.
-    while (lines[end]?.startsWith('|-') && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(lines[end])) end++;
+    // A confusion check already belongs to the next action.
+    while (lines[end]?.startsWith('|-') && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(lines[end]) &&
+      !/^\|-(?:activate|end)\|[^|]*\|confusion$/.test(lines[end])) end++;
     // A copy names its holder directly. A blocked drop is part of the other
     // ability's announcement, even when it names the one that blocked it.
     const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (

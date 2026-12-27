@@ -25,6 +25,19 @@ export default function ({ played }) {
     assert.deepEqual(inTodaysLines(old), observed);
   }
 
+  // A pre-move check belongs to the next action.
+  const game = played('gen9doublesou', [
+    [deer, mon('Regigigas', 'Slow Start', 'Double-Edge')],
+    [mon('Froslass', 'Cursed Body', 'Confuse Ray'), mon('Slowbro', 'Regenerator', 'Calm Mind')],
+  ], ['team 12', 'team 12'], [['move 1 -2, move 1 1', 'move 1 2, move 1']], 0);
+  const swap = game.observed.findIndex(l => l.includes('|Skill Swap|||'));
+  const early = game.observed.findIndex(l => l === '|-start|p1a: Wyrdeer|ability: Slow Start');
+  assert(swap > 0 && game.observed[early + 1].endsWith('|confusion'), game.observed.slice(-17).join('\n'));
+  const previous = game.observed.with(swap, game.observed[swap].replace('|Skill Swap|', '|move: Skill Swap|'));
+  previous.splice(swap + 1, 1);
+  previous.splice(swap + 2, 0, ...previous.splice(early - 1, 1));
+  assert.deepEqual(inTodaysLines(previous), game.observed);
+
   // The user's new ability announces its activation, then its start.
   const { observed } = played('gen9doublesou', [
     [mon('Vaporeon', 'Water Absorb', 'Surf'), { ...mon('Vulpix', 'Flash Fire', 'Tail Whip'), level: 5 }, deer],
