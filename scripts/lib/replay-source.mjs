@@ -1597,7 +1597,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     unhurt.delete(key);
     if (own && givers.length) nameItem(own, '');
     if (givers.length !== 1) {
-      for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
+      // A later exchange can show that a possible donor has nothing
+      // now. It could have brought the item that passed without a line.
+      for (const giver of givers) {
+        const token = holding(giver);
+        token.maybeSpent = true;
+        monOf(token.origin)?.assumedItems.add('Sticky Barb');
+      }
       return givers.length > 1;
     }
     const barb = holding(givers[0]);
