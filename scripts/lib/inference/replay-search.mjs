@@ -334,6 +334,7 @@ function invest(evs, stat, value, budget, first, preserve) {
 // the spread already has zero HP investment. The ordinary validator and
 // replay still decide whether the entire change works.
 function nearbyHp(formatid, set, training, most = 16) {
+  set = training.settled(set);
   const model = new Battle({ formatid });
   try {
     const species = model.dex.species.get(set.species);
@@ -5915,8 +5916,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // first of all those that print the most of what was shown.
       if (best.score[2] >= -2 && best.score[2] < 0) {
         const [, kind, who] = diff.expected.split('|');
-        const slot = relevant.find(x => x.side === who.slice(0, 2) && x.name === who.slice(5));
-        if (HP_FIELD[kind] && slot && !slot.pinned && !slot.max) {
+        // The second half of a shared HP change can be the first
+        // discrepancy even when only the other maximum needs to move.
+        const pair = kind === '-sethp' && splitOff(best, diff, turns, channel);
+        for (const name of pair ? pair.times.keys() : [who]) {
+          const slot = (pair ? slots : relevant).find(x => x.side === identSide(name) && x.name === identName(name));
+          if (!HP_FIELD[kind] || !slot || slot.pinned || slot.max) continue;
           const model = new Battle({ formatid }), likely = likelyHp(model, best, slot);
           model.destroy();
           for (const patch of [...likely, ...nearbyHp(formatid, best.sets[slot.s][slot.i], training)].slice(0, 16)) {
