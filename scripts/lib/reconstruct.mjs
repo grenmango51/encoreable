@@ -128,6 +128,23 @@ export function splitTurns(lines) {
   return segments;
 }
 
+// Only a release inserted for an older log can trade places with
+// the preceding heal. Both lines still have to match in full.
+function placeReleases(want, got) {
+  let placed = want;
+  for (let i = 1; i < want.length; i++) {
+    if (!want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]')) continue;
+    if (placed === want) placed = want.slice();
+    const end = want[i].slice(0, -'|[unplaced]'.length);
+    placed[i] = end;
+    if (got[i - 1] === end && want[i - 1].startsWith('|-heal|')) {
+      placed[i - 1] = end;
+      placed[i] = want[i - 1];
+    }
+  }
+  return placed;
+}
+
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
 export function verifiedReplay(observed, replayed, details = false) {
@@ -136,7 +153,7 @@ export function verifiedReplay(observed, replayed, details = false) {
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
-  const want = hard(observed), got = hard(replayed);
+  const got = hard(replayed), want = placeReleases(hard(observed), got);
   let i = 0, opening = 0, start = 0;
   while (i < want.length && got[i] === want[i]) {
     const m = /^\|turn\|(\d+)$/.exec(want[i++]);
@@ -1947,7 +1964,7 @@ const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
 
 // The observed turn stays what it is over every rebuild.
-const observedTurns = new WeakMap();
+const observedTurns = new WeakMap(), looseTurns = new WeakSet();
 
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
@@ -1963,7 +1980,11 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
   };
   const hard = lines => battleLines(lines).filter(l => !soft(l));
   const seen = segments[k] || [];
-  if (!observedTurns.has(seen)) observedTurns.set(seen, hard(seen));
+  if (!observedTurns.has(seen)) {
+    const lines = hard(seen);
+    observedTurns.set(seen, lines);
+    if (lines.some(l => l.endsWith('|[unplaced]'))) looseTurns.add(seen);
+  }
   let wantHard = observedTurns.get(seen);
   let gotHard = hard(onChannel(slice, channel));
   let exactUpTo = 0;
@@ -1977,6 +1998,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     exactUpTo = known.partial ? proved.length : Infinity;
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
+  if (looseTurns.has(seen)) wantHard = placeReleases(wantHard, gotHard);
   if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
