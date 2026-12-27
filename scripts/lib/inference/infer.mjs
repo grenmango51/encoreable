@@ -1464,6 +1464,14 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
       // this view, or from an earlier move outside the candidate's own act,
       // only shifts damage amounts already constrained by the replay (and by
       // hpBoundaryWitnesses when the candidate reads its own HP).
+      if (d.deadQuickClaw && !res.anyQuickClawEver) {
+        for (const pid of d.deadQuickClaw) {
+          let s = looked.get(pid);
+          if (!s) looked.set(pid, s = new Set());
+          s.add('#item:quickclaw');
+        }
+        continue;
+      }
       if (d.isDamageRoll && !d.hitSub && (d.exactTarget || (d.useMoveId > 0 && d.useMoveId !== actMove))) continue;
       const others = dieOthers(d);
       if (others === null) return unproved(`pre-act-fraction (${diePurpose(d)}@${d.mark.at})`);
@@ -1498,12 +1506,25 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const effectObj = val ? (isAbility ? dex.abilities.get(val) : dex.items.get(val)) : null;
   const patchedInput = patchInputLogTeams(base.rawInput, formatid, [[targetSide, targetIdx, { [field]: val }], ...extraPatches]);
 
-  // Guard shared effects conservatively, but credit a visible line or
-  // lock only to the actual holder, even in a mirror match.
-  const isOurs = (ef, holder) => Boolean(effectObj && ef && (
-    (ef.id === effectObj.id && (ef.effectType === effectObj.effectType || ef.effectType === 'Condition'))
-    || holder?.volatiles?.[ef.id]?.sourceEffect?.id === effectObj.id
-  ));
+  let effectTransferred = false;
+  let anyQuickClawEver = false;
+  let quietEquip = 0;
+  // Scope candidate tracking to `capturedMon` (and effects it sourced) until
+  // its equipment changes or another Pokemon gains `effectObj.id`, so another
+  // holder of the same item/ability does not anchor `actedAt` early or taint
+  // `ourDepth` reads.
+  const isOurs = (ef, holder, st = null, source = null) => {
+    if (!effectObj || !ef) return false;
+    const direct = ef.id === effectObj.id && (ef.effectType === effectObj.effectType || ef.effectType === 'Condition');
+    const vol = holder?.volatiles?.[ef.id];
+    const fromVol = vol?.sourceEffect?.id === effectObj.id;
+    if (!direct && !fromVol) return false;
+    if (!capturedMon || effectTransferred) return true;
+    if (!holder || !holder.side) return true;
+    if (holder === capturedMon || source === capturedMon || st?.source === capturedMon) return true;
+    if (fromVol && (!vol.source || vol.source === capturedMon)) return true;
+    return false;
+  };
   let ourDepth = 0;
   let aliveCheckDepth = 0;
   let acted = false;
@@ -1623,6 +1644,41 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         const pid = `${side.id}:${mIdx}`;
         const isTarget = p === capturedMon;
         lookups.hookMon(p, pid);
+        if (p.item === 'quickclaw') anyQuickClawEver = true;
+        if (effectObj || battle.gen <= 3) {
+          const watchPropEq = (prop, trackTransfer, trackQc) => {
+            const propDesc = Object.getOwnPropertyDescriptor(p, prop);
+            if (!propDesc) return;
+            let curVal = 'value' in propDesc ? propDesc.value : undefined;
+            Object.defineProperty(p, prop, {
+              configurable: true, enumerable: propDesc.enumerable,
+              get() { return 'get' in propDesc ? propDesc.get.call(this) : curVal; },
+              set(v) {
+                if (!quietEquip) {
+                  if (trackQc && toID(v) === 'quickclaw') anyQuickClawEver = true;
+                  if (trackTransfer && effectObj && (isTarget || toID(v) === effectObj.id)) effectTransferred = true;
+                }
+                if ('set' in propDesc) propDesc.set.call(this, v);
+                else curVal = v;
+              },
+            });
+          };
+          if (effectObj && isAbility) {
+            watchPropEq('ability', true, false);
+            if (battle.gen <= 3) watchPropEq('item', false, true);
+          } else {
+            watchPropEq('item', Boolean(effectObj), battle.gen <= 3);
+          }
+          if (effectObj) {
+            const origTransform = p.transformInto;
+            if (typeof origTransform === 'function') {
+              p.transformInto = function (target, ...tArgs) {
+                if (isTarget || target === capturedMon) effectTransferred = true;
+                return origTransform.call(this, target, ...tArgs);
+              };
+            }
+          }
+        }
         const origHasItem = p.hasItem;
         p.hasItem = function (item) {
           const ids = Array.isArray(item) ? item.map(toID) : (item ? [toID(item)] : []);
@@ -1641,8 +1697,9 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           if (isTarget && effectObj && !isAbility) {
             const withoutVal = lookups.quietly(() => {
               const saved = this.item;
+              quietEquip++;
               this.item = '';
-              try { return origGrounded.call(this, neg); } finally { this.item = saved; }
+              try { return origGrounded.call(this, neg); } finally { this.item = saved; quietEquip--; }
             });
             if (withVal !== withoutVal) markActed(battle);
           }
@@ -1712,6 +1769,8 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const moveLineFinal = new Map();
   let logSpliced = false;
   let readAll = false;
+  let stoppedAfterAct = false;
+  let prevCheckedLogLen = 0;
   try {
     for (let ci = 0; ci < patchedInput.length; ci++) {
       const line = patchedInput[ci];
@@ -1818,6 +1877,36 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           inRandomizer++;
           try { return origRandomizer.apply(this, args); } finally { inRandomizer--; }
         };
+        if (battle.gen <= 3) {
+          let qcVal = battle.quickClawRoll;
+          let lastQcDie = null;
+          const qcFrom = battle.gen === 2 ? 256 : 5;
+          const noteQcActive = (d) => {
+            for (let si = 0; si < battle.sides.length; si++) {
+              const s = battle.sides[si];
+              if (known?.[si] || !s?.active) continue;
+              for (const p of s.active) if (p) d.deadQuickClaw.add(`${s.id}:${rosterIndexOf(p)}`);
+            }
+          };
+          Object.defineProperty(battle, 'quickClawRoll', {
+            configurable: true, enumerable: true,
+            get() {
+              if (lastQcDie) noteQcActive(lastQcDie);
+              return qcVal;
+            },
+            set(v) {
+              qcVal = v;
+              lastQcDie = null;
+              const d = dice[dice.length - 1];
+              if (d && !d.qcTagged && d.chance && d.from === qcFrom && d.to === -1 && d.mark.at === battle.log.length) {
+                d.qcTagged = true;
+                d.deadQuickClaw = new Set();
+                noteQcActive(d);
+                lastQcDie = d;
+              }
+            },
+          });
+        }
         for (const mName of ['damage', 'directDamage', 'heal']) {
           const origFn = battle[mName];
           if (typeof origFn !== 'function') continue;
@@ -1884,7 +1973,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           const list = origFind.call(this, pokemon, callbackName, getKey);
           if (callbackName === 'onTakeItem' || !effectObj) return list;
           for (const h of list) {
-            if (!isOurs(h.effect, h.effectHolder) || h.__closedWrapped) continue;
+            if (!isOurs(h.effect, h.effectHolder, h.state) || h.__closedWrapped) continue;
             h.__closedWrapped = true;
             if (typeof h.callback !== 'function') { markActed(battle, battle.log.length, otherEvents.length); continue; }
             const origCb = h.callback;
@@ -1949,7 +2038,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           try {
             const holder = rest[1]?.side ? rest[1] : rest[0]?.target;
             const hasHandler = (rest[5] ?? effect?.[`on${eventid}`]) !== undefined;
-            if (!effectObj || !hasHandler || !isOurs(effect, holder) || eventid === 'TakeItem') {
+            if (!effectObj || !hasHandler || !isOurs(effect, holder, rest[0], rest[2]) || eventid === 'TakeItem') {
               return origSingle.call(this, eventid, effect, ...rest);
             }
             const modBefore = battle.event?.modifier;
@@ -2021,10 +2110,31 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           break;
         }
         if (stoppedAt >= 0) break;
+      } else if (acted && stream.battle && ci + 1 < patchedInput.length && stream.battle.log.length !== prevCheckedLogLen
+        && (!forceDice || [...forceDice.keys()].every(k => k < dice.length))) {
+        const battle = stream.battle;
+        prevCheckedLogLen = battle.log.length;
+        const vis = visibleLinesOf(battle.log, channel);
+        for (; checkedVis < vis.length && checkedVis < base.visLines.length && vis[checkedVis] === base.visLines[checkedVis]; checkedVis++);
+        if (checkedVis < vis.length && checkedVis < base.trustedLen) {
+          const exp = base.visLines[checkedVis];
+          const act = vis[checkedVis];
+          const open = battle.lastMoveLine;
+          const openBlocked = open >= 0 && visibleLinesOf(battle.log.slice(0, open), channel).length <= checkedVis;
+          const amendBlocked = act.startsWith('|move|') && checkedVis + 1 >= vis.length;
+          const tIdx = base.lineTurn[Math.min(checkedVis, base.lineTurn.length - 1)] ?? 0;
+          const preActBlocked = opts.preForced
+            && checkedVis < visibleLinesOf(battle.log.slice(0, Math.min(actedAt, volatileLockAt, disableLockAt)), channel).length;
+          if (!openBlocked && !amendBlocked && !preActBlocked
+            && !(exp && act && (sameButHp(exp, act) || amountOnly(exp, act) || isClosedOrderSwap(exp, act, base.wantTurns[tIdx] || [])))) {
+            stoppedAfterAct = true;
+            break;
+          }
+        }
       }
     }
     // Every input line read, none refused: no die is left to draw.
-    readAll = stoppedAt < 0 && divCmdIdx < 0;
+    readAll = stoppedAt < 0 && !stoppedAfterAct && divCmdIdx < 0;
     rawLog = [...(stream.battle?.log || [])];
   } catch {
     if (!rawLog.length && stream.battle?.log) rawLog = [...stream.battle.log];
@@ -2096,7 +2206,20 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     // A ruled-out prefix stands on every lookup through the last
     // possible amendment. Later handlers cannot change that prefix.
     preDiv.otherLooked = scopedOtherLooked(0, dependsTo - 1);
-    const later = dice.filter((d, j) => j > lastForced && d.mark.at < dependsTo && !(d.damageEndAt >= dependsTo)).map(dieOthers);
+    const later = [];
+    for (let j = lastForced + 1; j < dice.length; j++) {
+      const d = dice[j];
+      if (d.mark.at >= dependsTo || d.damageEndAt >= dependsTo) continue;
+      if (d.deadQuickClaw && !anyQuickClawEver) {
+        for (const pid of d.deadQuickClaw) {
+          let s = preDiv.otherLooked.get(pid);
+          if (!s) preDiv.otherLooked.set(pid, s = new Set());
+          s.add('#item:quickclaw');
+        }
+        continue;
+      }
+      later.push(dieOthers(d));
+    }
     if (later.some(o => o === null)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-fraction' };
     // The branch's own sweep must reach every die the line depends on, up to
     // where Showdown stops amending it, not only those before it was written.
@@ -2144,7 +2267,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   }
   const baseInfo = {
     acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
-    diceTrace: dice, actRawLine, actRawChoice, actUseMoveLine, actUseMoveChoice, firstDiv: divIdx, actVisMin, targetLooked,
+    diceTrace: dice, actRawLine, actRawChoice, actUseMoveLine, actUseMoveChoice, firstDiv: divIdx, actVisMin, targetLooked, anyQuickClawEver,
   };
 
   const sameDiePurpose = (a, b) => {
@@ -2166,6 +2289,14 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     for (let k = 0; k < dice.length; k++) {
       const d = dice[k];
       if (d.mark.at >= endAt || d.mark.at < actAt) continue;
+      if (d.deadQuickClaw && !anyQuickClawEver) {
+        for (const pid of d.deadQuickClaw) {
+          let s = childLooked.get(pid);
+          if (!s) childLooked.set(pid, s = new Set());
+          s.add('#item:quickclaw');
+        }
+        continue;
+      }
       if (skip(d)) continue;
       const others = othersOf(d);
       if (others === null) return { ...baseInfo, contradicted: false, why: `post-act-fraction (${diePurpose(d)}@${d.mark.at})` };
