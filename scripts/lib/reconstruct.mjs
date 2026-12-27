@@ -552,7 +552,7 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * Whether `orderNames` (a side's brought Pokemon in team-preview order) produces
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
-export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
+export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet, forPreview = false) {
   const users = (sheet?.members || []).filter(m => m.illusion);
   if (users.length !== 1) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
@@ -560,10 +560,16 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
-  let initialEntered = 0;
+  let initialEntered = 0, mayBeVisible = false;
   for (let i = 0; i < unmaskedLines.length; i++) {
-    // What it is shown as from here on can go by more than the order they stand in.
-    if (/Neutralizing Gas|Revival Blessing/.test(unmaskedLines[i])) return true;
+    // Keep every reading after suppression. When ordering guesses only,
+    // a later disguise can still say who was last, even if an earlier
+    // entrance in the open told us nothing.
+    if (unmaskedLines[i].includes('Revival Blessing')) return true;
+    if (unmaskedLines[i].includes('Neutralizing Gas')) {
+      if (!forPreview) return true;
+      mayBeVisible = true;
+    }
     const uParts = String(unmaskedLines[i]).split('|');
     const kind = uParts[1];
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
@@ -603,7 +609,7 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       const rParts = String(rawLines[i] || '').split('|');
       const rMatch = /^(p[1-4])[a-d]: (.+)$/.exec(rParts[2] || '');
       const shownName = rMatch ? rMatch[2] : realName;
-      if (disguisedAs !== shownName) return false;
+      if (disguisedAs !== shownName && !(mayBeVisible && shownName === zoroarkName)) return false;
     }
   }
   return true;
@@ -1172,7 +1178,7 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     const rest = [];
     for (const opt of options) {
       const names = [...front, ...opt.back, ...opt.ends].slice(0, state.sizes[sideId]).map(at => bench[at]);
-      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId])) fits.push(opt);
+      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId], true)) fits.push(opt);
       else rest.push(opt);
     }
     options.splice(0, options.length, ...fits, ...rest);
