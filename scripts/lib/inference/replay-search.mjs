@@ -2319,6 +2319,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // this turn. Save the new team's state there on its way through.
       snapshotHint: base?.built.report.diffs?.[0]?.turn,
     });
+    if(built.report.diffs[0]?.turn===19 && !globalThis.__logged){
+      console.error('capture19',JSON.stringify({formatid,observed,channel,playerNames,packedTeams,sampleSeed,guessed:['p1','p2'],pins:built.pins,sets:sets.map(team=>team.map(set=>({...set,boxes:set.boxes})))}));globalThis.__logged=true;
+    }
+
     if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
     learnShares(shares, built.log);
     for (const [who, max] of usualMaxima(built.log)) {
@@ -4251,6 +4255,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
       // A disabled move can have a powered alternative. A knockout
       // before it acts hides both the choice and the crystal.
+      if (d.turn === 19) console.error('order-at',JSON.stringify({lowest, latest, disabled, item:set.item,moves:set.moves,stock:slot.items.length,details:set.boxes}));
       if (slot.items.length && lowest > latest && disabled?.length) {
         for (const id of disabled) {
           if (place(dex.moves.get(id)) > latest) continue;
@@ -4259,6 +4264,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const trial = !done() && await test(replace(base.sets, slot, { item }), base);
             if (further()) return true;
             if (trial && better(trial.score, next.score)) next = trial;
+            if (d.turn === 19) console.error('powered-at',item,JSON.stringify(trial && difference(trial)));
             if (trial && requestOf(trial)?.lowest <= latest) break;
           }
         }
