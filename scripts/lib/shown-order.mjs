@@ -34,14 +34,21 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
   const pace = (one, { bare = false } = {}) => {
     if (!one || one.changed) return null;
     const by = bare ? 1 : STAGES[one.stage + 6] * (one.mon.status === 'par' ? 1 / 4 : 1);
-    const quick = Object.values(one.mon.species.abilities).some(a => ({ 'Swift Swim': 'RainDance', Chlorophyll: 'SunnyDay' })[a] === (weather || 'none'));
-    return { mon: one.mon, least: by, most: by * (quick ? 2 : 1) };
+    const abilities = Object.values(one.mon.species.abilities);
+    const quick = abilities.some(a => ({ 'Swift Swim': 'RainDance', Chlorophyll: 'SunnyDay' })[a] === (weather || 'none'));
+    const most = by * (quick ? 2 : 1);
+    // With no alternative ability the same bound applies at both ends,
+    // unless another ability could have suppressed the weather.
+    const certain = quick && !bare && abilities.length === 1 && !Object.values(active).some(x =>
+      x && (x.unknownAbility || Object.values(x.mon.species.abilities).some(a => dex.abilities.get(a).suppressWeather)));
+    return { mon: one.mon, least: certain ? most : by, most };
   };
   const paces = options => ({ p1: pace(active.p1, options), p2: pace(active.p2, options) });
   const before = (a, b, strictly = false) => { if (a && b && a.mon !== b.mon) rules.push([a, b, strictly]); };
   for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', on = ''] = line.split('|'), side = who.slice(0, 2), from = /\|\[from\] ?([^|]*)/.exec(line)?.[1] || '';
     const one = active[side];
+    if (one && (kind === '-transform' || kind === '-endability' || kind === '-ability' && from)) one.unknownAbility = true;
     // What the first of two replacements met as it came in stands before the other one.
     const met = last?.kind === 'switch' && (from === 'Spikes' || kind === '-weather' && from.startsWith('ability: '));
     if (kind === 'turn') {
