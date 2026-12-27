@@ -3726,6 +3726,10 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
         // channel, never to the battle log, and the turn simply does not
         // advance. Assert progress or it hangs unnoticed.
         state.unsatisfied = `turn ${k}: a choice was rejected - nothing advanced`;
+        if ((globalThis._seenOnly ??= new Set()) && !globalThis._seenOnly.has(k+' '+JSON.stringify(written))) {
+          globalThis._seenOnly.add(k+' '+JSON.stringify(written));
+          console.error('REFUSED', k, JSON.stringify(written), JSON.stringify(waiting.map(s=>[s.requestState,s.pokemon.map(p=>[p.name,p.fainted,p.illusion?.name,p.getMoves().map(x=>x.id)])])), JSON.stringify(plans[k].switches), JSON.stringify(choices.filter(x=>x.turn===0)));
+        }
         // The rejected *trial* can point the team search at an active
         // slot even when neither side has printed an action. This is
         // not an observation of the original battle.
