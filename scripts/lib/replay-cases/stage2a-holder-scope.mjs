@@ -170,4 +170,71 @@ export default async ({ played, bench }) => {
     if (prevVR === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS; else process.env.ENCOREABLE_VERIFY_ROWS = prevVR;
     if (prevVP === undefined) delete process.env.ENCOREABLE_VERIFY_PROBES; else process.env.ENCOREABLE_VERIFY_PROBES = prevVP;
   }
+
+  // 9. Status-berry, terrain-seed & HP-threshold static guards + exact
+  // isGrounded() lookups + cross-slot entry/disable pre-pass:
+  // (a) Singles: when paralysis & Electric Terrain occur on undamaged p2:0
+  // (holding ''), Cheri Berry, Lum Berry and Electric Seed are NOT treated as
+  // inert and ARE refuted, while unmatched Pecha Berry, Grassy Seed and Sitrus
+  // Berry remain possible and are statically proved inert in 0 events.
+  clearCensus();
+  const game9a = played('gen9ou', [
+    [{ species: 'Zapdos', ability: 'Pressure', item: '', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Electric Terrain', 'Thunder Wave'] }],
+    [{ species: 'Corviknight', ability: 'Pressure', item: '', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Roost', 'Protect'] }],
+  ], ['team 1', 'team 1'], [
+    ['move 1', 'move 2'], // Zapdos sets Electric Terrain; Corviknight Protects
+    ['move 2', 'move 1'], // Zapdos Thunder Waves Corviknight (paralyzes)
+  ], 1, '1,2,3,5');
+  const p2Read9a = setsFromLog(game9a.observed, 'p2', game9a.formatid, { standIn: true, channel: 1 }).sets;
+  const r9a = await inferSpreads({ ...game9a, sets: [game9a.sets[0], p2Read9a], known: [true, false], battleDate: '2026-12-20' });
+  const c9a = takeCensus().counts;
+  assert(r9a.complete, `expected complete rebuild for game9a, got ${r9a.stop}`);
+  assert((c9a['closed items statically inert by guard'] || 0) > 0, 'expected static guards to prove unmatched berries/seeds inert');
+  const eq9a0 = r9a.equipment.get('p2:0');
+  assert(!eq9a0.items.includes('Cheri Berry'), 'Cheri Berry must be refuted when p2:0 is paralyzed without curing');
+  assert(!eq9a0.items.includes('Lum Berry'), 'Lum Berry must be refuted when p2:0 is paralyzed without curing');
+  assert(!eq9a0.items.includes('Electric Seed'), 'Electric Seed must be refuted when Electric Terrain is active without consuming');
+  assert(eq9a0.items.includes('Pecha Berry'), 'Pecha Berry must remain possible when only paralysis occurred');
+  assert(eq9a0.items.includes('Grassy Seed'), 'Grassy Seed must remain possible when only Electric Terrain occurred');
+  assert(eq9a0.items.includes('Sitrus Berry'), 'Sitrus Berry must remain possible on undamaged p2:0');
+  assert(r9a.pokemon.find(p => p.id === 'p2:0').contains(game9a.sets[1][0].evs, game9a.sets[1][0].nature, game9a.sets[1][0].ivs), 'real game9a p2:0 spread must survive');
+
+  // (b) Soundness: when p2:0 actually holds Cheri Berry and cures paralysis,
+  // Cheri Berry and the real spread survive.
+  const game9b = played('gen9ou', [
+    [{ species: 'Clefable', ability: 'Unaware', item: '', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Thunder Wave', 'Protect'] }],
+    [{ species: 'Corviknight', ability: 'Pressure', item: 'Cheri Berry', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Drill Peck', 'Protect'] }],
+  ], ['team 1', 'team 1'], [
+    ['move 1', 'move 1'],
+    ['move 2', 'move 2'],
+  ], 1);
+  const p2Read9b = setsFromLog(game9b.observed, 'p2', game9b.formatid, { standIn: true, channel: 1 }).sets;
+  const r9b = await inferSpreads({ ...game9b, sets: [game9b.sets[0], p2Read9b], known: [true, false], battleDate: '2026-12-20' });
+  assert(r9b.complete, `expected complete rebuild for game9b, got ${r9b.stop}`);
+  assert(r9b.equipment.get('p2:0').items.includes('Cheri Berry'), 'real Cheri Berry must survive');
+  assert(r9b.pokemon.find(p => p.id === 'p2:0').contains(game9b.sets[1][0].evs, game9b.sets[1][0].nature, game9b.sets[1][0].ivs), 'real Cheri Berry spread must survive');
+
+  // (c) Doubles with Electric Terrain (calling isGrounded()): Electric Seed,
+  // Air Balloon and Assault Vest are refuted across both slots without
+  // isGrounded() triggering wildcard 248-item teammate combos.
+  const game9c = played('gen9doublesou', [
+    [
+      { species: 'Clefable', ability: 'Unaware', item: '', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Calm Mind', 'Protect'] },
+      { species: 'Zapdos', ability: 'Pressure', item: '', nature: 'Timid', evs: { hp: 252, spe: 252 }, moves: ['Electric Terrain', 'Protect'] },
+    ],
+    [
+      { species: 'Corviknight', ability: 'Pressure', item: '', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Drill Peck', 'Protect'] },
+      { species: 'Hydreigon', ability: 'Levitate', item: '', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Hyper Voice', 'Protect'] },
+    ],
+  ], ['team 12', 'team 12'], [
+    ['move 1, move 1', 'move 1 1, move 2'], // Zapdos sets Electric Terrain; Hydreigon Protects (refutes Assault Vest)
+  ], 1, '1,2,3,5');
+  const p2Read9c = setsFromLog(game9c.observed, 'p2', game9c.formatid, { standIn: true, channel: 1 }).sets;
+  const r9c = await inferSpreads({ ...game9c, sets: [game9c.sets[0], p2Read9c], known: [true, false], battleDate: '2026-12-20' });
+  assert(r9c.complete, `expected complete rebuild for game9c, got ${r9c.stop}`);
+  assert(!r9c.equipment.get('p2:0').items.includes('Electric Seed'), 'Electric Seed must be refuted on p2:0 in doubles');
+  assert(!r9c.equipment.get('p2:1').items.includes('Electric Seed'), 'Electric Seed must be refuted on p2:1 in doubles');
+  assert(!r9c.equipment.get('p2:1').items.includes('Assault Vest'), 'Assault Vest must be refuted on p2:1 after Protect in doubles');
+  assert(r9c.pokemon.find(p => p.id === 'p2:0').contains(game9c.sets[1][0].evs, game9c.sets[1][0].nature, game9c.sets[1][0].ivs), 'real game9c p2:0 spread must survive');
+  assert(r9c.pokemon.find(p => p.id === 'p2:1').contains(game9c.sets[1][1].evs, game9c.sets[1][1].nature, game9c.sets[1][1].ivs), 'real game9c p2:1 spread must survive');
 };

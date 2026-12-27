@@ -153,25 +153,39 @@ export function dancedAlong(lines, i) {
  */
 export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
-  return headed(lines.filter((line, i) => {
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || line.charCodeAt(0) !== 124) continue; // '|'
+    const sep = line.indexOf('|', 1);
+    const kind = sep < 0 ? line.slice(1) : line.slice(1, sep);
+    if (kind === 'player') {
+      if (!keepPlayerMetadata) continue;
+    } else if (ROOM_ONLY.has(kind)) {
+      continue;
+    }
     // Older switches could announce a cure after lethal damage. Keep the
     // ability in the source for set reading, skip the cure in the comparison.
-    if (!keepPlayerMetadata && line.startsWith('|-curestatus|')) {
-      const who = line.split('|')[2];
+    if (!keepPlayerMetadata && kind === '-curestatus') {
+      const sep2 = line.indexOf('|', sep + 1);
+      const who = sep2 < 0 ? line.slice(sep + 1) : line.slice(sep + 1, sep2);
       if (lines[i - 1] === `|-damage|${who}|0 fnt` && lines[i + 1] === `|faint|${who}` &&
-          lines[i + 2]?.startsWith('|-hint|Previously chosen switches continue') && line.includes('|[from] ability: ')) return false;
+          lines[i + 2]?.startsWith('|-hint|Previously chosen switches continue') && line.includes('|[from] ability: ')) continue;
     }
-    if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line) ||
-      !keepPlayerMetadata && UNTOLD.test(line)) return false;
-    const kind = line.split('|')[1];
-    return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
-  })).map((line, i, all) => {
-    // the server appends a rating field to |player| that the sim does not
-    if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
-    if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    line = inTodaysWords(dancedAlong(all, i));
-    return !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
-  });
+    if (RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line) || (!keepPlayerMetadata && UNTOLD.test(line))) continue;
+    kept.push(line);
+  }
+  const all = headed(kept);
+  const out = new Array(all.length);
+  for (let i = 0; i < all.length; i++) {
+    let line = all[i];
+    if (line.startsWith('|player|')) { out[i] = line.split('|').slice(0, 5).join('|'); continue; }
+    if (line.startsWith('|rule|')) { out[i] = line.replace(/é/g, 'e'); continue; }
+    if (line.startsWith('|move|') || line.startsWith('|cant|')) line = dancedAlong(all, i);
+    line = inTodaysWords(line);
+    out[i] = !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
+  }
+  return out;
 }
 
 /** Every order of `items`, the given one first. */

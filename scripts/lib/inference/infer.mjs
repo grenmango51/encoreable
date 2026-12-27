@@ -1231,10 +1231,18 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     s.add(name);
   };
   const moveInfoByPid = new Map();
+  const seenTerrains = new Set();
   const moveInfoOf = pid => {
     let info = moveInfoByPid.get(pid);
     if (!info) moveInfoByPid.set(pid, info = emptyMoveInfo());
     return info;
+  };
+  const recordMonState = (pid, mon) => {
+    if (!pid || !mon) return;
+    const info = moveInfoOf(pid);
+    if (mon.status) info.seenStatuses.add(mon.status);
+    if (mon.volatiles?.confusion) info.seenConfusion = true;
+    if (mon.hp < mon.maxhp) info.seenDamaged = true;
   };
   const pidOfMon = mon => {
     if (!mon?.side) return null;
@@ -1258,6 +1266,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
         const info = moveInfoOf(pid);
         if (mon.species?.num) info.seenNums.add(mon.species.num);
         if (mon.baseSpecies?.num) info.seenNums.add(mon.baseSpecies.num);
+        recordMonState(pid, mon);
         if (typeof mon.formeChange === 'function') {
           const origForme = mon.formeChange;
           mon.formeChange = function (...fArgs) {
@@ -1291,13 +1300,31 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
       lookups = installClosedLookups(battle, addLooked);
       const origRunEvent = battle.runEvent;
       battle.runEvent = function (eventid, target, source, effect, ...rest) {
+        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
         if ((eventid === 'BasePower' || eventid === 'ModifyDamage') && effect?.effectType === 'Move') {
           const aPid = pidOfMon(target);
           const dPid = pidOfMon(source);
           if (aPid) recordMoveEvent(moveInfoOf(aPid), 'attack', effect);
           if (dPid) recordMoveEvent(moveInfoOf(dPid), 'defend', effect);
+        } else if (eventid === 'TryPrimaryHit' && effect?.effectType === 'Move') {
+          const aPid = pidOfMon(source);
+          if (aPid) recordMoveEvent(moveInfoOf(aPid), 'attack', effect);
         }
-        return origRunEvent.call(this, eventid, target, source, effect, ...rest);
+        if (target?.side) recordMonState(pidOfMon(target), target);
+        if (source?.side) recordMonState(pidOfMon(source), source);
+        const ret = origRunEvent.call(this, eventid, target, source, effect, ...rest);
+        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+        if (target?.side) recordMonState(pidOfMon(target), target);
+        return ret;
+      };
+      const origSingleEventB = battle.singleEvent;
+      battle.singleEvent = function (eventid, effect, effectState, target, ...rest) {
+        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+        if (target?.side) recordMonState(pidOfMon(target), target);
+        const ret = origSingleEventB.call(this, eventid, effect, effectState, target, ...rest);
+        if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+        if (target?.side) recordMonState(pidOfMon(target), target);
+        return ret;
       };
       beforeImmediateLeads(battle, attach);
     }
@@ -1358,7 +1385,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
     }
     return { everDamaged, lastHpStr, lastHpVisIdx, lastHpLine };
   };
-  return { rawInput, rawLog, visLines, trustedLen, wantTurns, lineTurn, baseDice, lookedByPid, moveInfoByPid, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close, sets, probeCache };
+  return { rawInput, rawLog, visLines, trustedLen, wantTurns, lineTurn, baseDice, lookedByPid, moveInfoByPid, seenTerrains, observedChoices, cmdRawStart, hpBeforeLine, nameToPid, witnessesFor, close, sets, probeCache };
 }
 
 function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = true) {
@@ -1459,6 +1486,30 @@ function mergeLooked(into, from) {
   }
   return grew;
 }
+function mergeSet(into, from) {
+  let grew = false;
+  for (const v of from || []) if (!into.has(v)) { into.add(v); grew = true; }
+  return grew;
+}
+function mergeMoveInfo(into, from) {
+  let grew = false;
+  for (const [pid, src] of from || []) {
+    let dst = into.get(pid);
+    if (!dst) into.set(pid, dst = emptyMoveInfo());
+    if (mergeSet(dst.attackTypes, src.attackTypes)) grew = true;
+    if (mergeSet(dst.attackCats, src.attackCats)) grew = true;
+    if (src.attackVarType && !dst.attackVarType) { dst.attackVarType = true; grew = true; }
+    if (src.attackVarCat && !dst.attackVarCat) { dst.attackVarCat = true; grew = true; }
+    if (mergeSet(dst.defendTypes, src.defendTypes)) grew = true;
+    if (src.defendVarType && !dst.defendVarType) { dst.defendVarType = true; grew = true; }
+    if (mergeSet(dst.seenNums, src.seenNums)) grew = true;
+    if (src.transformed && !dst.transformed) { dst.transformed = true; grew = true; }
+    if (mergeSet(dst.seenStatuses, src.seenStatuses)) grew = true;
+    if (src.seenConfusion && !dst.seenConfusion) { dst.seenConfusion = true; grew = true; }
+    if (src.seenDamaged && !dst.seenDamaged) { dst.seenDamaged = true; grew = true; }
+  }
+  return grew;
+}
 
 // Every outcome a die could have shown besides its own: null when they
 // cannot be listed (a draw of a fraction), none when it had no other. A
@@ -1509,6 +1560,10 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         const slim = {
           acted: res.acted,
           effectActed: res.effectActed,
+          xReadStat: res.xReadStat,
+          xDrewRng: res.xDrewRng,
+          xReadUnknownMoves: res.xReadUnknownMoves,
+          xReadHp: res.xReadHp,
           divIdx: res.divIdx,
           divCmdIdx: res.divCmdIdx,
           contradicted: res.contradicted,
@@ -1519,6 +1574,8 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
           ours: res.ours,
           why: res.why,
           otherLooked: res.otherLooked,
+          otherMoveInfo: res.otherMoveInfo,
+          seenTerrains: res.seenTerrains,
           targetLooked: res.targetLooked,
           targetMoveInfo: res.targetMoveInfo,
         };
@@ -1538,6 +1595,9 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   // What the teammates' handlers were asked on every live run: a proof over
   // their values tries each value one of them reads.
   const looked = new Map([...top.otherLooked].map(([pid, names]) => [pid, new Set(names)]));
+  const moveInfos = new Map();
+  mergeMoveInfo(moveInfos, top.otherMoveInfo);
+  const terrains = new Set(top.seenTerrains || []);
   const stack = [{ forced: new Map(opts.forceDice || []), res: top, fromSeq: 0 }];
   while (stack.length) {
     const { forced, res, fromSeq } = stack.pop();
@@ -1570,7 +1630,11 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         count('closed runs before the act, dice forced events', eventsNow() - preEv);
         // A branch the replay rules out was ruled out on the teammate values
         // it read: another of theirs could keep it.
-        if (alt.preDiv) mergeLooked(looked, alt.otherLooked);
+        if (alt.preDiv) {
+          mergeLooked(looked, alt.otherLooked);
+          mergeMoveInfo(moveInfos, alt.otherMoveInfo);
+          mergeSet(terrains, alt.seenTerrains);
+        }
         if (alt.preDiv === 'proved') continue;
         // Shown otherwise before the act, but a later die's outcome could
         // bring the replay's line back: those outcomes are tried.
@@ -1578,12 +1642,14 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
         if (!alt.contradicted) return unproved(`pre-dice-alt (${diePurpose(d)}@${d.mark.at}=${v}: ${alt.why})`);
         if (top.ours && !alt.ours) return unproved(`pre-dice-alt not the candidate's line (${diePurpose(d)}@${d.mark.at}=${v})`);
         mergeLooked(looked, alt.otherLooked);
+        mergeMoveInfo(moveInfos, alt.otherMoveInfo);
+        mergeSet(terrains, alt.seenTerrains);
         stack.push({ forced: fd, res: alt, fromSeq: seq + 1 });
       }
     }
   }
   if (runs) count('closed pre-act dice runs', runs);
-  return storeCache({ ...top, otherLooked: looked });
+  return storeCache({ ...top, otherLooked: looked, otherMoveInfo: moveInfos, seenTerrains: terrains });
 }
 
 function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches = [], opts = {}) {
@@ -1676,7 +1742,29 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // Every name Showdown asked the holder's handlers for, its own field's
   // reads included.
   const targetLooked = new Set();
-  const targetMoveInfo = emptyMoveInfo();
+  const otherMoveInfo = new Map();
+  const seenTerrains = new Set();
+  const moveInfoOfC = pid => {
+    let info = otherMoveInfo.get(pid);
+    if (!info) otherMoveInfo.set(pid, info = emptyMoveInfo());
+    return info;
+  };
+  const targetMoveInfo = moveInfoOfC(targetPid);
+  const pidOfMonC = mon => {
+    if (!mon?.side) return null;
+    const idx = rosterIndexOf(mon);
+    return idx >= 0 ? `${mon.side.id}:${idx}` : null;
+  };
+  const recordMonStateC = (pid, mon) => {
+    if (!pid || !mon) return;
+    const info = moveInfoOfC(pid);
+    if (mon.status) info.seenStatuses.add(mon.status);
+    if (mon.volatiles?.confusion) info.seenConfusion = true;
+    if (!info.seenDamaged) {
+      aliveCheckDepth++;
+      try { if (mon.hp < mon.maxhp) info.seenDamaged = true; } finally { aliveCheckDepth--; }
+    }
+  };
   const addOtherLooked = (pid, name) => {
     if (pid === targetPid) targetLooked.add(name);
     if (pid === targetPid && ((isAbility && name.startsWith('#ability:')) || (!isAbility && name.startsWith('#item:')))) return;
@@ -1766,6 +1854,31 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         const pid = `${side.id}:${mIdx}`;
         const isTarget = p === capturedMon;
         lookups.hookMon(p, pid);
+        const mInfo = moveInfoOfC(pid);
+        if (p.species?.num) mInfo.seenNums.add(p.species.num);
+        if (p.baseSpecies?.num) mInfo.seenNums.add(p.baseSpecies.num);
+        recordMonStateC(pid, p);
+        if (!isTarget) {
+          if (typeof p.formeChange === 'function') {
+            const origFormeO = p.formeChange;
+            p.formeChange = function (...fArgs) {
+              const out = origFormeO.apply(this, fArgs);
+              if (this.species?.num) mInfo.seenNums.add(this.species.num);
+              if (this.baseSpecies?.num) mInfo.seenNums.add(this.baseSpecies.num);
+              return out;
+            };
+          }
+          if (typeof p.transformInto === 'function') {
+            const origTransO = p.transformInto;
+            p.transformInto = function (...tArgs) {
+              mInfo.transformed = true;
+              const out = origTransO.apply(this, tArgs);
+              if (this.species?.num) mInfo.seenNums.add(this.species.num);
+              if (this.baseSpecies?.num) mInfo.seenNums.add(this.baseSpecies.num);
+              return out;
+            };
+          }
+        }
         if (p.item === 'quickclaw') anyQuickClawEver = true;
         if (effectObj || battle.gen <= 3) {
           const watchPropEq = (prop, trackTransfer, trackQc) => {
@@ -1958,11 +2071,32 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           }
           return pushDie.apply(this, rows);
         };
+        // Showdown edits the last move line after writing it (`attrLastMove`,
+        // `retargetLastMove`: a `[miss]` after the accuracy roll) until the
+        // move finishes or the next move line takes its place, and can take an
+        // animation line out.
+        let moveLine = battle.lastMoveLine;
+        Object.defineProperty(battle, 'lastMoveLine', {
+          configurable: true, enumerable: true,
+          get() { return moveLine; },
+          set(v) {
+            if (moveLine >= 0 && v !== moveLine) {
+              if (v < 0 || this.log.length <= moveLine) logSpliced = true;
+              else if (!moveLineFinal.has(moveLine)) moveLineFinal.set(moveLine, this.log.length);
+            }
+            moveLine = v;
+          },
+        });
         const origUseMove = battle.actions.useMove;
         battle.actions.useMove = function (...args) {
           const prev = curUseMoveId;
           curUseMoveId = ++useMoveSeq;
-          try { return origUseMove.apply(this, args); } finally { curUseMoveId = prev; }
+          try { return origUseMove.apply(this, args); } finally {
+            curUseMoveId = prev;
+            if (prev === 0 && moveLine >= 0 && !moveLineFinal.has(moveLine) && battle.log.length > moveLine) {
+              moveLineFinal.set(moveLine, battle.log.length);
+            }
+          }
         };
         const origSecondaries = battle.actions.secondaries;
         battle.actions.secondaries = function (...args) {
@@ -2052,21 +2186,6 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           };
           applyForced();
         }
-        // Showdown edits the last move line after writing it (`attrLastMove`,
-        // `retargetLastMove`: a `[miss]` after the accuracy roll) until the
-        // next move line takes its place, and can take an animation line out.
-        let moveLine = battle.lastMoveLine;
-        Object.defineProperty(battle, 'lastMoveLine', {
-          configurable: true, enumerable: true,
-          get() { return moveLine; },
-          set(v) {
-            if (moveLine >= 0 && v !== moveLine) {
-              if (v < 0 || this.log.length <= moveLine) logSpliced = true;
-              else if (!moveLineFinal.has(moveLine)) moveLineFinal.set(moveLine, this.log.length);
-            }
-            moveLine = v;
-          },
-        });
         if (hpInject?.afterHpLine) {
           const origAdd = battle.add;
           battle.add = function (...args) {
@@ -2099,11 +2218,22 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         lookups = installClosedLookups(battle, addOtherLooked);
         const origRunEventC = battle.runEvent;
         battle.runEvent = function (eventid, target, source, effect, ...rest) {
-          if ((eventid === 'BasePower' || eventid === 'ModifyDamage') && effect?.effectType === 'Move' && capturedMon) {
-            if (target === capturedMon) recordMoveEvent(targetMoveInfo, 'attack', effect);
-            if (source === capturedMon) recordMoveEvent(targetMoveInfo, 'defend', effect);
+          if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+          if ((eventid === 'BasePower' || eventid === 'ModifyDamage') && effect?.effectType === 'Move') {
+            const aPid = pidOfMonC(target);
+            const dPid = pidOfMonC(source);
+            if (aPid) recordMoveEvent(moveInfoOfC(aPid), 'attack', effect);
+            if (dPid) recordMoveEvent(moveInfoOfC(dPid), 'defend', effect);
+          } else if (eventid === 'TryPrimaryHit' && effect?.effectType === 'Move') {
+            const aPid = pidOfMonC(source);
+            if (aPid) recordMoveEvent(moveInfoOfC(aPid), 'attack', effect);
           }
-          return origRunEventC.call(this, eventid, target, source, effect, ...rest);
+          if (target?.side) recordMonStateC(pidOfMonC(target), target);
+          if (source?.side) recordMonStateC(pidOfMonC(source), source);
+          const ret = origRunEventC.call(this, eventid, target, source, effect, ...rest);
+          if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+          if (target?.side) recordMonStateC(pidOfMonC(target), target);
+          return ret;
         };
         const origFind = battle.findPokemonEventHandlers;
         battle.findPokemonEventHandlers = function (pokemon, callbackName, getKey) {
@@ -2192,10 +2322,15 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           const savedAlive = aliveCheckDepth;
           aliveCheckDepth = 0;
           try {
+            if (this.field?.terrain) seenTerrains.add(this.field.terrain);
             const holder = rest[1]?.side ? rest[1] : rest[0]?.target;
+            if (holder?.side) recordMonStateC(pidOfMonC(holder), holder);
             const hasHandler = (rest[5] ?? effect?.[`on${eventid}`]) !== undefined;
             if (!effectObj || !hasHandler || !isOurs(effect, holder, rest[0], rest[2]) || eventid === 'TakeItem') {
-              return origSingle.call(this, eventid, effect, ...rest);
+              const ret = origSingle.call(this, eventid, effect, ...rest);
+              if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+              if (holder?.side) recordMonStateC(pidOfMonC(holder), holder);
+              return ret;
             }
             const modBefore = battle.event?.modifier;
             const logBefore = battle.log.length;
@@ -2209,6 +2344,8 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             ourDepth++;
             let ret;
             try { ret = origSingle.call(this, eventid, effect, ...rest); } finally { ourDepth--; }
+            if (this.field?.terrain) seenTerrains.add(this.field.terrain);
+            if (holder?.side) recordMonStateC(pidOfMonC(holder), holder);
             if (capturedMon && holder === capturedMon && battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
             const readMovesAfter = xReadUnknownMoves;
             const volChanged = volBefore !== null && snapVolatiles(rest[1]) !== volBefore;
@@ -2261,7 +2398,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           if (vis[checkedVis] === base.visLines[checkedVis]) continue;
           // A move line Showdown can still amend is read again once it stops.
           const open = battle.lastMoveLine;
-          if (open >= 0 && visibleLinesOf(battle.log.slice(0, open), channel).length === checkedVis) break;
+          if (open >= 0 && !moveLineFinal.has(open) && visibleLinesOf(battle.log.slice(0, open), channel).length === checkedVis) break;
           stoppedAt = checkedVis;
           break;
         }
@@ -2276,7 +2413,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
           const exp = base.visLines[checkedVis];
           const act = vis[checkedVis];
           const open = battle.lastMoveLine;
-          const openBlocked = open >= 0 && visibleLinesOf(battle.log.slice(0, open), channel).length <= checkedVis;
+          const openBlocked = open >= 0 && !moveLineFinal.has(open) && visibleLinesOf(battle.log.slice(0, open), channel).length <= checkedVis;
           const amendBlocked = act.startsWith('|move|') && checkedVis + 1 >= vis.length;
           const tIdx = base.lineTurn[Math.min(checkedVis, base.lineTurn.length - 1)] ?? 0;
           const preActBlocked = opts.preForced
@@ -2329,7 +2466,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     const divRaw = rawAtVisible(vis, k);
     // The teammate values every read of the run asked for: a verdict that
     // discards the run stands on them as one that keeps it does.
-    const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: scopedOtherLooked(0, Infinity) };
+    const preDiv = { contradicted: false, firstDiv: k, diceTrace: dice, actRawLine: divRaw, actRawChoice: divRaw, otherLooked: scopedOtherLooked(0, Infinity), otherMoveInfo, seenTerrains };
     if (expected === undefined || actual === undefined) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-truncated' };
     // A line taken out moves the indices the dice were marked with.
     if (logSpliced) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-log-spliced' };
@@ -2424,7 +2561,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     reordered = true;
   }
   const baseInfo = {
-    acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
+    acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), otherMoveInfo, seenTerrains, divIdx, divCmdIdx,
     diceTrace: dice, actRawLine, actRawChoice, actUseMoveLine, actUseMoveChoice, firstDiv: divIdx, actVisMin, targetLooked, targetMoveInfo, anyQuickClawEver,
   };
 
@@ -2480,9 +2617,17 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       const altEv = eventsNow();
       const alt = guardedClosedCandidate(formatid, dex, base, candSets, channel, known, targetSide, targetIdx, field, val, extraPatches, { ...opts, forceDice: new Map([...(opts.forceDice || []), ...fd]), sweptDice: post });
       count('closed runs after the act, dice forced events', eventsNow() - altEv);
+      if (alt.preDiv === 'proved') {
+        mergeLooked(childLooked, alt.otherLooked);
+        mergeMoveInfo(childMoveInfo, alt.otherMoveInfo);
+        mergeSet(childTerrains, alt.seenTerrains);
+        continue;
+      }
       if (!alt.contradicted) return { ...baseInfo, contradicted: false, why: `post-dice-alt (${alt.why})` };
       childrenOurs &&= (alt.ours || (alt.extraQuiet && alt.kind === 'line'));
       mergeLooked(childLooked, alt.otherLooked);
+      mergeMoveInfo(childMoveInfo, alt.otherMoveInfo);
+      mergeSet(childTerrains, alt.seenTerrains);
     }
     return undefined;
   };
@@ -2490,7 +2635,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let childrenOurs = true;
   // What the teammates were asked for on the runs this one's verdict stands on.
   const childLooked = new Map();
+  const childMoveInfo = new Map();
+  const childTerrains = new Set();
   const withChildren = looked => { const out = new Map(); mergeLooked(out, looked); mergeLooked(out, childLooked); return out; };
+  const withChildMoveInfo = () => { const out = new Map(); mergeMoveInfo(out, otherMoveInfo); mergeMoveInfo(out, childMoveInfo); return out; };
+  const withChildTerrains = () => { const out = new Set(seenTerrains); mergeSet(out, childTerrains); return out; };
 
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
   const fainting = l => /\|0 fnt(?:\||$)/.test(l);
@@ -2511,7 +2660,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity,
       d => (!prefixMatches && d.from === 16 && d.to === -1) || (d.isDamageRoll && !d.hitSub));
     if (unresolved) return unresolved;
-    return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), contradicted: true, kind: 'choice', turn: refusedTurn, ours: childrenOurs && (holderActed || lockActed) };
+    return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), otherMoveInfo: withChildMoveInfo(), seenTerrains: withChildTerrains(), contradicted: true, kind: 'choice', turn: refusedTurn, ours: childrenOurs && (holderActed || lockActed) };
   }
   // A refused choice the replay never showed (a flinch, a stand-in for a
   // choice the log hides) says nothing about the candidate: the real player
@@ -2689,13 +2838,15 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       if (!wRes.contradicted) return { ...baseInfo, contradicted: false, why: 'hp-witness-alt' };
       childrenOurs &&= wRes.ours;
       mergeLooked(childLooked, wRes.otherLooked);
+      mergeMoveInfo(childMoveInfo, wRes.otherMoveInfo);
+      mergeSet(childTerrains, wRes.seenTerrains);
     }
   }
 
   // Whether the candidate's own handler printed the line that differs: a
   // run that changed other values too refutes only by such a line.
   const reads = scopedOtherLooked(reordered || amended ? 0 : actedEventIdx, divRawAt - 1);
-  return { ...baseInfo, otherLooked: withChildren(reads), contradicted: true, kind: 'line', divIdx, expected, actual, ours: oursLine && childrenOurs, extraQuiet: Boolean(extraTargets) && !extraTouched };
+  return { ...baseInfo, otherLooked: withChildren(reads), otherMoveInfo: withChildMoveInfo(), seenTerrains: withChildTerrains(), contradicted: true, kind: 'line', divIdx, expected, actual, ours: oursLine && childrenOurs, extraQuiet: Boolean(extraTargets) && !extraTouched };
 }
 
 // Pure numeric modifier hooks that only shift damage, stats, accuracy or crit
@@ -2784,16 +2935,18 @@ function staticDexMeta(dex) {
   if (meta) return meta;
   const typeMutators = new Set();
   const catMutators = new Set();
+  const terrainSetters = new Set();
   for (const [kind, table] of [['ability', dex.abilities], ['item', dex.items]]) {
     for (const eff of table.all()) {
       for (const k of Object.keys(eff)) {
         if (!k.startsWith('on') || typeof eff[k] !== 'function') continue;
+        const s = String(eff[k]);
         if (k.includes('ModifyType')) typeMutators.add(`${kind}:${eff.id}`);
         if (k.includes('ModifyMove')) {
-          const s = String(eff[k]);
           if (/\btype\b/.test(s)) typeMutators.add(`${kind}:${eff.id}`);
           if (/\bcategory\b/.test(s)) catMutators.add(`${kind}:${eff.id}`);
         }
+        if (/\bsetTerrain\s*\(/.test(s)) terrainSetters.add(`${kind}:${eff.id}`);
       }
     }
   }
@@ -2818,6 +2971,14 @@ function staticDexMeta(dex) {
         }
       }
     }
+    if (fns.length === 1 && fns[0] === 'onSourceTryPrimaryHit') {
+      const src = String(item.onSourceTryPrimaryHit);
+      const gm = /if\s*\(\s*target\s*===\s*source\s*\|\|\s*move\.category\s*===\s*["']Status["'][^)]*\)\s*return;\s*if\s*\(\s*move\.type\s*===\s*["']([A-Z][a-z]+)["']\s*&&\s*source\.useItem\(\)\s*\)\s*\{/.exec(src);
+      if (gm) {
+        itemGuards.set(item.id, { kind: 'atkType', type: gm[1], events: new Set(['SourceTryPrimaryHit']), pure: false });
+        continue;
+      }
+    }
     if (fns.includes('onSourceModifyDamage') && fns.every(k => k === 'onSourceModifyDamage' || k === 'onEat')) {
       const src = String(item.onSourceModifyDamage);
       const cond = wholeBodyIfCondition(src);
@@ -2827,6 +2988,55 @@ function staticDexMeta(dex) {
           itemGuards.set(item.id, { kind: 'defType', type: tm[1], events: new Set(['SourceModifyDamage']), pure: false });
           continue;
         }
+      }
+    }
+    if (fns.includes('onUpdate') && fns.every(k => k === 'onUpdate' || k === 'onEat' || k === 'onAfterSetStatus')) {
+      const cond = wholeBodyIfCondition(String(item.onUpdate));
+      if (cond) {
+        const stParts = splitTopLevel(cond, '||');
+        const statuses = stParts.map(p => /^pokemon\.status\s*===\s*["']([a-z]+)["']$/.exec(p)?.[1]).filter(Boolean);
+        if (statuses.length === stParts.length && statuses.length > 0 && !fns.includes('onAfterSetStatus')) {
+          itemGuards.set(item.id, { kind: 'status', statuses: new Set(statuses), events: new Set(['Update']), pure: false });
+          continue;
+        }
+        if (/^pokemon\.volatiles\[["']confusion["']\]$/.test(cond) && !fns.includes('onAfterSetStatus')) {
+          itemGuards.set(item.id, { kind: 'confusion', events: new Set(['Update']), pure: false });
+          continue;
+        }
+        if (/^pokemon\.status\s*\|\|\s*pokemon\.volatiles\[["']confusion["']\]$/.test(cond)) {
+          itemGuards.set(item.id, { kind: 'anyStatus', events: new Set(['Update', 'AfterSetStatus']), pure: false });
+          continue;
+        }
+      }
+    }
+    if (fns.length === 2 && fns.includes('onStart') && fns.includes('onTerrainChange')) {
+      const c1 = wholeBodyIfCondition(String(item.onStart));
+      const c2 = wholeBodyIfCondition(String(item.onTerrainChange));
+      const t1 = c1 && /^!pokemon\.ignoringItem\(\)\s*&&\s*this\.field\.isTerrain\(["']([a-z]+)["']\)$/.exec(c1)?.[1];
+      const t2 = c2 && /^this\.field\.isTerrain\(["']([a-z]+)["']\)$/.exec(c2)?.[1];
+      if (t1 && t1 === t2) {
+        itemGuards.set(item.id, { kind: 'terrain', terrain: t1, events: new Set(['Start', 'TerrainChange']), pure: false });
+        continue;
+      }
+    }
+    const hpHook = fns.includes('onUpdate') ? 'onUpdate' : fns.includes('onResidual') ? 'onResidual' : null;
+    if (hpHook && fns.every(k => k === hpHook || k === 'onEat' || k === 'onTryEatItem')) {
+      const cond = wholeBodyIfCondition(String(item[hpHook]));
+      if (cond) {
+        const parts = splitTopLevel(cond, '||');
+        if (parts.length && parts.every(p => splitTopLevel(p, '&&').some(c => /^pokemon\.hp\s*<=?\s*pokemon\.maxhp\s*\/\s*[2-9]\d*$/.test(c)))) {
+          itemGuards.set(item.id, { kind: 'damaged', events: new Set([hpHook.slice(2)]), pure: false });
+          continue;
+        }
+      }
+    }
+    if (fns.length === 2 && fns.includes('onFractionalPriority') && fns.includes('onEat')) {
+      const src = String(item.onFractionalPriority);
+      const hpIdx = src.indexOf('pokemon.hp');
+      if (hpIdx >= 0 && /pokemon\.hp\s*<=\s*pokemon\.maxhp\s*\/\s*[2-9]\d*/.test(src)
+        && !/\b(?:useItem|eatItem|boost|heal|damage|add|setStatus|addVolatile)\b/.test(src.slice(0, hpIdx))) {
+        itemGuards.set(item.id, { kind: 'damaged', events: new Set(['FractionalPriority']), pure: false });
+        continue;
       }
     }
     if (item.itemUser?.length) {
@@ -2846,7 +3056,7 @@ function staticDexMeta(dex) {
       }
     }
   }
-  meta = { typeMutators, catMutators, itemGuards };
+  meta = { typeMutators, catMutators, terrainSetters, itemGuards };
   STATIC_DEX_META.set(dex, meta);
   return meta;
 }
@@ -2861,6 +3071,9 @@ function emptyMoveInfo() {
     defendVarType: false,
     seenNums: new Set(),
     transformed: false,
+    seenStatuses: new Set(),
+    seenConfusion: false,
+    seenDamaged: false,
   };
 }
 
@@ -2937,12 +3150,14 @@ function refuteClosedEquipment({
   let anyTypeMutator = false;
   let anyCatMutator = false;
   let anyImposter = false;
+  let anyTerrainSetter = false;
   const checkMutator = (kind, val) => {
     const id = toID(val);
     if (!id) return;
     const key = `${kind}:${id}`;
     if (dexMeta.typeMutators.has(key)) anyTypeMutator = true;
     if (dexMeta.catMutators.has(key)) anyCatMutator = true;
+    if (dexMeta.terrainSetters.has(key)) anyTerrainSetter = true;
     if (kind === 'ability' && id === 'imposter') anyImposter = true;
   };
   for (const team of bestSets) {
@@ -2956,7 +3171,7 @@ function refuteClosedEquipment({
     for (const a of survivingAbilities.get(pid) || []) checkMutator('ability', a);
     for (const it of survivingItems.get(pid) || []) checkMutator('item', it);
   }
-  const staticGuardStatus = (val, looked, moveInfo) => {
+  const staticGuardStatus = (val, looked, moveInfo, terrains = base.seenTerrains, forOther = false) => {
     if (!val || !looked || !moveInfo) return null;
     const id = toID(val);
     const guard = dexMeta.itemGuards.get(id);
@@ -2989,6 +3204,27 @@ function refuteClosedEquipment({
     if (guard.kind === 'defType') {
       if (anyTypeMutator || moveInfo.defendVarType) return null;
       if (!moveInfo.defendTypes.has(guard.type)) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'status') {
+      if (![...guard.statuses].some(st => moveInfo.seenStatuses.has(st))) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'confusion') {
+      if (!moveInfo.seenConfusion) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'anyStatus') {
+      if (!looked.has('AfterSetStatus') && !moveInfo.seenStatuses.size && !moveInfo.seenConfusion) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'terrain') {
+      if (anyTerrainSetter) return null;
+      if (!terrains?.has(guard.terrain)) return 'inert';
+      return null;
+    }
+    if (guard.kind === 'damaged') {
+      if (!moveInfo.seenDamaged) return 'inert';
       return null;
     }
     if (guard.kind === 'user') {
@@ -3069,24 +3305,31 @@ function refuteClosedEquipment({
     // run that asks for more widens the combinations, and they are tried again.
     const lookedAll = new Map();
     mergeLooked(lookedAll, r0.otherLooked);
+    const moveInfoAll = new Map();
+    mergeMoveInfo(moveInfoAll, r0.otherMoveInfo);
+    const terrainsAll = new Set(r0.seenTerrains || []);
     const tried = new Set();
     for (;;) {
     const otherSlots = [];
     for (const { s: os, i: oi } of fielded) {
       const opid = `p${os + 1}:${oi}`;
       const oLook = lookedAll.get(opid);
+      const oInfo = moveInfoAll.get(opid);
       for (const ofield of ['ability', 'item']) {
         if (os === s && oi === i && (ofield === field || ownFixed)) continue;
         const oList = (ofield === 'item' ? survivingItems : survivingAbilities).get(opid) || [];
         if (oList.length <= 1) continue;
         const oBase = teams[os][oi][ofield] || '';
-        const active = oList.filter(v => v && effectMatchesLooked(dex, ofield, v, oLook));
-        const baseBears = Boolean(oBase && effectMatchesLooked(dex, ofield, oBase, oLook));
+        const bears = v => Boolean(v && effectMatchesLooked(dex, ofield, v, oLook)
+          && (ofield !== 'item' || staticGuardStatus(v, oLook, oInfo, terrainsAll, true) !== 'inert'));
+        const active = oList.filter(bears);
+        const baseBears = bears(oBase);
         if (!active.length && !baseBears) continue;
         // Values with no handler for anything the run looked at all play
         // alike: one of them stands for the rest, beside the base and
         // every value that bears.
-        const inert = oList.find(v => v && toID(v) !== toID(oBase) && !effectMatchesLooked(dex, ofield, v, oLook));
+        const inert = oList.find(v => v && toID(v) !== toID(oBase) && !effectMatchesLooked(dex, ofield, v, oLook))
+          || oList.find(v => v && toID(v) !== toID(oBase) && !bears(v));
         const bearingVals = [oBase, ...(oList.includes('') ? [''] : []), ...active, ...(inert && baseBears ? [inert] : [])];
         const unique = [...new Map(bearingVals.map(v => [toID(v), v])).values()];
         const bearing = new Set([...active, ...(baseBears ? [oBase] : [])].map(toID));
@@ -3179,6 +3422,8 @@ function refuteClosedEquipment({
       }
       if (!rc.contradicted || !rc.ours) return { refuted: false, why: `combo (${rc.why ?? "not the candidate's line"}): ${JSON.stringify(patches)}` };
       if (mergeLooked(lookedAll, rc.otherLooked)) grew = true;
+      if (mergeMoveInfo(moveInfoAll, rc.otherMoveInfo)) grew = true;
+      if (mergeSet(terrainsAll, rc.seenTerrains)) grew = true;
     }
     if (!grew) return { refuted: true };
     }
@@ -3242,23 +3487,23 @@ function refuteClosedEquipment({
         && !effectMatchesLooked(dex, field, val, rb.targetLooked);
     });
     const staticInert = val => field === 'item' && Boolean(val)
-      && staticGuardStatus(val, looked, baseMoveInfo) === 'inert'
+      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains) === 'inert'
       && holderAbilities.every(abil => {
         if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
         const rb = baseRun(abil);
         return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
           && (!effectMatchesLooked(dex, 'item', val, rb.targetLooked)
-            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo) === 'inert');
+            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains) === 'inert');
       });
     const staticActivePure = val => field === 'item' && Boolean(val)
-      && staticGuardStatus(val, looked, baseMoveInfo) === 'activePure'
+      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains) === 'activePure'
       && holderAbilities.every(abil => {
         if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
         const rb = baseRun(abil);
         return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
           && !stage2ARefutable(dex, 'item', val, rb.targetLooked)
           && (!effectMatchesLooked(dex, 'item', val, rb.targetLooked)
-            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo) === 'activePure');
+            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains) === 'activePure');
       });
 
     // Whether the rebuild's own value did anything: one that did nothing
@@ -3275,6 +3520,8 @@ function refuteClosedEquipment({
         if (quiet) inertSet.add(toID(baseVal));
       }
     }
+
+    const baseIsInert = !baseVal || inertSet.has(toID(baseVal));
 
     // Order refutable (log-emitting / choice-disabling / state-mutating) items
     // ahead of pure numeric modifiers, and prioritize items from the format's
@@ -3309,13 +3556,13 @@ function refuteClosedEquipment({
           debug(pid, field, val, 'never looked at');
           continue;
         }
-        if (val && staticInert(val)) {
+        if (val && baseIsInert && staticInert(val)) {
           inertSet.add(toID(val));
           count('closed items statically inert by guard');
           debug(pid, field, val, 'statically inert by guard');
           continue;
         }
-        if (val && staticActivePure(val)) {
+        if (val && baseIsInert && staticActivePure(val)) {
           count('closed pure modifiers skipped by matched guard');
           debug(pid, field, val, 'active pure modifier skipped');
           continue;
@@ -3339,7 +3586,12 @@ function refuteClosedEquipment({
           continue;
         }
         const valEv = eventsNow();
-        const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [], { within: withinBudget });
+        // Bound any single item's pre/post-dice and teammate sweep so one
+        // expensive sweep cannot consume the slot's budget and starve later
+        // priority items (Assault Vest, Life Orb, Leftovers, Choice items).
+        const perValCap = field === 'item' ? Math.max(30 * runCost, Math.floor(curCap / 3)) : curCap;
+        const valWithin = () => withinBudget() && (eventsNow() - valEv) < perValCap;
+        const r0 = guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, [], { within: valWithin });
         // An item is tried with each of its holder's own abilities: a pair
         // goes when its run contradicts the replay under every combination
         // of the other hidden slots, and the item when every pair goes. It
@@ -3355,18 +3607,18 @@ function refuteClosedEquipment({
         let pairsLeft = 0;
         const tryPair = (abil) => {
           const own = field === 'item' && toID(abil) !== toID(baseAbil) ? [[s, i, { ability: abil }]] : [];
-          const r = own.length ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, own, { within: withinBudget }) : r0;
+          const r = own.length ? guardedClosedCandidate(formatid, dex, base, bestSets, channel, known, s, i, field, val, own, { within: valWithin }) : r0;
           if (own.length && valBears(r)) bearsAny = true;
           if (r.divIdx < base.visLines.length) ranOut = false;
           if (!r.contradicted) return { refuted: false, why: r.why, at: r.divIdx };
           if (own.length && !r.ours) return { refuted: false, why: `not the item's own line (${JSON.stringify(r.expected)} -> ${JSON.stringify(r.actual)})`, at: r.divIdx };
           const pEv = eventsNow();
-          try { return proveRefuted(s, i, field, val, r, own); } finally { count('closed 2A proofs over the other hidden slots events', eventsNow() - pEv); }
+          try { return proveRefuted(s, i, field, val, r, own, valWithin); } finally { count('closed 2A proofs over the other hidden slots events', eventsNow() - pEv); }
         };
         const pairs = field === 'item' ? ownAbilities : [null];
         const outcomes = [];
         for (const abil of pairs) {
-          if (!withinBudget()) { outcomes.push({ abil, refuted: false, why: 'budget' }); bearsAny = true; continue; }
+          if (!valWithin()) { outcomes.push({ abil, refuted: false, why: 'budget' }); bearsAny = true; continue; }
           outcomes.push({ abil, ...tryPair(abil) });
         }
         // A run that stopped early proves nothing of what the value would do
@@ -3396,9 +3648,23 @@ function refuteClosedEquipment({
       if (kept.length) survMap.set(pid, kept);
     };
 
+    const isEntryItem = val => {
+      if (!val) return false;
+      const it = dex.items.get(val);
+      return Boolean(it?.exists && (typeof it.onStart === 'function' || typeof it.onSwitchIn === 'function'
+        || typeof it.onTerrainChange === 'function' || typeof it.onDisableMove === 'function'));
+    };
     const priorityList = field === 'item' ? orderedList.filter(v => isPriorityItem(v, looked, priorItems)) : orderedList;
+    const entryList = field === 'item' ? priorityList.filter(isEntryItem) : [];
+    const restPriorityList = field === 'item' ? priorityList.filter(v => !isEntryItem(v)) : priorityList;
     const tailList = field === 'item' ? orderedList.filter(v => !isPriorityItem(v, looked, priorItems)) : [];
-    return { runAll: () => runValues(orderedList), runPriority: () => runValues(priorityList), runTail: cap => runValues(tailList, cap), hasTail: tailList.length > 0 };
+    return {
+      runAll: () => runValues(orderedList),
+      runEntry: () => { if (entryList.length) runValues(entryList); },
+      runPriority: () => runValues(restPriorityList),
+      runTail: cap => runValues(tailList, cap),
+      hasTail: tailList.length > 0,
+    };
   };
 
   // The caller closes the base: Stage 2B's probes still read HP witnesses
@@ -3409,9 +3675,9 @@ function refuteClosedEquipment({
       const cap = Math.max(100_000, Math.floor(eventCap * (runsFor.get(`${pid}|ability`) || 0) / Math.max(1, totalRuns)));
       makeSlotRunner(s, i, 'ability', cap)?.runAll();
     }
-    // Two-phase item scheduling: test usage/format-common and directly-matched
-    // items across every fielded slot first so a `#item:*` wildcard on one slot
-    // cannot starve common refutable items on teammates.
+    // Two-phase item scheduling: test entry-announcement items across all slots
+    // first so teammates' Air Balloon/Booster Energy/Seeds are eliminated before
+    // combo proofs, then remaining priority items, then the long tail.
     const itemRunners = [];
     const remainingAfterAbil = Math.max(100_000, eventCap - (eventsNow() - startEv));
     for (const { s, i } of fielded) {
@@ -3421,6 +3687,7 @@ function refuteClosedEquipment({
       const runner = makeSlotRunner(s, i, 'item', pCap);
       if (runner) itemRunners.push(runner);
     }
+    for (const runner of itemRunners) runner.runEntry();
     for (const runner of itemRunners) runner.runPriority();
     for (const runner of itemRunners) {
       if (runner.hasTail) runner.runTail(eventCap);

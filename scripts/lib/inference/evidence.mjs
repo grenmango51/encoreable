@@ -52,6 +52,7 @@ const { BattleStream, Side, toID } = require('pokemon-showdown');
 // nothing about how much: a read of HP made inside it is not counted as a damage
 // calculation reading HP, for every HP state a row is handed is at least 1
 // (one that is not is never merged with another).
+const LIVENESS = Symbol.for('encoreable.liveness');
 let livenessDepth = 0;
 {
   const allies = Side.prototype.allies;
@@ -60,6 +61,7 @@ let livenessDepth = 0;
     livenessDepth++;
     try { return allies.call(this, all, ...rest); } finally { livenessDepth--; }
   };
+  Side.prototype.allies[LIVENESS] = delta => { livenessDepth += delta; };
 }
 
 export let reusedRowEvents = 0;
@@ -5418,8 +5420,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   for (const rec of recs) {
     const h = hidden?.[rec.id];
     if (!h) continue;
-    if (h.items?.length > 1) hiddenSlots.push({ rec, kind: 'item', ids: [...new Set(h.items.map(x => toID(x)))] });
-    if (h.abilities?.length > 1) hiddenSlots.push({ rec, kind: 'ability', ids: [...new Set(h.abilities.map(x => toID(x)))] });
+    const p = rec.pokemon;
+    if (h.items?.length > 1) {
+      hiddenSlots.push({ rec, kind: 'item', ids: [...new Set(h.items.map(x => toID(x)))], setRaw: p.set.item, setId: toID(p.set.item) });
+    }
+    if (h.abilities?.length > 1) {
+      hiddenSlots.push({ rec, kind: 'ability', ids: [...new Set(h.abilities.map(x => toID(x)))], setRaw: p.set.ability, setId: toID(p.set.ability), bySpecies: new Map() });
+    }
   }
   // The slots that can bear on a run right now: an active Pokemon's, while it
   // still holds the item it began with, and has the ability its set gives it
@@ -5436,22 +5443,44 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     try { return liveSlotsNow(includeInactive); } finally { ownReads--; }
   };
   const liveSlotsNow = includeInactive => {
-    const out = hiddenSlots.flatMap((slot) => {
+    const out = [];
+    for (let i = 0; i < hiddenSlots.length; i++) {
+      const slot = hiddenSlots[i];
       const p = slot.rec.pokemon;
-      if (!includeInactive && (!p.isActive || p.fainted)) return [];
-      if (slot.kind === 'item') return toID(p.item) === toID(p.set.item) ? [slot] : [];
-      if (moved(p) || toID(p.ability) !== toID(p.set.ability)) return [];
-      const now = new Set(Object.values(p.species.abilities || {}).map(a => toID(a)));
-      const ids = slot.ids.filter(a => now.has(a));
-      return ids.length > 1 ? [{ ...slot, ids }] : [];
-    });
-    for (const side of battle.sides) {
-      for (const p of side.active) {
+      if (!includeInactive && (!p.isActive || p.fainted)) continue;
+      if (slot.kind === 'item') {
+        const curItem = p.item || '';
+        const setId = p.set.item === slot.setRaw ? slot.setId : toID(p.set.item);
+        if (curItem === setId || toID(curItem) === setId) out.push(slot);
+        continue;
+      }
+      if (moved(p)) continue;
+      const curAbil = p.ability || '';
+      const setId = p.set.ability === slot.setRaw ? slot.setId : toID(p.set.ability);
+      if (curAbil !== setId && toID(curAbil) !== setId) continue;
+      const sp = p.species;
+      let filtered = slot.bySpecies.get(sp);
+      if (filtered === undefined) {
+        const now = new Set(Object.values(sp.abilities || {}).map(a => toID(a)));
+        const ids = slot.ids.filter(a => now.has(a));
+        filtered = ids.length > 1 ? { rec: slot.rec, kind: 'ability', ids } : null;
+        slot.bySpecies.set(sp, filtered);
+      }
+      if (filtered) out.push(filtered);
+    }
+    const sides = battle.sides;
+    for (let si = 0; si < sides.length; si++) {
+      const side = sides[si];
+      const active = side.active;
+      for (let ai = 0; ai < active.length; ai++) {
+        const p = active[ai];
         if (!p || p.fainted || !moved(p)) continue;
+        const pAbil = toID(p.ability);
         const ids = new Set();
-        for (const slot of hiddenSlots) {
-          if (slot.kind === 'ability' && toID(slot.rec.pokemon.set.ability) === toID(p.ability)) {
-            for (const id of slot.ids) ids.add(id);
+        for (let i = 0; i < hiddenSlots.length; i++) {
+          const slot = hiddenSlots[i];
+          if (slot.kind === 'ability' && slot.setId === pAbil) {
+            for (let j = 0; j < slot.ids.length; j++) ids.add(slot.ids[j]);
           }
         }
         if (ids.size > 1) out.push({ rec: byPokemon.get(p) || { pokemon: p, id: `${side.id}: ${p.name}` }, kind: 'ability', ids: [...ids] });

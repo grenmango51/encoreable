@@ -1825,6 +1825,18 @@ export function rememberEmptyHandlers(battle, verify) {
     if (!found.length) markEmpty(entry, id);
     else for (let i = 0; i < found.length; i++) handlers.push(found[i]);
   };
+  const hasAnyKey = obj => {
+    for (const _ in obj) return true;
+    return false;
+  };
+  const LIVENESS = Symbol.for('encoreable.liveness');
+  const liveness = Side.prototype.allies[LIVENESS];
+  const isAlive = p => {
+    if (!p) return false;
+    if (!liveness) return !!p.hp;
+    liveness(1);
+    try { return !!p.hp; } finally { liveness(-1); }
+  };
   const events = function (target, event, source) {
     if (this !== battle || battle.sides.length > 2 || battle.events ||
         Array.isArray(target) || target instanceof Side) return findAll.call(this, target, event, source);
@@ -1838,21 +1850,49 @@ export function rememberEmptyHandlers(battle, verify) {
       const entry = entryOf(target);
       ask(handlers, target, entry, on, onId, askedFn, skippedFn);
       if (prefixed) {
-        // Through the simulator's own methods: an evidence pass tells their
-        // question, who is left standing, from a reading of HP.
-        const allies = target.alliesAndSelf();
-        for (let i = 0; i < allies.length; i++) {
-          const p = allies[i];
-          const its = p === target ? entry : entryOf(p);
-          ask(handlers, p, its, ally, allyId, askedFn, skippedFn);
-          ask(handlers, p, its, any, anyId, askedFn, skippedFn);
-        }
-        const foes = target.foes();
-        for (let i = 0; i < foes.length; i++) {
-          const p = foes[i];
-          const its = entryOf(p);
-          ask(handlers, p, its, foe, foeId, askedFn, skippedFn);
-          ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+        // Through the simulator's own methods when wrapped; on standard 2-side
+        // battles with unwrapped prototype methods, scan active slots directly
+        // while preserving evidence's liveness depth around the hp check.
+        const fast = battle.gameType !== 'multi' && battle.gameType !== 'freeforall'
+          && target.alliesAndSelf === Pokemon.prototype.alliesAndSelf
+          && target.foes === Pokemon.prototype.foes
+          && side.allies === Side.prototype.allies
+          && side.foes === Side.prototype.foes
+          && side.activeTeam === Side.prototype.activeTeam
+          && side.foe?.allies === Side.prototype.allies
+          && side.foe?.activeTeam === Side.prototype.activeTeam;
+        if (fast) {
+          const ownActive = side.active;
+          for (let i = 0; i < ownActive.length; i++) {
+            const p = ownActive[i];
+            if (!isAlive(p)) continue;
+            const its = p === target ? entry : entryOf(p);
+            ask(handlers, p, its, ally, allyId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+          const foeActive = side.foe.active;
+          for (let i = 0; i < foeActive.length; i++) {
+            const p = foeActive[i];
+            if (!isAlive(p)) continue;
+            const its = entryOf(p);
+            ask(handlers, p, its, foe, foeId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+        } else {
+          const allies = target.alliesAndSelf();
+          for (let i = 0; i < allies.length; i++) {
+            const p = allies[i];
+            const its = p === target ? entry : entryOf(p);
+            ask(handlers, p, its, ally, allyId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+          const foes = target.foes();
+          for (let i = 0; i < foes.length; i++) {
+            const p = foes[i];
+            const its = entryOf(p);
+            ask(handlers, p, its, foe, foeId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
         }
       }
     }
@@ -1861,6 +1901,7 @@ export function rememberEmptyHandlers(battle, verify) {
       const sides = battle.sides;
       for (let i = 0; i < sides.length; i++) {
         const each = sides[i];
+        if (!hasAnyKey(each.sideConditions)) continue;
         const entry = conditionsOf(each, memory.side, each.sideConditions, '', '');
         if (!entry.ids.length) continue;
         if (each === side) askSide(handlers, each, entry, on, onId);
