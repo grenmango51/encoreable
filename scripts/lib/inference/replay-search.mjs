@@ -5560,8 +5560,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const previous = turns[diff.turn][diff.index - 1]?.split('|');
         if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
           const { hits, splits } = await hitsOf(best, diff);
-          const giver = hits.find(h => h.turn === diff.turn && h.index === diff.index)?.given?.slot;
-          if (giver && !giver.pinned && !giver.max) {
+          const hit = hits.find(h => h.turn === diff.turn && h.index === diff.index);
+          const giver = hit?.given?.slot;
+          // With a free target maximum, fit the recipient before spending
+          // a round of trials on the giver. Revisit both in the repair order.
+          if (giver && !giver.pinned && !giver.max && (!hit.target || hit.target.max || order === 'repair')) {
             const nearby = slot => nearbyHp(formatid, best.sets[slot.s][slot.i], training);
             const patches = nearby(giver);
             for (const patch of patches) if (await tryChange(giver, patch)) break experiments;
