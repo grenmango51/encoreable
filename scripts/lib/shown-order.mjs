@@ -47,15 +47,18 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
     if (kind === 'turn') {
       if (ended) weather = '';
       for (const x of Object.values(active)) if (x.later) { x.stage = Math.min(6, x.stage + x.later); x.later = 0; }
-      Object.assign(turn, { acts: [], before: paces(), off: false, encored: null });
+      Object.assign(turn, { acts: [], before: paces(), off: false, encored: null, departed: null });
       fallen = {}; last = null;
     } else if (kind === 'switch' || kind === 'drag') {
       // Take two voluntary switches by those leaving, or two
       // replacements by those that fainted.
       const leaving = fallen[side] || (!fallen.p1 && !fallen.p2 && !turn.off && !turn.acts.length && turn.before?.[side]);
       if (kind === 'switch' && leaving && !from) {
-        if (last?.kind === 'switch' && last.side !== side) before(last.pace, leaving);
+        // Entry announcements can separate two voluntary switches.
+        const prior = fallen[side] ? last : turn.departed;
+        if (prior?.kind === 'switch' && prior.side !== side) before(prior.pace, leaving);
         last = { kind: 'switch', side, pace: leaving };
+        if (!fallen[side]) turn.departed = last;
       } else last = null;
       const kept = from === 'Baton Pass' ? one?.stage : 0;
       if (turn.acts.length < 2) turn.off ||= kind === 'drag';
