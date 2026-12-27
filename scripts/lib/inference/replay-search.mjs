@@ -4995,10 +4995,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
     };
+    // A holder can take its first hit long before it deals one.
+    // Ask about equipment over the whole prefix once for all holders.
+    const hitQuestions = new WeakMap();
     const offerItems = async (gear, start, slot, own) => {
-      const line = turns[own[0].turn][own[0].index];
-      const { equipment } = await statHints(start, slots, channel, { turn: own[0].turn, index: own[0].index, expected: line, actual: line }, false);
-      const asked = new Set([...equipment.get(`${slot.side}:${slot.i}`)?.values() || []].flatMap(looked => [...looked]));
+      if (!hitQuestions.has(start)) {
+        const questions = new Map();
+        await playedAgain(start, difference(start).turn, battle => installClosedLookups(battle, (pid, event) => {
+          if (event === '#grounded' || event === '#item:*') return;
+          if (!questions.has(pid)) questions.set(pid, new Set());
+          questions.get(pid).add(event);
+        }));
+        hitQuestions.set(start, questions);
+      }
+      const asked = hitQuestions.get(start).get(`${slot.side}:${slot.i}`);
       // One that does nothing can be what a hit asks for as well.
       const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
       offer(gear, slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
