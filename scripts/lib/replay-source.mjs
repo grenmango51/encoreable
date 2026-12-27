@@ -1964,8 +1964,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         const own = [...options].filter(move => callerNeedsOwnMove(dex, formatid, from.slice(6), move));
         if (own.length) mon.calledOne = own;
       } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
-        // A move called from the user's own slots (as by Sleep Talk).
-        addMove(movesetOf(sKey), p[3]);
+        // A move called from the user's own slots can also show that
+        // a ban on that move came after the replay.
+        addMove(movesetOf(sKey), p[3], false, lines[idx]);
       }
     }
     // `|cant|X|ability: A|Move|[of] Y` - Armor Tail, Queenly Majesty, Dazzling,
