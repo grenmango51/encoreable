@@ -738,8 +738,11 @@ function announcedAbilityOf(diff, candSets, observed, formatid) {
 // What a handler can change on a Pokemon it is handed without printing or
 // returning anything: the moves it disables and the volatiles it starts or
 // ends (a choice lock).
-function snapMon(p) {
-  return `${Object.keys(p.volatiles || {}).join(',')}|${p.moveSlots.map(m => (m.disabled ? 1 : 0)).join('')}`;
+function snapVolatiles(p) {
+  return Object.keys(p.volatiles || {}).join(',');
+}
+function snapDisabled(p) {
+  return p.moveSlots.map(m => (m.disabled ? 1 : 0)).join('');
 }
 
 function snapPlain(o) {
@@ -1315,14 +1318,28 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
 }
 
 function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = true) {
-  // A Champions HP boundary cannot certify a refutation over unknown IVs.
-  if (trainingFor(battle.format.id).evs) return null;
+  const training = trainingFor(battle.format.id);
   const hpSpecies = mon.species;
+  const startSpecies = battle.dex.species.get(set.species);
+  if (hpSpecies.baseStats.hp !== startSpecies.baseStats.hp || mon.maxhp !== mon.baseMaxhp) return null;
   const baseEvs = fullEvs(set.evs);
+  const baseIvs = set.ivs || {};
   const ms = [];
-  for (let v = 0; v < SPAN; v++) {
-    const M = battle.statModify(hpSpecies.baseStats, { ...set, evs: { ...baseEvs, hp: v } }, 'hp');
-    if (!ms.includes(M)) ms.push(M);
+  if (hpSpecies.maxHP) {
+    ms.push(hpSpecies.maxHP);
+  } else if (training.evs) {
+    const maxInput = training.ivCap + Math.floor(training.cap / 4);
+    for (let v = 0; v <= maxInput; v++) {
+      const iv = Math.min(v, training.ivCap);
+      const ev = 4 * Math.max(0, v - training.ivCap);
+      const M = battle.statModify(hpSpecies.baseStats, { ...set, evs: { ...baseEvs, hp: ev }, ivs: { ...baseIvs, hp: iv } }, 'hp');
+      if (!ms.includes(M)) ms.push(M);
+    }
+  } else {
+    for (let v = 0; v < SPAN; v++) {
+      const M = battle.statModify(hpSpecies.baseStats, { ...set, evs: { ...baseEvs, hp: v } }, 'hp');
+      if (!ms.includes(M)) ms.push(M);
+    }
   }
   ms.sort((a, b) => a - b);
   if (!everDamaged) {
@@ -1341,8 +1358,9 @@ function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = t
   try {
     for (const M of ms) {
       const est = Math.round((M * obsNum) / 100);
-      const lo = Math.max(1, est - 3);
-      const hi = Math.min(M, est + 3);
+      const pad = Math.ceil(M / 100) + 2;
+      const lo = Math.max(1, est - pad);
+      const hi = Math.min(M, est + pad);
       mon.maxhp = M;
       mon.baseMaxhp = M;
       for (let h = lo; h <= hi; h++) {
@@ -1379,10 +1397,13 @@ function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = t
   add(minR);
   add(maxR);
   add(matches.find(([M, h]) => h === M));
+  add(matches.find(([M, h]) => h < M));
   add(matches.find(([M, h]) => h > Math.floor(M / 2)));
   add(matches.find(([M, h]) => h <= Math.floor(M / 2)));
   add(matches.find(([M, h]) => h > Math.floor(M / 3)));
+  add(matches.find(([M, h]) => h <= Math.floor(M / 3)));
   add(matches.find(([M, h]) => h > Math.floor(M / 4)));
+  add(matches.find(([M, h]) => h <= Math.floor(M / 4)));
   add(matches[0]);
   add(matches[matches.length - 1]);
   return [...picked.values()];
@@ -1430,6 +1451,7 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   const cap = opts.within ? 512 : 64;
   const unproved = why => ({ ...top, contradicted: false, why, otherLooked: new Map() });
   const actOf = r => (r.kind === 'choice' ? r.actRawChoice : r.actRawLine);
+  const actMoveOf = r => (r.kind === 'choice' ? r.actUseMoveChoice : r.actUseMoveLine);
   let runs = 0;
   // What the teammates' handlers were asked on every live run: a proof over
   // their values tries each value one of them reads.
@@ -1438,9 +1460,15 @@ function guardedClosedCandidate(formatid, dex, base, candSets, channel, known, t
   while (stack.length) {
     const { forced, res, fromSeq } = stack.pop();
     const actRaw = actOf(res);
+    const actMove = actMoveOf(res);
     for (let seq = fromSeq; seq < res.diceTrace.length; seq++) {
       const d = res.diceTrace[seq];
       if (d.mark.at >= actRaw || forced.has(seq)) continue;
+      // A visible damage roll (no Substitute) whose target's HP is exact in
+      // this view, or from an earlier move outside the candidate's own act,
+      // only shifts damage amounts already constrained by the replay (and by
+      // hpBoundaryWitnesses when the candidate reads its own HP).
+      if (d.isDamageRoll && !d.hitSub && (d.exactTarget || (d.useMoveId > 0 && d.useMoveId !== actMove))) continue;
       const others = dieOthers(d);
       if (others === null) return unproved(`pre-act-fraction (${diePurpose(d)}@${d.mark.at})`);
       for (const v of others) {
@@ -1489,15 +1517,25 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // until a choice is refused, which it then explains.
   let lockActed = false;
   let holderActed = false;
-  let lockAt = Infinity;
+  // Persistent locks (volatiles like choicelock) anchor at their first write;
+  // per-request move disables (Assault Vest) are recomputed fresh each turn
+  // and only affect a turn whose choice is refused.
+  let volatileLockAt = Infinity;
+  let disableLockAt = Infinity;
+  let volatileLockMoveId = 0;
+  let disableLockMoveId = 0;
   let actedAt = Infinity;
+  let actUseMoveId = 0;
   let actedEventIdx = Infinity;
+  let useMoveSeq = 0;
+  let curUseMoveId = 0;
   const markActed = (battle, atLog = battle?.log?.length ?? 0, atEv = otherEvents.length) => {
     // A nested handler can finish first, after its caller already wrote
     // a line. Include the outer call's dice and lookup interval too.
     if (!acted || atLog < actedAt || (atLog === actedAt && atEv < actedEventIdx)) {
       actedAt = atLog;
       actedEventIdx = atEv;
+      actUseMoveId = curUseMoveId;
     }
     acted = true;
     effectActed = true;
@@ -1513,6 +1551,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // before Adaptability's STAB. A Speed read before the act only orders what
   // follows, and a difference in order is set aside on its own.
   const hiddenStatReads = [];
+  const unknownHpEvents = [];
   let xReadUnknownMoves = false;
   const xReadHp = new Set();
   const xReadMaxHp = new Set();
@@ -1553,6 +1592,12 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   let refusedMoveDisabled = false;
   let divCmdIdx = -1;
   let capturedMon = null;
+  let inGetDamage = 0;
+  let inRandomizer = 0;
+  const damageTargetStack = [];
+  const pendingDamageReads = [];
+  const pendingDamageDice = [];
+  const secStack = [];
   const forceDice = opts.forceDice || null;
   const hpInject = opts.hpInject || null;
   const ohkoBoost = opts.ohkoBoost || null;
@@ -1621,7 +1666,15 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             p[mName] = function (...mArgs) {
               if (ourDepth > 0) xReadStat = true;
               const value = origM.apply(this, mArgs);
-              if (ourDepth === 0) hiddenStatReads.push([battle.log.length, acted, toID(mArgs[0])]);
+              if (ourDepth === 0) {
+                const entry = [battle.log.length, acted, toID(mArgs[0]), false];
+                if (inGetDamage > 0 && mName === 'calculateStat') {
+                  entry[3] = !damageTargetStack.at(-1)?.volatiles?.substitute;
+                  pendingDamageReads.push(entry);
+                } else {
+                  hiddenStatReads.push(entry);
+                }
+              }
               return value;
             };
           }
@@ -1635,6 +1688,8 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
                 if (ourDepth > 0 && aliveCheckDepth === 0) {
                   xReadHp.add(pid);
                   if (hpProp !== 'hp') xReadMaxHp.add(pid);
+                } else if (ourDepth === 0 && aliveCheckDepth === 0 && hpProp !== 'hp') {
+                  unknownHpEvents.push(battle.log.length);
                 }
                 return cur;
               },
@@ -1686,8 +1741,95 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         const pushDie = dice.push;
         dice.push = function (...rows) {
           if (ourDepth > 0) xDrewRng = true;
+          if (inGetDamage > 0 && inRandomizer > 0) {
+            const dmgTarget = damageTargetStack.at(-1);
+            const hitSub = Boolean(dmgTarget?.volatiles?.substitute);
+            const exactTarget = Boolean(dmgTarget?.side && (channel === 3 || (channel > 0 && dmgTarget.side.n === channel - 1)));
+            for (const row of rows) {
+              row.isDamageRoll = true;
+              row.hitSub = hitSub;
+              row.exactTarget = exactTarget;
+              row.useMoveId = curUseMoveId;
+              pendingDamageDice.push(row);
+            }
+          }
+          const secFrame = secStack.at(-1);
+          if (secFrame && secFrame.inHit === 0) {
+            for (const row of rows) {
+              if (row.from === 100 && row.to === -1 && !row.chance) {
+                if (secFrame.selfChance !== undefined) {
+                  row.chance = true;
+                  row.chanceNum = Math.ceil(secFrame.selfChance);
+                } else if (secFrame.list) {
+                  const sec = secFrame.list[secFrame.idx++];
+                  if (sec) {
+                    const overflow = Boolean((sec.boosts || sec.self) && battle.gen <= 8);
+                    const rawChance = typeof sec.chance === 'undefined' ? 100 : (overflow ? sec.chance % 256 : sec.chance);
+                    row.chance = true;
+                    row.chanceNum = Math.ceil(rawChance);
+                  }
+                }
+              }
+            }
+          }
           return pushDie.apply(this, rows);
         };
+        const origUseMove = battle.actions.useMove;
+        battle.actions.useMove = function (...args) {
+          const prev = curUseMoveId;
+          curUseMoveId = ++useMoveSeq;
+          try { return origUseMove.apply(this, args); } finally { curUseMoveId = prev; }
+        };
+        const origSecondaries = battle.actions.secondaries;
+        battle.actions.secondaries = function (...args) {
+          secStack.push({ list: null, idx: 0, inHit: 0 });
+          try { return origSecondaries.apply(this, args); } finally { secStack.pop(); }
+        };
+        const origSelfDrops = battle.actions.selfDrops;
+        battle.actions.selfDrops = function (targets, source, move, moveData, ...rest) {
+          const selfChance = typeof moveData?.self?.chance === 'undefined' ? 100 : moveData.self.chance;
+          secStack.push({ selfChance, inHit: 0 });
+          try { return origSelfDrops.call(this, targets, source, move, moveData, ...rest); } finally { secStack.pop(); }
+        };
+        const origMoveHit = battle.actions.moveHit;
+        battle.actions.moveHit = function (...args) {
+          const top = secStack.at(-1);
+          if (top) top.inHit++;
+          try { return origMoveHit.apply(this, args); } finally { if (top) top.inHit--; }
+        };
+        const origGetDamage = battle.actions.getDamage;
+        battle.actions.getDamage = function (source, target, ...rest) {
+          inGetDamage++;
+          damageTargetStack.push(target);
+          try { return origGetDamage.call(this, source, target, ...rest); } finally {
+            damageTargetStack.pop();
+            inGetDamage--;
+            if (inGetDamage === 0) {
+              const endAt = battle.log.length;
+              while (pendingDamageReads.length) {
+                const entry = pendingDamageReads.pop();
+                entry[0] = endAt;
+                hiddenStatReads.push(entry);
+              }
+              while (pendingDamageDice.length) {
+                pendingDamageDice.pop().damageEndAt = endAt;
+              }
+            }
+          }
+        };
+        const origRandomizer = battle.randomizer;
+        battle.randomizer = function (...args) {
+          inRandomizer++;
+          try { return origRandomizer.apply(this, args); } finally { inRandomizer--; }
+        };
+        for (const mName of ['damage', 'directDamage', 'heal']) {
+          const origFn = battle[mName];
+          if (typeof origFn !== 'function') continue;
+          battle[mName] = function (...args) {
+            unknownHpEvents.push(battle.log.length);
+            return origFn.apply(this, args);
+          };
+        }
         if (forceDice) {
           const firstOrd = rngState.draws - dice.length;
           applyForced = () => {
@@ -1757,14 +1899,16 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
               const trapBefore = callArgs[0]?.side ? `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` : null;
               const snaps = callArgs.map(a => (a && typeof a === 'object' && !a.sides && !a.side && !a.pokemon ? snapPlain(a) : null));
               const readMovesBefore = xReadUnknownMoves;
-              const monSnaps = callArgs.map(a => (a?.side && a.moveSlots ? snapMon(a) : null));
+              const volSnaps = callArgs.map(a => (a?.side && a.moveSlots ? snapVolatiles(a) : null));
+              const disSnaps = callArgs.map(a => (a?.side && a.moveSlots ? snapDisabled(a) : null));
               xReadUnknownMoves = readMovesBefore;
               ourDepth++;
               let ret;
               try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
               if (capturedMon && h.effectHolder === capturedMon && battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
               const readMovesAfter = xReadUnknownMoves;
-              const monChanged = monSnaps.some((s, idx) => s !== null && snapMon(callArgs[idx]) !== s);
+              const volChanged = volSnaps.some((s, idx) => s !== null && snapVolatiles(callArgs[idx]) !== s);
+              const disChanged = disSnaps.some((s, idx) => s !== null && snapDisabled(callArgs[idx]) !== s);
               xReadUnknownMoves = readMovesAfter;
               if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
                 || (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0]))
@@ -1773,7 +1917,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
                 markActed(battle, logBefore, evBefore);
                 if (capturedMon && h.effectHolder === capturedMon) holderActed = true;
               }
-              if (monChanged && capturedMon && h.effectHolder === capturedMon) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
+              if ((volChanged || disChanged) && capturedMon && h.effectHolder === capturedMon) {
+                lockActed = true;
+                if (volChanged && logBefore < volatileLockAt) { volatileLockAt = logBefore; volatileLockMoveId = curUseMoveId; }
+                if (!volChanged) { disableLockAt = logBefore; disableLockMoveId = curUseMoveId; }
+              }
               return ret;
             };
           }
@@ -1783,7 +1931,15 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
         battle.runEvent = function (...args) {
           const savedAlive = aliveCheckDepth;
           aliveCheckDepth = 0;
-          try { return origRunEvent.apply(this, args); } finally { aliveCheckDepth = savedAlive; }
+          try {
+            const ret = origRunEvent.apply(this, args);
+            const top = secStack.at(-1);
+            if (top && top.inHit === 0 && top.selfChance === undefined && args[0] === 'ModifySecondaries') {
+              top.list = Array.isArray(ret) ? ret : null;
+              top.idx = 0;
+            }
+            return ret;
+          } finally { aliveCheckDepth = savedAlive; }
         };
         const origBoost = battle.boost;
         battle.boost = function (...args) {
@@ -1806,21 +1962,27 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
             const trapBefore = rest[1]?.side ? `${rest[1].trapped}|${rest[1].maybeTrapped}` : null;
             const expectedRet = rest[4] === undefined ? true : rest[4];
             const readMovesBefore = xReadUnknownMoves;
-            const monBefore = rest[1]?.side && rest[1].moveSlots ? snapMon(rest[1]) : null;
+            const volBefore = rest[1]?.side && rest[1].moveSlots ? snapVolatiles(rest[1]) : null;
+            const disBefore = rest[1]?.side && rest[1].moveSlots ? snapDisabled(rest[1]) : null;
             xReadUnknownMoves = readMovesBefore;
             ourDepth++;
             let ret;
             try { ret = origSingle.call(this, eventid, effect, ...rest); } finally { ourDepth--; }
             if (capturedMon && holder === capturedMon && battle.log.length > logBefore) ourLines.push([logBefore, battle.log.length]);
             const readMovesAfter = xReadUnknownMoves;
-            const monChanged = monBefore !== null && snapMon(rest[1]) !== monBefore;
+            const volChanged = volBefore !== null && snapVolatiles(rest[1]) !== volBefore;
+            const disChanged = disBefore !== null && snapDisabled(rest[1]) !== disBefore;
             xReadUnknownMoves = readMovesAfter;
             if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore || ret !== expectedRet
               || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
               markActed(battle, logBefore, evBefore);
               if (capturedMon && holder === capturedMon) holderActed = true;
             }
-            if (monChanged && capturedMon && holder === capturedMon) { lockActed = true; lockAt = Math.min(lockAt, logBefore); }
+            if ((volChanged || disChanged) && capturedMon && holder === capturedMon) {
+              lockActed = true;
+              if (volChanged) volatileLockAt = Math.min(volatileLockAt, logBefore);
+              else disableLockAt = logBefore;
+            }
             return ret;
           } finally {
             aliveCheckDepth = savedAlive;
@@ -1851,7 +2013,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
       // A run with forced dice that shows otherwise before the candidate
       // acted is read no further: whether the replay rules it out is read
       // off that line below.
-      if (opts.preForced && !acted && lockAt === Infinity && stream.battle) {
+      if (opts.preForced && !acted && volatileLockAt === Infinity && disableLockAt === Infinity && stream.battle) {
         const battle = stream.battle;
         const vis = visibleLinesOf(battle.log, channel);
         for (; checkedVis < vis.length; checkedVis++) {
@@ -1922,12 +2084,23 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     if (isClosedOrderSwap(expected, actual, base.wantTurns[turnIdx] || [])) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-order' };
     let turnAt = 0;
     for (let r = Math.min(divRaw, rawLog.length) - 1; r >= 0; r--) if (rawLog[r].startsWith('|turn|')) { turnAt = r; break; }
-    if (hiddenStatReads.some(([at, , stat]) => at < dependsTo && at >= turnAt && stat !== 'spe')) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
+    const lastForced = Math.max(...forceDice.keys());
+    const lastForcedAt = dice[lastForced]?.mark?.at ?? -1;
+    const hpEventAfterForced = lastForcedAt >= 0 && unknownHpEvents.some(at => at >= lastForcedAt && at < dependsTo);
+    const statBlocks = hiddenStatReads.some(([at, , stat, dmgStat]) => {
+      if (at >= dependsTo || at < turnAt || stat === 'spe') return false;
+      // A calculateStat inside a non-Substitute getDamage that finished before
+      // the forced die only affects HP/damage amounts; if neither damage/heal
+      // nor an unknown maxhp read occurred after the forced die, it cannot
+      // alter the forced die's divergence.
+      if (dmgStat && lastForcedAt >= 0 && at <= lastForcedAt && !hpEventAfterForced) return false;
+      return true;
+    });
+    if (statBlocks) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-stat' };
     // A ruled-out prefix stands on every lookup through the last
     // possible amendment. Later handlers cannot change that prefix.
     preDiv.otherLooked = scopedOtherLooked(0, dependsTo - 1);
-    const lastForced = Math.max(...forceDice.keys());
-    const later = dice.filter((d, j) => j > lastForced && d.mark.at < dependsTo).map(dieOthers);
+    const later = dice.filter((d, j) => j > lastForced && d.mark.at < dependsTo && !(d.damageEndAt >= dependsTo)).map(dieOthers);
     if (later.some(o => o === null)) return { ...preDiv, preDiv: 'explainable', why: 'pre-dice-fraction' };
     // The branch's own sweep must reach every die the line depends on, up to
     // where Showdown stops amending it, not only those before it was written.
@@ -1942,6 +2115,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const logChanged = divIdx < base.visLines.length || divIdx < candVis.length;
   // Where the candidate first acted or locked a choice, before an unplaced
   // act moves it to the start.
+  const lockAt = Math.min(volatileLockAt, disableLockAt);
   const choiceActAt = Math.min(acted ? actedAt : Infinity, lockAt);
   // The log changed with no act seen: where the candidate acted is unknown.
   const actUnplaced = logChanged && !acted;
@@ -1950,9 +2124,12 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   // Where the candidate first acted, for the sweep of the dice before it:
   // on the line path its act, on the choice path its act or lock.
   const actRawLine = actedAt;
+  const actUseMoveLine = actUseMoveId;
   // A lock is an act: the dice before it are swept as the ones before an act,
   // the ones after it as the ones after, on one boundary.
   const actRawChoice = choiceActAt === Infinity ? 0 : choiceActAt;
+  const lockMoveId = volatileLockAt <= disableLockAt ? volatileLockMoveId : disableLockMoveId;
+  const actUseMoveChoice = choiceActAt === Infinity ? 0 : (acted && actedAt <= lockAt ? actUseMoveId : lockMoveId);
   // With no act or lock seen, every line the run shows otherwise came before it.
   const actVisMin = !opts.preForced ? 0
     : choiceActAt === Infinity ? Infinity : visibleLinesOf(rawLog.slice(0, choiceActAt), channel).length;
@@ -1971,7 +2148,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   }
   const baseInfo = {
     acted, effectActed, xReadHp, xReadMaxHp, xReadStat, xReadUnknownMoves, xDrewRng, otherLooked: new Map(), divIdx, divCmdIdx,
-    diceTrace: dice, actRawLine, actRawChoice, firstDiv: divIdx, actVisMin, targetLooked,
+    diceTrace: dice, actRawLine, actRawChoice, actUseMoveLine, actUseMoveChoice, firstDiv: divIdx, actVisMin, targetLooked,
   };
 
   const sameDiePurpose = (a, b) => {
@@ -2031,10 +2208,14 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   const withChildren = looked => { const out = new Map(); mergeLooked(out, looked); mergeLooked(out, childLooked); return out; };
 
   // Case 1: Refused confirmed observed move choice (Choice lock / Assault Vest / etc.).
-  if (refusedMoveDisabled && prefixMatches && candVis.length > base.trustedLen) {
+  const fainting = l => /\|0 fnt(?:\||$)/.test(l);
+  const amountAlike = (a, b) => (sameButHp(a, b) || amountOnly(a, b)) && !fainting(a) && !fainting(b);
+  const prefixAmountAlike = prefixMatches || (Boolean(effectObj) && candVis.length <= base.visLines.length
+    && candVis.every((line, k) => base.visLines[k] === line || amountAlike(base.visLines[k], line)));
+  if (refusedMoveDisabled && prefixAmountAlike && candVis.length > base.trustedLen) {
     return { ...baseInfo, contradicted: false, why: 'past-reach' };
   }
-  if (refusedMoveDisabled && prefixMatches) {
+  if (refusedMoveDisabled && prefixAmountAlike && (prefixMatches || holderActed || lockActed)) {
     if (xReadStat || xReadUnknownMoves || xDrewRng || xReadHp.size > 0) {
       return { ...baseInfo, contradicted: false, why: 'choice-guard-read' };
     }
@@ -2042,7 +2223,8 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     if (!opts.preForced && dice.some((d, k) => !sameDiePurpose(base.baseDice[k], d))) {
       return { ...baseInfo, contradicted: false, why: 'choice-pre-dice' };
     }
-    const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity);
+    const unresolved = diceVerdict(choiceActAt === Infinity ? 0 : choiceActAt, Infinity,
+      d => !prefixMatches && d.from === 16 && d.to === -1);
     if (unresolved) return unresolved;
     return { ...baseInfo, otherLooked: withChildren(scopedOtherLooked(actedEventIdx, rawLog.length, true)), contradicted: true, kind: 'choice', turn: refusedTurn, ours: childrenOurs && (holderActed || lockActed) };
   }
@@ -2224,12 +2406,49 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
   return { ...baseInfo, otherLooked: withChildren(reads), contradicted: true, kind: 'line', divIdx, expected, actual, ours: oursLine && childrenOurs };
 }
 
+// Pure numeric modifier hooks that only shift damage, stats, accuracy or crit
+// ratios without printing lines, refusing choices or mutating battle state
+// cannot produce a Stage 2A refutation on their own.
+const PURE_MOD_HOOKS = new Set([
+  'onBasePower', 'onModifyAtk', 'onModifySpA', 'onModifyDef', 'onModifySpD', 'onModifySpe',
+  'onModifyDamage', 'onSourceModifyDamage', 'onModifyCritRatio', 'onModifyAccuracy', 'onSourceModifyAccuracy',
+]);
+const NON_MOD_ACTION = /\b(?:add|damage|heal|boost|setStatus|trySetStatus|cureStatus|disableMove|addVolatile|eatItem|useItem|takeItem|setItem|forceSwitch|trapped|faint|setWeather|setTerrain|addSideCondition|addSlotCondition|addPseudoWeather|removeVolatile)\b/;
+function stage2ARefutable(dex, field, val, looked) {
+  if (field !== 'item' || !val) return true;
+  const item = dex.items.get(val);
+  if (!item?.exists || !looked) return false;
+  if (looked.has(`#item:${item.id}`) || looked.has('#item:*')) return true;
+  const checkObj = (obj) => {
+    if (!obj) return false;
+    for (const k of Object.keys(obj)) {
+      if (!k.startsWith('on') || k.length <= 2) continue;
+      if (!looked.has(k.slice(2))) continue;
+      const fn = obj[k];
+      if (!PURE_MOD_HOOKS.has(k) || (typeof fn === 'function' && NON_MOD_ACTION.test(String(fn)))) return true;
+    }
+    return false;
+  };
+  return checkObj(item) || checkObj(item.condition);
+}
+
 function refuteClosedEquipment({
   formatid, dex, built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap = 600_000,
-  eventCapMax = eventCap,
+  eventCapMax = eventCap, skipPureModifiers = false, battleDate = null,
 }) {
   const startEv = eventsNow();
   const base = baselineClosedReplay(formatid, built, bestSets, observed, channel, known);
+  const guesses = formatGuesses(formatid, battleDate);
+  const formatItemFreq = new Map();
+  if (guesses?.sets) {
+    for (const entry of Object.values(guesses.sets)) {
+      const items = entry?.items || [];
+      for (let idx = 0; idx < items.length; idx++) {
+        const id = toID(items[idx]);
+        if (id) formatItemFreq.set(id, (formatItemFreq.get(id) || 0) + (items.length - idx));
+      }
+    }
+  }
   // The budget grows with the question: a run per value a slot's handlers
   // were looked up for (an item once per ability of its holder), each about
   // the base replay's cost, up to `eventCapMax`.
@@ -2242,7 +2461,8 @@ function refuteClosedEquipment({
     for (const field of ['ability', 'item']) {
       const list = (field === 'item' ? survivingItems : survivingAbilities).get(pid) || [];
       if (list.length <= 1) continue;
-      const bearing = list.filter(v => v && effectMatchesLooked(dex, field, v, looked)).length;
+      const bearing = list.filter(v => v && effectMatchesLooked(dex, field, v, looked)
+        && (!skipPureModifiers || stage2ARefutable(dex, field, v, looked))).length;
       runsFor.set(`${pid}|${field}`, 1 + bearing * (field === 'item' ? abilities : 1));
     }
   }
@@ -2461,13 +2681,47 @@ function refuteClosedEquipment({
       }
     }
 
+    // Order refutable (log-emitting / choice-disabling / state-mutating) items
+    // ahead of pure numeric modifiers, and prioritize items from the format's
+    // starting guesses so budget caps never starve common refutable items.
+    const priorItems = field === 'item' && guesses?.sets
+      ? new Map((guesses.sets[broughtSpecies(dex, bestSets[s][i].species)]?.items || []).map((id, idx) => [toID(id), idx]))
+      : null;
+    const orderedList = field === 'item' ? curList.slice().sort((a, b) => {
+      const ra = stage2ARefutable(dex, field, a, looked) ? 0 : 1;
+      const rb = stage2ARefutable(dex, field, b, looked) ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      if (priorItems) {
+        const pa = priorItems.get(toID(a)) ?? 1e6;
+        const pb = priorItems.get(toID(b)) ?? 1e6;
+        if (pa !== pb) return pa - pb;
+      }
+      if (formatItemFreq.size) {
+        const fa = formatItemFreq.get(toID(a)) || 0;
+        const fb = formatItemFreq.get(toID(b)) || 0;
+        if (fa !== fb) return fb - fa;
+      }
+      return 0;
+    }) : curList;
+
     const kept = [];
-    for (const val of curList) {
+    for (const val of orderedList) {
       if (toID(val) === toID(baseVal)) { kept.push(val); continue; }
       if (val && unasked(val)) {
         inertSet.add(toID(val));
         kept.push(val);
         debug(pid, field, val, 'never looked at');
+        continue;
+      }
+      if (skipPureModifiers && field === 'item' && val && !stage2ARefutable(dex, field, val, looked)
+        && holderAbilities.every(abil => {
+          if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
+          const rb = baseRun(abil);
+          return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
+            && !stage2ARefutable(dex, field, val, rb.targetLooked);
+        })) {
+        kept.push(val);
+        debug(pid, field, val, 'pure modifier skipped');
         continue;
       }
       if (!withinBudget()) {
@@ -3438,6 +3692,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         formatid, dex, built: best.built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
         eventCap: STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(priorEvents * 0.15))),
         eventCapMax: STAGE2_SCALE * Math.max(1_000_000, Math.floor(priorEvents * 0.5)),
+        battleDate: options.battleDate,
       });
       partialBase.close();
       propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
@@ -3484,6 +3739,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       formatid, dex, built: builtPhaseA, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
       eventCap: stage2aEventCap,
       eventCapMax: stage2aEventCapMax,
+      battleDate: options.battleDate,
     });
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
     const stage2aEvents = eventsNow() - stageStartEvents;

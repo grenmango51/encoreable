@@ -5322,9 +5322,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // what it asked: the item or ability it read on the way is not a read of
     // its own. Any other read (Acrobatics' `pokemon.item`, Iron Ball in
     // `isGrounded`, `getItem()` in a move) could tell any two apart: `#item:*`.
-    // A handler can also be consulted outside useMove. Either kind of
-    // earlier attack rules out a proof based on fresh item conditions.
-    const priorAttacks = readTraining && new WeakSet();
+    // Track each active Pokemon's consecutive move streak since switch-in so
+    // onStart-installed move-counting volatiles (like Metronome) can be seeded
+    // across every reachable state through Showdown's own TryMove callback.
+    const stayMoves = new WeakMap();
+    const batonSides = new WeakSet();
+    const origSwitchIn = actions.switchIn;
+    if (typeof origSwitchIn === 'function') {
+      actions.switchIn = function (pokemon, pos, sourceEffect = null, isDrag) {
+        if (!state.dry && pokemon) {
+          if (sourceEffect?.id === 'batonpass' || sourceEffect?.self?.volatileStatus === 'batonpass') {
+            batonSides.add(pokemon.side);
+          }
+          if (batonSides.has(pokemon.side)) {
+            stayMoves.set(pokemon, { lastMove: '', streak: 5, turns: 5, uncertain: true });
+          } else {
+            stayMoves.delete(pokemon);
+          }
+        }
+        return origSwitchIn.call(this, pokemon, pos, sourceEffect, isDrag);
+      };
+    }
     let dispatching = 0;
     let checkingIgnore = false;
     // A read made by this program's own code (a snapshot, a slot's id) is
@@ -5349,9 +5367,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const getCallback = dispatch(rawGetCallback);
     const askedOf = (target, callbackName) => {
       if (checkingTypes && callbackName !== finding) checkingTypes.get(callbackName)?.add(null);
-      if (priorAttacks && !state.dry && (callbackName === 'onTryMove' || callbackName === 'onSourceTryPrimaryHit' ||
-          callbackName === 'onModifyDamage' || callbackName === 'onSourceAccuracy') &&
-          target && typeof target === 'object') priorAttacks.add(target);
+      if (!state.dry && !prepLooked && callbackName === 'onTryMove' && target && typeof target === 'object') {
+        const cur = stayMoves.get(target);
+        stayMoves.set(target, { lastMove: '', streak: 5, turns: (cur?.turns || 0) + 1, uncertain: true });
+      }
       const into = lookupsNow();
       if (into && target && typeof target === 'object') {
         let names = into.get(target);
@@ -5512,19 +5531,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     actions.useMove = function (move, pokemon, options) {
       if (state.dry) return useMove.call(this, move, pokemon, options);
       const outer = prepLooked;
-      const prep = { names: new Map(), frozen: false, hits: 0, spreads: 0 };
-      if (priorAttacks) {
-        if (!priorAttacks.has(pokemon)) prep.firstMove = pokemon;
-        priorAttacks.add(pokemon);
-      }
+      const moveObj = battle.dex.moves.get(move);
+      const moveId = moveObj.id;
+      const stay = stayMoves.get(pokemon);
+      let moveStreak = changedItems.has(pokemon) || batonSides.has(pokemon.side) ? 5
+        : !stay ? 0
+          : stay.uncertain ? Math.min(5, Math.max(1, stay.turns))
+            : stay.lastMove === moveId ? Math.min(5, stay.streak) : 0;
+      if (pokemon.volatiles?.twoturnmove) moveStreak = Math.max(moveStreak, 1);
+      const prep = { names: new Map(), frozen: false, hits: 0, spreads: 0, moveStreak };
       if (readTraining && !outer) prep.trainingSlots = liveSlots();
       if (hiddenSlots.length) prep.unshown = liveSlots();
       prepLooked = prep;
       try {
         const probe = prep.trainingSlots?.length && (byPokemon.get(pokemon)?.kn.known ||
-          (training?.fixedDamage && battle.dex.moves.get(move).damage) ||
+          (training?.fixedDamage && moveObj.damage) ||
           recs.some(rec => rec.kn.known && rec.exact && rec.pokemon.isActive));
-        const slots = (natureHits || probe) && !outer && battle.dex.moves.get(move).category !== 'Status' ? liveSlots() : [];
+        const slots = (natureHits || probe) && !outer && moveObj.category !== 'Status' ? liveSlots() : [];
         if (!slots.length) return useMove.call(this, move, pokemon, options);
         const pokemonInBattle = battle.sides.flatMap(side => side.pokemon);
         const start = snapshot(battle, pokemonInBattle);
@@ -5545,6 +5568,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         return prep.result;
       } finally {
         prepLooked = outer;
+        const cur = stayMoves.get(pokemon);
+        if (outer || moveObj.callsMove) {
+          stayMoves.set(pokemon, { lastMove: '', streak: 5, turns: (cur?.turns || 0) + 1, uncertain: true });
+        } else if (cur && !cur.uncertain && cur.lastMove === moveId) {
+          cur.streak++;
+          cur.turns++;
+        } else if (cur?.uncertain) {
+          cur.turns++;
+        } else {
+          stayMoves.set(pokemon, { lastMove: moveId, streak: 1, turns: (cur?.turns || 0) + 1, uncertain: false });
+        }
       }
     };
   }
@@ -5553,6 +5587,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // listener could have changed the move or the event order. Record
   // every invocation across the stored-stat rows of this assignment.
   const typeGuard = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+  const emptyStateGuard = /^on\w+\([^)]*\)\s*\{\s*if\s*\(\s*this\.effectState\.(\w+)\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+  const itemUserMatches = (item, pokemon) => {
+    if (!item?.itemUser?.length || !pokemon || pokemon.transformed) return true;
+    const sp = pokemon.species, bsp = pokemon.baseSpecies;
+    const nums = new Set([sp?.num, bsp?.num].filter(n => n != null));
+    const names = new Set([sp?.name, sp?.baseSpecies, bsp?.name, bsp?.baseSpecies].filter(Boolean).map(toID));
+    for (const u of item.itemUser) {
+      const us = battle.dex.species.get(u);
+      if (names.has(toID(u)) || (us.exists && (nums.has(us.num) || names.has(toID(us.baseSpecies))))) return true;
+    }
+    return false;
+  };
   function isolatedTypes(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
     const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()]]);
@@ -5603,13 +5649,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return !/\b(?:chainModify|modify|damage|heal|boost|sethp|setStatus|addVolatile|random|randomChance)\b|\bmove\.\w+\s*=/.test(String(fn));
   };
 
-  // Before the holder's first move, a condition that listens only
-  // to its own attacks can still be in its initial state, or absent.
-  // Replay both. Never borrow a counter from the provisional team.
-  const freshVolatile = (slot, id, first) => {
-    if (!first || slot.kind !== 'item' || slot.rec.pokemon !== first || !id || first.volatiles[id]) return;
+  // An item whose volatile is created solely during the current hit
+  // (`duration === 1` on `onSourceTryPrimaryHit`), solely on `onEat` (2 states:
+  // absent or eaten), or solely on `onStart` with `onTryMove` counting moves in
+  // the current stay (bounded by `moveStreak`, seeded through Showdown's own
+  // `onStart` and `onTryMove`). Never borrow a counter from the provisional team.
+  const freshVolatile = (slot, id, mode) => {
+    const actor = mode?.source;
+    if (!actor || slot.kind !== 'item' || slot.rec.pokemon !== actor || !id) return;
+    if (actor.volatiles[id] && actor.item !== id) return;
     const { effect, conds, unknownCond } = infoOf(slot.kind, id);
-    if (unknownCond || conds.length !== 1 || first.volatiles[conds[0].id]) return;
+    if (unknownCond || conds.length !== 1 || (actor.volatiles[conds[0].id] && actor.item !== conds[0].id)) return;
     // The item's only handler can add this condition during this hit.
     // Replaying the whole move reaches that handler under the item.
     const primary = /^\s*onSourceTryPrimaryHit\s*\(\s*\w+\s*,\s*(\w+)\b[^)]*\)\s*\{[^{}]*\{\s*\1\.addVolatile\(\s*['"]([^'"]+)['"]\s*\)\s*;?\s*\}\s*\}$/;
@@ -5628,7 +5678,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       !['onStart', 'onTryMove', 'onTryMovePriority', 'onModifyDamage', 'onSourceAccuracy'].includes(k))) return;
     if (condition.onStart &&
         !/^\s*onStart\s*\([^)]*\)\s*\{(?:\s*this\.effectState\.\w+\s*=\s*(?:''|""|\d+|true|false)\s*;)+\s*\}$/.test(String(condition.onStart))) return;
-    return { event, effect };
+    return { event, effect, maxRepeats: event === 'Start' ? (mode.moveStreak ?? 5) : 0 };
+  };
+  // An unshown ability whose `effectState` is initialized only inside `onStart`
+  // immediately after a non-silent `this.add(...)` and never initialized
+  // elsewhere cannot hold non-empty state when it has never been announced.
+  const isPublicStartAbility = (effect) => {
+    if (effect.effectType !== 'Ability' || typeof effect.onStart !== 'function') return false;
+    const startSrc = String(effect.onStart);
+    const writeAt = startSrc.search(/\bthis\.effectState\.\w+\s*=/);
+    if (writeAt < 0) return false;
+    const before = startSrc.slice(0, writeAt);
+    const adds = [...before.matchAll(/\bthis\.add\(([^)]*)\)/g)];
+    const pub = adds.findLast(m => !/\[silent\]/.test(m[1]));
+    if (!pub || before.slice(pub.index).replace(/\$\{[^}]*\}/g, '').includes('}')) return false;
+    for (const [k, v] of Object.entries(effect)) {
+      if (k === 'onStart' || typeof v !== 'function') continue;
+      const src = String(v);
+      if (!STATEFUL.test(src)) continue;
+      for (const m of src.matchAll(/\b(?:effectState|abilityState)\.\w+\s*=(?!=)\s*([^;,\n}]+)/g)) {
+        if (m[1].trim() !== 'false') return false;
+      }
+      if (/\b(?:effectState|abilityState)\.\w+\s*\+\+/.test(src)) return false;
+    }
+    return true;
   };
   // Only the chance of a critical hit would change. In this reading
   // the outcome is public and the move is replayed with that outcome.
@@ -5669,7 +5742,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (m[2]) conds.add(battle.dex.conditions.get(m[2])); else unknownCond = true;
       }
     }
-    info = { effect, conds: [...conds], unknownCond };
+    info = { effect, conds: [...conds], unknownCond, publicStart: kind === 'ability' && isPublicStartAbility(effect) };
     effectInfo.set(key, info);
     return info;
   };
@@ -5692,11 +5765,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const guard = typeGuard.exec(String(fn));
           if (guard && !seen.has(guard[2])) continue;
         }
+        if (slot.kind === 'item' && name !== 'onTakeItem' && !info.conds.length && info.effect.itemUser?.length &&
+            !itemUserMatches(info.effect, slot.rec.pokemon)) continue;
         if (forPrepared && name === 'onModifyMove' && isPureLockModifyMove(fn)) {
           // Only locks a choice volatile without touching `move`; its stat
           // modifiers are read directly during `getDamage`.
         } else {
+          const emptyPublicStart = slot.kind === 'ability' && info.publicStart && !slot.rec.pokemon.abilityState?.[MOVED] &&
+            Object.keys(slot.rec.pokemon.abilityState || {}).every(k => k === 'id' || k === 'target' || k === 'effectOrder');
+          if (emptyPublicStart && typeof fn === 'function') {
+            const sg = emptyStateGuard.exec(String(fn));
+            if (sg && !slot.rec.pokemon.abilityState?.[sg[1]]) continue;
+          }
           if (typeof fn === 'function' && STATEFUL.test(String(fn)) &&
+              !emptyPublicStart &&
               !(training && forPrepared && name === 'onDamage' && SETS_FLAG.test(String(fn))) &&
               !(mode?.unannounced === slot.rec.pokemon && slot.kind === 'item' &&
                 name === 'onFractionalPriority' && announcedPriority(fn))) return 2;
@@ -5707,7 +5789,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         && !(forPrepared?.fixedCrit && pureRatio(name, c[name]))
         && !(forPrepared && name === 'onBeforeMove' && isPureBeforeMoveVeto(c))
         && !(isPublicStart(c) && !slot.rec.pokemon.volatiles?.[c.id]))) {
-        if (!freshVolatile(slot, id, forPrepared?.first)) return 2;
+        if (!freshVolatile(slot, id, forPrepared)) return 2;
         b = 1;
       }
     }
@@ -7209,7 +7291,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
     const altBuckets = !ev && !readTraining && hit.alts && !checkingHidden && !checkHiddenRows && !hiddenTaint && !hit.onReal
       ? hit.alts.map(alt => alternativeRows(rawCache, JSON.stringify([
-        ord, S.id, T.id, move.id, crit, canonAssign(alt), prepared && canonAssign(prepared.assign),
+        ord, S.id, T.id, move.id, crit, canonAssign(alt), prepared && canonAssign(prepared.assign), prepared?.startKey || '',
       ])))
       : null;
     const readAltRow = (patches, posts) => {
@@ -7255,7 +7337,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const assignment = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]);
       const shared = !ev && !readTraining && !hit.alts && prepared && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
         !hiddenTaint && !hit.onReal && alternativeRows(cache, JSON.stringify([
-          ord, S.id, T.id, move.id, crit, null, assignment(prepared.assign),
+          ord, S.id, T.id, move.id, crit, null, assignment(prepared.assign), prepared.startKey || '',
         ]));
       const alternativeRow = (patches, run) => {
         if (!shared?.rows || hiddenTaint || checkingHidden) return run(false);
@@ -8281,7 +8363,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       battle.log = log.slice(0, prep.logAt);
       battle.hints = new Set(hints);
       prep.start();
+      const origItems = assign.filter(([sl]) => sl.kind === 'item' && sl.rec.pokemon === source).map(([sl]) => sl.rec.pokemon.item);
       const undo = assign.map(([slot, id]) => slot.rec.pokemon[slot.kind] === id ? () => {} : swapHidden(slot, id, false));
+      // Never borrow a fresh-volatile counter from the provisional team's own item.
+      for (const vid of [...origItems, start?.effect?.id]) {
+        if (vid && source.volatiles[vid] && battle.dex.items.get(vid).condition) delete source.volatiles[vid];
+      }
       let draw = 0;
       let rolling = true;
       let branch;
@@ -8436,7 +8523,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start });
         throw end;
       }));
       try {
@@ -8446,6 +8533,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // handler on the holder. Still record what it calls.
           singleEvent.call(battle, start.event, start.effect, source.itemState, source);
           if (!source.volatiles[start.effect.id] || draw || battle.log.length !== prep.logAt) throw UNRESOLVED_DRY;
+          if (start.repeats) {
+            const cond = battle.dex.conditions.get(start.effect.id);
+            const vol = source.volatiles[start.effect.id];
+            const prevResult = source.moveLastTurnResult;
+            const prevMove = battle.dex.getActiveMove(original.clone.id);
+            source.moveLastTurnResult = true;
+            try {
+              for (let r = 0; r < start.repeats; r++) {
+                singleEvent.call(battle, 'TryMove', cond, vol, source, target, prevMove);
+              }
+            } finally {
+              source.moveLastTurnResult = prevResult;
+            }
+            if (draw || battle.log.length !== prep.logAt) throw UNRESOLVED_DRY;
+          }
         }
         prep.run();
         if (missed()) return;
@@ -8472,10 +8574,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
     const shown = provenLines(ctx.lines, ctx.dice);
-    const replay = preparedReplay(original, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent }) => {
+    const replay = preparedReplay(original, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start }) => {
       const items = snapItems([target]);
       const altCtx = { ...ctx, effect, items, shown };
-      const prepared = { assign, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}`, assignments };
+      const startKey = start ? `${start.event}:${start.repeats || 0}` : '';
+      const prepared = { assign, startKey, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}${startKey ? `:${startKey}` : ''}`, assignments };
       if (hasEvent) {
         const events = new Map();
         altCtx.watchEvent = watchEvent;
@@ -8507,8 +8610,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!replay) return null;
     hiddenSafe++;
     try {
+      const mode = { source, moveStreak: prep.moveStreak ?? 5 };
       const alternatives = memoAlts(`prepalts|${original.ord}`, prep.slots,
-        () => hiddenAlternatives(null, prep.slots, assign => replay(assign, false, 1), true), 8);
+        () => hiddenAlternatives(null, prep.slots, assign => {
+          replay(assign, false, 1);
+          for (const [slot, id] of assign) {
+            const start = freshVolatile(slot, id, mode);
+            if (start?.event) replay(assign, false, 1, { ...start, repeats: 0 });
+          }
+        }, mode), 8);
       if (alternatives === false) return null;
       if (alternatives?.length > 8) {
         if (!ev || !original.S?.kn.known || T.kn.known || !statRoom ||
@@ -8527,7 +8637,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
       const assignments = alternatives || [[]];
-      const branches = assignments.map(assign => replay(assign, true, assignments.length));
+      const runs = [];
+      const baseBranchIndex = [];
+      for (const assign of assignments) {
+        baseBranchIndex.push(runs.length);
+        runs.push([assign, null]);
+        for (const [slot, id] of assign) {
+          const start = freshVolatile(slot, id, mode);
+          if (!start?.event) continue;
+          for (let r = 0; r <= (start.maxRepeats || 0); r++) {
+            runs.push([assign, { ...start, repeats: r }]);
+          }
+        }
+      }
+      if (runs.length > 16) return null;
+      const branches = runs.map(([assign, start]) => replay(assign, true, runs.length, start));
       const sameStat = (a, b) => a === b || (a && b && a.attack === b.attack && a.dep.owner === b.dep.owner
         && a.dep.stat === b.dep.stat && a.dep.forme === b.dep.forme);
       if (verifyHidden()) {
@@ -8545,11 +8669,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               reference[j] = [slot, alternative];
               let change;
               try {
-                change = replay(reference, true, assignments.length).change;
+                change = replay(reference, true, runs.length).change;
               } catch (error) {
                 if (error !== UNRESOLVED_DRY) throw error;
               }
-              const expected = branches[i].change;
+              const expected = branches[baseBranchIndex[i]].change;
               if (!change || change.dim !== expected.dim || !sameAnswer(change.via, expected.via)
                 || !sameAnswer(change.sourceStates, expected.sourceStates) || !sameAnswer(change.sourceMembers, expected.sourceMembers)
                 || !sameAnswer(change.table, expected.table) || !sameAnswer(change.lethal, expected.lethal)
@@ -11838,15 +11962,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     });
     if (!replay) return;
-    const first = (target.kn.known || fixedDamage) && prep.firstMove === hit.source ? hit.source : null;
+    const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null, moveStreak: prep.moveStreak ?? 5, canFit };
     const ask = assign => {
       replay(assign, true, 1);
-      if (first) for (const [slot, id] of assign) {
-        const start = freshVolatile(slot, id, first);
-        if (start?.event) replay(assign, true, 1, start);
+      if (mode.source) for (const [slot, id] of assign) {
+        const start = freshVolatile(slot, id, mode);
+        if (!start?.event) continue;
+        for (let r = 0; r <= (start.maxRepeats || 0); r++) {
+          replay(assign, true, 1, { ...start, repeats: r });
+        }
       }
     };
-    const choices = hiddenAlternatives(null, prep.slots, ask, { fixedCrit, first, canFit });
+    const choices = hiddenAlternatives(null, prep.slots, ask, mode);
     if (choices === false || !aggregate.size) return;
     if (seen) {
       // Check even the individual alternatives the lookup recorder
