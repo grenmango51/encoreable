@@ -729,18 +729,33 @@ function returned(lines) {
 }
 
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
-// came in and at the end of a turn, until 21 December 2022. Its details did not say so yet.
-// A switch without it is someone else in disguise since then.
-const CROWNED = Date.UTC(2022, 11, 22);
+// came in and at the end of a turn, until 21 December 2022. The switch
+// details followed on 27 December (a9933742e), later on some servers.
+// A missing type can then also mean someone else in disguise.
 function crowned(lines) {
-  if (!playedBefore(lines, CROWNED)) return lines;
+  if (!playedBefore(lines, Date.UTC(2023, 0, 1))) return lines;
+  const early = playedBefore(lines, Date.UTC(2022, 11, 22));
   const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
+  if (!early) {
+    const entrants = new Map();
+    for (const line of lines) {
+      const [, kind, who, details] = line.split('|');
+      if (kind === 'poke') {
+        const species = Dex.species.get(details.split(',')[0]);
+        if (!species.exists || Object.values(species.abilities).includes('Illusion')) return lines;
+      }
+      if (!['switch', 'drag'].includes(kind)) continue;
+      const name = id(who), mon = details.split(',')[0];
+      if (entrants.has(name) && entrants.get(name) !== mon) return lines;
+      entrants.set(name, mon);
+    }
+  }
   return lines.flatMap((line) => {
     const [, kind, who, what, , silent] = line.split('|');
     if (kind === '-terastallize') changed.set(id(who), what);
     if (kind === 'faint') changed.delete(id(who));
     const type = changed.get(id(who));
-    if (type && kind === '-start' && what === 'typechange' && silent === '[silent]') return [];
+    if (early && type && kind === '-start' && what === 'typechange' && silent === '[silent]') return [];
     return type && ['switch', 'drag'].includes(kind) && !what.includes(', tera:') ? [line.replace(`|${what}|`, `|${what}, tera:${type}|`)] : [line];
   });
 }
