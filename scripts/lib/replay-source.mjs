@@ -246,6 +246,11 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
   const date = Date.parse(battleDateOf(lines));
   const lifted = [
+    // From ce76114c1 until dd4f69c16 even ordinary games printed the
+    // disguise's level. Showdown still offers that display as a rule.
+    ...(levels.size > 1 && date >= Date.UTC(2025, 0, 25, 20, 6, 40) && date < Date.UTC(2025, 0, 30, 16, 26, 55) &&
+      !rules.has('illusionlevelmod') && lines.some(line => line.startsWith('|poke|') &&
+        Object.values(dex.species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Illusion')) ? ['illusionlevelmod'] : []),
     ...clausesThen(dex, rules, lines),
     ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
