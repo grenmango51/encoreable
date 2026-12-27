@@ -1986,7 +1986,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
     if (kind === 'cant' && p[4] && !from) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
-      else addMove(movesetOf(sKey), p[4]);
+      else addMove(movesetOf(sKey), p[4], false, lines[idx]);
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
       // move, and the simulator says it does so only when that foe knows it.
       const side = slotOf(p[2])?.slice(0, 2);
