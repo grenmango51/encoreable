@@ -3545,12 +3545,13 @@ function refuteClosedEquipment({
     }) : curList;
 
     const refutedIds = new Set();
+    const comboBlocked = [];
     const runValues = (values, capOverride = null) => {
       if (capOverride !== null) curCap = capOverride;
       activeStart = eventsNow();
       try {
       for (const val of values) {
-        if (toID(val) === toID(baseVal)) continue;
+        if (toID(val) === toID(baseVal) || refutedIds.has(toID(val))) continue;
         if (val && unasked(val)) {
           inertSet.add(toID(val));
           debug(pid, field, val, 'never looked at');
@@ -3638,8 +3639,12 @@ function refuteClosedEquipment({
         }
         count(`closed 2A value runs, kept${outcomes.some(o => o.why === 'budget' || /budget|pre-dice>|post-dice>|combos /.test(o.why || '')) ? ' at a cap' : ''} events`, eventsNow() - valEv);
         for (const o of refutedOutcomes) markPairRefuted(pid, toID(val), toID(o.abil));
+        const keptOutcomes = outcomes.filter(o => !o.refuted);
+        if (field === 'item' && keptOutcomes.length && keptOutcomes.every(o => typeof o.why === 'string' && o.why.startsWith('combo') && !o.why.includes('budget'))) {
+          comboBlocked.push(val);
+        }
         pairsLeft = outcomes.length - refutedOutcomes.length;
-        debug(pid, field, val, `kept: ${outcomes.filter(o => !o.refuted).map(o => `${o.abil ?? ''} ${o.why}${o.at !== undefined && !['same-log', 'hp-only'].includes(o.why) ? ` at ${o.at}` : ''}`).join('; ')}${refutedOutcomes.length ? ` (pairs refuted with ${refutedOutcomes.map(o => o.abil)})` : ''}${pairsLeft ? '' : ''}`);
+        debug(pid, field, val, `kept: ${keptOutcomes.map(o => `${o.abil ?? ''} ${o.why}${o.at !== undefined && !['same-log', 'hp-only'].includes(o.why) ? ` at ${o.at}` : ''}`).join('; ')}${refutedOutcomes.length ? ` (pairs refuted with ${refutedOutcomes.map(o => o.abil)})` : ''}${pairsLeft ? '' : ''}`);
       }
       } finally {
         if (activeStart >= 0) { slotUsed += eventsNow() - activeStart; activeStart = -1; }
@@ -3662,6 +3667,11 @@ function refuteClosedEquipment({
       runAll: () => runValues(orderedList),
       runEntry: () => { if (entryList.length) runValues(entryList); },
       runPriority: () => runValues(restPriorityList),
+      runComboRetry: () => {
+        if (!comboBlocked.length) return;
+        const todo = comboBlocked.splice(0).filter(v => !refutedIds.has(toID(v)));
+        if (todo.length) runValues(todo);
+      },
       runTail: cap => runValues(tailList, cap),
       hasTail: tailList.length > 0,
     };
@@ -3677,7 +3687,8 @@ function refuteClosedEquipment({
     }
     // Two-phase item scheduling: test entry-announcement items across all slots
     // first so teammates' Air Balloon/Booster Energy/Seeds are eliminated before
-    // combo proofs, then remaining priority items, then the long tail.
+    // combo proofs, then remaining priority items, then re-check combo-blocked
+    // items once teammates' lists have shrunk, then the long tail.
     const itemRunners = [];
     const remainingAfterAbil = Math.max(100_000, eventCap - (eventsNow() - startEv));
     for (const { s, i } of fielded) {
@@ -3687,8 +3698,16 @@ function refuteClosedEquipment({
       const runner = makeSlotRunner(s, i, 'item', pCap);
       if (runner) itemRunners.push(runner);
     }
+    const beforeItems = refutedCount;
     for (const runner of itemRunners) runner.runEntry();
     for (const runner of itemRunners) runner.runPriority();
+    if (refutedCount > beforeItems) {
+      for (let round = 0; round < 2; round++) {
+        const before = refutedCount;
+        for (const runner of itemRunners) runner.runComboRetry();
+        if (refutedCount === before) break;
+      }
+    }
     for (const runner of itemRunners) {
       if (runner.hasTail) runner.runTail(eventCap);
     }
