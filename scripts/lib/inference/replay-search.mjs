@@ -4097,8 +4097,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!slot || slot.pinned || !slot.items.length || !Number.isFinite(best.score[2])) return false;
       for (const item of await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        // Stats alone move a heal by a point or two, which is less than the item does.
-        if (!trial || better(best.score, trial.score)) continue;
+        // Changing the item may undo the hit that gave the heal.
+        // Refit that hit before judging the new amount.
+        if (!trial || better(best.score, trial.score) && !(trial.score[0] === diff.turn && trial.score[1] < diff.index)) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
