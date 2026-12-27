@@ -45,7 +45,7 @@ import { attachSpeed } from './speed.mjs';
 import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
-const { BattleStream, Side, toID } = require('pokemon-showdown');
+const { BattleStream, Pokemon, Side, toID } = require('pokemon-showdown');
 
 // The simulator asks of every Pokemon on the field whether it has HP left -
 // `Side.allies` keeps those that do - at nearly every event it runs. That says
@@ -11650,7 +11650,29 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (const stat of Object.keys(p.storedStats)) watch(p.storedStats, stat, () => readStat(rec, stat));
   }
 
-  function watchTraining(undo, uncertain, readStat, ownHP = null) {
+  // The pinned Pokemon methods check that the holder stands before
+  // invoking any item callbacks. Only that first HP read is shared
+  // across strictly positive starts. The callbacks themselves may
+  // depend on the exact value, and must still see the ordinary watch.
+  function watchStanding(p, undo, uncertain) {
+    let first = false;
+    for (const name of ['eatItem', 'useItem']) {
+      const original = p[name];
+      if (original !== Pokemon.prototype[name]) continue;
+      undo.push(override(p, name, function (...args) {
+        first = this === p;
+        try { return original.apply(this, args); } finally { first = false; }
+      }));
+    }
+    const restore = watchProp(p, 'hp', () => {
+      if (first) first = false;
+      else if (calculating && !livenessDepth) uncertain();
+    }, () => { if (calculating && !ownReads) uncertain(); });
+    if (restore) undo.push(restore);
+    else uncertain();
+  }
+
+  function watchTraining(undo, uncertain, readStat, ownHP = null, standing = null) {
     const watch = (obj, prop, fn) => {
       const restore = watchProp(obj, prop, () => { if (calculating) fn(); });
       if (restore) undo.push(restore);
@@ -11663,7 +11685,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (const rec of recs) {
       const p = rec.pokemon;
       if (p !== ownHP && (!rec.kn.known || !rec.exact)) {
-        for (const k of ['hp', 'maxhp', 'baseMaxhp']) watch(p, k, () => { if (!livenessDepth) uncertain(); });
+        for (const k of ['hp', 'maxhp', 'baseMaxhp']) {
+          if (k === 'hp' && p === standing && p.isActive && p.hp > 0) watchStanding(p, undo, uncertain);
+          else watch(p, k, () => { if (!livenessDepth) uncertain(); });
+        }
       }
       if (rec.kn.known) {
         // What Transform or a split wrote on it can be a hidden Pokemon's.
@@ -11732,6 +11757,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : reader.damageStarts(target, knockout);
     if (!starts?.length) return;
+    const standing = starts.every(([, hp]) => hp > 0) ? hit.target : null;
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
     const aggregate = new Map();
@@ -11803,7 +11829,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const item = holder >= 0 ? assign[holder][1] : null;
       if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Map());
       const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
-      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous), reader);
+      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
@@ -11963,7 +11989,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Point reader. Watch stored stats directly, including reads from
   // callbacks. Each participant can supply one unknown stored stat.
   // Any further dependency leaves the entire question unanswered.
-  function trainingRows(hit, collect = null, reader = training) {
+  function trainingRows(hit, collect = null, reader = training, standing = null) {
     const { source, target, move, clone, draws, real } = hit;
     // A critical-hit draw can have the same size as a damage roll.
     // The simulator told us which draw came from randomizer. The
@@ -12031,7 +12057,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         if (!fixed && !readers.has(rec)) readers.set(rec, stat);
         if (readers.get(rec) !== stat) uncertain();
-      });
+      }, null, standing);
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
       const rowAt = (patches, enough) => {
