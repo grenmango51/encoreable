@@ -23,7 +23,7 @@ export default async ({ played }) => {
   }
   // Neither item explains the low Special Attack and low Speed together.
   assert(!acceptsEVs(kn, { spa: 4, spe: 0 }, 'Modest', {}));
-  const apart = { ...kn, axes: kn.axes.filter(a => !a.given) };
+  const apart = { ...kn, axes: kn.axes.filter(a => !a.by) };
   assert(acceptsEVs(apart, { spa: 4, spe: 0 }, 'Modest', {}));
   assert(evSets(kn) < evSets(apart));
   assert(evSummary(kn).spreads < evSummary(apart).spreads);
