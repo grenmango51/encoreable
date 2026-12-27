@@ -703,7 +703,8 @@ function masked(lines) {
 function returned(lines) {
   if (!playedBefore(lines, Date.UTC(2023, 0, 26)) || playedBefore(lines, Date.UTC(2023, 0, 9))) return lines;
   const waiting = new Set(), out = [];
-  for (const [i, line] of lines.entries()) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     out.push(line);
     const [, kind, who, details] = line.split('|');
     if (kind === 'poke' && details && Object.values(Dex.species.get(details.split(',')[0]).abilities).includes('Illusion')) return lines;
@@ -714,6 +715,8 @@ function returned(lines) {
       if (species.forme && species.abilities[0] === 'Zero to Hero') waiting.add(key);
     } else if (waiting.delete(key)) {
       const shown = `|-activate|${who}|ability: Zero to Hero`;
+      // The first return starts the ability after entry damage.
+      while (lines[i + 1]?.startsWith(`|-damage|${who}|`) && !lines[i + 1].includes('|0 fnt')) out.push(lines[++i]);
       if (!lines.includes(shown) && /^(?:\|$|\|(?:move|cant|turn|upkeep|win|tie)\|?)/.test(lines[i + 1])) out.push(shown);
     }
   }
