@@ -2909,9 +2909,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // trying equipment that could also disturb the following request.
     const tryOrder = async (base, refused = false, fixed = null) => {
       const d = difference(base);
+      // The recipient of an item can be the same in both logs. The
+      // donors can race, and lose their position letters on fainting.
+      const donors = String(d.expected).startsWith('|-item|') && String(d.actual).startsWith(`|-item|${d.expected.split('|')[2]}|`);
       const lines = [d.expected, d.actual].map(line => {
         const parts = String(line).split('|');
-        if (!/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(String(line)).of;
+        if (donors || !/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(String(line)).of;
         return parts;
       });
       const actions = [d.expected, d.actual].every(opensMoveAct);
@@ -2928,7 +2931,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const reversed = training.evs && announced && d.index >= 0 && isLater(d) &&
         turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|'))?.startsWith(`|move|${lines[1][2]}|`);
       if (!actions && !switching && !leads && !residual && !reversed && !(announced && lines[0][1] === lines[1][1])) return false;
-      if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
+      if (!lines.every(p => /^p[12][a-d]?: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
       // A switch announces the incoming set, and goes by the Speed of the other.
       const active = switching && standing(d, turns, slots);
       const actors = lines.map(p => switching ? active.get(p[2].slice(0, 3)) :
@@ -2997,7 +3000,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if ((base === best || refused) && !done() && (reversed || order === 'repair' && actions)) {
+      if ((base === best || refused) && !done() && (reversed || donors || order === 'repair' && actions)) {
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         for (const { changes: [edit, other] } of tied.slice(0, 12)) {
