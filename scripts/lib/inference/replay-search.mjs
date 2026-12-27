@@ -2728,6 +2728,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return { ...patch, evs: next.evs, ...(training.evs && { ivs: next.ivs }) };
     };
     const fitOrder = async (model, { trial: base, moved }) => {
+      const speedOf = set => model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
       const known = new Map(), pairs = [], formes = new Set();
       // Another item can put an earlier turn out of order. The hits
       // matched before that change still need their investments.
@@ -2753,7 +2754,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!slot || slot.pinned) return { side: identSide(name), name: identName(name) };
           if (!known.has(slot)) {
             const set = training.settled(base.sets[slot.s][slot.i]);
-            const now = model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
+            const now = speedOf(set);
             const fixed = options.sets[slot.s][slot.i].nature;
             const all = speedsOf(model, set, fixed, training, changesForm.has(`${slot.side}: ${slot.name}`));
             const alike = nature => (fixed ? [model.dex.natures.get(nature)] : model.dex.natures.all())
@@ -2812,7 +2813,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const slot of slots) {
               if (slot.pinned || known.has(slot)) continue;
               const set = training.settled(sets[slot.s][slot.i]);
-              if (model.statModify(model.dex.species.get(set.species).baseStats, set, 'spe') !== known.get(pair.second).now) continue;
+              if (speedOf(set) !== known.get(pair.second).now) continue;
               const patch = heldSpread(model, set, 'spe', value, [set.nature], training);
               if (!patch) continue;
               sets = replace(sets, slot, patch);
