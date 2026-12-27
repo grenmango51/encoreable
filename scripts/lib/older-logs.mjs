@@ -861,6 +861,31 @@ function bonded(lines) {
 const STIRRED = Date.UTC(2025, 8, 8);
 function stirred(lines) {
   if (!playedBefore(lines, STIRRED)) return lines;
+  // The old volatile ended silently after a simultaneous faint.
+  // Ask the current ability whether it would announce its expiry at
+  // that same upkeep, before those faints were processed.
+  for (const [i, line] of lines.entries()) {
+    const who = /^\|-end\|([^|]+)\|Slow Start\|\[silent\]$/.exec(line)?.[1];
+    if (!who || lines[i - 1] !== `|faint|${who}`) continue;
+    const began = lines.lastIndexOf(`|-start|${who}|ability: Slow Start`, i);
+    const at = lines.lastIndexOf(`|-start|${who}|perish0`, i);
+    if (began < 0 || at < began || lines.slice(began, at).some(l => l.includes('Neutralizing Gas') ||
+        l.startsWith(`|-end|${who}|Slow Start`) || l.startsWith(`|switch|${who}|`))) continue;
+    let end = at + 1;
+    while (/^\|-start\|[^|]*\|perish0$/.test(lines[end])) end++;
+    if (!lines.slice(end, i).every(l => l === '|upkeep' || l.startsWith('|faint|'))) continue;
+    const ability = Dex.abilities.get('Slow Start'), mon = { activeTurns: 0 };
+    let said;
+    const context = { effectState: {}, add: (kind, _, name) => { said = `|${kind}|${who}|${name}`; } };
+    ability.onStart.call(context, mon);
+    for (const l of lines.slice(began, at)) {
+      if (!l.startsWith('|turn|')) continue;
+      said = null;
+      mon.activeTurns++;
+      ability.onResidual.call(context, mon);
+    }
+    if (said === `|-end|${who}|Slow Start`) lines = lines.toSpliced(i, 1).toSpliced(end, 0, said);
+  }
   return lines.flatMap((line, i) => {
     if (!/^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(line)) return [line];
     const next = /^\|faint\|(.*)$/.exec(lines[i + 1])?.[1];
