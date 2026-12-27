@@ -601,6 +601,7 @@ function givenFirst(lines) {
     // ability's announcement, even when it names the one that blocked it.
     const startOf = (who, ability) => lines.findIndex((x, k) => k > i && k < end && (
       x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
+      x === `|-activate|${who}|ability: ${ability}` ||
       x.includes(`|[from] ability: ${ability}`) && (x.startsWith(`|-copyboost|${who}|`) ||
         !x.startsWith('|-fail|') && x.endsWith(`|[of] ${who}`))));
     const [first, second] = [startOf(user, one), startOf(target, two)];
@@ -616,14 +617,30 @@ function givenFirst(lines) {
 const HELD_ALONE = Date.UTC(2026, 10, 25);
 function bitten(lines) {
   if (!playedBefore(lines, HELD_ALONE)) return lines;
-  let act = 0;
-  const acts = lines.map(line => (/^\|(?:move|switch|cant|upkeep)\|?/.test(line) ? ++act : act)), alone = new Set();
+  const told = new Map(), earlier = new Map();
   for (const [i, line] of lines.entries()) {
     if (!/^\|move\|[^|]*\|Jaw Lock\|/.test(line)) continue;
-    const held = lines.flatMap((x, k) => (acts[k] === acts[i] && /^\|-activate\|[^|]*\|trapped$/.test(x) ? [k] : []));
-    if (held.length === 1) alone.add(held[0]);
+    const [, , user, , target] = line.split('|');
+    const held = [];
+    for (let k = i + 1; k < lines.length && !OVER.test(lines[k]); k++) {
+      if (/^\|-activate\|[^|]*\|trapped$/.test(lines[k])) held.push(k);
+    }
+    const key = user + '|' + target, last = earlier.get(key);
+    earlier.delete(key);
+    if (held.length !== 1) continue;
+    const [at] = held;
+    told.set(at, []);
+    // When the original partner leaves between two hits, today's
+    // simulator announces both traps on the second hit.
+    if (lines[at] === `|-activate|${target}|trapped`) earlier.set(key, at);
+    if (!last || lines[at] !== `|-activate|${user}|trapped`) continue;
+    const between = lines.slice(last + 1, i);
+    if (!between.some(l => ENTERED.test(l) || l.startsWith('|faint|'))) continue;
+    if (between.some(l => (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
+        /\|(?:typechange|typeadd|trapped)(?:\||$)/.test(l)) && [user, target].includes(l.split('|')[2]))) continue;
+    told.set(at, [lines[at], lines[last]]);
   }
-  return lines.filter((line, i) => !alone.has(i));
+  return told.size ? lines.flatMap((line, i) => told.get(i) || [line]) : lines;
 }
 
 // A room given its tournament's name after the battle began prints it there.
@@ -689,12 +706,13 @@ function crowned(lines) {
 
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
-// seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
+// stat items and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
 // Costar or a Protosynthesis and what the weather makes of a forme, then a Booster Energy, and
 // a Berry triggered by the entrance comes last.
 export const SWITCHES_TOGETHER = Date.UTC(2025, 0, 29);
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
+  [1, /^\|-enditem\|([^|]*)\|Room Service$/, /^\|-unboost\|([^|]*)\|.*\|\[from\] item: Room Service$/],
   [1, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/],
   [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/, null, true],
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/, null, true],

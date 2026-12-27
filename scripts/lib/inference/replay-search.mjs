@@ -149,7 +149,7 @@ function focus(diff, turns, slots, log = []) {
     if (actor) found.add(actor);
   }
   // A move that reached other targets names them only by their places.
-  for (const slot of changedTargets(diff, turns, slots)) found.add(slot);
+  for (const slot of spreadParticipants(diff, turns, slots)) found.add(slot);
   const met = new Set();
   const read = line => {
     for (const [who, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
@@ -1308,13 +1308,21 @@ function otherHits(diff) {
   return want[0].startsWith('|move|') && want[0] === got[0] && want.length === 2 && got.length === 2;
 }
 
-function* changedTargets(diff, turns, slots) {
+function* spreadParticipants(diff, turns, slots) {
   // One recipient can make the move fail and blank its named target.
   // Both lists still tell us whose equipment to try.
   const lines = [diff.expected, diff.actual].map(String);
   if (!sameMove(...lines.map(line => line.split('|')))) return;
   const [want, got] = lines.map(line => tagsOf(line).spread?.split(','));
-  if (!want || !got) return;
+  if (!want && !got) return;
+  // If the move itself gained or lost its spread, Showdown can
+  // have checked the user's footing while choosing its targets.
+  if (!want || !got) {
+    const user = lines[0].split('|')[2];
+    const slot = slots.find(x => x.side === identSide(user) && x.name === identName(user));
+    if (slot) yield slot;
+    return;
+  }
   for (const [place, slot] of standing(diff, turns, slots)) if (slot && want.includes(place) !== got.includes(place)) yield slot;
 }
 
@@ -2555,7 +2563,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A change that needs a second one can stop long before the trial it was made to. The two
     // together start from the dice of the one that got further: the other never threw the later ones.
     const furtherOf = (trial, prior) => (better(prior.score, trial.score) ? prior : trial);
-    const shownBy = name => slots.find(x => x.side === name?.slice(0, 2) && x.name === name.slice(5));
+    const shownBy = name => slots.find(x => x.side === identSide(name) && x.name === identName(name));
     // What its item was thought to spare it from (Safety Goggles in a Sandstorm) can have been its ability's
     // doing (Sand Rush), so that it was free to hold another. One answer goes for all that show the same line.
     const sparing = new Map();
@@ -2930,7 +2938,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The effects at the end of a turn run by Speed too, whatever each prints.
       const residual = training.evs && announced && (order === 'repair' || base !== best) &&
         turns[d.turn].indexOf('|upkeep') > d.index;
-      if (!actions && !switching && !leads && !residual && !(announced && lines[0][1] === lines[1][1])) return false;
+      // An actor that moved first may announce an effect second in
+      // another sort on this turn. A Speed tie can explain both.
+      const reversed = training.evs && announced && d.index >= 0 && isLater(d) &&
+        turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|'))?.startsWith(`|move|${lines[1][2]}|`);
+      if (!actions && !switching && !leads && !residual && !reversed && !(announced && lines[0][1] === lines[1][1])) return false;
       if (!lines.every(p => /^p[12][a-d]: /.test(p[2])) || lines[0][2] === lines[1][2]) return false;
       // A switch announces the incoming set, and goes by the Speed of the other.
       const active = switching && standing(d, turns, slots);
@@ -3000,7 +3012,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if ((base === best || refused) && order === 'repair' && !done() && actions) {
+      if ((base === best || refused) && !done() && (reversed || order === 'repair' && actions)) {
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         for (const { changes: [edit, other] } of tied.slice(0, 12)) {
@@ -3973,6 +3985,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && best.sets[slot.s][slot.i], { dex } = validator, spares = (item, by = '') => SPARING.some(event => item[`on${by}${event}`]);
       if (!slot || got[1] === want[1] && got[2] === want[2]) return false;
+      // Restoring the second entrant's effect can put it before
+      // the first. Keep the item change when trying the other order.
+      if (!slot.pinned && slot.items.length && set.item && arriving(diff)) {
+        const trial = await test(replace(best.sets, slot, { item: '' }), best);
+        if (trial && better(trial.score, next.score)) next = trial;
+        if (trial && !further() && arriving(difference(trial))) await tryOrder(trial);
+        if (further()) return true;
+      }
       // An ally can silently prevent a status even when it came from
       // a named ability. Try removing that protection on its holder.
       for (const by of standing(diff, turns, slots).values()) {
@@ -5515,6 +5535,44 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFailedMove() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      // A guessed item can change what weather the user sees, so it
+      // prepares without attacking. Refit earlier hits without it.
+      if (want[1] === '-anim' && got[1] !== '-anim' &&
+          turns[diff.turn][diff.index - 1]?.startsWith(`|-prepare|${want[2]}|`)) {
+        const user = shownBy(want[2]);
+        if (user?.items.length && best.sets[user.s][user.i].item) {
+          const bare = await test(replace(best.sets, user, { item: '' }), best);
+          if (bare && better(bare.score, next.score)) next = bare;
+          if (bare && !further() && readable(bare) && !await mend(bare)) await solveHits(bare);
+          if (further()) break experiments;
+        }
+      }
+      // A hit can transfer the user's remaining HP. Its earlier rounded
+      // display may stand for several values distinguishable here.
+      if (want[1] === '-damage' && Number.isFinite(best.score[2])) {
+        const previous = turns[diff.turn][diff.index - 1]?.split('|');
+        if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
+          const { hits, splits } = await hitsOf(best, diff);
+          const giver = hits.find(h => h.turn === diff.turn && h.index === diff.index)?.given?.slot;
+          if (giver && !giver.pinned && !giver.max) {
+            const nearby = slot => nearbyHp(formatid, best.sets[slot.s][slot.i], training);
+            const patches = nearby(giver);
+            for (const patch of patches) if (await tryChange(giver, patch)) break experiments;
+            // Where the HP came from a shared change, both maxima can
+            // have to move together to keep the two earlier displays.
+            const pair = splits.findLast(pair => pair.some(x => x.slot === giver));
+            const other = pair?.find(x => x.slot !== giver)?.slot;
+            if (other && !other.pinned && !other.max) {
+              for (const partner of nearby(other).slice(0, 4)) {
+                if (await tryChange(other, partner)) break experiments;
+                for (const patch of patches.slice(0, 8)) {
+                  if (await tryChange(giver, patch, best, { slot: other, patch: partner })) break experiments;
+                }
+              }
+            }
+          }
+        }
+      }
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
@@ -5531,7 +5589,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         want[1] === '-damage' && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
       const effect = onEntry && validator.dex.conditions.get(onEntry);
       const entrant = effect?.onSwitchIn && shownBy(want[2]);
-      for (const slot of entrant ? [entrant] : changedTargets(diff, turns, slots)) {
+      for (const slot of entrant ? [entrant] : spreadParticipants(diff, turns, slots)) {
         if (!slot.items.length) continue;
         let items;
         await playedAgain(best, diff.turn, b => {
@@ -5768,10 +5826,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // other can tell of itself there.
       const bared = async (from, before = '') => {
         const { actual } = difference(from), told = String(actual).split('|'), { from: cause, of: giver } = tagsOf(String(actual));
-        // What it did to another one names its holder last (Rough Skin).
-        const does = x => x && ['ability', 'item'].some(field => cause === `${field}: ${from.sets[x.s][x.i][field]}`);
-        const teller = [shownBy(giver)].find(does) || shownBy(told[2]);
+        // A damaging ability and a taken item can both name their
+        // holder last, even without a position after a knockout.
         const said = [cause, ['-item', '-enditem'].includes(told[1]) && `item: ${told[3]}`, told[1] === '-ability' && `ability: ${told[3]}`];
+        const by = shownBy(giver);
+        const teller = by && ['ability', 'item'].some(field => said.includes(`${field}: ${from.sets[by.s][by.i][field]}`)) ? by : shownBy(told[2]);
         for (const field of teller && !teller.pinned ? ['item', 'ability'] : []) {
           const { [field]: now, ability } = from.sets[teller.s][teller.i], abilities = teller.abilities.filter(other => toID(other) !== toID(ability)).map(ability => ({ ability }));
           // One that it is known to hold can say nothing beside another ability (Sheer Force).
@@ -5781,6 +5840,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           solved.add(key);
           for (const other of others) {
             const bare = await test(replace(from.sets, teller, other), from, 'redraw');
+            if (bare && better(bare.score, next.score)) next = bare;
+            if (further()) return true;
             if (bare && readable(bare)) {
               const fitted = await solveHits(bare);
               if (!further()) await solveSwapped(fitted);
@@ -5790,7 +5851,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         return false;
       };
-      if (chaining && await bared(best)) break experiments;
+      if ((chaining || got[1] === '-item' && giver) && await bared(best)) break experiments;
       // What was announced may have been guessed for an earlier amount, which
       // then needs other stats.
       if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;
