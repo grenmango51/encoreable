@@ -55,7 +55,7 @@ const RNG_MESSAGE = /^\|-message\|#rng /;
  * to forfeit` for a forfeit the player did not type. The simulator only sees the
  * `>forcelose` that follows, and prints the `|win|`.
  */
-const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|forfeited by changing their name|lost by having an inappropriate name))\.$/;
+const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|lost by being offline too long|forfeited by changing their name|lost by having an inappropriate name))\.$/;
 
 /**
  * Wording that differs between simulator versions for the same event. Upstream
@@ -87,7 +87,7 @@ const OLD_WORDING = [
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
   [/^(\|-damage\|.*\|\[from\] Recoil)\|\[of\] [^|]*$/, '$1'],
-  [/^(\|-damage\|[^|]*\|[^|]*\|\[from\] (?:psn|brn|Salt Cure|Spikes|Stealth Rock))\|\[of\] [^|]*$/, '$1'],
+  [/^(\|-damage\|[^|]*\|[^|]*\|\[from\] (?:psn|brn|Salt Cure|Spikes|Stealth Rock|Sandstorm|Hail))\|\[of\] [^|]*$/, '$1'],
   [/^(\|-start\|[^|]*\|)move: Salt Cure\|\[of\] [^|]*$/, '$1Salt Cure'],
   [/^(\|-end\|[^|]*\|)move: (?=Disable$)/, '$1'],
   [/^(\|-start\|[^|]*\|)move: (?=Mud Sport$)/, '$1'],
@@ -153,7 +153,14 @@ export function dancedAlong(lines, i) {
  */
 export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
-  return headed(lines.filter((line) => {
+  return headed(lines.filter((line, i) => {
+    // Older switches could announce a cure after lethal damage. Keep the
+    // ability in the source for set reading, skip the cure in the comparison.
+    if (!keepPlayerMetadata && line.startsWith('|-curestatus|')) {
+      const who = line.split('|')[2];
+      if (lines[i - 1] === `|-damage|${who}|0 fnt` && lines[i + 1] === `|faint|${who}` &&
+          lines[i + 2]?.startsWith('|-hint|Previously chosen switches continue') && line.includes('|[from] ability: ')) return false;
+    }
     if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line) ||
       !keepPlayerMetadata && UNTOLD.test(line)) return false;
     const kind = line.split('|')[1];

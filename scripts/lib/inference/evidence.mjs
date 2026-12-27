@@ -13714,11 +13714,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     const T = byPokemon.get(target);
     const S = byPokemon.get(source);
-    if (effect.id === 'strengthsap' && T && S && !T.kn.known) {
-      if (T.unpinned) T.needsNaturePass = true;
-    }
-    if (effect.id === 'strengthsap' && T && S && !T.kn.known && !T.unpinned) {
+    if (effect.id === 'strengthsap' && T && S) {
+      // Number the hits, including those a nature pass leaves unread.
+      // The next pass may read the other target under different boosts.
       const ord = sapCount++;
+      if (T.unpinned) T.needsNaturePass = true;
+      if (T.kn.known || T.unpinned) return origSingle.call(this, eventid, effect, effectState, target, source, ...rest);
       const probed = independent(() => {
         const sapVal = atkVal => memo(`sap|${ord}|${atkVal}`, () => guarded(() => {
           const undo = patchAll([{ pokemon: target, stats: { atk: atkVal } }]);

@@ -30,6 +30,14 @@ export default async ({ played }) => {
   other[1][0].evs = { def: 252 };
   assert(await trial(1, other));
   await trial(1, other, { forced: [at] });
+  // A guess on either possible actor has the same HP span. An exact
+  // sheet has a different maximum each time.
+  const invested = structuredClone(other);
+  for (const set of invested[0]) {
+    set.evs = { def: 252 };
+    assert(await trial(1, invested));
+    assert(await trial(0, invested, { guessed: ['p2'] }));
+  }
   const changed = structuredClone(other);
   changed[0][0].moves.push('Protect');
   await trial(0, changed);
