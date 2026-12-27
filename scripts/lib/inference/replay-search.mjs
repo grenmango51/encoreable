@@ -5341,6 +5341,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
       if (await tryFailedMove() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
+      // A hit can transfer the user's remaining HP. Its earlier rounded
+      // display may stand for several values distinguishable here.
+      if (want[1] === '-damage' && Number.isFinite(best.score[2])) {
+        const previous = turns[diff.turn][diff.index - 1]?.split('|');
+        if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
+          const { hits } = await readHits(best, slots, turns, channel, diff, halves);
+          const giver = hits.find(h => h.turn === diff.turn && h.index === diff.index)?.given?.slot;
+          if (giver && !giver.pinned && !giver.max) {
+            for (const patch of nearbyHp(formatid, best.sets[giver.s][giver.i], training)) {
+              if (await tryChange(giver, patch)) break experiments;
+            }
+          }
+        }
+      }
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
