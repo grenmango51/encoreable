@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { acceptsEVs, evKnowledge, evReach, evSeeds, evSets, evSummary, evValues, intersectEVs, moveEV } from '../inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSeeds, evSets, evSummary, evSliders, evValues, intersectEVs, moveEV } from '../inference/evs.mjs';
 
 // Two hits on one Pokémon, each a table by the same HP input. A spread counts
 // once, whatever number of natures and IVs allow it, and only where one
@@ -74,12 +74,15 @@ export default async () => {
   assert.equal(evSets(reverse), joined);
   assert.deepEqual(evSummary(reverse), evSummary(linked));
   assert.equal(evSummary(linked).spreads, vectors.size);
-  const values = evValues(linked);
+  const values = evValues(linked), panel = evSliders(linked);
+  assert.deepEqual(panel.values, values);
   const allVectors = [...vectors].map(v => JSON.parse(v));
   for (const [stat, list] of Object.entries(values)) {
     assert.deepEqual(list, [...new Set(allVectors.map(evs => evs[stat]))].sort((a, b) => a - b));
     for (const value of list) {
       const { spread, reach } = moveEV(linked, values, allVectors[0], stat, value);
+      assert.deepEqual(panel.move(allVectors[0], stat, value), { spread, reach });
+      assert.deepEqual(panel.reach(spread), reach);
       assert.equal(spread[stat], value);
       assert(vectors.has(JSON.stringify(spread)));
       const seeds = evSeeds(linked, spread, 'Hardy');

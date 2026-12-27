@@ -383,12 +383,33 @@ function reachableEVs(kn, values, current, { masks, profiles, link }) {
   });
 }
 
+// A panel reads one fixed inference until it closes. Keep just the
+// masks and profile minima that the sliders need, dropping the larger
+// IV tables. Nothing is shared across panels or mutable inference passes.
+export function evSliders(kn) {
+  const domains = evDomains(kn);
+  domains.profiles = domains.profiles.map(({ names, min }) => ({ names, min }));
+  const { values } = domains;
+  return {
+    values,
+    reach: current => reachableEVs(kn, values, current, domains),
+    move: (current, stat, value) => moveIn(kn, values, current, stat, value, domains),
+  };
+}
+
 /** Move a slider. Keep the closest compatible investments under one
  * nature, then pay any budget excess from the other sliders. */
 export function moveEV(kn, values, current, stat, value) {
+  return moveIn(kn, values, current, stat, value, evDomains(kn));
+}
+
+function moveIn(kn, values, current, stat, value, domains) {
   if (!values[stat]?.includes(value)) return null;
-  const domains = evDomains(kn);
   const { profiles, masks, link } = domains;
+  // Even the closest answer must move the requested slider and
+  // free any excess from the others. The first minimum wins ties.
+  const excess = STAT_IDS.reduce((sum, s) => sum + (s === stat ? value : current[s]), -kn.budget);
+  const least = Math.abs(value - current[stat]) + Math.max(0, excess);
   let best = null, distance = Infinity;
   const others = (link?.other || STAT_IDS).filter(s => s !== stat);
   for (const [i, { names, min }] of profiles.entries()) {
@@ -420,6 +441,7 @@ export function moveEV(kn, values, current, stat, value) {
       const change = STAT_IDS.reduce((sum, s) => sum + Math.abs(spread[s] - current[s]), 0);
       if (excess <= 0 && change < distance) {
         if (current.nature) spread.nature = names.includes(current.nature) ? current.nature : names[0] || current.nature;
+        if (change === least) return { spread, reach: reachableEVs(kn, values, spread, domains) };
         best = spread;
         distance = change;
       }
