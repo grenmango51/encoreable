@@ -28,8 +28,9 @@ export const played = (formatid, teams, lead, choices, channel, seed = '1,2,3,4'
   battle.makeChoices(...lead);
   for (const both of choices) battle.makeChoices(...both);
   const observed = inTodaysLines(extractChannelMessages(battle.log.join('\n'), [channel])[channel]);
+  const inputLog = battle.inputLog.slice();
   battle.destroy();
-  return { formatid, observed, channel, sets: packed.map(team => Teams.unpack(team)), playerNames: ['A', 'B'],
+  return { formatid, observed, channel, inputLog, sets: packed.map(team => Teams.unpack(team)), playerNames: ['A', 'B'],
     sampleSeed: 1, threads: 1, battleDate: null };
 };
 // Both teams hidden, read off the log.
