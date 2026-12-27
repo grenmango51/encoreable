@@ -1031,6 +1031,32 @@ function withEach(b, mon, names, ask, field = 'item') {
   }));
 }
 
+// Replay from the start with just these holdings changed, leaving the
+// original log and its dice available for the next trial.
+function withItems(trial, slots, item) {
+  const inputLog = trial.built.inputLog.map(line => {
+    if (!line.startsWith('>player ')) return line;
+    const own = slots.filter(slot => line.startsWith(`>player p${slot.s + 1} `));
+    if (!own.length) return line;
+    const prefix = `>player p${own[0].s + 1} `;
+    const player = JSON.parse(line.slice(prefix.length));
+    if (!player.team) return line;
+    const team = Teams.unpack(player.team);
+    for (const { i } of own) team[i].item = item;
+    return prefix + JSON.stringify({ ...player, team: Teams.pack(team) });
+  });
+  return { built: { inputLog } };
+}
+
+// A new maximum can leave only one or two amounts for each earlier
+// hit. Scaling a roll by an item's effect can miss those amounts.
+// Ask again without the attackers' guessed items together.
+export function withoutAttackingItems(trial, hits, maxima) {
+  const sources = [...new Set(hits.filter(hit => maxima.has(hit.target)).map(hit => hit.raises?.slot))]
+    .filter(slot => slot && !slot.pinned && slot.items.length && trial.sets[slot.s][slot.i].item);
+  if (sources.length > 1) return { ...withItems(trial, sources, ''), sources };
+}
+
 // The same for each of its hits, up to a turn or in that one alone.
 export async function itemTimes(trial, slot, items, turn, wanted) {
   const asked = { slot, field: 'item', names: [...items] };
@@ -1040,16 +1066,8 @@ export async function itemTimes(trial, slot, items, turn, wanted) {
   // history. Replay the same choices with it from the start, using a
   // change only as a hint for the same hit at the same place.
   for (const item of asked.history || []) {
-    const prefix = `>player p${slot.s + 1} `;
-    const inputLog = trial.built.inputLog.map(line => {
-      if (!line.startsWith(prefix)) return line;
-      const player = JSON.parse(line.slice(prefix.length));
-      if (!player.team) return line;
-      const team = Teams.unpack(player.team);
-      team[slot.i].item = item;
-      return prefix + JSON.stringify({ ...player, team: Teams.pack(team) });
-    });
-    const [other] = await timesOf({ built: { inputLog } }, [{ slot, field: 'item', names: [] }], turn, wanted);
+    const otherTrial = withItems(trial, [slot], item);
+    const [other] = await timesOf(otherTrial, [{ slot, field: 'item', names: [] }], turn, wanted);
     for (const [j, hit] of hits.entries()) {
       const next = other[j];
       if (next?.turn !== hit.turn || next.at !== hit.at || next.target !== hit.target || next.move !== hit.move) continue;
@@ -4681,6 +4699,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       asked.set(key, found.sort((a, b) => a.now - b.now || a.less - b.less).map(({ at }) => at));
     };
+    const testFit = (model, read, trial, sets, retry) => {
+      const { pins, dice } = trial.built;
+      const rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
+      if (!rolls) return test(sets, best, retry);
+      const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
+      return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
+    };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
@@ -4803,9 +4828,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // Of some Pokemon (from Pokemon GO) Showdown takes odd IVs only, but for the Speed.
             const lowered = patches.filter(({ slot: { s }, patch }) => patch.ivs && !pack(sets[s], s));
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
-            const { pins } = trial.built;
-            const rolls = pins && rollsFor(model, read, trial.built.dice, sets, trial.sets, training);
-            let played = await test(sets, rolls ? { ...trial, pinsKey: undefined, built: { ...trial.built, pins: { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } } } } : best, crossed && 'speeds');
+            let played = await testFit(model, read, trial, sets, crossed && 'speeds');
             if (!played) break;
             // The hit before a heal that is off can have been any roll that printed
             // the same.
@@ -4909,6 +4932,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (maxima.size) {
           const { sets, off } = fit(read.hits, undefined, maxima);
           if (!off) found.push(sets);
+        }
+        const again = options.solveFirst && !found.length && maxima.size && !done() && withoutAttackingItems(start, read.hits, maxima);
+        if (again) {
+          const bare = again.sources.reduce((sets, slot) => replace(sets, slot, { item: '' }), start.sets);
+          const other = await readHits(again, slots, turns, channel, missed);
+          const patches = fitHits(model, other.hits, bare, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+            near: true, health: true, unshown, paces: other.paces, ranks: other.ranks, chains: other.chains, splits: other.splits, maxima });
+          const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), bare);
+          const played = await testFit(model, other, { ...start, sets: bare }, sets);
+          if (played && better(played.score, next.score)) next = played;
+          if (further() || done()) return;
         }
         // What each other item would have made of the hits. Those that do the same to every
         // one are one question.
