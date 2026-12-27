@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { clearCensus, takeCensus } from '../inference/census.mjs';
 import { setsFromLog } from '../replay-source.mjs';
 
 export default async ({ played, searchReplay }) => {
@@ -12,6 +13,8 @@ export default async ({ played, searchReplay }) => {
   const source = game.sets[0][0];
   Object.assign(hidden[0], source, { evs: { ...source.evs, hp: 252 } });
   const sets = game.sets.with(0, hidden);
+  clearCensus();
   const { built, work } = await searchReplay({ ...game, sets, known: [false, true] });
+  assert(takeCensus().counts['hit readings reused'] > 0);
   assert(built.report.complete && work.rebuilds <= 5, JSON.stringify([built.report.diffs, work]));
 };
