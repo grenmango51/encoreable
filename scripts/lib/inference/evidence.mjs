@@ -8680,16 +8680,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const hasBackMasks = !!(hit.backGroupMasks && (!fixedParty || hit.backUncertain) &&
       hit.backGroupMasks.every(m => m > 0));
     const backMasks = hasBackMasks ? new Map() : null;
+    // A hidden assignment can install a Damage handler. Across one
+    // hit, amount, assignment and set of dice, share a positive-HP
+    // answer only when the handler read none of patchAll's varying
+    // fields. Include the EV on the set, and watch every nested event.
     const stop = [];
     if (ev && hiddenSlots.length && !ctx.preparedEvent && !ctx.watchEvent && !checkingHidden && !T.kn.known) {
       const track = { shared: new Map(), active: false, read: false };
-      for (const k of ['hp', 'maxhp', 'baseMaxhp']) {
-        const undo = watchProp(T.pokemon, k,
+      const p = T.pokemon;
+      const fields = [[p, 'hp'], [p, 'maxhp'], [p, 'baseMaxhp']];
+      if (typeof p.set?.evs?.hp === 'number') fields.push([p.set.evs, 'hp']);
+      for (const [obj, k] of fields) {
+        const undo = watchProp(obj, k,
           () => { if (track.active && !livenessDepth) track.read = true; },
           () => { if (track.active) track.read = true; });
         if (undo) stop.push(undo);
       }
-      if (stop.length === 3) ctx = { ...ctx, eventInputs: track };
+      if (stop.length === fields.length) ctx = { ...ctx, eventInputs: track };
     }
     rowRun = { restore: null };
     try {
