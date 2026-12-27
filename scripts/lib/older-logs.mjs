@@ -742,14 +742,16 @@ function crowned(lines) {
 // announcement Showdown makes, leaving it to reproduce every line of
 // both hits. Never move an HP line without its own target and effect.
 export function delayedOrder(header, lines) {
-  if (!Array.isArray(header) || !header.includes('|gen|9') || !header.includes('|gametype|singles')) return;
+  if (!Array.isArray(header) || !header.includes('|gen|9') ||
+      !header.includes('|gametype|singles') && !header.includes('|gametype|doubles')) return;
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
   if (!(stamp > 0 && stamp * 1000 < Date.UTC(2025, 0, 28, 22, 51, 17))) return;
   function hit(i) {
-    const [, who, move] = /^\|-end\|(p[12]a: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
+    const [, who, move] = /^\|-end\|(p[12][ab]: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
     if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
     let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
+    if (lines[end] === `|-activate|${who}|move: Substitute|[damage]`) return { who, end: end + 1 };
     if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
     end++;
     if (lines[end] === `|faint|${who}`) end++;
