@@ -1394,16 +1394,12 @@ function hpBoundaryWitnesses(battle, mon, set, obsHp, everDamaged, maxHpRead = t
     if (p[1] / p[0] < minR[1] / minR[0]) minR = p;
     if (p[1] / p[0] > maxR[1] / maxR[0]) maxR = p;
   }
+  // Because h <= floor(M / k) <=> h / M <= 1 / k for all integers h, M, k > 0,
+  // minR and maxR simultaneously cover every rational fraction threshold
+  // (1, 1/2, 1/3, 1/4, ...) alongside extreme maxima (matches[0], matches[-1]).
   add(minR);
   add(maxR);
-  add(matches.find(([M, h]) => h === M));
-  add(matches.find(([M, h]) => h < M));
-  add(matches.find(([M, h]) => h > Math.floor(M / 2)));
-  add(matches.find(([M, h]) => h <= Math.floor(M / 2)));
-  add(matches.find(([M, h]) => h > Math.floor(M / 3)));
-  add(matches.find(([M, h]) => h <= Math.floor(M / 3)));
-  add(matches.find(([M, h]) => h > Math.floor(M / 4)));
-  add(matches.find(([M, h]) => h <= Math.floor(M / 4)));
+  add(matches.find(([, h]) => h === 1));
   add(matches[0]);
   add(matches[matches.length - 1]);
   return [...picked.values()];
@@ -2386,6 +2382,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     const witnesses = base.witnessesFor(targetSide, targetIdx, candSets[targetSide][targetIdx], hpState.lastHpStr, hpState.everDamaged, xReadMaxHp.size > 0);
     if (!witnesses?.length) return { ...baseInfo, contradicted: false, why: 'no-hp-witness' };
     for (const [M, h] of witnesses) {
+      if (opts.within && !opts.within()) return { ...baseInfo, contradicted: false, why: 'budget' };
       const inj = hpState.lastHpVisIdx >= 0 && hpState.everDamaged
         ? { M, h, afterHpVisIdx: hpState.lastHpVisIdx, afterHpLine: hpState.lastHpLine, afterHpKind: hpState.lastHpLine.split('|')[1] }
         : { M, h, beforeCmdIdx: Math.max(0, divCmdIdx) };
@@ -2704,12 +2701,11 @@ function refuteClosedEquipment({
       return 0;
     }) : curList;
 
-    const kept = [];
+    const refutedIds = new Set();
     for (const val of orderedList) {
-      if (toID(val) === toID(baseVal)) { kept.push(val); continue; }
+      if (toID(val) === toID(baseVal)) continue;
       if (val && unasked(val)) {
         inertSet.add(toID(val));
-        kept.push(val);
         debug(pid, field, val, 'never looked at');
         continue;
       }
@@ -2720,7 +2716,6 @@ function refuteClosedEquipment({
           return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
             && !stage2ARefutable(dex, field, val, rb.targetLooked);
         })) {
-        kept.push(val);
         debug(pid, field, val, 'pure modifier skipped');
         continue;
       }
@@ -2729,7 +2724,6 @@ function refuteClosedEquipment({
           if (!unprobedItems.has(pid)) unprobedItems.set(pid, new Set());
           unprobedItems.get(pid).add(toID(val));
         }
-        kept.push(val);
         debug(pid, field, val, `budget (slot ${eventsNow() - slotEvStart} of ${slotCap}, stage ${eventsNow() - startEv} of ${eventCap})`);
         continue;
       }
@@ -2774,16 +2768,17 @@ function refuteClosedEquipment({
       if (refutedOutcomes.length === outcomes.length) {
         debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${ownAbilities.length} abilities` : ''})`);
         refutedCount++;
+        refutedIds.add(toID(val));
         count(`closed ${field} refuted by simulator`);
         count('closed 2A value runs, refuted events', eventsNow() - valEv);
         continue;
       }
       count(`closed 2A value runs, kept${outcomes.some(o => o.why === 'budget' || /budget|pre-dice>|post-dice>|combos /.test(o.why || '')) ? ' at a cap' : ''} events`, eventsNow() - valEv);
-      kept.push(val);
       for (const o of refutedOutcomes) markPairRefuted(pid, toID(val), toID(o.abil));
       pairsLeft = outcomes.length - refutedOutcomes.length;
       debug(pid, field, val, `kept: ${outcomes.filter(o => !o.refuted).map(o => `${o.abil ?? ''} ${o.why}${o.at !== undefined && !['same-log', 'hp-only'].includes(o.why) ? ` at ${o.at}` : ''}`).join('; ')}${refutedOutcomes.length ? ` (pairs refuted with ${refutedOutcomes.map(o => o.abil)})` : ''}${pairsLeft ? '' : ''}`);
     }
+    const kept = curList.filter(v => !refutedIds.has(toID(v)));
     if (kept.length) survMap.set(pid, kept);
   };
 
