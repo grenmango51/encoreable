@@ -574,8 +574,24 @@ export function evSets(kn) {
   const spend = (state, row) => {
     if (!state.next.has(row)) {
       const cost = new Float64Array(budget + 1);
-      for (let ev = 0; ev <= cap; ev++) {
-        if (row.ways[ev]) for (let to = ev; to <= budget; to++) cost[to] += row.ways[ev] * state.cost[to - ev];
+      // Equal numbers of possible IVs on consecutive investments
+      // contribute one window of prior costs. There are at most four
+      // preceding stats, so their entire prefix sum fits in 53 bits.
+      if (!state.prefix) {
+        const sums = state.prefix = state.cost.slice();
+        for (let i = 1; i <= budget; i++) sums[i] += sums[i - 1];
+      }
+      const sums = state.prefix;
+      for (let ev = 0, end; ev <= cap; ev = end) {
+        const ways = row.ways[ev];
+        for (end = ev + 1; end <= cap && row.ways[end] === ways; end++);
+        if (!ways) continue;
+        if (end === ev + 1) {
+          for (let to = ev; to <= budget; to++) cost[to] += ways * state.cost[to - ev];
+        } else {
+          for (let to = ev; to < end && to <= budget; to++) cost[to] += ways * sums[to - ev];
+          for (let to = end; to <= budget; to++) cost[to] += ways * (sums[to - ev] - sums[to - end]);
+        }
       }
       state.next.set(row, { cost, next: new Map() });
     }
