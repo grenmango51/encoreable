@@ -666,7 +666,7 @@ const evolves = line => /^\|(?:detailschange|-terastallize)\|/.test(line);
  * (a Speed Boost is one), and else at the start of the turn or once it is over.
  * `changed` says which of them then had another forme's Speed, `tied` whether they
  * were equally fast in the trial. */
-async function paces(trial, turn, { ended = false, moves = false, closing = false }, actors) {
+async function paces(trial, turn, { ended = false, moves = false, closing = false, entry = false }, actors) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   // One that copied another acts by that one's Speed, which is its slot here.
@@ -681,7 +681,7 @@ async function paces(trial, turn, { ended = false, moves = false, closing = fals
       });
     } finally { mon.storedStats.spe = saved; }
   };
-  let mons, tables, now;
+  let mons, tables, now, following = false;
   const read = (b) => {
     mons = monsOf(b);
     tables = mons.every(Boolean) ? mons.map((mon, k) => table(b, mon, k)) : null;
@@ -708,6 +708,16 @@ async function paces(trial, turn, { ended = false, moves = false, closing = fals
       await stream.write(line);
       const b = stream.battle;
       if (!b?.p2?.team) continue;
+      if (entry && b.turn === turn && !following) {
+        // A switch-in effect can change its own Speed or another
+        // entrant's. Read their order before the first effect runs.
+        const { fieldEvent } = b;
+        b.fieldEvent = function (id, ...args) {
+          if (id === 'SwitchIn' && monsOf(this).every(mon => args[0]?.includes(mon))) read(this);
+          return fieldEvent.call(this, id, ...args);
+        };
+        following = true;
+      }
       if (tables && (b.turn > turn || b.ended)) break;
       if (tables || !(ended ? b.turn > turn || b.ended : b.turn === turn)) continue;
       read(b);
@@ -2718,7 +2728,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const over = switching ? turns[d.turn].slice(0, d.index).includes('|upkeep') :
           !!entry || !early && !evolving && lines.every(line => line.startsWith('|-'));
         const closing = !switching && over && atClose(d, turns);
-        const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing }, actors);
+        const paced = await paces(trial, d.turn, { ended: over && !closing, moves: lines.every(opensMoveAct), closing, entry }, actors);
         if (!paced) return reached;
         const { tables, tied } = paced;
         for (const [k, { slot }] of actors.entries()) if (slot && paced.changed[k]) formes.add(slot);
@@ -2803,8 +2813,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = base.sets[slot.s][slot.i];
       const optional = set.boxes?.standIns || [];
       const required = set.moves.filter(m => !optional.includes(m));
-      // An ability can move some of them forward (Gale Wings).
-      const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, set)]; };
+      // A stolen or copied ability can split a bracket that the
+      // original set already covers. Ask with the one at this request.
+      const actor = slot.side + ':' + identSlot(line[2]);
+      const request = base.built.variantsTried?.hidden.find(p => p.key === actor);
+      const places = m => { const move = validator.dex.moves.get(m); return [move.priority, placeOf(move, request || set)]; };
       // The refused replacement might not have been selectable. Try
       // another move of its priority even if the set already shows it.
       const refused = line[1] === 'cant' && line[4];

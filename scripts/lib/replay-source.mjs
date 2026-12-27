@@ -25,7 +25,7 @@ import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
-import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
+import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
 import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
@@ -1462,11 +1462,10 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
  * play a choice that never ran, or a Pokemon that never used a move any.
  * A move the log already showed is not repeated, and its priority does not
  * take another slot.
- * The closed player view also follows item gains to their starting slots.
+ * Item gains trace back to the same starting slots in every view.
  */
-export function setsFromLog(lines, side, formatid, { standIn = false, channel = 0 } = {}) {
+export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const dex = Dex.forFormat(formatid);
-  const trackItemOrigins = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const mons = [];
   const member = details => ({
     ...parseDetails(details), name: null, moves: [], assumedMoves: [], refusedBy: [],
@@ -1574,7 +1573,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   /** What a line naming a Pokemon's item is about: what it holds, or what it last held. */
   const itemOf = key => holding(key) || lost.get(key) || null;
   const nameItem = (h, item) => {
-    if (!h?.origin || item == null || (!item && (!trackItemOrigins || h.maybeSpent))) return;
+    if (!h?.origin || item == null || (!item && h.maybeSpent)) return;
     const resolved = item ? dex.items.get(item).name || item : '';
     if (h.ambiguous || h.uncertain) {
       monOf(h.origin)?.assumedItems.add(resolved);
@@ -1650,12 +1649,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const loseItem = (key) => {
     const h = holding(key);
     touched.delete(key);
-    if (trackItemOrigins) changeHolding(key, null);
-    if (h) {
-      lost.set(key, h);
-      if (!trackItemOrigins && !ambiguousStay.has(key) && !h.ambiguous && settledHeld.get(key) === h) settledHeld.set(key, null);
-    }
-    held.set(key, null);
+    changeHolding(key, null);
+    if (h) lost.set(key, h);
     return h;
   };
   // Whether a move takes the item of its user without a line (Natural Gift): Showdown's own
@@ -1816,7 +1811,6 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   let lastMover = null, lastMove = null;
   const permanent = new Map();
   let trick = null;
-  let transit = null;
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
@@ -1865,7 +1859,6 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       const stay = unsettledByAt.get(idx);
       const zoroarkName = stay && previewSheets[stay.side]?.members.find(m => m.illusion)?.name;
       const ambiguous = zoroarkName ? `${stay.side} ${zoroarkName}` : null;
-      const wasAmbiguous = ambiguousStay.has(sKey);
       if (ambiguous) ambiguousStay.set(sKey, ambiguous);
       else ambiguousStay.delete(sKey);
       const token = ambiguous ? { origin: sKey, ambiguous } : { origin: sKey };
@@ -1873,7 +1866,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       movesets.set(sKey, permanent.has(sKey) ? { ...token, acquired: permanent.get(sKey) } : token);
       if (ambiguous) {
         held.set(sKey, { origin: sKey, ambiguous });
-      } else if (trackItemOrigins || !held.has(sKey) || held.get(sKey)?.ambiguous || wasAmbiguous) {
+      } else {
         const prev = settledHeld.has(sKey) ? settledHeld.get(sKey) : { origin: sKey };
         settledHeld.set(sKey, prev);
         held.set(sKey, prev);
@@ -2013,17 +2006,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === '-activate' && /^move: (Trick|Switcheroo)$/.test(p[3] || '') && sKey && oKey) {
       const mine = holding(sKey);
       const theirs = holding(oKey);
-      const sClear = !ambiguousStay.has(sKey) && !mine?.ambiguous;
-      const oClear = !ambiguousStay.has(oKey) && !theirs?.ambiguous;
-      if (trackItemOrigins) {
-        changeHolding(sKey, theirs);
-        changeHolding(oKey, mine);
-      } else {
-        held.set(sKey, theirs);
-        held.set(oKey, mine);
-        if (sClear && !theirs?.ambiguous) settledHeld.set(sKey, theirs);
-        if (oClear && !mine?.ambiguous) settledHeld.set(oKey, mine);
-      }
+      changeHolding(sKey, theirs);
+      changeHolding(oKey, mine);
       // One recipient can already have used its new item by the time the
       // other is told it got nothing. Keep what each gave at the exchange.
       trick = { [sKey]: mine, [oKey]: theirs };
@@ -2042,7 +2026,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         nameItem(given, p[3]);
         // The silent loss says the token received in the swap was empty.
         // Only a token still tracing to a starting slot proves it was empty then.
-        if (trackItemOrigins && trick && Object.hasOwn(trick, sKey)) {
+        if (trick && Object.hasOwn(trick, sKey)) {
           const token = holding(sKey);
           // One that held nothing gave this away: it came to it without a line (a Sticky
           // Barb, from one that it touched), maybe from the one that has nothing now.
@@ -2050,13 +2034,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
           else for (const item of [p[3], '']) monOf(token?.origin)?.assumedItems.add(item);
           changeHolding(sKey, null);
         }
-      } else if (!trackItemOrigins && /^move: Thief$|^ability: Pickpocket$/.test(from)) {
-        transit = holding(sKey);
-        nameItem(transit, p[3]);
-        if (!ambiguousStay.has(sKey) && !transit?.ambiguous && settledHeld.get(sKey) === transit) settledHeld.set(sKey, null);
-        held.set(sKey, null);
       } else {
-        if (trackItemOrigins && pairedGain(idx, p, tags)) continue;
+        if (pairedGain(idx, p, tags)) continue;
         if (waited?.onStart) {
           const receipt = gainAfterStart(idx, sKey, p[3], true);
           if (receipt) {
@@ -2072,46 +2051,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         if (from === 'stealeat' && oKey) eating.set(oKey, toID(p[3]));
       }
     }
-    if (trackItemOrigins && idx !== receivedAt && (kind === '-item' || kind === '-activate')) {
+    if (idx !== receivedAt && (kind === '-item' || kind === '-activate')) {
       const gain = gainOf(p, tags);
       if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
       else if (gain) receiveItem(gain);
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
-    }
-    if (!trackItemOrigins && idx !== receivedAt && kind === '-item' && sKey) {
-      const sClear = !ambiguousStay.has(sKey) && !holding(sKey)?.ambiguous;
-      if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
-      else if (/^move: (Thief|Covet)$|^ability: (Magician|Pickpocket)$/.test(from)) {
-        const taken = transit || holding(oKey);
-        if (!transit && oKey) {
-          if (!ambiguousStay.has(oKey) && !taken?.ambiguous && settledHeld.get(oKey) === taken) settledHeld.set(oKey, null);
-          held.set(oKey, null);
-        }
-        transit = null;
-        nameItem(taken, p[3]);
-        held.set(sKey, taken);
-        if (sClear && !taken?.ambiguous) settledHeld.set(sKey, taken);
-      } else if (/^ability: Harvest$|^move: Recycle$/.test(from)) {
-        const restored = lost.get(sKey) || { origin: sKey };
-        held.set(sKey, restored);
-        if (sClear && !restored.ambiguous) settledHeld.set(sKey, restored);
-        nameItem(holding(sKey), p[3]);
-      } else if (from && from !== 'ability: Frisk') {
-        const fresh = { origin: null };
-        held.set(sKey, fresh);
-        if (sClear) settledHeld.set(sKey, fresh);
-      } else nameItem(holding(sKey), p[3]);
-    }
-    if (!trackItemOrigins && kind === '-activate' && p[3] === 'ability: Symbiosis' && oKey) {
-      const oClear = !ambiguousStay.has(oKey) && !holding(oKey)?.ambiguous;
-      const passed = holding(sKey);
-      nameItem(passed, p[4]);
-      held.set(oKey, passed);
-      held.set(sKey, null);
-      if (!passed?.ambiguous) {
-        if (oClear) settledHeld.set(oKey, passed);
-        if (!ambiguousStay.has(sKey) && settledHeld.get(sKey) === passed) settledHeld.set(sKey, null);
-      }
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
     if (kind === '-activate' && p[3] === 'move: Poltergeist') nameItem(holding(sKey), p[4]);
@@ -2128,7 +2072,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
       if (!tags.of && eating.get(sKey) === toID(item)) eating.delete(sKey);
-      else if (trackItemOrigins && item === 'Sticky Barb' && barbedBy(sKey)) { /* named as its giver's */ }
+      else if (item === 'Sticky Barb' && barbedBy(sKey)) { /* named as its giver's */ }
       else if (tags.of || !thrownAt(idx, p[2], item)) nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
     }
 
@@ -2232,7 +2176,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       }),
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
-      ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
+      ...(mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(mon.item === null && mon.barredItems.size ? { barredItems: [...mon.barredItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standIns.length ? { standIns } : {}),
