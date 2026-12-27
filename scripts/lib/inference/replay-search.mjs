@@ -4060,11 +4060,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return hit;
     };
-    const trySecondaries = async (base, others) => {
+    const trySecondaries = async (base, others, who = want[2]) => {
       for (const sets of others) {
         const trial = !done() && await test(sets, base);
-        // Preparing the move differently can change the preceding hit.
-        if (!trial || better(best.score, trial.score) && !(readable(trial) && difference(trial).turn === diff.turn)) continue;
+        // A different ability can change the current hit or an
+        // earlier one on the same target. Refit it with the ability.
+        if (!trial) continue;
+        if (better(best.score, trial.score)) {
+          const d = difference(trial);
+          if (!readable(trial) || d.turn !== diff.turn && d.expected?.split('|')[2] !== who) continue;
+        }
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
@@ -4080,7 +4085,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const by = shownBy(move[2]);
       if (!by || by.pinned) return false;
       const others = by.abilities.filter(a => a !== best.sets[by.s][by.i].ability && validator.dex.abilities.get(a).onModifyMove);
-      return trySecondaries(best, others.map(ability => replace(best.sets, by, { ability })));
+      return trySecondaries(best, others.map(ability => replace(best.sets, by, { ability })), got[2]);
     };
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
