@@ -231,6 +231,8 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   // A tournament can have a preview where the format has none. It says how many of them can come along.
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
+  // Some older tournaments announced larger rosters only at team selection.
+  const size = Math.max(...['p1', 'p2'].map(side => Number(lines.find(line => line.startsWith(`|teamsize|${side}|`))?.split('|')[3] || 0)));
   // A tournament can put everyone at one level.
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
   const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
@@ -243,6 +245,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
+    ...(size > rules.maxTeamSize && size <= 24 ? [`maxteamsize=${size}`] : []),
     ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
     ...(levels.size === 1 && level < rules.maxLevel && !rules.adjustLevel && !rules.adjustLevelDown ? [`adjustlevel=${level}`] : []),
   ];
