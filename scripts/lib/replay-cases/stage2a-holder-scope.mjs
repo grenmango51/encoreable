@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { inferSpreads } from '../inference/infer.mjs';
 import { setsFromLog } from '../replay-source.mjs';
+import { clearCensus, takeCensus } from '../inference/census.mjs';
 
 export default async ({ played }) => {
   // 1. Holder-scoped isOurs: p1 holds Leftovers (heals on turn 1) and Choice
@@ -96,4 +97,40 @@ export default async ({ played }) => {
   assert(r5.equipment.get('p2:0').items.includes('Quick Claw'), 'real Quick Claw on Gen 3 Snorlax must survive');
   const mon5 = r5.pokemon.find(p => p.id === 'p2:0');
   assert(mon5.contains(game5.sets[1][0].evs, game5.sets[1][0].nature, game5.sets[1][0].ivs), 'real Gen 3 Quick Claw Snorlax spread must survive');
+
+  // 6. Static guard inertness + active pure-modifier skip + Choice Scarf/Band
+  // refutation over damage rolls when prefixMatches is true.
+  clearCensus();
+  const game6 = played('gen9ou', [
+    [{ species: 'Dondozo', ability: 'Unaware', item: '', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Tackle', 'Protect'] }],
+    [{ species: 'Kommo-o', ability: 'Bulletproof', item: '', nature: 'Timid', evs: { spa: 252, spe: 252 }, moves: ['Flamethrower', 'Dragon Pulse'] }],
+  ], ['team 1', 'team 1'], [
+    ['move 1', 'move 1'], // Kommo-o uses Flamethrower (damage roll, special)
+    ['move 1', 'move 2'], // Kommo-o uses Dragon Pulse -> refutes Choice Band & Choice Scarf
+  ], 1);
+  const p2Read6 = setsFromLog(game6.observed, 'p2', game6.formatid, { standIn: true, channel: 1 }).sets;
+  const r6 = await inferSpreads({ ...game6, sets: [game6.sets[0], p2Read6], known: [true, false], battleDate: '2026-12-20' });
+  const c6 = takeCensus().counts;
+  assert(r6.complete, `expected complete rebuild for game6, got ${r6.stop}`);
+  assert((c6['closed items statically inert by guard'] || 0) > 0, 'expected static guard inertness count > 0');
+  assert((c6['closed pure modifiers skipped by matched guard'] || 0) > 0, 'expected matched pure modifier skip count > 0');
+  assert(!r6.equipment.get('p2:0').items.includes('Choice Band'), 'Choice Band must be refuted across damage rolls when prefixMatches is true');
+  const mon6 = r6.pokemon.find(p => p.id === 'p2:0');
+  assert(mon6.contains(game6.sets[1][0].evs, game6.sets[1][0].nature, game6.sets[1][0].ivs), 'real Kommo-o spread must survive');
+
+  // 7. Static guard soundness with type-mutating ability (Pixilate): Sylveon
+  // using Hyper Voice (Normal -> Fairy) holding Fairy Feather must keep both
+  // Fairy Feather and its real spread.
+  const game7 = played('gen9ou', [
+    [{ species: 'Dondozo', ability: 'Unaware', item: '', nature: 'Careful', evs: { hp: 252, spd: 252 }, moves: ['Protect', 'Tackle'] }],
+    [{ species: 'Sylveon', ability: 'Pixilate', item: 'Fairy Feather', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Hyper Voice'] }],
+  ], ['team 1', 'team 1'], [
+    ['move 2', 'move 1'],
+  ], 1);
+  const p2Read7 = setsFromLog(game7.observed, 'p2', game7.formatid, { standIn: true, channel: 1 }).sets;
+  const r7 = await inferSpreads({ ...game7, sets: [game7.sets[0], p2Read7], known: [true, false], battleDate: '2026-12-20' });
+  assert(r7.complete, `expected complete rebuild for game7, got ${r7.stop}`);
+  assert(r7.equipment.get('p2:0').items.includes('Fairy Feather'), 'Pixilate + Fairy Feather must remain possible');
+  const mon7 = r7.pokemon.find(p => p.id === 'p2:0');
+  assert(mon7.contains(game7.sets[1][0].evs, game7.sets[1][0].nature, game7.sets[1][0].ivs), 'real Pixilate Sylveon spread must survive');
 };

@@ -6108,11 +6108,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Inside a run of class rows (`rowRun`), each row starts from the state
     // the one before handed back, which is the run's first snapshot: it is
     // taken once and handed back after each.
-    const outer = rowRun && state.dry === rowRun.depth && !extra.length;
+    const outer = rowRun && state.dry === rowRun.depth && (extra === rowRun.extra || (!extra.length && !rowRun.extra?.length));
     let restore;
     if (outer && rowRun.restore) {
       restore = rowRun.restore;
-      const moved = VERIFY_ROWS && snapshotDiff(restore.taken, snapshot(battle).taken);
+      const moved = VERIFY_ROWS && snapshotDiff(restore.taken, snapshot(battle, extra).taken);
       if (moved) throw new Error(`a dry run's snapshot was used again on a state that had moved (${moved}), at raw line ${battle.log.length}`);
     } else {
       restore = snapshot(battle, extra);
@@ -6161,7 +6161,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!(outer && rowRun.clean)) {
         restore();
       } else if (VERIFY_ROWS) {
-        const moved = snapshotDiff(restore.taken, snapshot(battle).taken);
+        const moved = snapshotDiff(restore.taken, snapshot(battle, extra).taken);
         if (moved) throw new Error(`a clean dry run moved state (${moved}), at raw line ${battle.log.length}`);
       }
       st.dry = dry;
@@ -7375,6 +7375,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     const flushVerifyAlts = () => {
       if (!pendingVerify.length) return;
+      const vhTrace = !!globalThis.process?.env?.ENCOREABLE_VH_TRACE;
+      const t0 = vhTrace ? Date.now() : 0;
+      const nPending = pendingVerify.length;
+      let checksRun = 0;
       hiddenSafe++;
       try {
         for (const slot of hit.liveAt) {
@@ -7387,6 +7391,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               try {
                 for (let pi = 0; pi < pendingVerify.length; pi++) {
                   const item = pendingVerify[pi];
+                  checksRun++;
                   const got = dryRow(hit, item.patches, new Map());
                   const miss = got.find(x => !item.have.has(x));
                   if (miss !== undefined) {
@@ -7410,6 +7415,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
       } finally {
+        if (vhTrace) globalThis.process.stderr.write(`[vh-alts] ${what} ord=${ord} rows=${nPending} checks=${checksRun} ms=${Date.now() - t0}\n`);
         pendingVerify.length = 0;
         pendingVerifyKeys.clear();
         hiddenSafe--;
@@ -8866,15 +8872,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
       if (runs.length > 16) return runPreparedStat();
+      const prevPrepRun = rowRun;
+      rowRun = { restore: null, depth: state.dry + 1, extra: prep.pokemon };
       let branches;
       try {
         branches = runs.map(([assign, start]) => replay(assign, true, runs.length, start));
       } catch (error) {
+        rowRun = prevPrepRun;
         if (error !== UNRESOLVED_DRY) throw error;
         return runPreparedStat();
       }
       const sameStat = (a, b) => a === b || (a && b && a.attack === b.attack && a.dep.owner === b.dep.owner
         && a.dep.stat === b.dep.stat && a.dep.forme === b.dep.forme);
+      try {
       if (verifyHidden()) {
         // With nothing found bearing on it, the one replay stands for no
         // item or ability on every slot: check each alternative against it.
@@ -8973,6 +8983,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             recSig(Srec), recSig(T)])
           : null;
         const canonRefKey = ref => ref.map(([s, v]) => `${s.rec.id}:${s.kind}:${v}`).sort().join('|');
+        const vhTrace = !!globalThis.process?.env?.ENCOREABLE_VH_TRACE;
+        const vhT0 = vhTrace ? Date.now() : 0;
+        let vhRun = 0, vhSkip = 0;
         checkingHidden++;
         try {
           const checked = alternatives || [prep.slots.map(slot => [slot, ''])];
@@ -8995,7 +9008,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const reference = assign.slice();
                 reference[j] = [slot, alternative];
                 const refKey = cacheEntry ? canonRefKey(reference) : null;
-                if (cacheMatches && cacheEntry.refs.has(refKey)) continue;
+                if (cacheMatches && cacheEntry.refs.has(refKey)) { vhSkip++; continue; }
+                vhRun++;
                 let change;
                 try {
                   change = replay(reference, true, runs.length).change;
@@ -9010,9 +9024,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
         } finally {
+          if (vhTrace) globalThis.process.stderr.write(`[vh-prep] ${original.clone.name} ord=${original.ord} natureOf=${natureOf} run=${vhRun} skip=${vhSkip} ms=${Date.now() - vhT0}\n`);
           checkingHidden--;
           if (ev && Number.isFinite(natureHits?.until)) natureHits.until += eventsNow() - verifyStart;
         }
+      }
+      } finally {
+        rowRun = prevPrepRun;
       }
       const changes = branches.map(b => b.change);
       const first = changes[0];
