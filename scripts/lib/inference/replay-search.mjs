@@ -2715,6 +2715,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // give all of them Speeds that fit every pair met so far. Where none do, whoever was
     // met may need an item for it.
     const crossed = new Set();
+    let exposed;
     // One that was shown to have its Speed for its best stat (Quark Drive) keeps the others below it.
     const swiftest = new Set(turns.flat().map(line => /^\|-start\|(p[12])[a-d]: ([^|]*)\|(?:protosynthesis|quarkdrive)spe/.exec(line)?.slice(1).join(': ')));
     // Without a boost since it came in, only a Speed that the others can stay below under some nature goes with that.
@@ -2748,6 +2749,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const d = difference(trial);
         const entry = arriving(d), early = preparing(d);
         const lines = entry || early || [d.expected, d.actual].map(String), who = lines.map(holderOf);
+        // A faster entrant can be the first to announce a guessed
+        // ability. Restoring the old order could undo a later one.
+        if (trial !== base && /^ability: /.test(tagsOf(String(d.actual)).from) && !isLater(d)) exposed = trial;
         // In its place at last, it can still flinch from what hit it before that.
         if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
@@ -5694,6 +5698,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (step && better(step.trial.score, next.score)) next = step.trial;
           // The Speeds that put them in order can have taken points that a hit before was fitted with.
           if (step && !further() && readable(step.trial)) await solveHits(step.trial);
+          if (!step && exposed && !further()) {
+            const undone = [];
+            await tryAnnouncement(exposed, new Set(), undone);
+            for (const edit of undone) if (!further()) await solveHits(edit.trial);
+          }
           if (!further() && !chaining) await tryPacers(model);
         } finally { model.destroy(); }
         if (further()) break experiments;
