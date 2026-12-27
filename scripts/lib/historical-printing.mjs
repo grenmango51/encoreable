@@ -127,8 +127,10 @@ Dex.data.Rulesets[toID(SECOND_IMMUNITY)] = {
 export const EARLY_HINT = 'Early Hint Mod';
 const traps = move => /\.runTrappingImmunity\(/.test(move.onTryImmunity);
 export const earlierHint = (lines, date) => date < Date.UTC(2026, 10, 24, 18, 37, 48) &&
-  lines.some((line, i) => line.startsWith('|-hint|') && line.includes('Prankster') &&
-    lines[i - 1]?.startsWith('|move|') && traps(Dex.moves.get(lines[i - 1].split('|')[3])));
+  lines.some((line, i) => line.startsWith('|move|') &&
+    (lines[i + 1]?.startsWith('|-hint|') && lines[i + 1].includes('Prankster') ||
+      line.endsWith('||[still]') && lines[i + 1]?.startsWith('|-fail|') && lines.includes('|gametype|doubles')) &&
+    traps(Dex.moves.get(line.split('|')[3])));
 
 function earlyHint(battle) {
   const { hitStepTryImmunity } = battle.actions;
@@ -138,16 +140,24 @@ function earlyHint(battle) {
     if (targets.length === 1 && battle.log.length === at + 1 && battle.log[at].startsWith('|-immune|') && traps(move)) {
       const earlier = Object.create(battle);
       earlier.log = [];
-      hitStepTryImmunity.call({ battle: earlier, dex: this.dex }, targets, pokemon, { ...move, onTryImmunity: undefined });
+      const [passed] = hitStepTryImmunity.call({ battle: earlier, dex: this.dex }, targets, pokemon, { ...move, onTryImmunity: undefined });
       const [hint, immune] = earlier.log;
       if (hint?.startsWith('|-hint|') && immune === battle.log[at]) battle.log.splice(at, 0, hint);
+      // When the ordinary check passed, the trap used to fail without
+      // naming a target. With just one foe the reader restores its name.
+      // With two, leave the choice open and print the old failure.
+      if (passed && pokemon.foes().length > 1 && battle.log[battle.lastMoveLine]?.startsWith('|move|')) {
+        battle.log.pop();
+        battle.attrLastMove('[still]');
+        battle.add('-fail', pokemon);
+      }
     }
     return result;
   };
 }
 
 Dex.data.Rulesets[toID(EARLY_HINT)] = {
-  effectType: 'Rule', name: EARLY_HINT, desc: 'Prints the earlier immunity hint when a second check would also prevent the move',
+  effectType: 'Rule', name: EARLY_HINT, desc: 'Prints the earlier immunity hint or unnamed failure on a trapping move',
   onBegin() { earlyHint(this); },
 };
 
