@@ -381,7 +381,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
     for (const hit of hits) {
       const used = !hit.reads.length && hits.findLast(x => x.turn < hit.turn && x.waits && x.amount === hit.amount);
-      if (used) Object.assign(hit, { reads: used.reads, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
+      if (used) Object.assign(hit, { reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
     }
     for (const hit of hits) {
       const who = `${hit.target.side.id} ${hit.target.name}`;
