@@ -3,7 +3,6 @@
 import { createRequire } from 'module';
 import { broughtSpecies, formatAbilities, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { SPAN } from './inference/knowledge.mjs';
-import { unmaskIllusion } from './protocol.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -302,27 +301,10 @@ function rejectedPreview(validator, set, lines, side) {
   return first;
 }
 
-// A refusal can name the stopped choice. An ability's refusal instead
-// names the holder that stopped someone else's choice.
-export function shownChoice([, kind, , action, stopped]) {
-  if (kind === 'move') return action;
-  if (kind === 'cant' && !action?.startsWith('ability: ')) return stopped;
-}
-
-function rejectedChoice(validator, set, lines, side) {
+function rejectedChoice(validator, set) {
   // A format-wide move ban can reject a public choice independently
-  // of guesses about the species or its moveset. Called moves and
-  // choices attributed only provisionally cannot establish this.
-  if (!set.boxes.shownMoves?.length) return;
-  // One that transformed into it shows its moves as well.
-  const itself = ident => ident?.startsWith(side) && ident.endsWith(': ' + set.name), copies = new Set();
-  for (const line of unmaskIllusion(lines).lines) {
-    const parts = line.split('|'), [, kind, ident = '', target] = parts;
-    if (['switch', 'drag'].includes(kind)) copies.delete(ident.slice(0, 3));
-    if (kind === '-transform' && itself(target)) copies.add(ident.slice(0, 3));
-    const name = shownChoice(parts)?.replace(/^Z-/, '');
-    if (!name || line.includes('|[from]')) continue;
-    if (!itself(ident) && !copies.has(ident.slice(0, 3)) || !set.boxes.shownMoves.includes(name)) continue;
+  // of guesses about the species or its moveset.
+  for (const [name, line] of set.choices || []) {
     const move = validator.dex.moves.get(name);
     if (!move.exists || !validator.ruleTable.check('move:' + move.id)) continue;
     const reason = validator.checkMove(set, move, {});
@@ -348,8 +330,10 @@ function rejectedShown(validator, set, hidden, legal) {
   if (reason) return { rule: `+item:${item.id}`, reason };
   // The validator itself holds what an event Pokemon has to be (a Terapagos could be female).
   for (const id of [...ruleTable.keys()].filter(id => id !== 'obtainablemisc').concat(ruleTable.has('obtainablemisc') ? 'obtainablemisc' : [])) {
+    // Showdown checks a nickname against other species inside validateSet.
+    // The clause's callback only checks duplicates across the team.
     const { onBegin, onValidateSet, name } = /^\w+$/.test(id) ? dex.formats.get(id) : {};
-    if (onBegin || !onValidateSet && id !== 'obtainablemisc') continue;
+    if (onBegin || !onValidateSet && id !== 'obtainablemisc' && id !== 'nicknameclause') continue;
     const without = TeamValidator.get(`${format.id}@@@${[...(format.customRules || []), `!${id}`].join()}`);
     if (legal(without)) return { rule: `!${id}`, reason: `${name} rejects ${set.name}.` };
   }
@@ -561,7 +545,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
     if (retry || trial) return null;
     // A failed starting guess by itself cannot establish a rules conflict.
     // Ask about the public preview separately, with no guess supplied.
-    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set, lines, side) ||
+    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set) ||
       // One that showed no move is asked about with each it could have.
       rejectedShown(validator, set, sets.filter(x => canHide(dex, x)).length > 1, without => abilities.some(ability => (moves.length ? [moves] : guesses.map(m => [m.name])).some(shown => !without.validateSet(copySet({
         ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...shown], nature: 'Serious', evs: { hp: 1 },
