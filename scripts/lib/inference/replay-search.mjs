@@ -2085,7 +2085,8 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(), trialPlan: {} };
+  const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(),
+    retries: { redraw: new WeakMap(), full: new WeakMap() }, trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best;
@@ -2181,7 +2182,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   return run(whole());
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses, shares, maxed, turns, difference, trialPlan }, order, resume, propose) {
+async function searchOrder(options, { teams, slots, training, valid, misses, shares, maxed, turns, difference, retries, trialPlan }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided';
@@ -2292,8 +2293,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return { sets, built: old.built, score: old.score, sampleSeed };
       }
     }
+    // A later search order can resume the same trial and ask for the
+    // same dice search. Only that trial, with its own sets and pins,
+    // shares a result. Reconsider refused choices in the new order.
+    const cache = base?.sets === sets && base.sampleSeed === sampleSeed ? retries[retry] : null;
+    const previous = cache?.get(base);
     const wide = unshown(base);
-    const built = await reconstruct({
+    const built = previous ?? await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced: options.forced,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
@@ -2315,14 +2321,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // this turn. Save the new team's state there on its way through.
       snapshotHint: base?.built.report.diffs?.[0]?.turn,
     });
-    if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
+    if (previous) work.reused++;
+    else {
+      if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
+      cache?.set(base, built);
+      work.rebuilds++;
+      for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
+    }
     learnShares(shares, built.log);
     for (const [who, max] of usualMaxima(built.log)) {
       const slot = slots.find(slot => `${slot.side} ${slot.name}` === who);
       if (slot) maxed.set(slot, { max, set: sets[slot.s][slot.i] });
     }
-    work.rebuilds++;
-    for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
     const trial = { sets, built, score: rank, sampleSeed };
     // An edit can move the dice after it. Durations drawn before then come out
