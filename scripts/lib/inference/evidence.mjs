@@ -4767,6 +4767,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   if (ev) state.overBudget = () => !checkingHidden && eventsNow() >= natureHits.until;
   let dryProof = false;
   let checkingHidden = 0;
+  let inGuardedAgain = 0;
   const taint = () => {
     if (dryProof || checkingHidden) throw UNRESOLVED_DRY;
     hiddenTaint = true;
@@ -5571,7 +5572,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               checkingIgnore = true;
               try {
                 const active = hiddenSlots.filter(s => s.rec.pokemon.isActive && !s.rec.pokemon.fainted);
-                for (const slot of [...active, ...liveSlots()]) {
+                for (const slot of new Set([...active, ...liveSlots()])) {
                   if (slot.kind !== 'ability') continue;
                   for (const id of slot.ids) {
                     if (id === 'neutralizinggas' || (own && slot.rec.pokemon === this)) continue;
@@ -6133,6 +6134,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         st.dry.roll = roll;
         hiddenSafe++;
         checkingHidden++;
+        inGuardedAgain++;
         try {
           const before = battle.log.length;
           const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
@@ -6145,6 +6147,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         } catch {
           return { same: false, looked: new Map() };
         } finally {
+          inGuardedAgain--;
           checkingHidden--;
           hiddenSafe--;
           restore();
@@ -6322,10 +6325,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
   function dryRowOnce(hit, patches, cachedPost, cachedStages = null) {
     return guarded(() => {
-      // An alternative must ask all stages under its own equipment. In
-      // particular, it cannot reuse a ModifyDamage answer from the first run.
-      const post = checkingHidden ? new Map() : cachedPost;
-      const stageMemo = checkingHidden ? null : cachedStages;
+      // An alternative re-running the outer closure (`guarded`'s `again`)
+      // must ask all stages under its own equipment and cannot reuse the
+      // first run's ModifyDamage or stage memo. A fresh `moveChange` inside
+      // `preparedMoveChange`'s `--verify hidden` builds its own private maps.
+      const post = inGuardedAgain ? new Map() : cachedPost;
+      const stageMemo = inGuardedAgain ? null : cachedStages;
       const logBefore = battle.log.length;
       const statRows = rowRun && state.dry === 1 && !hiddenSlots.length && !hit.sourceHp && !hit.targetHp;
       const undoPatch = patchAll(patches, statRows ? stageMemo : null);
@@ -7317,9 +7322,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
     const checkHiddenRows = verifyHidden() && hit.liveAt?.length > 0;
     const referenceRows = hit.alts || checkHiddenRows;
+    const canonAssign = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const patchShape = `${hit.readers.map(r => `${r.who}:${r.key}`).join(',')}|${hit.targetHp ? 1 : 0}${hit.sourceHp ? 1 : 0}`;
+    const patchKey = patches => JSON.stringify(patches.map(p => [p.pokemon === source ? 0 : p.pokemon === target ? 1 : p.pokemon.fullname, p.stats, p.maxhp, p.hp]));
     // Check an actual stat row against every single hidden item and ability,
-    // including the ones the lookup probe found irrelevant.
-    const verifyAlts = (out, patches) => {
+    // including the ones the lookup probe found irrelevant. Batch across rows
+    // so each (slot, id) takes one battle snapshot via `rowRun`, and reuse
+    // verified damage unions across passes on the same `inputLog` (`rawCache`).
+    const canCacheVerified = checkHiddenRows && !hit.backSets && !ev && !readTraining && !checkingHidden && !hiddenTaint && !hit.onReal;
+    const verifiedBucket = canCacheVerified ? alternativeRows(rawCache, JSON.stringify([
+      'vhRow', ord, S.id, T.id, move.id, crit, prepared && canonAssign(prepared.assign), prepared?.startKey || '',
+      hit.liveAt.map(s => [s.rec.id, s.kind, s.rec.pokemon[s.kind === 'item' ? 'item' : 'ability'], s.ids]),
+    ])) : null;
+    const pendingVerify = [];
+    const pendingVerifyKeys = new Set();
+    const verifyAltsNow = (out, patches) => {
       if (!checkHiddenRows) return out;
       const have = new Set(out);
       hiddenSafe++;
@@ -7338,11 +7356,66 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       return out;
     };
-    const canonAssign = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id])
-      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-    const patchShape = `${hit.readers.map(r => `${r.who}:${r.key}`).join(',')}|${hit.targetHp ? 1 : 0}${hit.sourceHp ? 1 : 0}`;
-    const patchKey = patches => JSON.stringify(patches.map(p => [p.pokemon === source ? 0 : p.pokemon === target ? 1 : p.pokemon.fullname, p.stats, p.maxhp, p.hp]));
-    const canCacheAlts = !ev && !readTraining && hit.alts && !checkingHidden && !checkHiddenRows && !hiddenTaint && !hit.onReal;
+    const queueVerifyAlts = (out, patches) => {
+      if (!checkHiddenRows) return out;
+      if (hit.backSets) return verifyAltsNow(out, patches);
+      const vKey = patchKey(patches);
+      const cachedUnion = !hiddenTaint && !checkingHidden ? verifiedBucket?.rows?.get(vKey) : null;
+      if (cachedUnion) {
+        const have = new Set(out);
+        if (cachedUnion.every(x => have.has(x))) return out;
+        // Cached union contains a damage outside `out`: run live to report the exact slot/id.
+        return verifyAltsNow(out, patches);
+      }
+      if (!pendingVerifyKeys.has(vKey)) {
+        pendingVerifyKeys.add(vKey);
+        pendingVerify.push({ vKey, patches, have: new Set(out), union: verifiedBucket?.rows ? new Set() : null });
+      }
+      return out;
+    };
+    const flushVerifyAlts = () => {
+      if (!pendingVerify.length) return;
+      hiddenSafe++;
+      try {
+        for (const slot of hit.liveAt) {
+          for (const id of slot.ids) {
+            if (hasItemClause && slot.kind === 'item' && id
+              && hit.liveAt.some(s2 => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && s2.rec.pokemon.item === id)) continue;
+            withHidden([[slot, id]], () => {
+              const prevRun = rowRun;
+              rowRun = { restore: null, depth: state.dry + 1 };
+              try {
+                for (let pi = 0; pi < pendingVerify.length; pi++) {
+                  const item = pendingVerify[pi];
+                  const got = dryRow(hit, item.patches, new Map());
+                  const miss = got.find(x => !item.have.has(x));
+                  if (miss !== undefined) {
+                    throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
+                  }
+                  if (item.union) for (let k = 0; k < got.length; k++) item.union.add(got[k]);
+                }
+              } finally {
+                rowRun = prevRun;
+              }
+            });
+          }
+        }
+        if (verifiedBucket?.rows && !hiddenTaint && !checkingHidden) {
+          for (let pi = 0; pi < pendingVerify.length; pi++) {
+            const item = pendingVerify[pi];
+            if (!item.union || verifiedBucket.state.remaining <= 0) continue;
+            const arr = [...item.union];
+            verifiedBucket.state.remaining -= 216 + 2 * item.vKey.length + 16 * arr.length;
+            verifiedBucket.rows.set(item.vKey, arr);
+          }
+        }
+      } finally {
+        pendingVerify.length = 0;
+        pendingVerifyKeys.clear();
+        hiddenSafe--;
+      }
+    };
+    const canCacheAlts = !ev && !readTraining && hit.alts && !checkingHidden && !hiddenTaint && !hit.onReal;
     const altBuckets = canCacheAlts
       ? hit.alts.map(alt => alternativeRows(rawCache, JSON.stringify([
         ord, S.id, T.id, move.id, crit, canonAssign(alt), prepared && canonAssign(prepared.assign), prepared?.startKey || '',
@@ -7429,7 +7502,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } finally {
         hiddenSafe--;
       }
-      return verifyAlts(out, patches);
+      return queueVerifyAlts(out, patches);
     };
 
     // An open nature needs the stat axes even when each actual stat row must
@@ -7440,11 +7513,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // values. A class number is local to the pass. Instead key by the
       // actual patches handed to dryRow, under the same prepared assignment.
       const assignment = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]);
-      const localShared = !ev && !readTraining && !hit.alts && prepared && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
+      const localShared = !ev && !readTraining && !hit.alts && prepared && hit.natureUnion && !checkingHidden &&
         !hiddenTaint && !hit.onReal && alternativeRows(cache, JSON.stringify([
           ord, S.id, T.id, move.id, crit, null, assignment(prepared.assign), prepared.startKey || '',
         ]));
-      const canPureShared = !ev && !readTraining && !hit.alts && prepared && rawCache !== pureCache && !checkingHidden && !checkHiddenRows &&
+      const canPureShared = !ev && !readTraining && !hit.alts && prepared && rawCache !== pureCache && !checkingHidden &&
         !hiddenTaint && !hit.onReal;
       const shared = Boolean(localShared || canPureShared);
       let pureShared;
@@ -8028,7 +8101,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               return out;
             };
             undoStageRun = override(battle, 'runEvent', function (eventid, tArg, sArg, eff, relayVar, ...rest) {
-              if (!calculating || checkingHidden || !stageMemo.active || stageMemo.inProbe || battle.eventDepth !== baseEventDepth) {
+              if (!calculating || inGuardedAgain || !stageMemo.active || stageMemo.inProbe || battle.eventDepth !== baseEventDepth) {
                 return origRun.call(this, eventid, tArg, sArg, eff, relayVar, ...rest);
               }
               const m = stageMemo.curMove;
@@ -8167,7 +8240,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (hit.natureUnion) count('nature damage class rows computed');
             const patches = rowPatches(uT, uS, uA, uD);
             if (hit.alts) return readAltRow(patches, altPosts);
-            if (checkHiddenRows) return verifyAlts(dryRow(hit, patches, new Map()), patches);
             const read = fresh => {
               if (fresh) return dryRow(hit, patches, new Map());
               const sm = ensureStageMemo();
@@ -8183,7 +8255,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               }
               return out;
             };
-            return shared ? alternativeRow(patches, read) : read(false);
+            const out = shared ? alternativeRow(patches, read) : read(false);
+            return checkHiddenRows ? queueVerifyAlts(out, patches) : out;
           });
           try {
             for (let ai = 0; ai < nAC; ai++) {
@@ -8207,6 +8280,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } finally {
         rowRun = prevRowRun;
       }
+      flushVerifyAlts();
       count('nature damage class row visits', natureRowVisits);
       const tIdxOf = hit.targetHp ? (hp, h) => (tIdxMap.get(hp * HP_BITS + h) ?? -1) : () => 0;
       // The check of the merged HP states: each state a class stands for, run
@@ -8247,6 +8321,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const readerDeps = hit.readers.map(r => depOf(byPokemon.get(r.who === 'source' ? source : target), r.key));
     const readerVars = readerDeps.map(depVars);
     const rowTracker = hit.backSets ? { props: new Set(), unsafe: false } : null;
+    const prevRowRunU = rowRun;
+    rowRun = { restore: null, depth: state.dry + 1 };
+    try {
     for (const t of targetStates) {
       for (const [si, s] of hit.sStates.entries()) {
         const sKey = hit.sKeys ? hit.sKeys[si] : (s && s[0] !== null ? `${s[0]}:${s[1]}` : '-');
@@ -8280,13 +8357,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (s && s[0] !== null) { sp.maxhp = s[0]; sp.hp = s[1]; }
               const patches = [sp, tp];
               if (hit.alts) return readAltRow(patches, altPosts);
-              if (!hit.backSets) return verifyAlts(dryRow(hit, patches, post), patches);
+              if (!hit.backSets) return queueVerifyAlts(dryRow(hit, patches, post), patches);
               const out = [];
               for (let bi = 0; bi < hit.backSets.length; bi++) {
                 const watched = watchBackSet(hit.backSets[bi], hit.backKnown[bi], hit.backClosed, rowTracker);
                 out.push(...dryRow(hit, [...patches, { pokemon: backPokemon, set: watched }], backPosts[bi]));
               }
-              for (const set of hit.backSets) verifyAlts(out, [...patches, { pokemon: backPokemon, set }]);
+              for (const set of hit.backSets) verifyAltsNow(out, [...patches, { pokemon: backPokemon, set }]);
               return out;
             });
             if (rowTracker && (rowTracker.unsafe || [...rowTracker.props].some(p => !hit.backProps.includes(p)))) {
@@ -8300,6 +8377,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
     }
+    } finally {
+      rowRun = prevRowRunU;
+    }
+    flushVerifyAlts();
     hit.classInfo = null;
     hit.rowAt = (a, d, hp, h, si) => rows.get(rowKey(a, d, hp, h, si)) || null;
     return hit;
@@ -8799,10 +8880,112 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // item or ability on every slot: check each alternative against it.
         // Verification must not spend or trip the proof budget.
         const verifyStart = eventsNow();
+        const sameExpected = (a, b) => a === b || (a && b
+          && a.dim === b.dim
+          && sameAnswer(a.via, b.via)
+          && sameAnswer(a.sourceStates, b.sourceStates)
+          && sameAnswer(a.sourceMembers, b.sourceMembers)
+          && sameAnswer(a.table, b.table)
+          && sameAnswer(a.lethal, b.lethal)
+          && sameStat(a.natureAxis, b.natureAxis)
+          && sameAnswer(a.natureAxis?.support, b.natureAxis?.support));
+        const rleInts = (arr) => {
+          const n = arr.length;
+          if (!n) return '';
+          let out = '';
+          let start = arr[0];
+          let prev = start;
+          for (let k = 1; k < n; k++) {
+            const v = arr[k];
+            if (v === prev + 1) { prev = v; continue; }
+            out += (out ? ',' : '') + (start === prev ? `${start}` : `${start}-${prev}`);
+            start = prev = v;
+          }
+          out += (out ? ',' : '') + (start === prev ? `${start}` : `${start}-${prev}`);
+          return out;
+        };
+        const maskBits = (arr) => {
+          let out = '';
+          let start = -1;
+          for (let k = 0; k <= arr.length; k++) {
+            const on = k < arr.length && arr[k];
+            if (on && start < 0) start = k;
+            else if (!on && start >= 0) {
+              out += (out ? ',' : '') + (start === k - 1 ? `${start}` : `${start}-${k - 1}`);
+              start = -1;
+            }
+          }
+          return out;
+        };
+        const chainSig = (rec) => {
+          const c = rec.chain;
+          if (!c) return '';
+          if (c instanceof KeyChain) {
+            if (c.groups) {
+              return 'G:' + c.groups.map(g => `${rleInts(g.keys)}=${Array.from(g.val).join('.')}`).join(';');
+            }
+            const arr = c._byKey;
+            if (!arr) return '';
+            let out = '';
+            let start = -1, prev = -1, prevV = null;
+            for (let k = 0; k <= KEYS; k++) {
+              const v = k < KEYS ? arr[k] : undefined;
+              if (v !== undefined && v === prevV && k === prev + 1) { prev = k; continue; }
+              if (start >= 0) {
+                out += (out ? ';' : '') + (start === prev ? `${start}` : `${start}-${prev}`) + '=' + Array.from(prevV).join('.');
+                start = -1;
+              }
+              if (v !== undefined) { start = prev = k; prevV = v; }
+            }
+            return 'K:' + out;
+          }
+          const parts = [];
+          for (const [k, v] of c) parts.push(`${k}=${Array.from(v).join('.')}`);
+          parts.sort();
+          return 'M:' + parts.join(';');
+        };
+        const recSig = (rec) => {
+          const kn = rec.kn;
+          let kSig;
+          if (kn.known) kSig = 'K';
+          else if (kn.nature) kSig = `N:${kn.nature}:${maskBits(kn.keys)}:${FLAT.map(x => maskBits(kn.dom[x])).join('/')}`;
+          else if (kn.natures) {
+            const ns = [];
+            for (const [name, sub] of kn.natures) {
+              if (!sub.keys.includes(1) || !FLAT.every(x => sub.dom[x].includes(1))) continue;
+              ns.push(`${name}:${maskBits(sub.keys)}:${FLAT.map(x => maskBits(sub.dom[x])).join('/')}`);
+            }
+            kSig = `U:${ns.join(';')}`;
+          } else {
+            kSig = `F:${maskBits(kn.keys)}:${FLAT.map(x => maskBits(kn.dom[x])).join('/')}`;
+          }
+          return `${kSig}|${chainSig(rec)}`;
+        };
+        const Srec = byPokemon.get(source);
+        const canCachePrep = !ev && !readTraining && !checkingHidden && !hiddenTaint && Srec;
+        const verifiedPrep = canCachePrep ? (rawCache.__verifiedPrep ||= new Map()) : null;
+        const natFocusTag = natureFocus === null ? 'all' : (natureFocus === Srec?.id || natureFocus === T.id ? natureFocus : 'other');
+        const projTag = !projectNature ? '' : (projectNature === true ? '*' : (projectNature === Srec?.id || projectNature === T.id ? projectNature : 'other'));
+        const shownSig = shown ? shown.join('\n') : (shown === null ? 'null' : '');
+        const prepBaseKey = verifiedPrep
+          ? JSON.stringify([original.ord, Srec.id, T.id, original.clone.id, original.crit, runs.length,
+            Boolean(natureHits), natFocusTag, projTag, ctx.startAt, ctx.drawAt, ctx.before, ctx.effect?.id || '', shownSig,
+            recSig(Srec), recSig(T)])
+          : null;
+        const canonRefKey = ref => ref.map(([s, v]) => `${s.rec.id}:${s.kind}:${v}`).sort().join('|');
         checkingHidden++;
         try {
           const checked = alternatives || [prep.slots.map(slot => [slot, ''])];
           for (const [i, assign] of checked.entries()) {
+            const expected = branches[baseBranchIndex[i]].change;
+            const entryKey = prepBaseKey ? `${prepBaseKey}|${canonRefKey(assign)}` : null;
+            let cacheEntry = entryKey ? verifiedPrep.get(entryKey) : null;
+            const cacheMatches = Boolean(cacheEntry && sameExpected(cacheEntry.expected, expected));
+            if (entryKey && !cacheMatches) {
+              if (verifiedPrep.size >= 2048) evictOldest(verifiedPrep);
+              cacheEntry = { expected, refs: new Set() };
+              verifiedPrep.set(entryKey, cacheEntry);
+            }
             for (const [j, [slot, id]] of assign.entries()) {
               if (id !== '') continue;
               for (const alternative of slot.ids) {
@@ -8811,20 +8994,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   && assign.some(([s2, value]) => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && value === alternative)) continue;
                 const reference = assign.slice();
                 reference[j] = [slot, alternative];
+                const refKey = cacheEntry ? canonRefKey(reference) : null;
+                if (cacheMatches && cacheEntry.refs.has(refKey)) continue;
                 let change;
                 try {
                   change = replay(reference, true, runs.length).change;
                 } catch (error) {
                   if (error !== UNRESOLVED_DRY) throw error;
                 }
-                const expected = branches[baseBranchIndex[i]].change;
-                if (!change || change.dim !== expected.dim || !sameAnswer(change.via, expected.via)
-                  || !sameAnswer(change.sourceStates, expected.sourceStates) || !sameAnswer(change.sourceMembers, expected.sourceMembers)
-                  || !sameAnswer(change.table, expected.table) || !sameAnswer(change.lethal, expected.lethal)
-                  || !sameStat(change.natureAxis, expected.natureAxis)
-                  || !sameAnswer(change.natureAxis?.support, expected.natureAxis?.support)) {
+                if (!sameExpected(change, expected)) {
                   throw new Error(`${original.clone.name}: ${slot.rec.id}'s hidden ${slot.kind} ${alternative} changes the rows of its move preparation`);
                 }
+                if (cacheEntry && !hiddenTaint) cacheEntry.refs.add(refKey);
               }
             }
           }
