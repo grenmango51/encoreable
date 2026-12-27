@@ -4618,6 +4618,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Each foe hit recorded in `pokemon.attackedBy` -> the change that dealt it,
   // when that move hit that Pokemon once.
   const attackOf = new WeakMap();
+  const MOVABLE = ['atk', 'def', 'spa', 'spd', 'spe'];
   let viewPos = 0;
   let hitOrdinal = 0;
   // Inside the simulator's own damage calculation of a dry row, not the
@@ -5970,7 +5971,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * Every dry run of the evidence pass goes through here. `extra` names
    * Pokemon off the field that the run may change.
    */
-  function guarded(fn, extra = []) {
+  function guarded(fn, extra = [], keepHP = null) {
     if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
     state.dry++;
     const dry = st.dry;
@@ -6008,7 +6009,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const before = battle.log.length;
           const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
           const lines = battle.log.slice(before);
-          return { same: sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]), looked: more };
+          // An HP reader can keep different endpoints, provided that
+          // every other field agrees and it retains the entire union.
+          const same = keepHP ? sameLines(lines, printed) && keepHP(alt, out) :
+            sameAnswer(alt, out) && lines.length === printed.length && lines.every((l, k) => l === printed[k]);
+          return { same, looked: more };
         } catch {
           return { same: false, looked: new Map() };
         } finally {
@@ -12325,34 +12330,42 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // One hidden-assignment check for all totals with the same
         // starting HP. Keep every line for the comparison, then hand
         // the simulator back its original state before the next total.
-        const trial = face => {
-          if (!totals) return guarded(() => probe(face));
-          const one = n => {
-            const value = probe(face, n);
-            return value == null ? null : { value, lines: battle.log.slice(start) };
+        const trial = (face, amounts = totals || [undefined]) => {
+          const extra = [];
+          const keep = (other, row) => {
+            if (!other || !row || !other.every((r, i) => sameLines(r.lines, row[i].lines))) return false;
+            for (const [i, r] of other.entries()) {
+              if (r.value !== row[i].value) (extra[i] ??= new Set()).add(r.value);
+            }
+            return true;
           };
           const row = guarded(() => {
-            const restore = totals.length > 1 && snapshot(battle);
+            const restore = amounts.length > 1 && snapshot(battle);
             const answers = [];
-            for (const n of totals) {
+            for (const n of amounts) {
               if (answers.length) restore();
-              const result = one(n);
-              if (!result) return null;
-              answers.push(result);
+              const value = probe(face, n);
+              if (value == null) return null;
+              answers.push({ value, lines: battle.log.slice(start) });
             }
             return answers;
-          });
-          if (VERIFY_ROWS && row && totals.length > 1) {
-            for (const [j, n] of totals.entries()) {
-              const ref = guarded(() => one(n));
-              if (!sameAnswer(row[j], ref)) throw new Error('VERIFY_ROWS changed a recoil answer');
+          }, [], keep);
+          if (!row) return null;
+          // The first endpoint must still reproduce the actual callback.
+          const possible = row.map((r, i) => [r.value, ...extra[i] || []]);
+          if (VERIFY_ROWS && amounts.length > 1) {
+            for (const [j, n] of amounts.entries()) {
+              const ref = trial(face, [n]);
+              if (!ref || !sameAnswer(row[j], ref.row[0]) || !sameAnswer(possible[j], ref.possible[0])) {
+                throw new Error('VERIFY_ROWS changed a recoil answer');
+              }
             }
           }
-          return row;
+          return { row, possible };
         };
         const answer = trial(false);
-        if (answer == null || drew && !sameAnswer(trial(true), answer) || dependent) return null;
-        return totals ? answer.map(r => r.value) : answer;
+        if (!answer || drew && !sameAnswer(trial(true), answer) || dependent) return null;
+        return totals ? answer.possible : answer.possible[0];
       };
       const previous = rowRun;
       let apply;
@@ -12729,6 +12742,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       };
       return handler;
     };
+    if (!training.proposing) watchBest();
     return training;
   }
 
@@ -13790,7 +13804,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // values its Pokemon's stats stand on, and each stat it writes is read off
   // as a function of the one or two values that moved it (`deps`). One that
   // moves with three or more stays unmapped.
-  const MOVABLE = ['atk', 'def', 'spa', 'spd', 'spe'];
   const writer = new Map();
   const writesStats = (effect, eventid) => {
     const handler = effect?.[`on${eventid}`];
@@ -14811,104 +14824,115 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points. The line must be one the asking effect prints itself, in the
   // same event: a boost already at +6 prints nothing, and a later line about
   // the same stat proves nothing about the pick.
-  const BEST_STOP = /^\|(move|switch|drag|replace|cant|turn|upkeep)\|/;
-  const statField = (parts, stat) => parts.findIndex((f, x) => x >= 3 && /^[a-z]+$/.test(f) && f.endsWith(stat));
-  // Whether any line still to come, before the next action, names one of
-  // its stats: if none does, the pick cannot be read and costs nothing.
-  function bestAhead(rec, from) {
-    let i = viewPos;
-    while (i < view.length && view[i].at < from) i++;
-    for (; i < view.length && !BEST_STOP.test(view[i].line); i++) {
-      const entry = view[i];
-      if (entry.at > prefix.cutoffAt) return false;
+  watchBest();
+  function watchBest() {
+    const BEST_STOP = /^\|(move|switch|drag|replace|cant|turn|upkeep)\|/;
+    const statField = (parts, stat) => parts.findIndex((f, x) => x >= 3 && /^[a-z]+$/.test(f) && f.endsWith(stat));
+    // Whether any line still to come, before the next action, names one of
+    // its stats: if none does, the pick cannot be read and costs nothing.
+    function bestAhead(rec, from) {
+      let i = viewPos;
+      while (i < view.length && view[i].at < from) i++;
+      for (; i < view.length && !BEST_STOP.test(view[i].line); i++) {
+        const entry = view[i];
+        if (entry.at > prefix.cutoffAt) return false;
+        const parts = entry.line.split('|');
+        if (parts[2] === String(rec.pokemon) && MOVABLE.some(s => statField(parts, s) >= 0)) return true;
+      }
+      return false;
+    }
+    // The stat a line names in place of the scaffold's pick `real`: the pick,
+    // verified, or at the cutoff the one stat that turns it into the replay's.
+    function bestIn(rec, real, entry) {
+      if (entry.at > prefix.cutoffAt) return null;
       const parts = entry.line.split('|');
-      if (parts[2] === String(rec.pokemon) && MOVABLE.some(s => statField(parts, s) >= 0)) return true;
-    }
-    return false;
-  }
-  // The stat a line names in place of the scaffold's pick `real`: the pick,
-  // verified, or at the cutoff the one stat that turns it into the replay's.
-  function bestIn(rec, real, entry) {
-    if (entry.at > prefix.cutoffAt) return null;
-    const parts = entry.line.split('|');
-    if (parts[2] !== String(rec.pokemon)) return null;
-    const j = statField(parts, real);
-    if (j < 0) return null;
-    if (entry.at < prefix.cutoffAt) return real;
-    for (const other of MOVABLE) {
-      if (other === real) continue;
-      const swapped = parts.map((f, x) => (x === j ? f.slice(0, -real.length) + other : f)).join('|');
-      if (battleLines([swapped])[0] === prefix.observedLine) return other;
-    }
-    return null;
-  }
-  // The pick waiting for its line: read off each line the same event and
-  // effect print, until one names it.
-  let bestOpen = null;
-  const add = battle.add;
-  override(battle, 'add', function (...args) {
-    const at = battle.log.length;
-    const result = add.apply(this, args);
-    if (!state.dry && !state.ended && (HP_FIELD[args[0]] === 3 || (HP_FIELD[args[0]] && args[1]?.illusion))) {
-      const rec = byPokemon.get(args[1]);
-      // The exact and public amounts in a split have different indices.
-      if (rec) for (let i = at; i < battle.log.length; i++) {
-        printedHp.set(i, { rec, kind: args[0], raw: battle.log[i] });
+      if (parts[2] !== String(rec.pokemon)) return null;
+      const j = statField(parts, real);
+      if (j < 0) return null;
+      if (entry.at < prefix.cutoffAt) return real;
+      for (const other of MOVABLE) {
+        if (other === real) continue;
+        const swapped = parts.map((f, x) => (x === j ? f.slice(0, -real.length) + other : f)).join('|');
+        if (battleLines([swapped])[0] === prefix.observedLine) return other;
       }
+      return null;
     }
-    if (critAwait && !state.dry && !state.ended && battle.log.length > critAwait.damageAt) sync();
-    const open = bestOpen;
-    if (!open || battle.event !== open.event || battle.effect !== open.effect || state.dry || state.ended) return result;
-    for (let i = viewPos; i < view.length && view[i].at <= at; i++) {
-      if (view[i].at < at) continue;
-      const best = bestIn(open.rec, open.real, view[i]);
-      if (best) { bestOpen = null; open.narrow(best); break; }
-    }
-    return result;
-  });
-  let bestCount = 0;
-  for (const rec of recs) {
-    if (rec.kn.known) continue;
-    const getBestStat = rec.pokemon.getBestStat;
-    override(rec.pokemon, 'getBestStat', function (unboosted, unmodified) {
-      const real = getBestStat.call(this, unboosted, unmodified);
-      if (state.dry || state.ended) return real;
-      bestOpen = null;
-      sync();
-      if (state.ended) return real;
-      const what = `${named(rec)}'s highest stat`;
-      // Transforming copies the stats before the copied ability starts and
-      // asks this, and says what they stand on only once it returns.
-      if (this.transformed || MOVABLE.some(s => !plain(rec, s))) {
-        note(what, 'a stat no longer stands on its own Stat Points, so it was not read');
-        return real;
-      }
-      if (!bestAhead(rec, battle.log.length)) return real;
-      if (rec.unpinned) {
-        rec.needsNaturePass = true;
-        return real;
-      }
-      // Which of two stats wins, for every pair of their values, asked now,
-      // while the Pokemon stands as it did for the pick.
-      const ord = bestCount++;
-      const pairWins = independent(() => natureMemo(`best|${ord}|${rec.id}${passKey}`, () => guarded(() => {
-        const wins = new Map();
-        const zero = Object.fromEntries(MOVABLE.map(s => [s, 0]));
-        for (const [x, y] of MOVABLE.flatMap((s, i) => MOVABLE.slice(i + 1).map(t => [s, t]))) {
-          const w = new Uint8Array(SPAN * SPAN);
-          for (let a = 0; a < SPAN; a++) {
-            for (let b = 0; b < SPAN; b++) {
-              const undo = patchAll([{ pokemon: rec.pokemon, stats: { ...zero, [x]: rec.stat(x, a), [y]: rec.stat(y, b) } }]);
-              try { w[a * SPAN + b] = getBestStat.call(rec.pokemon, unboosted, unmodified) === x ? 1 : 0; } finally { undo(); }
-            }
-          }
-          wins.set(`${x} ${y}`, w);
+    // The pick waiting for its line: read off each line the same event and
+    // effect print, until one names it.
+    let bestOpen = null;
+    const add = battle.add;
+    override(battle, 'add', function (...args) {
+      const at = battle.log.length;
+      const result = add.apply(this, args);
+      if (!training && !state.dry && !state.ended && (HP_FIELD[args[0]] === 3 || (HP_FIELD[args[0]] && args[1]?.illusion))) {
+        const rec = byPokemon.get(args[1]);
+        // The exact and public amounts in a split have different indices.
+        if (rec) for (let i = at; i < battle.log.length; i++) {
+          printedHp.set(i, { rec, kind: args[0], raw: battle.log[i] });
         }
-        return wins;
-      })), null);
-      if (pairWins) bestOpen = { rec, real, event: battle.event, effect: battle.effect, narrow: best => narrowBest(rec, best, pairWins, what) };
-      return real;
+      }
+      if (critAwait && !state.dry && !state.ended && battle.log.length > critAwait.damageAt) sync();
+      const open = bestOpen;
+      if (!open || battle.event !== open.event || battle.effect !== open.effect || state.dry || state.ended) return result;
+      for (let i = viewPos; i < view.length && view[i].at <= at; i++) {
+        if (view[i].at < at) continue;
+        const best = bestIn(open.rec, open.real, view[i]);
+        if (best) { bestOpen = null; open.narrow(best); break; }
+      }
+      return result;
     });
+    let bestCount = 0;
+    for (const rec of recs) {
+      if (rec.kn.known) continue;
+      const getBestStat = rec.pokemon.getBestStat;
+      override(rec.pokemon, 'getBestStat', function (unboosted, unmodified) {
+        const real = getBestStat.call(this, unboosted, unmodified);
+        if (state.dry || state.ended) return real;
+        bestOpen = null;
+        if (!training) sync();
+        if (state.ended) return real;
+        const what = `${named(rec)}'s highest stat`;
+        // Transforming copies the stats before the copied ability starts and
+        // asks this, and says what they stand on only once it returns.
+        if (this.transformed || MOVABLE.some(s => !plain(rec, s))) {
+          note(what, 'a stat no longer stands on its own Stat Points, so it was not read');
+          return real;
+        }
+        if (!bestAhead(rec, battle.log.length)) return real;
+        if (training) {
+          if (unmodified) {
+            const apply = training.highest(rec, real, unboosted, getBestStat);
+            if (apply) bestOpen = { rec, real, event: battle.event, effect: battle.effect,
+              narrow: best => best === real && apply() };
+          }
+          return real;
+        }
+        if (rec.unpinned) {
+          rec.needsNaturePass = true;
+          return real;
+        }
+        // Which of two stats wins, for every pair of their values, asked now,
+        // while the Pokemon stands as it did for the pick.
+        const ord = bestCount++;
+        const pairWins = independent(() => natureMemo(`best|${ord}|${rec.id}${passKey}`, () => guarded(() => {
+          const wins = new Map();
+          const zero = Object.fromEntries(MOVABLE.map(s => [s, 0]));
+          for (const [x, y] of MOVABLE.flatMap((s, i) => MOVABLE.slice(i + 1).map(t => [s, t]))) {
+            const w = new Uint8Array(SPAN * SPAN);
+            for (let a = 0; a < SPAN; a++) {
+              for (let b = 0; b < SPAN; b++) {
+                const undo = patchAll([{ pokemon: rec.pokemon, stats: { ...zero, [x]: rec.stat(x, a), [y]: rec.stat(y, b) } }]);
+                try { w[a * SPAN + b] = getBestStat.call(rec.pokemon, unboosted, unmodified) === x ? 1 : 0; } finally { undo(); }
+              }
+            }
+            wins.set(`${x} ${y}`, w);
+          }
+          return wins;
+        })), null);
+        if (pairWins) bestOpen = { rec, real, event: battle.event, effect: battle.effect, narrow: best => narrowBest(rec, best, pairWins, what) };
+        return real;
+      });
+    }
   }
   function narrowBest(rec, best, pairWins, what) {
     noTrace('highest stat');

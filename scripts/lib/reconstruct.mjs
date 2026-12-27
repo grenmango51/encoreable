@@ -164,7 +164,7 @@ function planSegment(segment, dex, readAnnouncements) {
   const announced = new Map();
   if (readAnnouncements) {
     for (const [i, line] of segment.entries()) {
-      if (!/^\|(move|-singleturn)\|/.test(line)) continue;
+      if (!/^\|(move|-singleturn|-prepare)\|/.test(line)) continue;
       const hint = announcedMove(dex, line.split('|'), tagsOf(line).from);
       if (hint) announced.set(i, hint.id);
     }
@@ -207,12 +207,8 @@ function planSegment(segment, dex, readAnnouncements) {
   const powering = new Set();
   // Revival Blessing asks its user's player which fainted Pokemon to bring
   // back, as a switch request for the user's slot; the heal line names the one
-  // chosen. One revived into an empty active slot is switched in at once by
-  // the simulator itself, before any next action or upkeep, so only that
-  // immediate switch answers no request; one revived on the bench and sent in
-  // later answers a request of its own.
+  // chosen.
   let reviver = null;
-  let revived = null;
   let lastMove = null;
   const instructed = new Set();
 
@@ -223,18 +219,10 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === '-heal' && tagsOf(line).from === 'move: Revival Blessing' && reviver) {
       const side = identSide(parts[2]);
       plan.forced[side].push({ slot: reviver.slot, name: identName(parts[2]) });
-      revived = identSlot(parts[2]) >= 0 ? { side, name: identName(parts[2]) } : null;
       reviver = null;
       continue;
     }
-    if (kind === 'switch' && !tagsOf(line).from && revived && identSide(parts[2]) === revived.side && identName(parts[2]) === revived.name) {
-      revived = null;
-      continue;
-    }
-    if (ACTION_START.has(kind) || kind === 'faint') {
-      reviver = null;
-      revived = null;
-    }
+    if (ACTION_START.has(kind) || kind === 'faint') reviver = null;
 
     if (kind === 'swap') {
       const side = identSide(parts[2]);
@@ -1288,6 +1276,12 @@ function choiceFor(side, plan, state, notes) {
         }
         state.unsatisfied = `${sideId} switched in ${entry.name}, which is not on the bench`;
         return 'pass';
+      }
+      // A revival heal may omit the slot even for a fallen active.
+      // The request tells us whether the simulator returns it at once.
+      // Only a revived bench member needs a later switch choice to enter.
+      if (reviving && pokemon[to].active && queue[at + 1]?.slot === to && queue[at + 1].name === entry.name) {
+        queue.splice(at + 1, 1);
       }
       queue.splice(at, 1);
       used.add(to);
@@ -5617,12 +5611,12 @@ async function reconstructOnce({
 
   // Every variant walked on a turn: up to `variantBudget`, and when unseen
   // choices fill the low digits (`radices`), each visible target choice at
-  // `low = 0` (`h * unseen`) too, so unseen moves never starve a target.
-  const variantList = (all, unseen, cap = variantBudget) => {
+  // one low digit too, so unseen moves never starve a target.
+  const variantList = (all, unseen, cap = variantBudget, low = 0) => {
     const w = Math.min(all, cap);
     const out = [...Array(w).keys()];
     if (unseen > 1) {
-      for (let v = unseen; v < all && out.length < w + cap; v += unseen) {
+      for (let v = low; v < all && out.length < w + cap; v += unseen) {
         if (v >= w) out.push(v);
       }
     }
@@ -6004,10 +5998,16 @@ async function reconstructOnce({
       Object.assign(subTurn, enteringSubTurn);
     };
     const allVariants = run.widths?.[t] || 1;
-    let turnVariants = variantList(allVariants, common.radices[t] || 0);
+    // When the move agrees but its target was never shown, a previous
+    // trial may already have found the unseen choice that got us this
+    // far. Keep that choice when sampling the other visible targets.
+    const unseenForT = common.radices[t] || 0;
+    const mismatch = run.diffs[0];
+    const keepChoice = stopAtMismatch && unseenForT && sameMoveHead(mismatch?.expected, mismatch?.actual) &&
+      !mismatch.expected.split('|')[4];
+    let turnVariants = variantList(allVariants, unseenForT, variantBudget, keepChoice ? entering % unseenForT : 0);
     const hasHidden = (run.hidden || []).includes(t) && turnVariants.length > 1;
     const slotDigits = run.slotDigits?.[t]?.length ? run.slotDigits[t] : null;
-    const unseenForT = common.radices[t] || 0;
     const specCache = slotDigits ? new Map() : null;
     const specOf = (v) => {
       if (!slotDigits) return null;

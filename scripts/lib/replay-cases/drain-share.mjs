@@ -3,8 +3,8 @@ import { inferEVs } from '../inference/evs.mjs';
 import { battleLines } from '../protocol.mjs';
 
 export default async ({ played, searchReplay }) => {
-  const play = (channel, hp = 252, other = 252, def = 4, item = 'Leftovers') => played('gen9ou', [
-    [{ species: 'Breloom', ability: 'Technician', moves: ['Substitute', 'Drain Punch'], item, evs: { hp, def: 4 } }],
+  const play = (channel, hp = 252, other = 252, def = 4, item = 'Leftovers', iv = 31, move = 'Drain Punch') => played('gen9ou', [
+    [{ species: 'Breloom', ability: 'Technician', moves: ['Substitute', move], item, evs: { hp, def: 4 }, ivs: { hp: iv } }],
     [{ species: 'Dondozo', ability: 'Unaware', moves: ['Curse'], item: 'Leftovers', evs: { hp: other, def } }],
   ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 1']], channel);
 
@@ -67,10 +67,25 @@ export default async ({ played, searchReplay }) => {
 
   // The unshown item changes the heal. Both combinations of item
   // and maximum must survive even when the witness uses no item.
-  const plain = play(2, 12, 252, 4, ''), root = play(2, 252, 252, 4, 'Big Root');
-  assert.deepEqual(battleLines(plain.observed), battleLines(root.observed));
-  const result = await read(plain, ['', 'Big Root']);
-  assert(result.complete);
-  assert.deepEqual(result.warnings, []);
-  for (const { sets: [[set]] } of [plain, root]) assert(result.pokemon[0].contains(set.evs, set.nature, set.ivs));
+  // The damage response and the end-of-turn transfer use different
+  // callbacks. Check the unions found by replaying all 95 raw inputs
+  // with either item, including the extremes of each item's support.
+  for (const [move, other, count, bare, boosted] of [
+    ['Drain Punch', 252, 6, [18, 22, 26, 30, 34], [94]],
+    ['Leech Seed', 0, 26, [0, 9], [59, 81]],
+  ]) {
+    const matches = (item, raws) => raws.map(raw =>
+      play(2, 4 * Math.max(0, raw - 31), other, 4, item, Math.min(31, raw), move));
+    const games = [...matches('', bare), ...matches('Big Root', boosted)];
+    const result = await read(games[0], ['', 'Big Root']);
+    assert(result.complete);
+    assert.deepEqual(result.warnings, []);
+    const cut = result.events.find(e => e.what.includes('drain after') || e.what.includes('Leech Seed'))?.cuts[0];
+    assert.equal(cut?.initialStats.hp.count, count);
+    for (const game of games) {
+      assert.deepEqual(battleLines(game.observed), battleLines(games[0].observed));
+      const set = game.sets[0][0];
+      assert(result.pokemon[0].contains(set.evs, set.nature, set.ivs));
+    }
+  }
 };

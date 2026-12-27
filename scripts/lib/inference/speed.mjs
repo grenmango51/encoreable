@@ -115,7 +115,7 @@ export function attachSpeed(battle, {
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
-  hidden = null, speedInputs = null,
+  hidden = null, speedInputs = null, sideSlots = false,
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -636,7 +636,10 @@ export function attachSpeed(battle, {
       const cmp = comparator || battle.comparePriority;
       top.entry.items = list.map((item) => {
         const holder = item.effectHolder !== undefined ? item.effectHolder : item;
-        const rec = byPokemon.get(holder) || null;
+        // Before Showdown 7bb2fd186 slot conditions sorted with the
+        // side as their holder. Their relative order cannot identify
+        // the faster recipient. Keep the span for matching later effects.
+        const rec = sideSlots && item.state?.isSlotCondition ? null : byPokemon.get(holder) || null;
         return {
           raw: item,
           holder,

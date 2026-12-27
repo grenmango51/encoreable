@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_FLASH, SILENT_GUARD, flashWasSilent, guardWasSilent } from './historical-printing.mjs';
+import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -237,12 +237,15 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   // A tournament can put everyone at one level.
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
   const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
+  const date = Date.parse(battleDateOf(lines));
   const lifted = [
     ...clausesThen(dex, rules, lines),
     ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
-    ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
+    ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
+    ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
+    ...(guardWasSilent(lines, date) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines, server) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
@@ -1918,7 +1921,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
-        if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
+        // A called move may have locked the user between choosing and
+        // acting. A failure before naming a target need not set a lock.
+        if (!from && sKey && binding.length && (p[4] || tags.still === undefined)) choseWith(sKey, dex.moves.get(p[3]));
       } else if (/^move: /.test(from) && dex.moves.get(p[3]).isZ) {
         // One that calls with the power of a crystal turns an attack into the Z-Move of its
         // type, whatever the crystal: one of its own moves of that type, where it calls those.

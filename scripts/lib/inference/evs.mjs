@@ -5,7 +5,8 @@
  * means all inputs remain possible. No SP grids or usage cut are involved.
  */
 import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
-import { forcedBefore, illusionEntrances } from '../replay-source.mjs';
+import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
+import { SWITCHES_TOGETHER } from '../older-logs.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
@@ -716,6 +717,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       union.set(max, (union.get(max) || 0n) | mask);
       alive[i] = 1;
       supported |= mask;
+      return mask;
     },
     apply() {
       const { maxhp, hp } = rec.pokemon;
@@ -851,7 +853,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
     const original = foe.values.indexOf(target.pokemon.maxhp);
     if (!possible.get(total)?.has(original)) return;
     const path = user.kn.known ? null : healthPath(chains, user, own, after.previous, after.at);
-    const support = new Map();
+    const support = new Map(), losses = new Set();
     const inputs = [];
     for (const [i, max] of own.values.entries()) {
       if (own.allowed && !own.allowed[i]) continue;
@@ -869,10 +871,11 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
       remaining -= totals.length;
       const answers = ask(max, hp, totals);
       if (!answers) return;
-      for (const [k, last] of answers.entries()) {
+      for (const [k, possibleHP] of answers.entries()) for (const last of possibleHP) {
         const dealt = totals[k];
         if (!exits.includes(last)) continue;
-        if (hp === p.hp && max === p.maxhp && dealt === total) control = last;
+        losses.add(dealt);
+        if (hp === p.hp && max === p.maxhp && dealt === total && last === possibleHP[0]) control = last;
         for (const [j, mask] of possible.get(dealt)) {
           const value = foe.values[j];
           support.set(value, (support.get(value) || 0n) | mask);
@@ -886,6 +889,19 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
       if (tainted() || p.hp !== control || battle.log[after.at] !== after.line || battle.log[taken.at] !== taken.line) return;
       const before = new Map([user, target].filter(rec => !rec.kn.known).map(rec => [rec, evSummary(rec.kn)]));
       if (path && !path.apply()) return;
+      // A drain runs inside the hit, a recoil or contact response
+      // after it. In either order the same loss must explain both
+      // displays and the defender's stored stat at this maximum.
+      if (!target.kn.known && losses.size < totals.length) {
+        if (prior?.rows && chains.get(target) === prior) {
+          const narrowed = healthPath(chains, target, foe, taken.at, taken.at);
+          const rows = prior.rows.filter(([loss]) => losses.has(loss));
+          for (const [, i, last, mask] of rows) narrowed.keep(i, last, last, mask);
+          if (narrowed.apply()) chains.get(target).rows = rows;
+        } else if (drain) {
+          (context.responses ??= new Map()).set(taken.at, losses);
+        }
+      }
       if (!target.kn.known && support.size < foe.values.length) {
         project(target, 'hp', foe, foe.values.map(max => support.has(max)));
       }
@@ -952,12 +968,14 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       for (const hp of starts || []) {
         if (!remaining[budget]) return;
         remaining[budget]--;
-        const result = ask(max, hp);
-        if (result == null) return;
-        if (!ends.includes(result)) continue;
-        if (j === own && hp === p.hp) control = result;
-        if (transfers) transfers.push([j, hp, result]);
-        else path.keep(j, hp, result);
+        const possible = ask(max, hp);
+        if (!possible) return;
+        for (const result of possible) {
+          if (!ends.includes(result)) continue;
+          if (j === own && hp === p.hp && result === possible[0]) control = result;
+          if (transfers) transfers.push([j, hp, result]);
+          else path.keep(j, hp, result);
+        }
       }
     }
     if (transfers) {
@@ -1366,13 +1384,21 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
     }
     return (start, end) => {
       if (tainted() || start !== expected || lineAt >= end) return;
+      // Keep the masks after intersecting earlier hits, before
+      // coalescing distinct losses that reach the same final HP.
+      const rows = path && !context.suggest && !hit.move.drain ? [] : null;
       if (path) {
         if (context.suggest?.history && roll) {
           context.suggest.history.set(lineAt, { axis: axes[0], roll });
           return;
         }
+        const allowed = context.responses?.get(lineAt);
         for (const [loss, mask] of rolled) {
-          for (const [i, first, last] of exits.get(loss) || []) path.keep(i, first, last, mask);
+          if (allowed && !allowed.has(loss)) continue;
+          for (const [i, first, last] of exits.get(loss) || []) {
+            const kept = path.keep(i, first, last, mask);
+            if (kept && rows) rows.push([loss, i, last, kept]);
+          }
         }
         if (context.suggest?.at === lineAt) return context.suggest.take(path.proposal());
       }
@@ -1399,6 +1425,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
       if (maxHP && !before.has(target)) before.set(target, evSummary(target.kn));
       if (path) {
         if (!path.apply()) return;
+        if (rows) chains.get(target).rows = rows;
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
@@ -1531,6 +1558,77 @@ function readTraining(context) {
   return {
     state,
     spaceOf,
+    // getBestStat with unmodified=true reads each stat separately.
+    // Ask getStat which stored values give the highest possible winner
+    // and the lowest competitors under each nature. Give the winner
+    // every advantage within that nature. Showdown settles ties.
+    highest(rec, best, unboosted, getBestStat) {
+      const p = rec.pokemon;
+      // Before Showdown 08e1601d7 even a pick made after a boost
+      // compared only the original stored stats.
+      if (tainted() || p.species !== rec.startSpecies || !(context.date >= Date.UTC(2022, 11, 1))) return;
+      const stats = STAT_IDS.filter(s => s !== 'hp');
+      if (stats.some(s => p.storedStats[s] !== battle.statModify(p.species.baseStats, p.set, s))) return;
+      const spaces = stats.map(s => spaceOf(rec, s));
+      const probe = Object.create(p);
+      probe.storedStats = { ...p.storedStats };
+      const favored = spaces.map(({ sets, values }, i) => {
+        const stat = stats[i], options = new Map();
+        for (const { byInput, natures } of sets) {
+          let extreme;
+          for (const index of byInput) {
+            probe.storedStats[stat] = values[index];
+            const score = probe.getStat(stat, unboosted, true);
+            if (!extreme || (stat === best ? score > extreme.score : score < extreme.score)) extreme = { index, score };
+          }
+          for (const name of natures) options.set(name, { byInput, value: values[extreme.index] });
+        }
+        return options;
+      });
+      const masks = spaces.map(({ values }) => new Uint8Array(values.length));
+      const conditions = stats.map(() => new Map());
+      for (const nature of favored[0].keys()) {
+        for (const [i, stat] of stats.entries()) probe.storedStats[stat] = favored[i].get(nature).value;
+        for (const [i, stat] of stats.entries()) {
+          const { value, byInput } = favored[i].get(nature);
+          let support = 0n;
+          for (let input = 0; input < byInput.length; input++) {
+            const index = byInput[input];
+            probe.storedStats[stat] = spaces[i].values[index];
+            if (getBestStat.call(probe, unboosted, true) !== best) continue;
+            support |= storedBit(input);
+            masks[i][index] = 1;
+          }
+          probe.storedStats[stat] = value;
+          conditions[i].set(nature, support);
+        }
+      }
+      // Every stat of the live set must still have a witness under its
+      // own nature, including when another nature reaches the same stat.
+      if (stats.some((stat, i) => !favored[i].get(p.set.nature)?.byInput.some((index, j) =>
+        spaces[i].values[index] === p.storedStats[stat] && (conditions[i].get(p.set.nature) & storedBit(j))))) return;
+      return () => {
+        if (tainted()) return;
+        const before = evSummary(rec.kn);
+        for (const [i, stat] of stats.entries()) {
+          if (!masks[i].every(Boolean)) project(rec, stat, spaces[i], masks[i]);
+          // Preserve the cases where the same stored value wins for
+          // only some natures. One support row covers every HP input.
+          const groups = new Map();
+          let tighter = false;
+          for (const [nature, support] of conditions[i]) {
+            if (!groups.has(support)) groups.set(support, { natures: [], support: [support.toString(16)] });
+            groups.get(support).natures.push(nature);
+            tighter ||= favored[i].get(nature).byInput.some((index, j) => masks[i][index] && !(support & storedBit(j)));
+          }
+          if (tighter) (rec.kn.axes ||= []).push({ stat, groups: [...groups.values()] });
+        }
+        const change = cut(rec, before);
+        if (change.initialStats || change.narrowed.length || change.after < change.before) events.push({
+          turn: battle.turn, what: `${rec.name}'s highest stat`, shown: best, cuts: [change],
+        });
+      };
+    },
     // A public effect can act on someone other than its holder. For
     // DamagingHit the callback also gets the previous damage as input.
     // When not replaying every compatible loss, require the exact amount.
@@ -1764,8 +1862,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
     const covered = new Set();
+    const date = Date.parse(options.battleDate ?? battleDateOf(observed));
+    const sideSlots = date < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
-      readTraining: context => readTraining({ ...context, covered }) });
+      readTraining: context => readTraining({ ...context, covered, sideSlots, date }) });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
