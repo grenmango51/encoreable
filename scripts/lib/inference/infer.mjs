@@ -1055,7 +1055,14 @@ function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
       const blankMon = item => ({
         name: sp.name, species: sp.name, item, ability: set.ability || sp.abilities[0] || '', moves: [], nature: 'Serious', evs: {}, ivs: {}, level: set.level || 50,
       });
-      legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
+      // National Dex admits past items in checkItem, then checks their
+      // availability in its set rule. Ask it with no moves, changing
+      // only the item. A rejection of the species itself tells us nothing.
+      const rule = validator.ruleTable.has('natdexmod') && dex.formats.get('natdexmod').onValidateSet;
+      const rejected = item => rule && rule.call(validator, blankMon(item), validator.format, {}, {})?.length;
+      const checkSet = rule && !rejected('');
+      legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {}) &&
+        !(checkSet && rejected(item.name))).map(item => item.name));
     }
     const taken = new Set(itemClause
       ? team.filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
