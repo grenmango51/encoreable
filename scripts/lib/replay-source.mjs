@@ -2027,6 +2027,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const waited = kind === '-enditem' && p.length === 4 && dex.items.get(p[3]);
     if (waited && waited.isBerry && waited.condition) continue;
     if (kind === '-enditem' && sKey) {
+      // A gain already read at consumption can also have a silent
+      // loss immediately before it. Neither line moves the item twice.
+      if (idx + 1 === receivedAt && pairedGain(idx, p, tags)) continue;
       if (/^move: (Trick|Switcheroo)$/.test(from)) {
         const given = trick?.[sKey];
         nameItem(given, p[3]);
@@ -2046,9 +2049,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         if (!ambiguousStay.has(sKey) && !transit?.ambiguous && settledHeld.get(sKey) === transit) settledHeld.set(sKey, null);
         held.set(sKey, null);
       } else {
-        // The gain line accounts for both halves of a paired transfer.
         if (trackItemOrigins && pairedGain(idx, p, tags)) continue;
-        if (trackItemOrigins && waited?.onStart) {
+        if (waited?.onStart) {
           const receipt = gainAfterStart(idx, sKey, p[3], true);
           if (receipt) {
             receiveItem(receipt.gain);
@@ -2069,7 +2071,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       else if (gain) receiveItem(gain);
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
-    if (!trackItemOrigins && kind === '-item' && sKey) {
+    if (!trackItemOrigins && idx !== receivedAt && kind === '-item' && sKey) {
       const sClear = !ambiguousStay.has(sKey) && !holding(sKey)?.ambiguous;
       if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
       else if (/^move: (Thief|Covet)$|^ability: (Magician|Pickpocket)$/.test(from)) {

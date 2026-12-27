@@ -10,7 +10,21 @@ function startingItems({ observed, formatid, channel }) {
   });
 }
 
-export default async ({ played }) => {
+export default async ({ played, bench, spare }) => {
+  // A spectator can see the stolen item consumed before either
+  // announcement of the transfer, even under Item Clause.
+  const evs = { hp: 32, def: 32 };
+  const game = played('gen9championsvgc2026regmd', [
+    [{ species: 'Tinkaton', ability: 'Pickpocket', moves: ['Swords Dance'], evs }, spare, ...bench],
+    [{ species: 'Sneasler', ability: 'Unburden', moves: ['Close Combat'], item: 'White Herb', evs },
+      { species: 'Gyarados', ability: 'Intimidate', moves: ['Protect'], evs }, ...bench],
+  ], ['team 1234', 'team 1234'], [['move 1, move 1', 'move 1 1, move 1']], 0);
+  const spent = game.observed.indexOf('|-enditem|p1a: Tinkaton|White Herb');
+  assert(spent > 0 && game.observed.findIndex(l => l.startsWith('|-item|p1a: Tinkaton|White Herb|')) > spent);
+  const first = side => setsFromLog(game.observed, side, game.formatid, { standIn: true }).sets[0];
+  assert.equal(first('p2').item, 'White Herb');
+  assert.equal(first('p1').item, '');
+
   for (const receiver of [0, 1]) for (const other of ['', 'Leftovers']) {
     const teams = [0, 1].map(s => [{ species: 'Gardevoir', ability: 'Synchronize',
       moves: ['Charm', 'Trick', 'Calm Mind'], item: s === receiver ? other : 'White Herb' }]);
