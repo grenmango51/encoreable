@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { verifiedReplay } from '../reconstruct.mjs';
+import { inferEVs } from '../inference/evs.mjs';
+
+export default async ({ played, searchReplay }) => {
+  const team = spe => [{ species: 'Slowking', ability: 'Regenerator', moves: ['Future Sight', 'Calm Mind'], evs: { hp: 252, spe } }];
+  for (const channel of [0, 1, 2]) for (const spe of [0, 252]) {
+    const game = played('gen9ou', [team(spe), team(252 - spe)], ['team 1', 'team 1'],
+      [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 2', 'move 2']], channel);
+    const now = game.observed, first = now.findIndex(l => l.startsWith('|-end|') && l.endsWith('|move: Future Sight'));
+    assert.ok(first > 0 && now[first + 3].startsWith('|-end|'));
+    const reversed = now.slice();
+    reversed.splice(first, 0, ...reversed.splice(first + 3, 3));
+    const observed = reversed.map(l => l.startsWith('|t:|') ? '|t:|1708267708' : l);
+    assert(!verifiedReplay(reversed, now).match);
+    assert(!verifiedReplay(reversed.filter(l => !l.startsWith('|t:|')), now).match);
+    assert(!verifiedReplay(observed.with(first, observed[first + 3]), now).match);
+    assert(verifiedReplay(observed, now).match);
+    assert(!verifiedReplay(observed, now.with(first + 2, now[first + 2].replace(/\d+\//, '1/'))).match);
+    assert(!verifiedReplay(observed, now.toSpliced(first + 1, 1)).match);
+    const options = { ...game, observed, battleDate: '2024-02-18' };
+    const playback = await searchReplay({ ...options, known: [true, true], maxTrials: 1 });
+    assert(playback.built.report.complete, JSON.stringify(playback.built.report.diffs[0]));
+    assert.equal(playback.built.report.reorderedSlots, 3);
+    if (channel === 1 && spe === 0) {
+      const result = await inferEVs({ ...options, known: [true, false] }, playback, {
+        fielded: [], candidatesFor: (s, i, field) => [game.sets[s][i][field]],
+      });
+      assert(result.complete);
+      assert(result.checks.some(c => c.what === 'Stat evidence' && c.turn === 3));
+      assert(result.pokemon.find(p => p.id === 'p2:0').contains(team(252)[0].evs, 'Serious'));
+    }
+  }
+
+  // The actor who moved second can be the first to receive a hit.
+  const mew = spe => [{ species: 'Mew', ability: 'Synchronize', moves: ['Future Sight', 'Calm Mind', 'Agility'], evs: { hp: 252, spe } }];
+  const game = played('gen9nationaldex', [mew(0), mew(80)], ['team 1', 'team 1'],
+    [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 3', 'move 2']], 0);
+  const observed = game.observed.map(l => l.startsWith('|t:|') ? '|t:|1708267708' : l);
+  const { built } = await searchReplay({ ...game, observed, known: [true, true], maxTrials: 1 });
+  assert(built.report.complete);
+  assert.equal(built.report.reorderedSlots, undefined);
+};
