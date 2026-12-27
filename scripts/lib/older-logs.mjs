@@ -686,6 +686,44 @@ function crowned(lines) {
   });
 }
 
+// Until 7bb2fd186 slot effects were shuffled by side. A pair of
+// adjacent delayed attacks has two possible readings. Match the first
+// announcement Showdown makes, leaving it to reproduce every line of
+// both hits. Never move an HP line without its own target and effect.
+export function delayedOrder(header, lines) {
+  if (!Array.isArray(header) || !header.includes('|gen|9') || !header.includes('|gametype|singles')) return;
+  const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
+  if (!(stamp > 0 && stamp * 1000 < Date.UTC(2025, 0, 28, 22, 51, 17))) return;
+  function hit(i) {
+    const [, who, move] = /^\|-end\|(p[12]a: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
+    if (!who || !Dex.moves.get(move).flags.futuremove) return;
+    if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
+    let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
+    if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
+    end++;
+    if (lines[end] === `|faint|${who}`) end++;
+    return { who, end };
+  }
+  const pairs = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('|-end|')) continue;
+    const a = hit(i), b = a && hit(a.end);
+    if (!b || a.who[1] === b.who[1]) continue;
+    pairs.push([i, a.end, b.end]);
+    i = b.end - 1;
+  }
+  if (!pairs.length) return;
+  return printed => {
+    let aligned = lines;
+    for (const [i, mid, end] of pairs) {
+      if (printed[i] !== lines[mid]) continue;
+      if (aligned === lines) aligned = lines.slice();
+      aligned.splice(i, end - i, ...lines.slice(mid, end), ...lines.slice(i, mid));
+    }
+    return aligned;
+  };
+}
+
 // Of several that came in at once, each had all its effects before the next one until 28
 // January 2025, its ability before its item. Today some wait for those of everyone: the
 // seed of a terrain and the Core or School of a Minior or Wishiwashi, then a Hospitality, a
