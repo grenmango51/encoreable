@@ -7249,12 +7249,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // run under hidden alternatives or be checked against them.
     if (!hit.backSets && hit.readers.every(r => r.bys.length === 1) && (hit.natureUnion || !referenceRows)) {
       const hitSig = !ev && !referenceRows && !prepared && !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
-      // Another nature can ask Showdown about the exact same raw stat
-      // values. A class number is local to the pass. Instead key by the
-      // actual patches handed to dryRow, under the same prepared assignment.
+      // A prepared row depends on the replayed assignment and raw stat
+      // patches. Share it across hidden pools and natures within
+      // the same input log. Each pool still runs the preparation and
+      // takes the union of its own rows.
       const assignment = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]);
       const shared = !ev && !readTraining && !hit.alts && prepared && hit.natureUnion && !checkingHidden && !checkHiddenRows &&
-        !hiddenTaint && !hit.onReal && alternativeRows(cache, JSON.stringify([
+        !hiddenTaint && !hit.onReal && alternativeRows(rawCache, JSON.stringify([
           ord, S.id, T.id, move.id, crit, null, assignment(prepared.assign),
         ]));
       const alternativeRow = (patches, run) => {
