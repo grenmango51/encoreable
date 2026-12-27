@@ -861,7 +861,14 @@ function hosted(lines) {
       // can eat before the first hazard or ability, even today.
       onArrival &&= rank === 4 && !!Dex.items.get(out[i].split('|')[3]).onUpdate;
       const into = ranks[onArrival || hurt || cured ? 0 : rank];
-      into.push(out[i]);
+      // If the heal now follows the ally's entry status, its HP
+      // display carries that status too. An immediate cure cancels it.
+      let line = out[i];
+      if (held && !hurt && entered.has(guest) && line.startsWith('|-heal|')) {
+        const last = out.slice(i + 1, end).findLast(l => l.startsWith(`|-status|${guest}|`) || l.startsWith(`|-curestatus|${guest}|`));
+        if (last?.startsWith('|-status|')) line = line.replace(/(\|\d+\/\d+)\|/, `$1 ${last.split('|')[3]}|`);
+      }
+      into.push(line);
       while (rest && i + 1 < end && [rest, HANDED_ON].some(told => told.exec(out[i + 1])?.[1] === who)) into.push(out[++i]);
       roused = /^\|-(?:weather|fieldstart)\|/.test(out[i]) || roused && /^\|-(?:activate|start|enditem|boost)\|/.test(out[i]);
     }
