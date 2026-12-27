@@ -1008,7 +1008,8 @@ export async function statHints(trial, slots, channel, d) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    return { hints, readings, amounts, equipment, questions, speedReads, unavailable };
+    const received = want[1] === '-enditem' ? [...owners].filter(([mon]) => mon.item === toID(want[3])).map(([, slot]) => slot) : [];
+    return { hints, readings, amounts, equipment, questions, speedReads, unavailable, received };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -5534,6 +5535,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // If the item the log removed has already changed hands, try
+      // filling a guessed empty slot where the simulator left it.
+      if (want[1] === '-enditem' && got[1] !== '-enditem' && tagsOf(diff.expected).of) {
+        for (const slot of (await inspectStats(best)).received) {
+          const set = best.sets[slot.s][slot.i];
+          if (slot.pinned || !slot.items.length || set.item) continue;
+          const item = slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
+            !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+          const trial = item && !done() && await test(replace(best.sets, slot, { item }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          // Leaving the item in place can also change the hit that removed it.
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) break experiments;
+        }
+      }
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
