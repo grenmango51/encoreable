@@ -1601,11 +1601,11 @@ async function checkItemGains(Dex) {
     assert.equal(set.item, '');
     assert.equal(set.boxes.item, 'read');
     assert(!outsideUsageFields(snapshot, dex, set, real).includes('item'));
-    // The equipment read on the same fixtures at 229ca81.
-    const legacyItem = log === pickupLog ? ['', 'assumed'] : ['Air Balloon', 'read'];
+    // The public announcement can precede the line identifying the donor.
+    // Even then the recipient started empty in the spectator's view too.
     for (const [viewFormat, channel] of [[formatid, 0], ['gen9vgc2025regi', 2]]) {
-      const [legacy] = setsFromLog(log, 'p1', viewFormat, { channel }).sets;
-      assert.deepEqual([legacy.item, legacy.boxes.item], legacyItem);
+      const [recipient] = setsFromLog(log, 'p1', viewFormat, { channel }).sets;
+      assert.deepEqual([recipient.item, recipient.boxes.item], [real.item, 'read']);
     }
   }
   const [dedenneWithoutGain] = setsFromLog(pickupLog.slice(0, pickupLog.indexOf('|turn|1')), 'p1', formatid, { channel: 2 }).sets;
@@ -1614,7 +1614,7 @@ async function checkItemGains(Dex) {
   assert.equal(donor.item, 'Air Balloon');
   assert.equal(donor.boxes.item, 'read');
   console.log('PASS: donorless and early-announced item gains preserve starting equipment in the closed grade through a later loss.');
-  console.log('PASS: the same transfers preserve the base spectator and non-Champions equipment reads.');
+  console.log('PASS: the spectator also identifies empty starting slots before a gain.');
 
   const returned = await play(illusionReturn);
   const flung = returned.findIndex(line => line.startsWith('|-enditem|p1a: Meowscarada|Wide Lens'));
@@ -1627,6 +1627,7 @@ async function checkItemGains(Dex) {
   assert.deepEqual(before[0].boxes.assumedItems, ['Wide Lens']);
   assert.deepEqual(before[3].boxes.assumedItems, ['Wide Lens']);
   const [after] = read(returned);
+  assert.deepEqual(setsFromLog(returned, 'p1', formatid).sets[0].boxes, after.boxes);
   assert.equal(after.boxes.item, 'assumed');
   assert.equal(after.item, 'Wide Lens');
   assert(after.boxes.assumedItems.includes('Wide Lens'));

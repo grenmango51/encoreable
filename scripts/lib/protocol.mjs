@@ -14,8 +14,12 @@ const TIMESTAMP = 't:';
 // as its [from] tag. The second kind orders guesses and proves no move slot:
 // Showdown must still offer the choice and reproduce the log.
 export function announcedMove(dex, parts, from) {
-  if (parts[1] === '-singleturn' && parts[3]?.startsWith('move: ')) {
-    const move = dex.moves.get(parts[3].slice(6));
+  // A preparation can be followed by a refusal that omits the
+  // move. Keep the announcement as a guess even in that case.
+  const name = parts[1] === '-prepare' && parts.includes('[premajor]') ? parts[3] :
+    parts[1] === '-singleturn' && parts[3]?.startsWith('move: ') && parts[3].slice(6);
+  if (name) {
+    const move = dex.moves.get(name);
     if (move.beforeTurnCallback || move.priorityChargeCallback) return move;
   }
   if (parts[1] === 'move' && from) {
@@ -51,7 +55,7 @@ const RNG_MESSAGE = /^\|-message\|#rng /;
  * to forfeit` for a forfeit the player did not type. The simulator only sees the
  * `>forcelose` that follows, and prints the `|win|`.
  */
-const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|forfeited by changing their name|lost by having an inappropriate name))\.$/;
+const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|lost by being offline too long|forfeited by changing their name|lost by having an inappropriate name))\.$/;
 
 /**
  * Wording that differs between simulator versions for the same event. Upstream
@@ -289,17 +293,14 @@ export function unmaskIllusion(lines, sheets = null, forced = null) {
     if (!m) continue;
     const [, slot, name] = m;
     if (parts[1] === 'switch' || parts[1] === 'drag') { shownAt.set(slot, { at: i, name }); continue; }
+    if (parts[1] === 'swap') swapStays(shownAt, slot, parts[3], i);
     if (parts[1] !== 'replace') continue;
     const shown = shownAt.get(slot);
     shownAt.delete(slot);
     if (!shown || shown.name === name) continue;
     const listed = disguises[slot.slice(0, 2)];
     if (listed && !listed.includes(shown.name)) listed.push(shown.name);
-    const from = `${slot}: ${shown.name}`;
-    const to = `${slot}: ${name}`;
-    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`(^|[| ])${escaped}(?=\\||$)`, 'g');
-    for (let j = shown.at; j < i; j++) out[j] = String(out[j]).replace(pattern, `$1${to}`);
+    rename(out, shown, slot, name, i);
     const head = String(out[shown.at]).split('|');
     head[3] = parts[3];
     out[shown.at] = head.join('|');
@@ -444,11 +445,29 @@ export function unsettledStays(lines, sheets) {
   return out;
 }
 
-/** Name `who` as `as` in every field of lines `from` to `to`, exclusive. */
-function rename(out, slot, who, as, from, to) {
-  const escaped = `${slot}: ${who}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`(^|[| ])${escaped}(?=\\||$)`, 'g');
-  for (let j = from; j < to; j++) out[j] = String(out[j]).replace(pattern, `$1${slot}: ${as}`);
+// Showdown names the old position on the swap line. Follow both
+// occupants from the next line, even when their displayed names agree.
+function swapStays(stays, slot, position, at) {
+  if (!/^[0-3]$/.test(position)) return;
+  const other = slot.slice(0, 2) + 'abcd'[position];
+  const a = stays.get(slot), b = stays.get(other);
+  stays.delete(slot);
+  stays.delete(other);
+  for (const [stay, from, to] of [[a, slot, other], [b, other, slot]]) {
+    if (!stay) continue;
+    (stay.swaps ??= []).push([from, at + 1]);
+    stays.set(to, stay);
+  }
+}
+
+function rename(out, stay, slot, as, end) {
+  let start = stay.at;
+  for (const [pos, stop] of [...stay.swaps || [], [slot, end]]) {
+    const escaped = `${pos}: ${stay.name}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(^|[| ])${escaped}(?=\\||$)`, 'g');
+    for (let j = start; j < stop; j++) out[j] = String(out[j]).replace(pattern, (_, prefix) => `${prefix}${pos}: ${as}`);
+    start = stop;
+  }
 }
 
 /**
@@ -472,7 +491,7 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
     // This is a choice for playback only. No preview sheet settles it.
     const actor = single || users.find(user => stay.moves.every(move => user.moves.has(move)));
     if (!actor) return;
-    rename(out, slot, stay.name, actor.name, stay.at, end);
+    rename(out, stay, slot, actor.name, end);
     if (disguises[side] && !disguises[side].includes(stay.name)) disguises[side].push(stay.name);
   };
   for (let i = 0; i < out.length; i++) {
@@ -497,6 +516,7 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
       });
       continue;
     }
+    if (kind === 'swap') { swapStays(stays, slot, parts[3], i); continue; }
     const stay = stays.get(slot);
     if (!stay || name !== stay.name) continue;
     if (kind === 'faint') { close(slot, i + 1); continue; }

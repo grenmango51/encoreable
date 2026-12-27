@@ -105,7 +105,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
 import { battleLines } from './lib/protocol.mjs';
 import { benchmarkCases, TESTS, testOf, VIEWS } from './lib/score-views.mjs';
-import { battleDateOf, chosenMovesMissing, setsFromLog } from './lib/replay-source.mjs';
+import { battleDateOf, chosenMoveLines, chosenMovesMissing, setsFromLog } from './lib/replay-source.mjs';
 import { certifyRanges, inferSpreads } from './lib/inference/infer.mjs';
 import { FUZZ_TURNS, fuzzRecipe, fuzzTeams, playFuzz } from './lib/fuzz.mjs';
 import { mimicNames, mimicRecipe, mimicSource, playMimic, usageSpreads } from './lib/mimic.mjs';
@@ -389,6 +389,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       if (e[2] !== a[2]) return `${lineKind(w.expected)}: another Pokemon first`;
       return `${lineKind(w.expected)}: ${HP_AT[e[1]] ? 'another amount' : `another ${e.findIndex((x, n) => x !== a[n]) === 4 && e[1] === 'move' ? 'target' : 'outcome'}`}`;
     };
+    const choices = closed && chosenMoveLines(replayed.channels[channel], formatid);
     const pokemon = [];
     for (const p of inf.pokemon) {
       if (p.known) continue;
@@ -404,7 +405,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, p
       // survive under the real nature, and what the log was read to show must
       // be real - its own read for items and abilities, either reading for
       // moves, one of which a forced disguise can rewrite.
-      const misread = closed ? closedMissed(replayed.channels[channel], `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex, sets[s][i]) : [];
+      const misread = closed ? closedMissed(choices, `p${s + 1}`, truth[s], i, (inf.sets || sets)[s][i], dex, sets[s][i]) : [];
       const fields = ['item', 'ability'];
       const outsideUsageCut = closed ? outsideUsageFields(snapshot, dex, sets[s][i], truth[s][i]) : [];
       const eq = closed ? inf.equipment?.get(p.id) : null;

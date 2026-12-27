@@ -36,7 +36,7 @@ brings what older versions printed at another time (an ability change, a stat it
 to the place it has today. In Gen 3 a replacement request can publish the last move before
 a delayed miss annotates it. The reader restores that tag and the search can revisit the
 draw across the switch. A final simulator log passes through unchanged, and a rule needs
-a battle of the pinned Showdown as its test. Until November 2023 a published log stated the HP of both sides exactly: `channelOf` reads it as the omniscient view, and the printed maxima hold. From 26 April to 1 May 2026 every format rounded HP down as the Champions formats do, which the format's name then says (`hproundeddownmod`, a rule of ours for how the simulator prints). Before 1 October 2026 Safeguard could block a status on contact silently. The printing rule `silentguardmod` preserves that ambiguity. Gen 3 games from before May 2021 went through the end of a turn effect by effect instead of Pokémon by Pokémon, and Champions games from before 2 December 2026 ran on other numbers: no Showdown we have plays either, so the history leaves them out. Compare such a name with `baseFormat`. The replay entry
+a battle of the pinned Showdown as its test. Until November 2023 a published log stated the HP of both sides exactly: `channelOf` reads it as the omniscient view, and the printed maxima hold. From 26 April to 1 May 2026 every format rounded HP down as the Champions formats do, which the format's name then says (`hproundeddownmod`, a rule of ours for how the simulator prints). Before 1 October 2026 Safeguard could block a status on contact silently. The printing rule `silentguardmod` preserves that ambiguity. Other dated rules in `historical-printing.mjs` cover an unannounced ability activation, a second immunity and the timing of an immunity hint. A silent activation alone proves no ability. Gen 3 games from before May 2021 went through the end of a turn effect by effect instead of Pokémon by Pokémon, and Champions games from before 2 December 2026 ran on other numbers: no Showdown we have plays either, so the history leaves them out. Compare such a name with `baseFormat`. The replay entry
 points and the order of starting guesses are in `scripts/lib/formats.mjs`. When its own snapshot is unavailable, Champions Doubles OU tries
 Champions VGC doubles guesses under the Doubles OU validator.
 Random battles and Gen 9 VGC are out of scope.
@@ -108,7 +108,11 @@ Random battles and Gen 9 VGC are out of scope.
   A powered move under an unresolved disguise suggests crystals and moves
   on either possible user without requiring them on either. Unresolved
   stays, duplicate names and swaps on that side leave the stat reading open.
-  A possible disguise still skips the EV equipment refuter. A complete
+  A possible disguise still skips the EV equipment refuter.
+  Completed EV damage and order tables can require a common starting item.
+  The reader groups inputs that permit the same partner values, including
+  the bands for an announced highest stat, and keeps one HP input across hits.
+  Spectators and players trace an item used on receipt back to its donor. A complete
   closed player rebuild and each range witness have eligible equipment for every slot and
   pass Showdown's Item Clause.
   The final reading unions each hit's damage and each speed across the candidates.

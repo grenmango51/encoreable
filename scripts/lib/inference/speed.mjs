@@ -115,7 +115,7 @@ export function attachSpeed(battle, {
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
-  hidden = null, speedInputs = null,
+  hidden = null, speedInputs = null, sideSlots = false,
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -636,7 +636,10 @@ export function attachSpeed(battle, {
       const cmp = comparator || battle.comparePriority;
       top.entry.items = list.map((item) => {
         const holder = item.effectHolder !== undefined ? item.effectHolder : item;
-        const rec = byPokemon.get(holder) || null;
+        // Before Showdown 7bb2fd186 slot conditions sorted with the
+        // side as their holder. Their relative order cannot identify
+        // the faster recipient. Keep the span for matching later effects.
+        const rec = sideSlots && item.state?.isSlotCondition ? null : byPokemon.get(holder) || null;
         return {
           raw: item,
           holder,
@@ -1761,12 +1764,12 @@ export function attachSpeed(battle, {
    * each against others pass what one learns on to the other, through as
    * many orders as link them.
    */
-  function applySpeed(rules, refused = new Map()) {
+  function applySpeed(rules, refused = new Map(), keepHeld) {
     // One unchanged held item must support the observed orders together.
     // The opposing bound and all ability effects can still vary freely.
     for (const orders of heldOrders.values()) {
       const { rec, speed } = orders[0];
-      const impossible = new Set();
+      const impossible = new Set(), byItem = new Map();
       const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...(o.queue?.groups.keys() || [])]));
       const supported = new Uint8Array(rec.flat.spe.length);
       const remaining = new Set(speed.ids.filter(id => !refused.get(rec.id)?.has(id)).map(id => ids.has(id) ? id : ''));
@@ -1786,6 +1789,7 @@ export function attachSpeed(battle, {
             if (alive[i] && rows.every(r => fast ? outOfOrder(r.table[i], fixed) : outOfOrder(fixed, r.table[i]))) alive[i] = 0;
           }
         }
+        byItem.set(id, alive);
         if (!alive.some(Boolean)) impossible.add(id);
         else for (let i = 0; i < alive.length; i++) supported[i] |= alive[i];
       }
@@ -1798,6 +1802,7 @@ export function attachSpeed(battle, {
         if (!refused.has(rec.id)) refused.set(rec.id, new Set());
         for (const id of lost) refused.get(rec.id).add(id);
       }
+      keepHeld?.(rec, speed.ids, id => byItem.get(ids.has(id) ? id : ''));
       const before = measure(rec);
       rec.flat.spe.set(supported);
       const cut = cutOf(rec, before);

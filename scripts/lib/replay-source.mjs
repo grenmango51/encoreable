@@ -25,9 +25,9 @@ import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
-import { closedPlayerView, formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
+import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, ONE_MORE, ROUNDED_DOWN, SHARE_FIRST, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -228,25 +228,36 @@ const clawed = (dex, rules, lines, formatid) => dex.gen === 3 && rules.isBanned(
  * such exceptions in the format's name, so its own validator and battles apply them.
  */
 export function formatWhenPlayed(formatid, lines, id = '') {
-  if (!expandedFormat(formatid)) return formatid;
+  const flash = formatid.startsWith('gen9champions') && flashWasSilent(lines, Date.parse(battleDateOf(lines))) &&
+    lines.some(line => line.startsWith('|poke|') &&
+      Object.values(Dex.forFormat(formatid).species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Flash Fire'));
+  if (!expandedFormat(formatid)) return flash ? `${formatid}@@@${toID(SILENT_FLASH)}` : formatid;
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   // A tournament can have a preview where the format has none. It says how many of them can come along.
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
+  // A tournament can show a larger bench than the number to be picked.
+  const previewSize = picked && picked <= rules.maxTeamSize && lines.includes('|rated|Tournament battle') ?
+    Math.max(...['p1', 'p2'].map(side => lines.filter(line => line.startsWith(`|poke|${side}|`)).length)) : 0;
   // Some older tournaments announced larger rosters only at team selection.
-  const size = Math.max(...['p1', 'p2'].map(side => Number(lines.find(line => line.startsWith(`|teamsize|${side}|`))?.split('|')[3] || 0)));
+  const announcedSize = Math.max(...['p1', 'p2'].map(side => Number(lines.find(line => line.startsWith(`|teamsize|${side}|`))?.split('|')[3] || 0)));
+  const size = Math.max(previewSize, announcedSize <= 24 ? announcedSize : 0);
   // A tournament can put everyone at one level.
   const levels = new Set(lines.filter(line => line.startsWith('|poke|')).map(line => Number(/, L(\d+)/.exec(line)?.[1] || 100))), [level] = levels;
   const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
+  const date = Date.parse(battleDateOf(lines));
   const lifted = [
     ...clausesThen(dex, rules, lines),
+    ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
-    ...(guardWasSilent(lines, Date.parse(battleDateOf(lines))) ? [toID(SILENT_GUARD)] : []),
+    ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
+    ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
+    ...(guardWasSilent(lines, date) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines, server, id) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
     ...(clawed(dex, rules, lines, formatid) ? ['+item:quickclaw'] : []),
     ...(!rules.has('teampreview') && lines.some(line => /^\|teampreview(?:\||$)/.test(line)) ? ['teampreview'] : []),
-    ...(size > rules.maxTeamSize && size <= 24 ? [`maxteamsize=${size}`] : []),
+    ...(size > rules.maxTeamSize ? [`maxteamsize=${size}`] : []),
     ...(picked && picked !== rules.pickedTeamSize ? [`pickedteamsize=${picked}`] : []),
     ...(levels.size === 1 && level < rules.maxLevel && !rules.adjustLevel && !rules.adjustLevelDown ? [`adjustlevel=${level}`] : []),
   ];
@@ -1451,11 +1462,10 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
  * play a choice that never ran, or a Pokemon that never used a move any.
  * A move the log already showed is not repeated, and its priority does not
  * take another slot.
- * The closed player view also follows item gains to their starting slots.
+ * Item gains trace back to the same starting slots in every view.
  */
-export function setsFromLog(lines, side, formatid, { standIn = false, channel = 0 } = {}) {
+export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const dex = Dex.forFormat(formatid);
-  const trackItemOrigins = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const mons = [];
   const member = details => ({
     ...parseDetails(details), name: null, moves: [], assumedMoves: [], refusedBy: [],
@@ -1563,7 +1573,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   /** What a line naming a Pokemon's item is about: what it holds, or what it last held. */
   const itemOf = key => holding(key) || lost.get(key) || null;
   const nameItem = (h, item) => {
-    if (!h?.origin || item == null || (!item && (!trackItemOrigins || h.maybeSpent))) return;
+    if (!h?.origin || item == null || (!item && h.maybeSpent)) return;
     const resolved = item ? dex.items.get(item).name || item : '';
     if (h.ambiguous || h.uncertain) {
       monOf(h.origin)?.assumedItems.add(resolved);
@@ -1639,12 +1649,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   const loseItem = (key) => {
     const h = holding(key);
     touched.delete(key);
-    if (trackItemOrigins) changeHolding(key, null);
-    if (h) {
-      lost.set(key, h);
-      if (!trackItemOrigins && !ambiguousStay.has(key) && !h.ambiguous && settledHeld.get(key) === h) settledHeld.set(key, null);
-    }
-    held.set(key, null);
+    changeHolding(key, null);
+    if (h) lost.set(key, h);
     return h;
   };
   // Whether a move takes the item of its user without a line (Natural Gift): Showdown's own
@@ -1694,10 +1700,34 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     }
     return false;
   };
-  const gainAfterStart = (at, recipient, item) => {
-    const next = unmasked[at + 1] || '';
-    const gain = gainAt(at + 1) || pairedGain(at + 1, next.split('|'), tagsOf(next));
-    return gain?.recipient === recipient && toID(gain.item) === toID(item);
+  // setItem can announce the item, or even use it and print its effects,
+  // before the transfer names the donor. Read that transfer just once.
+  let receivedAt = -1;
+  const gainAfterStart = (at, recipient, item, used = false) => {
+    let next = at + 1;
+    if (used) {
+      while (next < unmasked.length) {
+        const [, kind, who] = unmasked[next].split('|');
+        if (!/^-(?:clearnegativeboost|boost|unboost|activate|start)$/.test(kind) || keyOf(identOf(who)) !== recipient) break;
+        next++;
+      }
+      // Using the new item may also trigger a donation before the
+      // original transfer is told. Leave the donation in place: the
+      // ordinary reader will see it after the first item is spent.
+      const shown = /^\|-item\|([^|]+)\|([^|]+)$/.exec(unmasked[next]);
+      const donation = next + (shown && keyOf(identOf(shown[1])) === recipient ? 1 : 0);
+      if (unmasked[donation]?.startsWith('|-activate|')) {
+        const gift = gainAt(donation);
+        if (gift?.recipient === recipient && (!shown || shown[2] === gift.item)) next = donation + 1;
+      }
+    }
+    const line = unmasked[next] || '';
+    if (pairedGain(next, line.split('|'), tagsOf(line))) next++;
+    const gain = gainAt(next);
+    if (gain?.recipient !== recipient || toID(gain.item) !== toID(item)) return null;
+    // A donation triggered by using an item can give a second copy of it.
+    if (used && !(gain.donor && unmasked[next].startsWith('|-item|'))) return null;
+    return { gain, at: next };
   };
   const receiveItem = ({ donor, recipient, item, cause }) => {
     const empty = holding(recipient);
@@ -1781,7 +1811,6 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
   let lastMover = null, lastMove = null;
   const permanent = new Map();
   let trick = null;
-  let transit = null;
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
@@ -1830,7 +1859,6 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       const stay = unsettledByAt.get(idx);
       const zoroarkName = stay && previewSheets[stay.side]?.members.find(m => m.illusion)?.name;
       const ambiguous = zoroarkName ? `${stay.side} ${zoroarkName}` : null;
-      const wasAmbiguous = ambiguousStay.has(sKey);
       if (ambiguous) ambiguousStay.set(sKey, ambiguous);
       else ambiguousStay.delete(sKey);
       const token = ambiguous ? { origin: sKey, ambiguous } : { origin: sKey };
@@ -1838,7 +1866,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       movesets.set(sKey, permanent.has(sKey) ? { ...token, acquired: permanent.get(sKey) } : token);
       if (ambiguous) {
         held.set(sKey, { origin: sKey, ambiguous });
-      } else if (trackItemOrigins || !held.has(sKey) || held.get(sKey)?.ambiguous || wasAmbiguous) {
+      } else {
         const prev = settledHeld.has(sKey) ? settledHeld.get(sKey) : { origin: sKey };
         settledHeld.set(sKey, prev);
         held.set(sKey, prev);
@@ -1921,7 +1949,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
         addMove(movesetOf(sKey), p[3]);
-        if (!from && sKey && binding.length) choseWith(sKey, dex.moves.get(p[3]));
+        // A called move may have locked the user between choosing and
+        // acting. A failure before naming a target need not set a lock.
+        if (!from && sKey && binding.length && (p[4] || tags.still === undefined)) choseWith(sKey, dex.moves.get(p[3]));
       } else if (/^move: /.test(from) && dex.moves.get(p[3]).isZ) {
         // One that calls with the power of a crystal turns an attack into the Z-Move of its
         // type, whatever the crystal: one of its own moves of that type, where it calls those.
@@ -1976,18 +2006,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     if (kind === '-activate' && /^move: (Trick|Switcheroo)$/.test(p[3] || '') && sKey && oKey) {
       const mine = holding(sKey);
       const theirs = holding(oKey);
-      const sClear = !ambiguousStay.has(sKey) && !mine?.ambiguous;
-      const oClear = !ambiguousStay.has(oKey) && !theirs?.ambiguous;
-      if (trackItemOrigins) {
-        changeHolding(sKey, theirs);
-        changeHolding(oKey, mine);
-      } else {
-        held.set(sKey, theirs);
-        held.set(oKey, mine);
-        if (sClear && !theirs?.ambiguous) settledHeld.set(sKey, theirs);
-        if (oClear && !mine?.ambiguous) settledHeld.set(oKey, mine);
-      }
-      trick = { [sKey]: oKey, [oKey]: sKey };
+      changeHolding(sKey, theirs);
+      changeHolding(oKey, mine);
+      // One recipient can already have used its new item by the time the
+      // other is told it got nothing. Keep what each gave at the exchange.
+      trick = { [sKey]: mine, [oKey]: theirs };
     }
     if (kind === '-mega') nameItem(holding(sKey), p[4]);
     // A Berry says when it is eaten. One that waits for a later move (Micle Berry) ends
@@ -1995,12 +2018,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     const waited = kind === '-enditem' && p.length === 4 && dex.items.get(p[3]);
     if (waited && waited.isBerry && waited.condition) continue;
     if (kind === '-enditem' && sKey) {
+      // A gain already read at consumption can also have a silent
+      // loss immediately before it. Neither line moves the item twice.
+      if (idx + 1 === receivedAt && pairedGain(idx, p, tags)) continue;
       if (/^move: (Trick|Switcheroo)$/.test(from)) {
-        const given = holding(trick?.[sKey]);
+        const given = trick?.[sKey];
         nameItem(given, p[3]);
         // The silent loss says the token received in the swap was empty.
         // Only a token still tracing to a starting slot proves it was empty then.
-        if (trackItemOrigins && trick?.[sKey]) {
+        if (trick && Object.hasOwn(trick, sKey)) {
           const token = holding(sKey);
           // One that held nothing gave this away: it came to it without a line (a Sticky
           // Barb, from one that it touched), maybe from the one that has nothing now.
@@ -2008,14 +2034,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
           else for (const item of [p[3], '']) monOf(token?.origin)?.assumedItems.add(item);
           changeHolding(sKey, null);
         }
-      } else if (!trackItemOrigins && /^move: Thief$|^ability: Pickpocket$/.test(from)) {
-        transit = holding(sKey);
-        nameItem(transit, p[3]);
-        if (!ambiguousStay.has(sKey) && !transit?.ambiguous && settledHeld.get(sKey) === transit) settledHeld.set(sKey, null);
-        held.set(sKey, null);
       } else {
-        // The gain line accounts for both halves of a paired transfer.
-        if (trackItemOrigins && pairedGain(idx, p, tags)) continue;
+        if (pairedGain(idx, p, tags)) continue;
+        if (waited?.onStart) {
+          const receipt = gainAfterStart(idx, sKey, p[3], true);
+          if (receipt) {
+            receiveItem(receipt.gain);
+            receivedAt = receipt.at;
+          }
+        }
         // Used up, knocked off, flung, or eaten by a Bug Bite or Pluck, whose
         // user then eats a Berry it did not bring.
         if (tags.eat !== undefined && !from) ateOwn.add(sKey);
@@ -2024,47 +2051,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
         if (from === 'stealeat' && oKey) eating.set(oKey, toID(p[3]));
       }
     }
-    if (trackItemOrigins && (kind === '-item' || kind === '-activate')) {
+    if (idx !== receivedAt && (kind === '-item' || kind === '-activate')) {
       const gain = gainOf(p, tags);
       if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
       else if (gain) receiveItem(gain);
-      // setItem can print the item's start before the gain names its origin.
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
-    }
-    if (!trackItemOrigins && kind === '-item' && sKey) {
-      const sClear = !ambiguousStay.has(sKey) && !holding(sKey)?.ambiguous;
-      if (/^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
-      else if (/^move: (Thief|Covet)$|^ability: (Magician|Pickpocket)$/.test(from)) {
-        const taken = transit || holding(oKey);
-        if (!transit && oKey) {
-          if (!ambiguousStay.has(oKey) && !taken?.ambiguous && settledHeld.get(oKey) === taken) settledHeld.set(oKey, null);
-          held.set(oKey, null);
-        }
-        transit = null;
-        nameItem(taken, p[3]);
-        held.set(sKey, taken);
-        if (sClear && !taken?.ambiguous) settledHeld.set(sKey, taken);
-      } else if (/^ability: Harvest$|^move: Recycle$/.test(from)) {
-        const restored = lost.get(sKey) || { origin: sKey };
-        held.set(sKey, restored);
-        if (sClear && !restored.ambiguous) settledHeld.set(sKey, restored);
-        nameItem(holding(sKey), p[3]);
-      } else if (from && from !== 'ability: Frisk') {
-        const fresh = { origin: null };
-        held.set(sKey, fresh);
-        if (sClear) settledHeld.set(sKey, fresh);
-      } else nameItem(holding(sKey), p[3]);
-    }
-    if (!trackItemOrigins && kind === '-activate' && p[3] === 'ability: Symbiosis' && oKey) {
-      const oClear = !ambiguousStay.has(oKey) && !holding(oKey)?.ambiguous;
-      const passed = holding(sKey);
-      nameItem(passed, p[4]);
-      held.set(oKey, passed);
-      held.set(sKey, null);
-      if (!passed?.ambiguous) {
-        if (oClear) settledHeld.set(oKey, passed);
-        if (!ambiguousStay.has(sKey) && settledHeld.get(sKey) === passed) settledHeld.set(sKey, null);
-      }
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
     if (kind === '-activate' && p[3] === 'move: Poltergeist') nameItem(holding(sKey), p[4]);
@@ -2081,7 +2072,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       const item = from.slice(6);
       const ownGain = kind === '-heal' && (!dex.items.get(item).isBerry || ateOwn.has(sKey));
       if (!tags.of && eating.get(sKey) === toID(item)) eating.delete(sKey);
-      else if (trackItemOrigins && item === 'Sticky Barb' && barbedBy(sKey)) { /* named as its giver's */ }
+      else if (item === 'Sticky Barb' && barbedBy(sKey)) { /* named as its giver's */ }
       else if (tags.of || !thrownAt(idx, p[2], item)) nameItem(itemOf(oKey && oKey !== sKey && !ownGain ? oKey : sKey), item);
     }
 
@@ -2185,7 +2176,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
       }),
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
-      ...(trackItemOrigins && mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
+      ...(mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(mon.item === null && mon.barredItems.size ? { barredItems: [...mon.barredItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standIns.length ? { standIns } : {}),
@@ -2245,6 +2236,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, channel = 
     };
   }
   return { sets, assumed, boxes, gaps, party };
+}
+
+// A move only one of the two species can learn can settle a disguise
+// even when it switched out before a replacement line. Grade the moves
+// of that whole stay under the proved name. Keep the original positions
+// for the swap-aware replacement check below.
+export function chosenMoveLines(lines, formatid) {
+  if (lines.some(l => l.startsWith('|swap|'))) return lines;
+  const sheets = illusionSheetsFromLog(lines, formatid, null, true);
+  return Object.keys(sheets).length ? unmaskIllusion(lines, sheets).lines : lines;
 }
 
 /**

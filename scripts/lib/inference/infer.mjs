@@ -24,7 +24,7 @@
 
 import { createRequire } from 'module';
 
-import { expandedFormat } from '../formats.mjs';
+import { baseFormat, expandedFormat } from '../formats.mjs';
 import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
 import { evValues, inferEVs, moveEV } from './evs.mjs';
 import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
@@ -2123,7 +2123,25 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     return { ...baseInfo, contradicted: false, why: 'x-read-stat-moves-rng' };
   }
 
-  const divRawAt = rawAtVisible(candVis, divIdx);
+  // A handler can change an already printed move line. The proof
+  // cannot stop at that line: what made the move vulnerable to the
+  // handler (its priority, for example) may have been decided earlier.
+  // Use the handler's own announcement immediately after it instead,
+  // with all lookups through the announcement.
+  let divRawAt = rawAtVisible(candVis, divIdx);
+  const amended = divRawAt <= actedAt && actual?.startsWith('|move|');
+  if (amended) {
+    const next = candVis[divIdx + 1];
+    if (logSpliced || !next || next.startsWith('|move|') ||
+        divIdx + 1 >= base.trustedLen || wantTurn.includes(next) || !emitted(divIdx + 1) ||
+        rawAtVisible(candVis, divIdx + 1) !== divRawAt + 1) {
+      return { ...baseInfo, contradicted: false, why: 'amended-line' };
+    }
+    divRawAt++;
+    divIdx++;
+    expected = base.visLines[divIdx];
+    actual = next;
+  }
   if (pastHp) {
     const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
     // The candidate's own HP read stands only where its own HP lines were
@@ -2202,7 +2220,7 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
 
   // Whether the candidate's own handler printed the line that differs: a
   // run that changed other values too refutes only by such a line.
-  const reads = scopedOtherLooked(reordered ? 0 : actedEventIdx, divRawAt - 1);
+  const reads = scopedOtherLooked(reordered || amended ? 0 : actedEventIdx, divRawAt - 1);
   return { ...baseInfo, otherLooked: withChildren(reads), contradicted: true, kind: 'line', divIdx, expected, actual, ours: oursLine && childrenOurs };
 }
 
@@ -2758,7 +2776,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   // one legal completion of each priority pool first, under each reading of who
   // came in where a Pokemon could have been the Illusion user. Keep the original
   // pools intact for when the trial falls short.
-  const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(formatid) && channel === 0 &&
+  const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(baseFormat(formatid)) && channel === 0 &&
     !known.some(Boolean) && !options.pin && !options.forced?.length &&
     options.sets.every(team => team.every(set => set.boxes));
   // With one side known, open with a few of the same trials, then the likeliest

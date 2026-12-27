@@ -1003,6 +1003,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           const hp = state.hps[k], [from, to] = after > before.now ? [was + least(hp), was + most(hp)] : [was - most(hp), was - least(hp)];
           if (!fits || to >= fits[0] - 1e-9 && from <= fits[1] + 1e-9) add(now, state.changes, state);
         }
+      } else if (states && last?.max === max && now === max && room?.[1] < 1 && line.healed && !line.shared && !line.left) {
+        // Only the trial reached full HP. Keep the earlier rolls that
+        // fit the amount Showdown offered before it capped the heal.
+        for (const state of states.values()) add(state.hps[k] + line.by, state.changes, state);
       } else if (!states || !last || max !== last.max || now === max || !now || line.kind === '-sethp') {
         // From any HP before it. The rolls that led there still count.
         for (const before of any()) add(now, before?.changes || 0, before);
@@ -1492,6 +1496,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       if (!run.given) for (let hp = span[0]; hp <= span[1]; hp++) {
         if (left ? left.has(hp) : !tied || hps.some(was => (amounts ? amounts.has(gain ? hp - was : was - hp) : hp - was >= by[0] && hp - was <= by.at(-1)) ||
           (gain || by?.at(-1) > 0) && hp === run.whole && was + (amounts ? Math.max(...amounts) : by.at(-1)) >= run.whole)) next.push(hp);
+      }
+      // A share of the last HP can require one of two numbers the same
+      // percentage showed. Carry that back to the rolls that left it.
+      if (rest?.length > 1 && amounts && next.length && runs.get(of).reached) {
+        const fits = rest.filter(hp => ofRest.sharesOf(hp).some(amount =>
+          hps.some(was => next.includes(gain ? Math.min(was + amount, run.whole) : was - amount))));
+        if (fits.length) rest.splice(0, rest.length, ...fits);
       }
       run.given = null;
       // Whether what the line before left leads here.

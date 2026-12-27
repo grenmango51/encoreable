@@ -181,7 +181,7 @@ function planSegment(segment, dex, readAnnouncements) {
   const announced = new Map();
   if (readAnnouncements) {
     for (const [i, line] of segment.entries()) {
-      if (!/^\|(move|-singleturn)\|/.test(line)) continue;
+      if (!/^\|(move|-singleturn|-prepare)\|/.test(line)) continue;
       const hint = announcedMove(dex, line.split('|'), tagsOf(line).from);
       if (hint) announced.set(i, hint.id);
     }
@@ -224,12 +224,8 @@ function planSegment(segment, dex, readAnnouncements) {
   const powering = new Set();
   // Revival Blessing asks its user's player which fainted Pokemon to bring
   // back, as a switch request for the user's slot; the heal line names the one
-  // chosen. One revived into an empty active slot is switched in at once by
-  // the simulator itself, before any next action or upkeep, so only that
-  // immediate switch answers no request; one revived on the bench and sent in
-  // later answers a request of its own.
+  // chosen.
   let reviver = null;
-  let revived = null;
   let lastMove = null;
   const instructed = new Set();
 
@@ -240,18 +236,10 @@ function planSegment(segment, dex, readAnnouncements) {
     if (kind === '-heal' && tagsOf(line).from === 'move: Revival Blessing' && reviver) {
       const side = identSide(parts[2]);
       plan.forced[side].push({ slot: reviver.slot, name: identName(parts[2]) });
-      revived = identSlot(parts[2]) >= 0 ? { side, name: identName(parts[2]) } : null;
       reviver = null;
       continue;
     }
-    if (kind === 'switch' && !tagsOf(line).from && revived && identSide(parts[2]) === revived.side && identName(parts[2]) === revived.name) {
-      revived = null;
-      continue;
-    }
-    if (ACTION_START.has(kind) || kind === 'faint') {
-      reviver = null;
-      revived = null;
-    }
+    if (ACTION_START.has(kind) || kind === 'faint') reviver = null;
 
     if (kind === 'swap') {
       const side = identSide(parts[2]);
@@ -380,6 +368,7 @@ function planSegment(segment, dex, readAnnouncements) {
         moveid,
         zMove: powering.delete(parts[2]), zBase,
         target,
+        noTarget: parts[4] === 'null' && parts.includes('[notarget]'),
         needsTarget: CHOOSABLE_TARGETS.has(dex.moves.get(moveid).target),
         encored: isEncored,
       };
@@ -563,11 +552,11 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
           battle.actions.canMegaEvo(p),
           ...items.map(it => it?.megaStone?.[p.baseSpecies.name]).filter(Boolean),
         ].filter(Boolean)),
-        maxhp: p.maxhp,
-        // A disguise could have any maximum the simulator gives its species.
+        // A guess is read by its full span. Keep its temporary maximum
+        // out of the sheet so that changing HP can reuse the analysis.
         ...(guessed?.includes(`p${s + 1}`) ? {
           hpSpan: [hpAt(battle, p.species, p.set, 0, evs ? 0 : ivCap), hpAt(battle, p.species, p.set, cap, ivCap)],
-        } : {}),
+        } : { maxhp: p.maxhp }),
         illusion: toID(p.set.ability) === 'illusion',
       })),
     };
@@ -1305,11 +1294,25 @@ function choiceFor(side, plan, state, notes) {
         state.unsatisfied = `${sideId} switched in ${entry.name}, which is not on the bench`;
         return 'pass';
       }
+      // A revival heal may omit the slot even for a fallen active.
+      // The request tells us whether the simulator returns it at once.
+      // Only a revived bench member needs a later switch choice to enter.
+      if (reviving && pokemon[to].active && queue[at + 1]?.slot === to && queue[at + 1].name === entry.name) {
+        queue.splice(at + 1, 1);
+      }
       queue.splice(at, 1);
       used.add(to);
       return `switch ${to + 1}`;
     }).join(', ');
   }
+
+  // Aiming at a fainted ally prints its name. With nobody left to
+  // aim at, Showdown's automatic choice can instead print null.
+  if (side.active.length > 1 && side.active.filter(p => p && !p.fainted).length === 1 &&
+      request.active.some((slot, i) => {
+        const action = plan.actions[sideId][i];
+        return action?.noTarget && action.needsTarget && slot?.moves?.find(m => !m.disabled)?.id === action.moveid;
+      })) return 'default';
 
   return request.active.map((slot, i) => {
     const own = request.side.pokemon[i];
@@ -1401,7 +1404,7 @@ function choiceFor(side, plan, state, notes) {
       }
       if (!options.length) return 'pass';
       const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
-      state.invisiblePrios.push({ key: ownKey, prio: picked.prio, miss: picked.miss,
+      state.invisiblePrios.push({ key: ownKey, ability: side.active[i]?.ability, prio: picked.prio, miss: picked.miss,
         lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
     }
@@ -3287,7 +3290,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, descending = false, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3366,14 +3369,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // A move a hidden disable turned into Struggle - Imprison's, in doubles - is
   // recorded as `move struggle`, which the request it answered never offered,
   // so that line would be refused on replay. The
-  // choice that was written is recorded in its place.
+  // choice that was written is recorded in its place. A default choice
+  // can likewise serialize as a move without its required target.
   const written = {};
   if (!from || prefix) {
     const recordInput = battle.inputLog.push;
     battle.inputLog.push = function (line, ...rest) {
       const m = /^>(p[1-4]) (.*)$/.exec(String(line));
       const raw = m && written[m[1]];
-      const fixed = raw && /\bmove struggle\b/.test(m[2]) && !/\bstruggle\b/.test(raw) ? `>${m[1]} ${raw}` : line;
+      const fixed = raw && (raw === 'default' || /\bmove struggle\b/.test(m[2]) && !/\bstruggle\b/.test(raw)) ? `>${m[1]} ${raw}` : line;
       return recordInput.call(this, fixed, ...rest);
     };
   }
@@ -3600,14 +3604,19 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
-    if (snaps && (!from || k > from.turn) && k === snapshotAt && k >= 1) {
+    // A redraw walks backwards. Saving only the requested turn leaves
+    // the very next probe starting at zero again. Keep sparse positions
+    // on the way there, using the same choice and dice checks as usual.
+    const earlier = descending && snaps && steer === snapshotAt && k < snapshotAt && k % 8 === 0 && !snaps.has(k);
+    if (snaps && (!from || k > from.turn) && (k === snapshotAt || earlier) && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
         }
         keepSnapshot(snaps, k, snap);
-        if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
+        if (earlier) count('snapshots kept on a backward scan');
+        else if (trialPrefixes && !from && k >= 2 && trace.length === snap.draws) {
           trialPrefixes.set(snap, {
             trace: trace.slice(), choices: choices.slice(), inputLog: battle.inputLog.slice(),
             invisiblePrios: invisiblePrios.slice(), slotDigits: slotDigitsByTurn.slice(),
@@ -4182,7 +4191,7 @@ function prober(common, t) {
 
 // A Pokemon that changes forme, is cured or loses what its ability raised as it leaves
 // (Zero to Hero, Natural Cure, Protosynthesis) says so before the switch that sends another one in.
-const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-end\|p[12][a-d]: .*\|\[silent\]$)/;
+const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-(?:end|heal)\|p[12][a-d]: .*\|\[silent\]$)/;
 
 /** The switch that the line at this place belongs to, if one leaves with it. */
 export function switchAfter(lines, i) {
@@ -5329,7 +5338,8 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       const probe = await ask.get({ ...subs, [draw.i]: v });
       probes++;
       if (scoreOf(probe, t)[0] !== Infinity) continue;
-      const found = (run.steer?.get(draw.i)?.groups.get(v) || [v]).map(value => ({ i: draw.i, value, subHps: probe.subHps }));
+      const faces = run.steer?.get(draw.i)?.groups.get(v) || [v];
+      const found = faces.map(value => ({ i: draw.i, value, faces, subHps: probe.subHps }));
       options.push(...found);
       // Most of a turn's dice have nothing to do with the Pokemon that is stuck.
       // Only the ones that actually move its HP are worth spending a backtrack
@@ -5361,11 +5371,38 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       }));
     const subKey = sameSub ? `${expSub[2]}:${expSub[3]}` : null;
     const wasSub = subKey ? run.subHps?.[subKey] : undefined;
+    // The local probe already stood for all faces in its group. Follow
+    // it to the later failure once too, but charge, rank and sample every
+    // face. A different earlier pin or a new choice layout can change
+    // which die this is. Start over for each hidden choice at the failure.
+    const scoresWith = extra => {
+      let last;
+      return async ({ i, value, faces }) => {
+        const reuse = last?.faces === faces;
+        if (reuse && !common.turnPlays.verify) {
+          common.tally.plays++;
+          count('redraw scores reused');
+          return last.score;
+        }
+        const share = common.turnPlays && common.tally.limit == null && faces.length > 1 &&
+          !Object.keys(extra || {}).some(k => Number(k) < i && extra[k] !== subs[k]);
+        const layouts = share && Object.keys(common.radices).length;
+        const score = scoreOf(await runTo(common, { ...subs, ...extra, [i]: value }, failing), failing);
+        if (reuse) {
+          if (score[0] !== last.score[0] || score[1] !== last.score[1]) {
+            throw new ProbeVerificationError(`VERIFY_PROBES changed redraw from turn ${t} to ${failing} on die ${i}`);
+          }
+          count('redraw scores verified');
+        }
+        last = share && layouts === Object.keys(common.radices).length ? { faces, score } : null;
+        return score;
+      };
+    };
+    const afterChoice = scoresWith(tried);
     const subBetter = [];
     for (const option of options) {
       if (!spend(failing - t + 1)) break;
-      const afterRun = await runTo(common, { ...subs, ...tried, [option.i]: option.value }, failing);
-      const after = scoreOf(afterRun, failing);
+      const after = await afterChoice(option);
       if (after[0] > before[0] || (after[0] === before[0] && after[1] > before[1])) {
         moving.push(option);
       } else if (wasSub !== undefined && option.subHps?.[subKey] !== undefined && after[0] === before[0] && after[1] === before[1]) {
@@ -5389,10 +5426,11 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
       if (!spend(1)) break;
       common.variants[failing] = alt;
       const was = scoreOf(await runTo(common, subs, failing), failing);
+      const afterAlt = scoresWith(null);
       for (const option of options) {
         if (probes >= budget || !spend(failing - t + 1)) { common.limits.add('redrawProbes'); break; }
         probes++;
-        const after = scoreOf(await runTo(common, { ...subs, [option.i]: option.value }, failing), failing);
+        const after = await afterAlt(option);
         if (after[0] > was[0] || (after[0] === was[0] && after[1] > was[1])) moving.push(option);
       }
     }
@@ -5629,12 +5667,12 @@ async function reconstructOnce({
 
   // Every variant walked on a turn: up to `variantBudget`, and when unseen
   // choices fill the low digits (`radices`), each visible target choice at
-  // `low = 0` (`h * unseen`) too, so unseen moves never starve a target.
-  const variantList = (all, unseen, cap = variantBudget) => {
+  // one low digit too, so unseen moves never starve a target.
+  const variantList = (all, unseen, cap = variantBudget, low = 0) => {
     const w = Math.min(all, cap);
     const out = [...Array(w).keys()];
     if (unseen > 1) {
-      for (let v = unseen; v < all && out.length < w + cap; v += unseen) {
+      for (let v = low; v < all && out.length < w + cap; v += unseen) {
         if (v >= w) out.push(v);
       }
     }
@@ -6016,10 +6054,16 @@ async function reconstructOnce({
       Object.assign(subTurn, enteringSubTurn);
     };
     const allVariants = run.widths?.[t] || 1;
-    let turnVariants = variantList(allVariants, common.radices[t] || 0);
+    // When the move agrees but its target was never shown, a previous
+    // trial may already have found the unseen choice that got us this
+    // far. Keep that choice when sampling the other visible targets.
+    const unseenForT = common.radices[t] || 0;
+    const mismatch = run.diffs[0];
+    const keepChoice = stopAtMismatch && unseenForT && sameMoveHead(mismatch?.expected, mismatch?.actual) &&
+      !mismatch.expected.split('|')[4];
+    let turnVariants = variantList(allVariants, unseenForT, variantBudget, keepChoice ? entering % unseenForT : 0);
     const hasHidden = (run.hidden || []).includes(t) && turnVariants.length > 1;
     const slotDigits = run.slotDigits?.[t]?.length ? run.slotDigits[t] : null;
-    const unseenForT = common.radices[t] || 0;
     const specCache = slotDigits ? new Map() : null;
     const specOf = (v) => {
       if (!slotDigits) return null;
@@ -6034,12 +6078,17 @@ async function reconstructOnce({
       const b = /^\|(move|cant)\|(p[12][a-d]):/.exec(diff?.actual);
       return a && b && a[2] !== b[2];
     };
-    const orderFirst = samplePriorities && !maxBacktracks && differentActors(run.diffs[0]);
+    // In a short closed trial, the first hidden slot's moves and
+    // targets can exhaust the budget before a later slot changes
+    // priority. Use the same sampling as the open-sheet search.
+    const sampleChoices = samplePriorities || (!openSheet && stopAtMismatch && !maxBacktracks &&
+      allVariants > variantBudget && slotDigits?.filter(d => d.hidden).length > 1);
+    const orderFirst = sampleChoices && !maxBacktracks && differentActors(run.diffs[0]);
     // A choice the replay never showed often matters only by where it
     // sorted. In early rounds try one of each simulator priority with
     // each visible target choice. This orders guesses, never excludes a
     // move. The full search and the check of a handed proof stay separate.
-    if (samplePriorities && hasHidden && slotDigits) {
+    if (sampleChoices && hasHidden && slotDigits) {
       // Form the product directly. A hidden slot's first choice at a
       // different priority can lie beyond the entire linear probe budget,
       // and the usual radix is still in effect on smaller turns.
@@ -6784,7 +6833,11 @@ async function reconstructOnce({
       stop = 'stuck';
       break;
     }
-    let back = t - 1;
+    // On re-entry an HP discrepancy can come from the hit before
+    // the switch. Try that turn first, still scoring each candidate
+    // through the return so a different hidden choice cannot slip in.
+    const returning = brief && /^\|(?:switch|drag)\|/.test(line) && sameButHp(line, run.diffs[0].actual);
+    let back = returning ? blameTurns(segments, t, line)[0] : t - 1;
     if (hpFigure) {
       const turns = blameTurns(segments, t, line);
       const key = `${t}|${line}`;
@@ -6805,6 +6858,7 @@ async function reconstructOnce({
     // The failing turn's hidden choices, one for each score its search saw.
     const outcomes = [...new Map((variantsAt.get(t) || []).map(w => [JSON.stringify(w.score), w.variant])).values()].slice(0, MAX_OUTCOMES);
     let moved = false;
+    const firstBack = back;
     while (back >= 0 && !moved) {
       if (!redrawsLeft) { common.limits.add('redrawProbes'); break; }
       // The later turns keep the dice they settled while a die is judged, so
@@ -6815,9 +6869,10 @@ async function reconstructOnce({
       const later = Object.fromEntries(Object.entries(subs).filter(([key]) => subTurn[key] > back));
       if (hpFigure) forget(back + 1);
       const redrawFrom = eventsNow();
+      const scan = trialPlan && back < firstBack && back > 8 ? { ...common, descending: true } : common;
       moved = hpFigure
-        ? await redrawTurn(back, common, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw, toward)
-        : await redrawTurn(back, common, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
+        ? await redrawTurn(back, scan, subs, subTurn, sample, maxProbes, stuck, onAttacker, t, later, [], spendRedraw, toward)
+        : await redrawTurn(back, scan, subs, subTurn, sample, maxProbes, null, true, t, partial?.tried, outcomes, spendRedraw);
       const kind = hpFigure ? 'redraw scans for HP' : 'redraw scans for other lines';
       count(kind);
       count(`${kind} events`, eventsNow() - redrawFrom);

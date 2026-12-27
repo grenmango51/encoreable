@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { formatWhenPlayed } from '../replay-source.mjs';
+
+export default async ({ played, readOff, searchReplay, bench }) => {
+  const members = [...bench.slice(0, 2), ...[
+    ['Espeon', 'Synchronize'], ['Glaceon', 'Ice Body'],
+    ['Vaporeon', 'Water Absorb'], ['Jolteon', 'Volt Absorb'], ['Flareon', 'Flash Fire'], ['Umbreon', 'Synchronize'],
+  ].map(([species, ability]) => ({ species, ability, moves: ['Protect'] }))];
+  const game = played('gen9ou@@@maxteamsize=8,pickedteamsize=3', [members, members.slice(0, 3)],
+    ['team 876', 'team 123'], [['move 1', 'move 1']], 0);
+  assert(!formatWhenPlayed('gen9ou', game.observed).includes('maxteamsize'));
+  game.observed.splice(game.observed.indexOf('|tier|[Gen 9] OU') + 1, 0, '|rated|Tournament battle');
+  game.formatid = formatWhenPlayed('gen9ou', game.observed);
+  assert(game.formatid.includes('maxteamsize=8'));
+  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false], maxTrials: 3 });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+
+  // The validator objects to the species and separately to the item.
+  // One is required by the preview, the other only by the evolution.
+  for (const [species, ability, item, tier] of [
+    ['Venomicon-Epilogue', 'Tinted Lens', 'Vile Vial', 'venomiconepilogue'],
+    ['Crucibelle', 'Regenerator', 'Crucibellite', 'crucibellemega'],
+  ]) {
+    const rule = '+item:' + item.replaceAll(' ', '').toLowerCase();
+    const format = 'gen9nationaldex@@@+pokemon:' + tier + ',' + rule;
+    const battle = played(format, [[{ species, ability, item, moves: ['Protect'] }], [bench[0]]],
+      ['team 1', 'team 1'], [[tier.endsWith('mega') ? 'move 1 mega' : 'move 1', 'move 1']], 0);
+    battle.formatid = formatWhenPlayed('gen9nationaldex', battle.observed);
+    assert(battle.formatid.includes(rule) && !battle.formatid.includes('+cap'), battle.formatid);
+    assert.equal(readOff(battle)[0][0].item, item);
+    const preview = battle.observed.slice(0, battle.observed.indexOf('|start'));
+    assert.equal(formatWhenPlayed('gen9nationaldex', preview).includes(rule), !tier.endsWith('mega'));
+  }
+};
