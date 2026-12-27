@@ -3996,15 +3996,37 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A flinch is announced only when the target tries to move.
     // Other Pokémon may have acted since the hit that caused it.
-    const hitBeforeFlinch = () => {
+    const hitBeforeFlinch = (who = want[2]) => {
       let move, hit;
       for (const line of turns[diff.turn].slice(0, diff.index)) {
         const parts = line.split('|');
         if (parts[1] === 'move') move = parts;
-        if (move && parts[1] === '-damage' && parts[2] === want[2] &&
-          !tagsOf(line).from && identSide(move[2]) !== identSide(want[2])) hit = move;
+        if (move && parts[1] === '-damage' && parts[2] === who &&
+          !tagsOf(line).from && identSide(move[2]) !== identSide(who)) hit = move;
       }
       return hit;
+    };
+    const trySecondaries = async (base, others) => {
+      for (const sets of others) {
+        const trial = !done() && await test(sets, base);
+        // Preparing the move differently can change the preceding hit.
+        if (!trial || better(best.score, trial.score) && !(readable(trial) && difference(trial).turn === diff.turn)) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (!further() && readable(trial)) await solveHits(trial);
+        if (further()) return true;
+      }
+      return false;
+    };
+    // A flinch can be absent even with the target's item in plain
+    // view. The attacker itself may change the move before the hit.
+    const tryModified = async () => {
+      if (got[1] !== 'cant' || got[3] !== 'flinch') return false;
+      const move = hitBeforeFlinch(got[2]);
+      if (!move || !validator.dex.moves.get(move[3]).secondaries?.length) return false;
+      const by = shownBy(move[2]);
+      if (!by || by.pinned) return false;
+      const others = by.abilities.filter(a => a !== best.sets[by.s][by.i].ability && validator.dex.abilities.get(a).onModifyMove);
+      return trySecondaries(best, others.map(ability => replace(best.sets, by, { ability })));
     };
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
@@ -4056,15 +4078,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (ability) others.push(sets);
         }
       }
-      for (const sets of others) {
-        const trial = !done() && await test(sets, base);
-        // Preparing the move differently can change the preceding hit.
-        if (!trial || better(best.score, trial.score) && !(readable(trial) && difference(trial).turn === diff.turn)) continue;
-        if (better(trial.score, next.score)) next = trial;
-        if (!further() && readable(trial)) await solveHits(trial);
-        if (further()) return true;
-      }
-      return false;
+      return trySecondaries(base, others);
     };
     // Where no spreads fit a hit, one it met can have got more from every drain before that than it
     // would by itself (Big Root). Showdown says for whom such an item would have changed one.
@@ -5646,7 +5660,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
-      if (await trySparing() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
+      if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
       // Showdown reads the item directly to decide groundedness. Ask
