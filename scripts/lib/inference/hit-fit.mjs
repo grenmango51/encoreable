@@ -301,7 +301,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // Another can have made the Substitute it stands behind (Shed Tail).
         mon.addVolatile = function (...args) {
           const added = addVolatile.apply(this, args), made = this.volatiles.substitute;
-          if (made) made.madeBy ??= { who: `${this.side.id} ${this.name}`, max: this.maxhp };
+          if (made) made.madeBy ??= { who: `${this.side.id} ${this.name}`, max: this.maxhp, initial: made.hp };
           return added;
         };
         speeds.set(mon, () => getStat.call(mon, 'spe', false, false));
@@ -446,14 +446,20 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (gift && last && from.now && !cutAt) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
       if (lender?.max && last && !cutAt) line.gift = { who: giver, max: lender.max };
-      // What a drain or a recoil takes off a Substitute that breaks is a share of the quarter of the
-      // maximum of the one that made it, if nothing hit it before.
-      if (broken && last && broken.amount >= broken.behind && broken.behind === Math.floor(broken.maker?.max / 4)) {
+      // A drain or recoil on a broken Substitute reads what was left.
+      // A previous hit from this attacker can have given it the same
+      // displayed recovery under another maximum. Try scaling the hit
+      // with that maximum. Replay checks both changes together.
+      if (broken && last && broken.amount >= broken.behind && broken.maker?.initial >= broken.behind) {
+        const { initial, max: given } = broken.maker;
+        const size = shareStep(given, initial), spent = initial - broken.behind;
         const by = line.now - last.now, [part, of] = (by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
-        const share = cut => max => Math.max(1, cut(Math.floor(max / 4) * part / of));
+        const previous = spent && hits.some(h => h.maker === broken.maker && h.at < broken.at && h.source === broken.source && h.amount === spent);
+        const left = (max, whole = line.max) => size(max) - (previous ? Math.round(spent * whole / line.max) : spent);
+        const share = cut => (max, whole) => Math.max(1, cut(left(max, whole) * part / of));
         const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.maker.max) === (raised?.value ?? amount ?? -by)) : [];
         if (cuts.length) line.gift = { ...broken.maker,
-          amounts: max => cuts.map(cut => (raised ? raised.apply(cut(max)) : cut(max))) };
+          amounts: (max, whole) => cuts.map(cut => (raised ? raised.apply(cut(max, whole)) : cut(max, whole))) };
       }
       // That is no share of its own maximum, but one of whatever maximum the giver can have.
       if (line.gift && !apart) {
@@ -623,7 +629,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           exact: { room: whole => {
             const [before, after] = [wholes(last, whole), wholes(entry, whole)], room = before && after && between(before, after);
             return room && [room[0], full ? Infinity : room[1]];
-          }, amounts: times => [[step(Math.round(given * times))].flat().map(Math.abs)] } });
+          }, amounts: (times, stats, rest, whole) => [[step(Math.round(given * times), whole)].flat().map(Math.abs)] } });
       }
     }
     // A heal by a stat says how that one compares with the maximum, and gives just as much whatever
@@ -1394,7 +1400,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
     exact.rooms ??= new Map();
     if (!exact.rooms.has(whole)) exact.rooms.set(whole, exact.room(whole));
-    return part.window = { exact, whole, worn, room: exact.rooms.get(whole), at: [Math.exp(force), stats, Math.abs(rest) < 1e-9 ? 1 : Math.exp(rest)],
+    return part.window = { exact, whole, worn, room: exact.rooms.get(whole), at: [Math.exp(force), stats, Math.abs(rest) < 1e-9 ? 1 : Math.exp(rest), whole],
       key: (stats[0] || 0) * 2048 + (stats[1] || 0), rest: Math.round(rest * 1e5), loose: exact.loose || Math.abs(worn) > 1e-9 };
   };
   // What each roll takes. With another item Showdown cuts other numbers down, so there anything
