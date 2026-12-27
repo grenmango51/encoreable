@@ -289,15 +289,17 @@ function moveVariants(dex, set, prior, lines, side) {
     }
   }
   // Since Gen 5 one that transforms keeps the type of its own IVs for the move it copies.
-  if (dex.gen >= 5) for (const move of copiedMoves(dex, lines, side, set)) {
+  // An untransformed caller also uses its own IVs, even in older formats.
+  if (dex.gen >= 5 || set.moves.some(m => dex.moves.get(m).callsMove)) for (const move of copiedMoves(dex, lines, side, set)) {
     const kinds = dex.moves.all().filter(other => other.id === move.id && toID(other.name) !== move.id);
+    if (!kinds.length) continue;
     const shown = variantsByHits(dex, lines, side, set.name || set.species, move).filter(x => x.fits === x.all);
     for (const { name, type } of kinds) if (!shown.length || shown.some(x => x.name === name)) variants.push({ j: -1, name, type, rank: Infinity });
   }
   return variants.length > 1 || variants.some(v => v.name !== set.moves[v.j]) ? variants.sort((a, b) => a.rank - b.rank) : [];
 }
 
-// The moves of a set's own name that it used only while it was another Pokemon.
+// Moves used under the set's name without occupying a starting slot.
 function copiedMoves(dex, lines, side, set) {
   const name = set.name || set.species, copied = new Set();
   let other = false;
@@ -306,7 +308,8 @@ function copiedMoves(dex, lines, side, set) {
     if (identSide(who) !== side || identName(who) !== name) continue;
     if (['switch', 'drag', 'replace'].includes(kind)) other = false;
     else if (kind === '-transform') other = true;
-    else if (other && kind === 'move' && !set.moves.some(m => dex.moves.get(m).id === dex.moves.get(what).id)) copied.add(dex.moves.get(what));
+    else if (kind === 'move' && (other ? dex.gen >= 5 : tagsOf(line).from?.startsWith('move: ')) &&
+        !set.moves.some(m => dex.moves.get(m).id === dex.moves.get(what).id)) copied.add(dex.moves.get(what));
   }
   return copied;
 }
@@ -3503,7 +3506,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const ivs = set.ivs || packed && Teams.unpack(packed)[slot.i]?.ivs;
       const model = new Battle({ formatid });
       try {
-        return others.map(({ j, name, type }) => (j < 0 ? { hpType: type } : { moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
+        return others.map(({ j, name, type }) => (j < 0 ? { hpType: type, ivs: undefined } : { moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
           ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, diff)) }));
       } finally { model.destroy(); }
     };
