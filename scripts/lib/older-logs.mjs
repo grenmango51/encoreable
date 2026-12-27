@@ -597,7 +597,7 @@ function givenFirst(lines) {
       x.startsWith(`|-ability|${who}|${ability}`) || x.startsWith(`|-start|${who}|ability: ${ability}`) ||
       x === `|-activate|${who}|ability: ${ability}` ||
       x.includes(`|[from] ability: ${ability}`) && (x.startsWith(`|-copyboost|${who}|`) ||
-        !x.startsWith('|-fail|') && x.endsWith(`|[of] ${who}`))));
+        !x.startsWith('|-fail|') && inTodaysWords(x).endsWith(`|[of] ${who}`))));
     const [first, second] = [startOf(user, one), startOf(target, two)];
     // What the two had before ended ahead of both.
     const begun = from(lines, i + 1, line => line === SWAP_HINT || /^\|-end\|.*\|\[silent\]$/.test(line));
