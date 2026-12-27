@@ -17,6 +17,9 @@ export default async () => {
     { stat: 'def', groups: [{ natures: ['Hardy'], support: table((h, v) => h + v < 40 || (h > 85 && v > 80)) }, { natures: ['Bold'], support: table((h, v) => h + v < 25) }] },
     { stat: 'spd', groups: [{ natures: plain, support: table((h, v) => (h % 2 ? v < 30 : v > 60)) }] },
     { stat: 'atk', groups: [{ natures: ['Hardy'], support: table((h, v) => v < 40).slice(0, 1) }, { natures: ['Bold'], support: table(() => true).slice(0, 1) }] },
+    // The same Defence must also fit a comparison with Speed. Several
+    // IVs can fit the same EV vector across these disjoint Speed groups.
+    { stat: 'def', by: 'spe', groups: [{ natures: plain, support: table((k, v) => v < 15 + k * 20).slice(0, 4) }] },
   ];
   let kept = 0, tried = 0;
   for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
