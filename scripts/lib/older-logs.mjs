@@ -713,6 +713,7 @@ const HELD_BACK = [
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/, null, true],
   [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
   [2, /^\|-activate\|([^|]*)\|ability: Ice Face$/, RETURNED_FACE, true],
+  [2, /^\|-activate\|[^|]*\|ability: Commander\|\[of\] ([^|]+)$/, /^\|-boost\|([^|]+)\|\w+\|\d+$/],
   [2, /^\|-copyboost\|([^|]*)\|.*\|\[from\] ability: Costar$/],
   [2, /^\|-activate\|([^|]*)\|ability: (?:Protosynthesis|Quark Drive)$/, /^\|-start\|([^|]*)\|(?:protosynthesis|quarkdrive)/, true],
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
@@ -740,7 +741,13 @@ export function printEnergyLast(log, at) {
 }
 function hosted(lines) {
   if (!playedBefore(lines, SWITCHES_TOGETHER)) return lines;
-  const out = lines.slice();
+  // Until 077d3e5f0 the activation named only the user. The
+  // following boosts name its partner, whose entry can come first.
+  const out = lines.map((line, i) => {
+    const who = /^\|-activate\|(p[12][ab]: [^|]+)\|ability: Commander$/.exec(line)?.[1];
+    const ally = who && /^\|-boost\|(p[12][ab]: [^|]+)\|/.exec(lines[i + 1])?.[1];
+    return ally && ally[1] === who[1] && ally[2] !== who[2] ? `${line}|[of] ${ally}` : line;
+  });
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
     const entered = new Set();
