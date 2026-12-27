@@ -864,7 +864,7 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
 // The action used one public damage line as the total for a
 // second HP change. Try each compatible total in that same call.
 // Neither participant's rebuilt maximum is a constraint on the other.
-function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
+function responseReader(context, spaceOf, displaysFor, chains, links, drain = false) {
   const { battle, events, tainted } = context;
   let remaining = 12_000;
   return (user, hit, total, ask, effect) => {
@@ -884,6 +884,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
     const space = rec => rec.kn.known ? { values: [rec.pokemon.maxhp] } : spaceOf(rec, 'hp');
     const foe = space(target);
     const own = space(user);
+    const pair = links?.transfer(user, own, target, foe);
     const possible = new Map();
     const earlier = chains.get(target);
     const prior = earlier?.at === taken.at ? earlier : null;
@@ -930,6 +931,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
         losses.add(dealt);
         if (hp === p.hp && max === p.maxhp && dealt === total && last === possibleHP[0]) control = last;
         for (const [j, mask] of possible.get(dealt)) {
+          pair?.note(i, j);
           const value = foe.values[j];
           support.set(value, (support.get(value) || 0n) | mask);
         }
@@ -942,6 +944,7 @@ function responseReader(context, spaceOf, displaysFor, chains, drain = false) {
       if (tainted() || p.hp !== control || battle.log[after.at] !== after.line || battle.log[taken.at] !== taken.line) return;
       const before = new Map([user, target].filter(rec => !rec.kn.known).map(rec => [rec, evSummary(rec.kn)]));
       if (path && !path.apply()) return;
+      pair?.apply();
       // A drain runs inside the hit, a recoil or contact response
       // after it. In either order the same loss must explain both
       // displays and the defender's stored stat at this maximum.
@@ -1060,7 +1063,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
 // A slot effect can record its user's maximum and release a heal
 // after another Pokémon switches into the position. Ask Showdown what
 // state it writes for each maximum and which displays that state permits.
-function delayedReader(context, spaceOf, displaysFor, chains) {
+function delayedReader(context, spaceOf, displaysFor, chains, links) {
   const { battle, events, tainted, suggest } = context;
   let remaining = 65536;
   const eligible = rec => rec && !rec.kn.known && !rec.exact && !rec.pokemon.transformed &&
@@ -1103,6 +1106,7 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
       // Some generations store no stat at all. In that case the
       // earlier user supplies no restriction on the current heal.
       const constant = !prepared.variable.length && rec !== user;
+      const pair = constant ? null : links?.transfer(rec, space, user, source);
       const alternatives = [...source.values.entries()].filter(([k, from]) =>
         (!constant || from === prepared.own) && writes.has(from) && (!source.allowed || source.allowed[k]));
       const transfers = suggest?.history && [];
@@ -1125,6 +1129,7 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
             const [k, from] = users[index];
             if (max === p.maxhp && hp === p.hp && from === prepared.own) control = result;
             alive[k] = 1;
+            pair?.note(j, k);
             if (transfers) transfers.push([j, hp, result]);
             else path.keep(j, hp, result);
           }
@@ -1140,6 +1145,7 @@ function delayedReader(context, spaceOf, displaysFor, chains) {
         const participants = rec === user || constant ? [rec] : [rec, user];
         const prior = participants.map(mon => [mon, evSummary(mon.kn)]);
         if (!path.apply()) return;
+        pair?.apply();
         if (rec !== user && !constant && !alive.every(Boolean)) project(user, 'hp', source, alive);
         events.push({
           turn: battle.turn, what: `${user.name}'s ${move} healed ${rec.name}`, shown: `${before.token} → ${after.token}`,
@@ -1156,7 +1162,30 @@ const DAMAGE_ROWS = 36_000;
 // Missing rows allow every maximum. Intersect only hits that read the
 // very same inputs, after their log lines have been confirmed.
 function damageLinks() {
-  const links = [];
+  const links = [], transfers = new Map();
+  // A transfer can fit two maxima separately but only particular pairs
+  // together. Keep those pairs through later hits on either participant.
+  function transfer(a, one, b, two) {
+    if (a === b || a.kn.known || b.kn.known) return;
+    const reverse = a.id > b.id;
+    const [left, right] = reverse ? [b, a] : [a, b];
+    const [x, y] = reverse ? [two, one] : [one, two];
+    const key = left.id + ' ' + right.id;
+    const rows = x.values.map(() => 0n);
+    return {
+      note(i, j) {
+        if (reverse) rows[j] |= storedBit(i);
+        else rows[i] |= storedBit(j);
+      },
+      apply() {
+        const earlier = transfers.get(key);
+        if (earlier) rows.forEach((bits, i) => { rows[i] = bits & earlier.rows[i]; });
+        const i = x.values.indexOf(left.pokemon.maxhp), j = y.values.indexOf(right.pokemon.maxhp);
+        if (i < 0 || j < 0 || !(rows[i] & storedBit(j))) return;
+        transfers.set(key, { left, right, x, y, rows });
+      },
+    };
+  }
   let room = DAMAGE_ROWS;
   function collect(axes, target, maximum, losses) {
     if (!maximum || axes.length !== 2) return;
@@ -1200,6 +1229,21 @@ function damageLinks() {
     // the current domains. Stopping early only retains extra support.
     for (let pass = 0; pass < 3; pass++) {
       let changed = false;
+      for (const { left, right, x, y, rows } of transfers.values()) {
+        const live = y.values.reduce((bits, _, j) => y.allowed && !y.allowed[j] ? bits : bits | storedBit(j), 0n);
+        const first = rows.map((row, i) => x.allowed && !x.allowed[i] ? 0n : row & live);
+        const support = first.reduce((a, b) => a | b, 0n);
+        const second = y.values.map((_, j) => support & storedBit(j));
+        const cuts = [];
+        for (const [rec, space, retained] of [[left, x, first], [right, y, second]]) {
+          if (!retained.some((bits, i) => !bits && (!space.allowed || space.allowed[i]))) continue;
+          const before = evSummary(rec.kn);
+          project(rec, 'hp', space, retained);
+          cuts.push(cut(rec, before));
+          changed = true;
+        }
+        if (cuts.length) events.push({ turn: battle.turn, what: 'Linked HP', shown: `${left.name} and ${right.name}`, cuts });
+      }
       for (const { maximum, own, other, cells } of links) {
         const { rec, stat, space } = own;
         const old = rec.links?.get(stat);
@@ -1242,7 +1286,7 @@ function damageLinks() {
       if (!changed) break;
     }
   }
-  return { collect, finish };
+  return { collect, transfer, finish };
 }
 
 // A row can add support to either stored stat or to the target's
@@ -1809,10 +1853,10 @@ function readTraining(context) {
     damage: damageReader(context, spaceOf, displaysFor, chains, links, heldStats),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
-    recoil: responseReader(context, spaceOf, displaysFor, chains),
-    drain: responseReader(context, spaceOf, displaysFor, chains, true),
-    contact: responseReader(context, spaceOf, displaysFor, chains),
-    delayed: delayedReader(context, spaceOf, displaysFor, chains),
+    recoil: responseReader(context, spaceOf, displaysFor, chains, links),
+    drain: responseReader(context, spaceOf, displaysFor, chains, links, true),
+    contact: responseReader(context, spaceOf, displaysFor, chains, links),
+    delayed: delayedReader(context, spaceOf, displaysFor, chains, links),
     finish() {
       state.ended = true;
       if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
