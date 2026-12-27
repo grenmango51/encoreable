@@ -383,12 +383,33 @@ function reachableEVs(kn, values, current, { masks, profiles, link }) {
   });
 }
 
+// A panel reads one fixed inference until it closes. Keep just the
+// masks and profile minima that the sliders need, dropping the larger
+// IV tables. Nothing is shared across panels or mutable inference passes.
+export function evSliders(kn) {
+  const domains = evDomains(kn);
+  domains.profiles = domains.profiles.map(({ names, min }) => ({ names, min }));
+  const { values } = domains;
+  return {
+    values,
+    reach: current => reachableEVs(kn, values, current, domains),
+    move: (current, stat, value) => moveIn(kn, values, current, stat, value, domains),
+  };
+}
+
 /** Move a slider. Keep the closest compatible investments under one
  * nature, then pay any budget excess from the other sliders. */
 export function moveEV(kn, values, current, stat, value) {
+  return moveIn(kn, values, current, stat, value, evDomains(kn));
+}
+
+function moveIn(kn, values, current, stat, value, domains) {
   if (!values[stat]?.includes(value)) return null;
-  const domains = evDomains(kn);
   const { profiles, masks, link } = domains;
+  // Even the closest answer must move the requested slider and
+  // free any excess from the others. The first minimum wins ties.
+  const excess = STAT_IDS.reduce((sum, s) => sum + (s === stat ? value : current[s]), -kn.budget);
+  const least = Math.abs(value - current[stat]) + Math.max(0, excess);
   let best = null, distance = Infinity;
   const others = (link?.other || STAT_IDS).filter(s => s !== stat);
   for (const [i, { names, min }] of profiles.entries()) {
@@ -420,6 +441,7 @@ export function moveEV(kn, values, current, stat, value) {
       const change = STAT_IDS.reduce((sum, s) => sum + Math.abs(spread[s] - current[s]), 0);
       if (excess <= 0 && change < distance) {
         if (current.nature) spread.nature = names.includes(current.nature) ? current.nature : names[0] || current.nature;
+        if (change === least) return { spread, reach: reachableEVs(kn, values, spread, domains) };
         best = spread;
         distance = change;
       }
@@ -1494,28 +1516,45 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
         // the stat projection, including every compatible HP maximum.
         const { amounts, slot } = held;
         const [{ rec, stat, space, own }] = axes;
+        // A hit on the hidden holder also ties its item to every
+        // maximum that can display this loss. The rolls in a Damage
+        // event are already a union across all starting HP values.
+        const maximaByLoss = new Map(), hpMasks = rec === target && maxHP ? new Map() : null;
         const min = faint && Math.min(...starts);
-        // Keep one initial stat per item across the hits that read it.
-        // Which items are inert can differ between moves, so expand
-        // their common row before intersecting with an earlier one.
         const masks = new Map();
         for (const [item, rows] of amounts) {
-          let mask = 0n;
+          let mask = 0n, hp = 0n;
           for (const [i, value] of space.values.entries()) {
-            if (space.allowed[i] && [...rows.get(value)].some(n => faint ? n >= min : losses.has(n))) mask |= storedBit(i);
+            if (!space.allowed[i]) continue;
+            for (const n of rows.get(value)) {
+              if (faint ? n < min : !losses.has(n)) continue;
+              mask |= storedBit(i);
+              if (!hpMasks) break;
+              if (!maximaByLoss.has(n)) {
+                const fits = faint ? starts.filter(h => h <= n).flatMap(h => losses.get(h)) : losses.get(n);
+                maximaByLoss.set(n, fits.reduce((m, j) => m | storedBit(j), 0n));
+              }
+              hp |= maximaByLoss.get(n);
+            }
           }
           masks.set(item, mask);
+          hpMasks?.set(item, hp);
         }
-        const earlier = heldStats.get(space)?.possible;
-        const possible = new Map();
-        for (const id of slot.ids) {
-          // One that nothing asked about stays possible.
-          const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
-          possible.set(id, fits);
-        }
-        if ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own)) {
-          heldStats.set(space, { rec, stat, own, possible });
-        }
+        // Which items are inert can differ between moves, so expand
+        // their common row before intersecting with an earlier one.
+        const keep = (space, stat, own, masks) => {
+          const earlier = heldStats.get(space)?.possible;
+          const possible = new Map();
+          for (const id of slot.ids) {
+            const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
+            possible.set(id, fits);
+          }
+          if ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own)) {
+            heldStats.set(space, { rec, stat, own, possible });
+          }
+        };
+        keep(space, stat, own, masks);
+        if (hpMasks) keep(maxHP, 'hp', maxima.indexOf(hit.target.maxhp), hpMasks);
       }
       // A hit recovered by skipping an earlier batch must not displace
       // the shared reader's independent link to the HP history.
@@ -1978,6 +2017,12 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     for (const [side, i] of possible) beforeTurn = Math.min(beforeTurn, illusionEntrances(lines, formatid, side, i).before);
   }
   if (beforeTurn < Infinity) uncertain(beforeTurn, 'Identities', 'a possible disguise or duplicate name makes attribution uncertain from here');
+  // The new order witnesses both hits, but the first can change the
+  // second's inputs. Only the unchanged prefix can prove stat cuts.
+  if (built.report.reorderedSlots < beforeTurn) {
+    beforeTurn = built.report.reorderedSlots;
+    uncertain(beforeTurn, 'Stat evidence', 'the simultaneous slot effects were replayed in another order');
+  }
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && beforeTurn > 0;
   // Only trainingEvidence follows public replacements. A refutation

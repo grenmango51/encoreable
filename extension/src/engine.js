@@ -28,7 +28,7 @@ import {
 } from '../../scripts/lib/inference/knowledge.mjs';
 import { baseFormat } from '../../scripts/lib/formats.mjs';
 import { trainingFor } from '../../scripts/lib/replay-teams.mjs';
-import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, intersectEVs, moveEV } from '../../scripts/lib/inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evSeeds, evSliders, evSummary, intersectEVs } from '../../scripts/lib/inference/evs.mjs';
 import {
   alignedTeam, bestOfFromLog, channelOf, crossCheckLog, crossCheckSheet, loadSource, maxHpFromLog, setsFromLog, setsFromSheet,
   playerOptionsFromInputLog, teamEvidence, teamsForSides, withLogIdentity,
@@ -625,14 +625,14 @@ export function spreadPanel(key, inference) {
       if (training.evs) Object.assign(entry, { training, usedIVs: set.ivs });
       if (p?.knowledge?.kind === 'evs') {
         const kn = p.knowledge;
-        const values = evValues(kn);
-        panels.set(`${handle}|${id}`, { kn, values });
+        const sliders = evSliders(kn), { values } = sliders;
+        panels.set(`${handle}|${id}`, sliders);
         const usedFits = acceptsEVs(kn, used, nature.name, set.ivs);
         // The six marginal minima need not share a nature.
-        const spread = usedFits ? used : moveEV(kn, values, used, 'hp', values.hp[0])?.spread || used;
+        const spread = usedFits ? used : sliders.move(used, 'hp', values.hp[0])?.spread || used;
         Object.assign(entry, {
           inferred: true, spreads: p.spreads, ranges: p.stats, ivRanges: p.ivs, values,
-          spread, reach: evReach(kn, values, spread), usedFits,
+          spread, reach: sliders.reach(spread), usedFits,
         });
       } else if (p?.knowledge) {
         const { kn, named, all } = panelData(current, p);
@@ -664,7 +664,7 @@ export function spreadPanel(key, inference) {
 export function spreadMove(handle, id, stat, value, current) {
   const panel = panels.get(`${handle}|${id}`);
   if (!panel) throw new Error(`no Stat Point panel for ${id}`);
-  if (panel.kn.kind === 'evs') return moveEV(panel.kn, panel.values, current, stat, Number(value));
+  if (panel.move) return panel.move(current, stat, Number(value));
   const wanted = { ...current, [stat]: Number(value) };
   const kn = current.nature ? panel.named : panel.kn;
   const found = containsSpread(kn, wanted) ? wanted : spreadAt(kn, stat, Number(value), current, panel.values);

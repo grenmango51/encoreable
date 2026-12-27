@@ -26,7 +26,7 @@ import { createRequire } from 'module';
 
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
-import { evValues, inferEVs, moveEV } from './evs.mjs';
+import { evSliders, inferEVs } from './evs.mjs';
 import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
@@ -9341,8 +9341,12 @@ export async function certifyRanges(inf, {
   maxProbes = 600, threads, outside = false, onProgress = () => {},
 }) {
   const baseSets = inf.sets || sets;
-  const pickAt = (kn, stat, value, current) => kn.kind === 'evs'
-    ? moveEV(kn, evValues(kn), current, stat, value)?.spread : spreadAt(kn, stat, value, current);
+  const sliders = new Map();
+  const pickAt = (kn, stat, value, current) => {
+    if (kn.kind !== 'evs') return spreadAt(kn, stat, value, current);
+    if (!sliders.has(kn)) sliders.set(kn, evSliders(kn));
+    return sliders.get(kn).move(current, stat, value)?.spread;
+  };
   // Every range probe uses these same items. Changing Stat Points cannot make
   // an equipment hypothesis eligible or fix a duplicate item.
   const closed = closedPlayerView(formatid, channel) && baseSets.some(team => team.some(set => set?.boxes));

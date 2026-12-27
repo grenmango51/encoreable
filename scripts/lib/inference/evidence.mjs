@@ -4681,14 +4681,14 @@ function snapshotDiff(a, b) {
 // Calls onGet on every read of p[prop] until the returned undo. A property
 // another reader already turned into an accessor (the move-preparation
 // replay guards HP that way) is wrapped too, so its reads are not lost.
-function watchProp(p, prop, onGet) {
+function watchProp(p, prop, onGet, onSet) {
   const desc = Object.getOwnPropertyDescriptor(p, prop);
   if (!desc) return null;
   if (!('value' in desc)) {
     Object.defineProperty(p, prop, {
       configurable: true, enumerable: desc.enumerable,
       get() { onGet(); return desc.get.call(this); },
-      set(v) { desc.set.call(this, v); },
+      set(v) { onSet?.(); desc.set.call(this, v); },
     });
     return () => Object.defineProperty(p, prop, desc);
   }
@@ -4696,7 +4696,7 @@ function watchProp(p, prop, onGet) {
   Object.defineProperty(p, prop, {
     configurable: true, enumerable: desc.enumerable,
     get() { onGet(); return cur; },
-    set(v) { cur = v; },
+    set(v) { onSet?.(); cur = v; },
   });
   return () => Object.defineProperty(p, prop, { ...desc, value: cur });
 }
@@ -7519,12 +7519,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // run under hidden alternatives or be checked against them.
     if (!hit.backSets && hit.readers.every(r => r.bys.length === 1) && (hit.natureUnion || !referenceRows)) {
       const hitSig = !ev && !referenceRows && !prepared && !hit.onReal ? memo(`hsig|${ord}`, () => internHitSig(buildHitSig(source, target, hit))) : null;
-      // Another nature can ask Showdown about the exact same raw stat
-      // values. A class number is local to the pass. Instead key by the
-      // actual patches handed to dryRow, under the same prepared assignment.
+      // A prepared row depends on the replayed assignment and raw stat
+      // patches. Share it across hidden pools and natures within
+      // the same input log. Each pool still runs the preparation and
+      // takes the union of its own rows.
       const assignment = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id]);
       const localShared = !ev && !readTraining && !hit.alts && prepared && hit.natureUnion && !checkingHidden &&
-        !hiddenTaint && !hit.onReal && alternativeRows(cache, JSON.stringify([
+        !hiddenTaint && !hit.onReal && alternativeRows(rawCache, JSON.stringify([
           ord, S.id, T.id, move.id, crit, null, assignment(prepared.assign), prepared.startKey || '',
         ]));
       const canPureShared = !ev && !readTraining && !hit.alts && prepared && rawCache !== pureCache && !checkingHidden &&
@@ -12406,40 +12407,62 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const changed = new Map();
     const undo = [];
     const fail = () => { throw UNRESOLVED_DRY; };
-    let chance, flipped;
+    // A handler need not read either HP field on every branch. Within
+    // this assignment, amount and chance face, vary only inputs the
+    // event actually used. Charge every start to the original budget.
+    let chance, flipped, readsHP, readsMax, probing;
     const restore = snapshot(battle);
-    const query = (amount, max, hp, face) => {
+    const query = (amount, max, hp, face, cache) => {
       if (!verifying) {
         if (!budget.probes) exhausted();
         if (ev && state.overBudget()) fail();
         budget.probes--;
       }
+      const prior = hp > 0 && (cache.get(null) || cache.get(hp));
+      if (prior) {
+        count('EV Damage events reused');
+        if (!VERIFY_ROWS && !verifying) return prior.flipped;
+      }
+      readsHP = readsMax = false;
       chance = face;
       flipped = false;
       target.maxhp = target.baseMaxhp = max;
       target.hp = hp;
       let out;
       calculating++;
+      probing = true;
       try { out = battle.runEvent('Damage', target, source, move, amount, true); }
-      finally { calculating--; }
+      finally { probing = false; calculating--; }
+      if (prior && (out !== prior.out || flipped !== prior.flipped)) throw new Error('VERIFY_ROWS changed an EV Damage event');
       if (!Number.isInteger(out) || out < 0 || target.hp !== hp || target.maxhp !== max || target.baseMaxhp !== max) fail();
       if (out !== amount) {
         if (!changed.has(amount)) changed.set(amount, new Set());
         changed.get(amount).add(out);
       }
       restore();
+      if (!readsMax && hp > 0) cache.set(readsHP ? hp : null, { out, flipped });
+      return flipped;
     };
     try {
       watchTraining(undo, fail, fail, target);
+      for (const key of ['hp', 'maxhp', 'baseMaxhp']) {
+        const unwatch = watchProp(target, key, () => {
+          if (!probing || livenessDepth) return;
+          if (key === 'hp') readsHP = true;
+          else readsMax = true;
+        }, () => { if (probing) readsMax = true; });
+        if (!unwatch) fail();
+        undo.push(unwatch);
+      }
       undo.push(override(battle, 'randomChance', () => {
         if (flipped) fail();
         flipped = true;
         return chance;
       }));
       for (const amount of amounts) {
+        const no = new Map(), yes = new Map();
         for (const [max, hp] of starts) {
-          query(amount, max, hp, false);
-          if (flipped) query(amount, max, hp, true);
+          if (query(amount, max, hp, false, no)) query(amount, max, hp, true, yes);
         }
       }
     } finally {
