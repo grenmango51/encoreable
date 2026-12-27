@@ -5842,9 +5842,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!now || !others.length || solved.has(key) || !said.includes(`${field}: ${now}`)) continue;
           solved.add(key);
           for (const other of others) {
-            const bare = await test(replace(from.sets, teller, other), from, 'redraw');
+            let bare = await test(replace(from.sets, teller, other), from, 'redraw');
             if (bare && better(bare.score, next.score)) next = bare;
             if (further()) return true;
+            // Taking away an item shown on the recipient can first
+            // disturb the former holder's place in an earlier turn.
+            if (bare && by === teller && told[1] === '-item' && field === 'item' && !readable(bare)) {
+              const paced = await placed({ trial: bare, moved: [`${by.side}:${by.i}:swap`] });
+              if (further()) return true;
+              if (paced) bare = paced.trial;
+            }
             if (bare && readable(bare)) {
               const fitted = await solveHits(bare);
               if (!further()) await solveSwapped(fitted);
