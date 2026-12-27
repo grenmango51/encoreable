@@ -4,8 +4,9 @@ import { formatWhenPlayed } from '../replay-source.mjs';
 export default ({ played }) => {
   // Before the ban, the slower holder can go first through the
   // end of the turn, then switch out second on the next turn.
-  const game = seed => played('gen3ou@@@+item:quickclaw', [
+  const game = (seed, announce = false) => played('gen3ou@@@+item:quickclaw', [
     [{ species: 'Venusaur', gender: 'M', item: 'Leftovers', ability: 'Overgrow', moves: ['Leech Seed'] },
+      announce ? { species: 'Salamence', gender: 'M', ability: 'Intimidate', moves: ['Dragon Claw'] } :
       { species: 'Tyranitar', gender: 'M', ability: 'Sand Stream', moves: ['Rock Slide'] }],
     [{ species: 'Magneton', item: 'Quick Claw', ability: 'Magnet Pull', moves: ['Thunderbolt'], evs: { spe: 4 } },
       { species: 'Skarmory', gender: 'F', ability: 'Keen Eye', moves: ['Spikes'] }],
@@ -15,6 +16,7 @@ export default ({ played }) => {
   const log = game('2,2,3,4');
   assert(!allowed(log.slice(0, log.indexOf('|turn|2'))));
   assert(allowed(log));
+  assert(allowed(game('2,2,3,4', true)));
   assert(!allowed(log, '2026-06-20'));
   assert(!allowed(game('1,2,3,4')));
 };
