@@ -4814,7 +4814,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let hiddenSafe = 0;
   // Interrupting a dry question abandons it like any other unresolved
   // dependency, so only complete observations count.
-  if (ev) state.overBudget = () => !checkingHidden && eventsNow() >= natureHits.until;
+  // Check every hidden alternative without using up the EV reader's
+  // proof budget midway through a row. The census still counts all
+  // simulator events, including nested checks, exactly once.
+  let checkedEvents = 0, checkingAt = null;
+  const proofEvents = () => (checkingAt ?? eventsNow()) - checkedEvents;
+  const verifyAlternatives = fn => {
+    if (!ev || checkingAt !== null) return fn();
+    checkingAt = eventsNow();
+    try { return fn(); }
+    finally {
+      const cost = eventsNow() - checkingAt;
+      checkingAt = null;
+      checkedEvents += cost;
+      count('EV hidden verification events', cost);
+    }
+  };
+  if (ev) state.overBudget = () => proofEvents() >= natureHits.until;
   let dryProof = false;
   let checkingHidden = 0;
   let inGuardedAgain = 0;
@@ -7523,7 +7539,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (const id of slot.ids) {
             if (hasItemClause && slot.kind === 'item' && id
               && hit.liveAt.some(s2 => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && s2.rec.pokemon.item === id)) continue;
-            const got = withHidden([[slot, id]], () => dryRow(hit, patches, new Map()));
+            const got = verifyAlternatives(() => withHidden([[slot, id]], () => dryRow(hit, patches, new Map())));
             const miss = got.find(x => !have.has(x));
             if (miss !== undefined) throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
           }
@@ -7564,7 +7580,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               try {
                 for (let pi = 0; pi < pendingVerify.length; pi++) {
                   const item = pendingVerify[pi];
-                  const got = dryRow(hit, item.patches, new Map());
+                  const got = verifyAlternatives(() => dryRow(hit, item.patches, new Map()));
                   const miss = got.find(x => !item.have.has(x));
                   if (miss !== undefined) {
                     throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
@@ -9097,12 +9113,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!ev || !original.S?.kn.known || T.kn.known || !statRoom || natureHits.covered?.has(ctx.startAt)) return null;
         // A wide or unresolved preparation cannot displace the ordinary reading
         // of a later hit. Abandon an incomplete table at its separate cap.
-        const start = eventsNow(), until = natureHits.until;
+        const start = proofEvents(), until = natureHits.until;
         natureHits.until = start + statRoom;
         try {
           return preparedStatChange(T, original, ctx);
         } finally {
-          const cost = eventsNow() - start;
+          const cost = proofEvents() - start;
           statRoom = Math.max(0, statRoom - cost);
           natureHits.until = until + cost;
           count('EV pooled preparation events', cost);
@@ -9141,7 +9157,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // With nothing found bearing on it, the one replay stands for no
         // item or ability on every slot: check each alternative against it.
         // Verification must not spend or trip the proof budget.
-        const verifyStart = eventsNow();
         const sameExpected = (a, b) => a === b || (a && b
           && a.dim === b.dim
           && sameAnswer(a.via, b.via)
@@ -9199,7 +9214,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 let res;
                 try {
-                  res = replay(reference, true, runs.length, null, expectedBranch);
+                  res = verifyAlternatives(() => replay(reference, true, runs.length, null, expectedBranch));
                 } catch (error) {
                   if (error !== UNRESOLVED_DRY) throw error;
                 }
@@ -9236,7 +9251,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         } finally {
           checkingHidden--;
-          if (ev && Number.isFinite(natureHits?.until)) natureHits.until += eventsNow() - verifyStart;
         }
       }
       } finally {
@@ -12642,7 +12656,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (seen) {
       // Check even the individual alternatives the lookup recorder
       // considered inert. Verification must not spend the proof budget.
-      const verifyStart = eventsNow();
       verifying = true;
       if (ev) checkingHidden++;
       hiddenSafe++;
@@ -12651,7 +12664,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (const id of slot.ids) {
             if (!id || seen[i].has(id)) continue;
             const assign = prep.slots.map((sl, j) => [sl, i === j ? id : '']);
-            try { ask(assign); }
+            try { verifyAlternatives(() => ask(assign)); }
             catch (error) {
               if (error !== UNRESOLVED_DRY) throw error;
               throw new Error(`VERIFY_HIDDEN could not read ${slot.rec.id}'s ${slot.kind} ${id}`);
@@ -12660,10 +12673,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       } finally {
         hiddenSafe--;
-        if (ev) {
-          checkingHidden--;
-          if (Number.isFinite(natureHits?.until)) natureHits.until += eventsNow() - verifyStart;
-        }
+        if (ev) checkingHidden--;
       }
     }
     if (fixedDamage) return reader.fixedDamage(hit, aggregate.get(null));
