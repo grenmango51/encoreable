@@ -6619,29 +6619,42 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
-      // Showdown reads the item directly to decide groundedness. Ask
-      // again where a spread move reached a different target or an
-      // entrance effect is missing. The item can undo an earlier order.
+      // A type immunity can also be the reason a spread move skipped
+      // a recipient. Ask Showdown with other items at the original check.
+      // Groundedness also matters for hazards and reads the item directly.
       const onEntry = want[1] === '-activate' ? want[3]?.replace(/^move: /, '') :
         want[1] === '-damage' && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
       const effect = onEntry && validator.dex.conditions.get(onEntry);
       const entrant = effect?.onSwitchIn && shownBy(want[2]);
-      for (const slot of entrant ? [entrant] : spreadParticipants(diff, turns, slots)) {
-        if (!slot.items.length) continue;
+      const immune = got[1] === '-immune' && got[2] === want[2] && want[1] !== got[1] && shownBy(got[2]);
+      const move = immune ? turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|')[3] : want[3];
+      const target = entrant || immune;
+      for (const slot of target ? [target] : spreadParticipants(diff, turns, slots)) {
+        if (slot.pinned || !slot.items.length) continue;
         let items;
         await playedAgain(best, diff.turn, b => {
           const side = b.sides[slot.s], mon = side.pokemon.find(p => p.set === side.team[slot.i]);
           if (!mon) return;
-          const { isGrounded } = mon;
+          const { isGrounded, runImmunity } = mon;
+          const probing = () => b.turn === diff.turn && (entrant ? b.effect?.id === effect.id : b.activeMove?.name === move);
+          const changed = (ask, now, names) => {
+            const answers = withEach(b, mon, names, ask);
+            items = names.filter((_, i) => answers[i] !== now);
+          };
+          if (!entrant) mon.runImmunity = function (source, message) {
+            const hit = runImmunity.call(this, source, message);
+            if (!hit && !items?.length && probing()) {
+              // A constant false handler is still a handler.
+              changed(() => runImmunity.call(mon, source), hit,
+                b.dex.items.all().filter(item => item.onNegateImmunity !== undefined).map(item => item.name));
+            }
+            return hit;
+          };
           mon.isGrounded = function (...args) {
             const ask = () => isGrounded.apply(this, args), now = ask();
-            if (!items && b.turn === diff.turn && (entrant ? b.effect?.id === effect.id : b.activeMove?.name === want[3])) {
+            if (!items && probing()) {
               if (mon.item && withEach(b, mon, [''], ask)[0] !== now) items = [''];
-              else {
-                const names = b.dex.items.all().map(item => item.name);
-                const answers = withEach(b, mon, names, ask);
-                items = names.filter((_, i) => answers[i] !== now);
-              }
+              else changed(ask, now, b.dex.items.all().map(item => item.name));
             }
             return now;
           };
