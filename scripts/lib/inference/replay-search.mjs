@@ -36,6 +36,7 @@ const better = (x, y) => {
 const level = (x, y) => [0, 1, 2].every(i => x[i] === y[i]);
 
 const sameMove = (want, got) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]);
+const failedOnlyIn = (got, want) => sameMove(want, got) && got.includes('[still]') && !want.includes('[still]');
 
 function score(built, channel) {
   if (built.report.complete) return [Infinity, Infinity, 0, 0];
@@ -168,6 +169,12 @@ function focus(diff, turns, slots, log = []) {
   }
   read(diff.expected);
   read(diff.actual);
+  // The target named by the trial can be different from the one
+  // whose guessed equipment prevented the recorded failure.
+  const [want, got] = [wanted, gotten].map(line => line.split('|'));
+  if (!want[4] && got[4] && failedOnlyIn(want, got)) {
+    for (const who of occupants(diff, turns).values()) read(who);
+  }
   read(leftWith(log, diff));
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
@@ -2349,7 +2356,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const [, kind, who, , move] = line.split('|');
     return who === whom && (kind === 'move' || kind === 'cant' && move);
   });
-  const failedOnlyIn = (got, want) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && got.includes('[still]') && !want.includes('[still]');
   // A move that failed only in the trial can go by what its target had chosen (Sucker
   // Punch), and by the priority of that (Upper Hand). One knocked out before it acted
   // never showed it.
@@ -4760,6 +4766,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of slot.items.length && set.item ? [set.item, ''] : [set.item]) {
           const trial = !done() && await test(replace(base.sets, slot, { moves, item }), base);
           if (!trial) break;
+          // A lower priority can put the stopped actor behind a third
+          // Pokémon too. Try the original priority with other Speeds.
+          if (trial.score[0] === d.turn && trial.score[1] > d.index && actorsOf(difference(trial))[0] === slot) {
+            const step = { trial: base, moved: [] }, rival = actors[0];
+            await inPlace(model, step);
+            if (!further() && rival && !rival.pinned) await tryRival(model, { ...step, rival });
+          }
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:swap`, ...(item === set.item ? [] : [`${slot.side}:${slot.i}:item`])];
           if (!further()) await inPlace(model, { trial, moved });
