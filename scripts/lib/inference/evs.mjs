@@ -600,14 +600,20 @@ function evCount(kn, { profiles, masks, link }) {
     const spans = [...groups.values()];
     const labels = spans.map((_, i) => storedBit(i));
     const natures = mask => spans.reduce((all, span, i) => (mask & span ? all | labels[i] : all), 0n);
+    // Spend the row with the most distinct masks last. As soon as
+    // that row is spent only the remaining profiles matter, so add
+    // the window directly to their shared count. Materializing one
+    // vector per HP and defence combination can cost tens of
+    // thousands of identical continuations.
+    const order = [...byHP].sort((a, b) => new Set(masks[a]).size - new Set(masks[b]).size);
     for (let first = 0, end; first <= kn.cap; first = end) {
       const mask = masks.hp[first], ways = empty();
       for (end = first; end <= kn.cap && masks.hp[end] === mask; end++) ways[end] = 1;
       if (!mask) continue;
       let states = new Map([[mask, ways]]);
-      for (const s of byHP) states = spend(states, masks[s]);
+      for (const [i, stat] of order.entries()) states = spend(states, masks[stat], i === order.length - 1 ? natures : null);
       for (const [left, more] of states) {
-        const key = natures(left), sum = counts.get(key);
+        const key = order.length ? left : natures(left), sum = counts.get(key);
         if (sum) for (let cost = 0; cost <= kn.budget; cost++) sum[cost] += more[cost];
         else counts.set(key, more);
       }
@@ -1635,7 +1641,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, ask, held, afterSkippedBatch) => {
+  return (hit, inputs, ask, held, afterSkippedBatch, onLoss) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1815,6 +1821,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
         keepDamageItems(heldStats, axes[0], held, losses, starts,
           axes[0].rec === target && maxHP, maxima.indexOf(hit.target.maxhp));
       }
+      if (onLoss) onLoss(losses);
       // A hit recovered by skipping an earlier batch must not displace
       // the shared reader's independent link to the HP history.
       if (!afterSkippedBatch) context.covered?.add(start);
@@ -2448,6 +2455,7 @@ function readTraining(context) {
       readTypes(context);
     },
     result: () => ({ checks, events, refused, hiddenTaint: tainted(),
+      refusedAbilities: recs.filter(rec => rec.refusedAbilities).map(rec => [rec.id, rec.refusedAbilities]),
       held: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
     }),
   };
@@ -2658,6 +2666,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
         const damage = possible.size ? null : heldDamage(answer, knowledge, equipment);
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
           holdDamage: damage?.record, natures: dex.natures.all().map(n => n.name) });
+        const excludeAbilities = (id, refused) => {
+          const choices = equipment.get(id);
+          choices.abilities = choices.abilities.filter(a => !refused.has(toID(a)));
+        };
+        if (!possible.size) for (const [id, refused] of answer.refusedAbilities) excludeAbilities(id, refused);
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);
           if (kn.known || !rec.seen || (!rec.natureSupport && rec.keys.length === EV_INPUTS)) continue;
@@ -2666,8 +2679,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           // below both come from the same completed rows.
           const held = !extra.hiddenTaint && damage?.finish(rec.id, before);
           if (!extra.hiddenTaint && !possible.size && rec.refusedAbilities) {
-            const choices = equipment.get(rec.id);
-            choices.abilities = choices.abilities.filter(a => !rec.refusedAbilities.has(toID(a)));
+            excludeAbilities(rec.id, rec.refusedAbilities);
           }
           intersectHits(kn, rec);
           const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before, summaries);
