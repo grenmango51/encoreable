@@ -1095,11 +1095,13 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
 }
 
 // A change of form belongs to its actor. It says nothing about another
-// Pokémon's HP. A shared HP write or a replacement can affect both names.
+// Pokémon's HP. A replacement can affect both names. A shared HP
+// change prints a fresh display for each participant, so each starts
+// a new path at its own line, just as on entry.
 function breaksHealth(line, rec, byIdent) {
-  const change = /^\|(-sethp|-transform|detailschange|-formechange|replace)\|/.exec(line);
+  const change = /^\|(-transform|detailschange|-formechange|replace)\|/.exec(line);
   if (!change) return false;
-  if (change[1] === '-sethp' || change[1] === 'replace') return true;
+  if (change[1] === 'replace') return true;
   const who = line.split('|')[2];
   const actor = byIdent.get(`${identSide(who)}:${identName(who)}`);
   return !actor || actor === rec;
@@ -1692,12 +1694,8 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats, p
     let previous, previousAt, current, lineAt;
     for (const { line, at } of view) {
       if (at < expected && breaksHealth(line, target, context.byIdent)) {
-        // A shared HP change breaks the path for the proof. Only a
-        // private proposal may start from the simulator's resulting HP.
-        if (!context.suggest || !line.startsWith('|-sethp|')) {
-          previous = null;
-          continue;
-        }
+        previous = null;
+        continue;
       }
       const hp = hpLine(line);
       if (!hp || hp.side !== target.side || hp.name !== target.name) continue;
@@ -1706,7 +1704,9 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats, p
     }
     if (current?.kind !== '-damage' || !previous?.token.includes('/') ||
         (faint ? current.token !== '0' : !current.token.includes('/'))) return;
-    const shared = previous.kind === '-sethp';
+    // Only private proposals may use the trial's exact HP after the
+    // change. Proofs start from every HP behind the printed fraction.
+    const shared = context.suggest && previous.kind === '-sethp';
     if (shared && context.suggest?.at !== lineAt) return;
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
     const maxima = maxHP?.values || [target.pokemon.maxhp];
