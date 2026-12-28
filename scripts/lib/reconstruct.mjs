@@ -3399,8 +3399,78 @@ function cloneSnapSet(s) {
   };
 }
 
+// A hot turn may be asked hundreds of times with different pins.
+// Reuse only a battle constructed by Showdown from this exact snapshot.
+// Its own methods close over its actors, so restore those objects in
+// place. Shared format data is never part of the checkpoint.
+function probeCheckpoint(battle) {
+  const seen = new Set([battle.format, battle.dex, battle.ruleTable]);
+  const parts = [];
+  function save(node) {
+    if (!node || typeof node !== 'object' || seen.has(node) || Object.isFrozen(node)) return;
+    seen.add(node);
+    if (node instanceof Set) {
+      const entries = [...node];
+      parts.push(() => { node.clear(); for (const x of entries) node.add(x); });
+      for (const x of entries) save(x);
+      return;
+    }
+    if (node instanceof Uint8Array) {
+      const bytes = node.slice();
+      parts.push(() => node.set(bytes));
+      return;
+    }
+    if (node instanceof Map || ArrayBuffer.isView(node)) throw new Error('Unsupported snapshot');
+    const keys = Reflect.ownKeys(node);
+    const values = keys.map(k => node[k]);
+    if (Array.isArray(node) && keys.length === node.length + 1 && keys.at(-1) === 'length') {
+      const len = node.length;
+      parts.push(() => {
+        if (node.length !== len) node.length = len;
+        for (let i = 0; i < len; i++) if (node[i] !== values[i]) node[i] = values[i];
+      });
+    } else {
+      const known = new Set(keys);
+      parts.push(() => {
+        const after = Reflect.ownKeys(node);
+        let at = 0;
+        for (const key of after) {
+          if (!known.has(key)) delete node[key];
+          else if (keys[at++] !== key) throw new Error('Reordered snapshot');
+        }
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[i];
+          // The interceptor owns the prng accessor. Restoring its
+          // state restores this reference without calling the setter.
+          if (node === battle && key === 'prng') continue;
+          if (node[key] !== values[i] || i >= at) node[key] = values[i];
+        }
+      });
+    }
+    for (const x of values) save(x);
+  }
+  save(battle);
+  return () => {
+    watches.delete(battle);
+    for (const restore of parts) restore();
+    return battle;
+  };
+}
+
 /** A battle rebuilt from a snapshot, with the interceptor where it left off. */
-function restoreSnapshot(snap, subs) {
+function restoreSnapshot(snap, subs, reset) {
+  if (reset?.restore) {
+    try {
+      const battle = reset.restore();
+      battle.__rng.pins = new Map(Object.entries(subs || {}).map(([i, v]) => [Number(i), v]));
+      reset.used = true;
+      count('turn probes reset');
+      return battle;
+    } catch {
+      count('turn probe resets declined');
+      reset.restore = null;
+    }
+  }
   let battle;
   try {
     const parsed = snap._parsed || (snap._parsed = JSON.parse(snap.json));
@@ -3422,6 +3492,10 @@ function restoreSnapshot(snap, subs) {
   st.draws = snap.draws;
   st.reseeds = snap.reseeds;
   st.sinceReseed = snap.sinceReseed;
+  if (reset && reset.calls === 5) {
+    try { reset.restore = probeCheckpoint(battle); }
+    catch { count('turn probe checkpoints declined'); }
+  }
   const pairs = Object.entries(subs || {}).map(([i, v]) => [Number(i), Number(v)]);
   if (pairs.length) st.pins = new Map(pairs);
   return battle;
@@ -3541,7 +3615,7 @@ async function playThrough(options) {
       for (let v = 0; v < draw.from; v++) {
         if (v === draw.value) continue;
         const other = await playThroughOnce({
-          ...options, subs: { ...options.subs, [draw.i]: v }, tally: null, snaps: null, radices: { ...before },
+          ...options, reset: null, subs: { ...options.subs, [draw.i]: v }, tally: null, snaps: null, radices: { ...before },
         });
         if (other.trace.find(d => d.i === draw.i)?.value !== v || signature(other, draw) !== signature(run, draw)) {
           throw new ProbeVerificationError(`VERIFY_TARGETS changed priority draw ${draw.i} on turn ${draw.mark}`);
@@ -3558,7 +3632,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, descending = false, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
+async function playThroughOnce({ reset, header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, descending = false, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3577,7 +3651,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // reconstruction re-simulates itself with no help from this file. Installing
   // the interceptor never perturbs the stream, so the empty case writes nothing
   // and the log of a battle that needed no forcing carries no `>rng` at all.
-  const restored = from ? restoreSnapshot(from, subs) : null;
+  const restored = from ? restoreSnapshot(from, subs, reset) : null;
   let stream = null;
   let drain = null;
   let battle;
@@ -4189,7 +4263,26 @@ const runTo = async (common, subs, t, steer = null) => {
     common.tally.plays++;
     count('turn plays reused');
   } else {
-    const fresh = await playThrough({ ...common, subs, stopAt: t, steer, from });
+    const reset = key && (memo.reset?.from === from ? memo.reset : { from, calls: 0 });
+    if (reset) {
+      // Only a completed probe can return a battle to this one slot.
+      memo.reset = null;
+      reset.calls++;
+      reset.used = false;
+    }
+    const before = reset && memo.verify && { ...common.radices };
+    const fresh = await playThrough({ ...common, subs, stopAt: t, steer, from, reset });
+    if (reset && fresh.inputLog === null) {
+      if (reset.used && memo.verify) {
+        const check = await playThroughOnce({ ...common, subs, stopAt: t, steer, from, radices: before, tally: null });
+        if (turnPlaySignature(check) !== turnPlaySignature(fresh) ||
+            JSON.stringify(before) !== JSON.stringify(common.radices)) {
+          throw new ProbeVerificationError(`VERIFY_PROBES changed reset on turn ${t}`);
+        }
+        count('turn probe resets verified');
+      }
+      memo.reset = reset;
+    }
     // A failed restore plays from the beginning. A play that learns a radix
     // also changes later variant decoding. Leave both on the normal path.
     const reusable = key !== null && fresh.inputLog === null && (common.radices[t] || 0) === radix;
