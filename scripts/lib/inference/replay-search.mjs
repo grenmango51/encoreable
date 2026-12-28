@@ -2582,6 +2582,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Another ability can bring back what the old one kept away before this line, such
     // as the damage of Spikes. An item can keep that away as well.
     const keptAway = async (slot, trial) => {
+      // Giving up a priority ability can explain the effect but put
+      // another guessed priority user ahead of this one.
+      const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
+      if (priority(best.sets[slot.s][slot.i]) && !priority(trial.sets[slot.s][slot.i]) &&
+          actorsOf(difference(trial))[0] === slot) {
+        const model = new Battle({ formatid });
+        try { await ranked(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] }); }
+        finally { model.destroy(); }
+        if (further()) return true;
+      }
       const actual = String(difference(trial).actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
       if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
