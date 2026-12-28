@@ -14047,6 +14047,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const action = hasOrig && frames.findLast(frame => frame.kind === 'action');
     const steps = hasOrig ? rec.history.filter(e => !e.change.same && e.change.ordinal >= action?.firstChange) : null;
     if (hasOrig && !steps.length) return runReal();
+    // For another Pokémon's move Showdown supplies HP from the damage
+    // dealt, even when the move set HP without dealing any damage. Only
+    // a recorded hit links that argument to the target's previous HP.
+    if (tag === 'EmergencyExit' && source && source !== target && !steps[0].change.hitsOn) return runReal();
     (rec.thresholdMarks ||= {})[tag] = rec.moved;
     const logAt = battle.log.length;
     const thrKeyPrefix = `thr|${logAt}|${tag}|${name}|${rec.id}|`;
