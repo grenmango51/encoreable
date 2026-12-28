@@ -34,12 +34,18 @@ function otherFormeMoves(dex, formatid, speciesid) {
 export function replayMovePool(dex, formatid, speciesid) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
-  // Of what a regional evolution learned before it evolved, this leaves out all but the egg
-  // moves. National Dex lets it have the rest as well: ask the validator.
-  const line = rules.has('natdexmod') ? dex.species.getFullLearnset(speciesid) : [];
-  if (line.some(({ species }) => species.evoRegion)) {
-    const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid), learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
-    for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+  if (rules.has('natdexmod')) {
+    const line = dex.species.getFullLearnset(speciesid);
+    // A regional evolution's pool omits pre-evolution moves other
+    // than egg moves. A pool expanded beyond the listed learnsets
+    // (Sketch) includes only today's moves. Ask about older ones too.
+    const expanded = [...pool].some(move => !line.some(({ learnset }) => Object.hasOwn(learnset, move)));
+    if (expanded || line.some(({ species }) => species.evoRegion)) {
+      const learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
+      if (expanded) for (const move of dex.moves.all()) if (move.isNonstandard === 'Past') learned.add(move.id);
+      const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid);
+      for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+    }
   }
   const other = otherFormeMoves(dex, formatid, speciesid);
   return other.length ? new Set([...pool].filter(move => !other.includes(move))) : pool;
