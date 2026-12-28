@@ -1247,6 +1247,13 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     if (at?.changes) for (; at; at = at.from) if (at.die) rolls.set(at.die, at.face);
     return rolls;
   };
+  // A retry just for a pair needs both HP histories to fit at once.
+  // An unchanged set of rolls can work at a new maximum.
+  if (under?.jointRolls) {
+    const rolls = follow([...groups.keys()], new Map(), 3000);
+    if (!rolls) return null;
+    return pinsFor([...rolls]);
+  }
   // One that no rolls suit under these spreads says nothing about its own.
   const none = new Map(), alone = new Map([...new Set(groups.values())].flatMap(all => {
     const rolls = follow(all, none, all.length > 2 ? 3000 : Infinity);
@@ -1296,8 +1303,12 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   if (!settled) return null;
   for (const rolls of settled.values()) for (const [die, face] of rolls) faces.set(die, face);
   const other = [...faces].filter(([die, face]) => face !== die.value);
-  return other.length ? { subs: Object.fromEntries(other.map(([die, face]) => [die.i, face])),
-    turns: Object.fromEntries(other.map(([die]) => [die.i, die.mark])) } : null;
+  return other.length ? pinsFor(other) : null;
+}
+
+function pinsFor(rolls) {
+  return { subs: Object.fromEntries(rolls.map(([die, face]) => [die.i, face])),
+    turns: Object.fromEntries(rolls.map(([die]) => [die.i, die.mark])) };
 }
 
 /**
@@ -1305,7 +1316,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
  * trial did with `before`: its hits at the stats and the maxima of those sets, each
  * Pokemon followed from line to line. Undefined where no rolls do.
  */
-export function rollsFor(model, { lines }, dice, sets, before, training) {
+export function rollsFor(model, { lines, jointRolls }, dice, sets, before, training) {
   const { species } = model.dex, changed = slot => slot && sets[slot.s][slot.i] !== before[slot.s][slot.i], stats = new Map();
   const ivs = set => Object.fromEntries(STAT_IDS.map(s => [s, (training.settled?.(set) ?? set).ivs?.[s] ?? training.ivCap]));
   const now = read => {
@@ -1357,7 +1368,7 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
     if (line.transfer) return [null, () => line.transfer(max(line.gift))];
     return step ? [null, () => stay.steps[step - 1](max(line))] : undefined;
   };
-  return fittingRolls(lines, dice, new Set(), { max, change });
+  return fittingRolls(lines, dice, new Set(), { max, change, jointRolls });
 }
 
 // The same numbers every time.
