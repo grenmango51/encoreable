@@ -1534,10 +1534,15 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // So do shares of that maximum alone, in a row (Spikes, then Leftovers).
   const says = items => items.some(item => item.portion || item.meets) || items.filter(item => item.key || health && item.share).length > 1;
   const followed = chains.filter(({ items }) => says(items));
-  // With one of them goes whoever took the hit that a drain or a recoil there comes from, as
-  // only one roll does both.
-  const sources = new Set(hits.filter(({ key, exact }) => exact?.of && followed.some(({ items }) => items.some(item => item.key === key))).map(({ exact }) => exact.of));
-  followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ key }) => sources.has(key))));
+  // If either side of a shared roll has a history, follow both. Even a
+  // single reply can require a roll that no earlier HP path permits.
+  const paired = new Set();
+  for (const { key, exact } of hits) {
+    if (exact?.of && followed.some(({ items }) => items.some(item => item.key === key || item.key === exact.of))) {
+      paired.add(key).add(exact.of);
+    }
+  }
+  followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ key }) => paired.has(key))));
   // Nor does it take a hit to see that a maximum never prints a line (1 HP left by Sturdy).
   if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
   // An ability can change the hits of others alone (Friend Guard).
@@ -1668,7 +1673,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const known = new Map(parts.filter(part => part.hit?.exact?.amounts).map(part => [part.hit.key, part]));
   for (const { slot, max, body, items } of followed) {
     const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
-    if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => sources.has(line.key))) continue;
+    if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => paired.has(line.key))) continue;
     const state = !slot.max && states.get(slot) || null, chain = { slot, state, lines, told, wholes: new Map(), split: [],
       whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
     linked.push(chain);
