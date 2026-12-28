@@ -6285,7 +6285,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!(most ??= await amiss(start))) return;
           // A single effectiveness message covers distinct multipliers.
           // Keep the readings of every previous target in the comparison.
-          const effect = type => dealt.map(hit => hit.body && dex.getEffectiveness(type, dex.species.get(hit.body).types)).join();
+          const bodies = new Set(dealt.map(hit => hit.against?.species || hit.body).filter(Boolean));
+          const effect = type => [...bodies].map(body => dex.getEffectiveness(type, dex.species.get(body).types)).join();
           const goesBy = ({ category, type }) => `${category} ${types.includes(type)} ${effect(type)}`;
           const before = dex.moves.get(held.name), tested = new Set(held.name === set.moves[held.j] ? [goesBy(before)] : []);
           // Another ability of one it hit can go by the type as well (Thick Fat).
