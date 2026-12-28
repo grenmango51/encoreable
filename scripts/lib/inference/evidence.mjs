@@ -9557,7 +9557,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // would need its own candidate state, so this path reads the first target
   // of the first batch. In particular it cannot borrow a previous hit's
   // damage, or the absence of a secondary effect, from the scaffold.
-  function preparedReplay(original, ctx, readBranch) {
+  function preparedReplay(original, ctx, readBranch, afterMiss) {
     const prep = original.preparation;
     if (!prep?.start || prep.hits !== 1 || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
     const source = original.source;
@@ -9671,6 +9671,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 // This read is the core hit loop's test for a living target,
                 // or a volatile check that its holder or linked source still stands.
                 const frames = new Error().stack?.split('\n');
+                // An item used on the opposite accuracy outcome can
+                // trigger a boost. The first HP test in Battle.boost
+                // asks if the user stands. Leave all its callbacks
+                // watched, and still require a miss with no extra die.
+                if (afterMiss && reading === 'preparation' && key === 'hp' &&
+                    p === source && p.isActive && value > 0 && missed() &&
+                    frames?.[2]?.includes('Battle.boost') && frames[3]?.includes('BattleActions.hitStepAccuracy')) {
+                  afterMiss();
+                  return value;
+                }
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
                   || ((training || (original.stored && original.T?.kn.known && p === source && value > 0 && p.isActive))
@@ -12765,6 +12775,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A large ability/item product can now fit after discarding inert
   // items. It must not displace a later, cheaper attacker's reading.
   const forTyped = preparationBudget(), forListener = preparationBudget();
+  const forMiss = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -12898,7 +12909,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           else for (const n of all) aggregate.get(value).add(n);
         }
       }
-    });
+    }, !ev && target.kn.known && (() => { if (!verifying) budget = forMiss; }));
     if (!replay) return;
     const reserve = !ev && target.kn.known && (size => {
       if (!canFit(size)) budget = forTyped;
