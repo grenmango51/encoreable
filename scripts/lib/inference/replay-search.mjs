@@ -1552,10 +1552,11 @@ function hitBefore(diff, turns, slots) {
     diff: { turn: hit.turn, index: hit.index, expected: line, actual: line } };
 }
 
-// Leech Seed heals without saying from whom: the line before it does.
+// A heal with no source of its own can take the previous loss.
+// A named recovery may follow unrelated damage on contact.
 function drained(before, heal) {
   const [, kind, who] = String(before).split('|');
-  if (kind === '-damage' && tagsOf(before).of === heal.split('|')[2]) return who;
+  if (kind === '-damage' && heal.startsWith('|-heal|') && !tagsOf(heal).from && tagsOf(before).of === heal.split('|')[2]) return who;
 }
 // Whom, and what HP it was shown with before that took the last of it.
 function drainedBy(before, heal, tokens) {
