@@ -2805,6 +2805,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       let trial = await test(sets, base);
       if (patch.item !== undefined && !patch.ability && !other) trial = await sparedByAbility(trial, base);
+      // A replacement item can put an earlier HP line back at a
+      // mismatch we already solved by redrawing. Give the changed
+      // team the same opportunity before changing its investments.
+      if (trial && patch.item !== undefined && base === best && !other && Number.isFinite(trial.score[2]) &&
+          trial.score[0] < diff.turn && redrawn.has(trial.score.slice(0, 2).join('|')) && !done()) {
+        const replayed = await test(trial.sets, trial, 'redraw');
+        if (replayed && better(replayed.score, trial.score)) trial = replayed;
+      }
       if (tiedOrders && trial && !done() && trial.score[0] < base.score[0]) {
         const pins = rejoinPins(base.built, trial.built);
         if (pins) {
@@ -6528,21 +6536,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
         const slot = actors[0], set = best.sets[slot.s][slot.i];
         const item = pacingItems(slot, set).get('quickclaw');
-        if (item) {
-          const trial = await test(replace(best.sets, slot, { item }), best);
-          if (trial && better(trial.score, next.score)) { next = trial; break experiments; }
-          // Changing the item can alter an earlier hit by a point
-          // visible only at the subsequent transfer.
-          if (trial && Number.isFinite(trial.score[2]) && !slot.max) {
-            const d = difference(trial);
-            const by = drained(turns[d.turn][d.index - 1], d.expected);
-            if (by && slot.side === identSide(by) && slot.name === identName(by)) {
-              for (const patch of nearbyHp(formatid, trial.sets[slot.s][slot.i], training, 32)) {
-                if (await tryChange(slot, patch, trial)) break experiments;
-              }
-            }
-          }
-        }
+        if (item && await tryChange(slot, { item })) break experiments;
       }
       // A Pokemon that left in disguise can first show its name off
       // the field, as a target or when the party is cured. Try it on
