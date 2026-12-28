@@ -4403,9 +4403,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const tryHealers = async () => {
       if (want[1] !== '-heal' || got[1] !== '-heal' || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
       const { from, of } = tagsOf(diff.expected);
-      const slot = shownBy(want[2]);
-      if (!slot) return false;
-      const items = slot.pinned || !slot.items.length ? [] :
+      const slot = shownBy(want[2]), donor = of && shownBy(of);
+      // A fixed recipient leaves the donor's maximum to explain the
+      // return hit. Try the paired edit first in that case. Otherwise
+      // a refit on the recipient can spare the wider search.
+      const linked = order === 'guided' && from === 'drain' && guessedHeal(donor, best.sets);
+      const fixed = !slot || slot.pinned;
+      if (linked && fixed && await chase()) return true;
+      const items = fixed || !slot.items.length ? [] :
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
@@ -4418,7 +4423,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // An item guessed for an earlier heal can belong to either
       // end of this transfer. Refit the earlier hits without it.
-      for (const holder of new Set([slot, of && shownBy(of)])) {
+      for (const holder of new Set([slot, donor])) {
         if (done() || further()) break;
         if (!holder || !guessedHeal(holder, best.sets)) continue;
         const bare = await test(replace(best.sets, holder, { item: '' }), best, 'redraw');
@@ -4427,7 +4432,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const fitted = !further() && readable(bare) && await solveHits(bare);
         if (fitted && !further()) await solveSwapped(fitted);
       }
-      if (!done() && !further() && order === 'guided' && from === 'drain' && of && guessedHeal(shownBy(of), best.sets)) await chase();
+      if (linked && !fixed && !done() && !further()) await chase();
       return further();
     };
     // What a Leech Seed gives goes by the maximum of the one it is taken from, whoever gets it. Where
