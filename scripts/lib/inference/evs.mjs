@@ -1534,15 +1534,17 @@ function damageLinks() {
       },
     };
   }
-  let room = DAMAGE_ROWS;
-  function collect(axes, target, maximum, losses) {
+  // A knockout uses the starts at or below a simulated roll. Keep
+  // its table on a separate allowance just like its row probes.
+  let room = DAMAGE_ROWS, knockouts = DAMAGE_ROWS;
+  function collect(axes, target, maximum, losses, faint) {
     if (!maximum || axes.length !== 2) return;
     const side = axes.findIndex(a => a.rec === target);
     if (side < 0) return;
     const own = axes[side], other = axes[1 - side], width = own.alive.length;
     const size = width * other.alive.length;
     const prior = links.find(x => x.maximum === maximum && x.own.space === own.space && x.other.space === other.space);
-    if (!prior && size > room) return;
+    if (!prior && size > (faint ? knockouts : room)) return;
     const masks = new Map();
     for (const [n, indices] of losses) masks.set(n, indices.reduce((bits, i) => bits | storedBit(i), 0n));
     const at = (i, j) => side ? i * width + j : j * width + i;
@@ -1567,7 +1569,8 @@ function damageLinks() {
           cells.forEach((bits, i) => { prior.cells[i] = (prior.cells[i] ?? -1n) & bits; });
         } else {
           links.push({ maximum, own, other, cells });
-          room -= size;
+          if (faint) knockouts -= size;
+          else room -= size;
         }
       },
     };
@@ -1793,7 +1796,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const starts = faint && [...losses.keys()];
     const enough = faint && Math.max(...starts);
     const rolled = new Map();
-    const link = !faint ? links?.collect(axes, target, maxHP, losses) : null;
+    const link = links?.collect(axes, target, maxHP, losses, faint);
     // A prepared pair runs this same projection once per assignment.
     // Already witnessed inputs need no new partner, but the remaining
     // inputs must be exhausted before the union can be published.
