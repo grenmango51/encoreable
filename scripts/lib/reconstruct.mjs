@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, heldHit, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -41,6 +41,8 @@ import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { delayedOrder } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
+
+export { heldHit };
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -1536,17 +1538,6 @@ export function hpRank(token, exact) {
   const pct = Number(m[1]);
   const upper = (pct === 20 && m[3] === 'y') || (pct === 50 && m[3] === 'g');
   return { rank: 1 + 2 * pct + (upper ? 1 : 0), max: null };
-}
-
-/**
- * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
- * line shows what held the Pokemon and the next one leaves it there.
- */
-export function heldHit(lines, index) {
-  const [, kind, who, , tag] = String(lines[index]).split('|');
-  if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
-  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
-  if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
 }
 
 /** Item and volatile state, captured so a dry run can hand it back untouched. */

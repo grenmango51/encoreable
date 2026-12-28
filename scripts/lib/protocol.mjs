@@ -211,6 +211,17 @@ export function curedInOrder(names, lines, side) {
 }
 
 /**
+ * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
+ * line shows what held the Pokemon and the next one leaves it there.
+ */
+export function heldHit(lines, index) {
+  const [, kind, who, , tag] = String(lines[index]).split('|');
+  if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
+  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
+  if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
+}
+
+/**
  * How far the hits of a side's Beat Ups are from what a party that started in this
  * order deals: one by each member that has not fainted and has no status, in the order
  * they stand in, each as strong as `strengths` says. Rolls spread by 5%, and a whole
@@ -222,7 +233,7 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1) {
   const critical = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)) < 6 ? 2 : 1.5;
   let use = null, off = 0;
   const weigh = () => {
-    const hits = use?.hits.map((hit, i) => ({ ...hit, by: hit.times * strong.get(use.able[i]) })).filter(hit => hit.by) || [];
+    const hits = use?.hits || [];
     use = null;
     const offOf = hits => {
       const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
@@ -231,7 +242,7 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1) {
     // The one that met full HP can have been weakened alone (Multiscale).
     off += hits[0]?.full ? Math.min(offOf(hits), 4 + offOf(hits.slice(1))) : offOf(hits);
   };
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const [, kind, who, what, hp] = line.split('|');
     const [, of, slot, name] = /^(p[1-4])([a-d]?): (.+)$/.exec(who) || [];
     if (use && /^(?:move|switch|drag|turn|upkeep|win)$/.test(kind)) weigh();
@@ -248,11 +259,12 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1) {
     } else if (use && kind === '-crit' && who === use.target) use.times = critical;
     else if (enters || kind === '-damage' || kind === '-heal') {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
-      // A knockout only shows the least the hit did, and says nothing here.
+      // A knockout, even one cut to leave 1 HP, only bounds the hit from below.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
-        if (has) {
-          const times = use.times / defence(who, changes.get(who) || 0);
-          use.hits.push({ lost: left.get(who) - share, times, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
+        const strength = strong.get(use.able.shift());
+        if (has && strength && !heldHit(lines, i - 1)) {
+          const by = use.times * strength / defence(who, changes.get(who) || 0);
+          use.hits.push({ lost: left.get(who) - share, by, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
         }
         use.times = 1;
       }
