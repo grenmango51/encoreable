@@ -8477,14 +8477,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
   }
 
-  function preparedDamage(run) {
+  const PREPARED_LIMIT = 8;
+  function preparedDamage(assignments, run) {
     // A prepared assignment can introduce a chance absent from
     // the replay's dice. Ask the simulator about both outcomes of
     // a single yes/no question. Decline any other draws.
     let asked = false, answer = false;
     const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
     const undo = override(battle.prng, 'randomChance', () => {
-      if (asked) throw UNRESOLVED_DRY;
+      // Keep both answers inside the same preparation budget. A
+      // wider group can still be read after splitting its items.
+      if (asked || 2 * assignments > PREPARED_LIMIT) throw UNRESOLVED_DRY;
       asked = true;
       return answer;
     });
@@ -8517,7 +8520,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!events.has(key)) {
             if (events.size >= 8192) throw UNRESOLVED_DRY;
             events.set(key, memo(`prepdmgev|${prepared.ord}|${key}`,
-              () => preparedDamage(() => runDamage(altCtx, T, M, h, x, false))));
+              () => preparedDamage(assignments, () => runDamage(altCtx, T, M, h, x, false))));
           }
           return events.get(key);
         };
@@ -8537,9 +8540,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hiddenSafe++;
     try {
       const alternatives = memoAlts(`prepalts|${original.ord}`, prep.slots,
-        () => hiddenAlternatives(null, prep.slots, assign => replay(assign, false, 1), true), 8);
+        () => hiddenAlternatives(null, prep.slots, assign => replay(assign, false, 1), true), PREPARED_LIMIT);
       if (alternatives === false) return null;
-      if (alternatives?.length > 8) {
+      if (alternatives?.length > PREPARED_LIMIT) {
         if (!ev || !original.S?.kn.known || T.kn.known || !statRoom ||
             alternatives.length > 32 || natureHits.covered?.has(ctx.startAt)) return null;
         // A wide preparation cannot displace the ordinary reading of a
