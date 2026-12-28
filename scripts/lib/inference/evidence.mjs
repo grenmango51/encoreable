@@ -12044,8 +12044,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support, held, abilities }, token) {
-    const byHp = new Map(), losses = held && new Map();
+  function readNatureAxis(rec, { dep, attack, support, equipment, abilities }, token) {
+    const byHp = new Map(), losses = equipment?.length && new Map();
     const fits = abilities && new Map();
     for (const [g, row, ability] of support) {
       if (fits && !fits.has(ability)) fits.set(ability, false);
@@ -12065,7 +12065,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
     }
-    if (losses?.size) natureHits.holdDamage(battle, dep, held, losses, attack);
+    if (losses?.size) for (const table of equipment) natureHits.holdDamage(battle, dep, table, losses, attack);
     if (fits) keepAbilities(dep.owner, abilities, fits);
     const masks = dep.owner.natureSupport ||= new Map();
     for (const nature of dep.owner.kn.natures.keys()) {
@@ -12799,7 +12799,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!dep?.variants || dep.owner !== rec || dep.stat !== stat) throw UNRESOLVED_DRY;
       return { values: [...dep.variants(0)] };
     };
-    const damage = (_, [input], ask, items) => {
+    const damage = (_, [input], ask, items, separate, ability) => {
       const byAmount = new Map();
       for (const value of spaceOf(input.rec, input.stat).values) for (const amount of ask([value])) {
         if (!Number.isInteger(amount) || amount <= 0) throw UNRESOLVED_DRY;
@@ -12812,10 +12812,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats, amount]));
       }
       count('EV prepared stat unions');
-      // Read item support only after comparing every possible start
-      // with the observed display. A partial batch never reaches it.
-      const held = items && (!attack || groups.size === 1) ? items : null;
-      return { ...band('down', hit.what), natureAxis: { dep, attack, support, held } };
+      // Keep outcomes by each starting slot only after every
+      // preparation has answered. Match the displayed HP later.
+      const equipment = !attack || groups.size === 1 ? [items, ability].filter(Boolean) : [];
+      return { ...band('down', hit.what), natureAxis: { dep, attack, support, equipment } };
     };
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
   }
@@ -12907,15 +12907,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Every prepared branch already contains the possible losses.
     // Keep their union by initial item and stat, across all other
     // gear and starting states. The empty id covers inert choices.
-    const holder = ((training && !training.proposing) || (ev && natureHits.holdDamage)) &&
-      !fixedDamage && !changedItems.has(participant.pokemon)
+    const track = !fixedDamage && ((training && !training.proposing) || (ev && natureHits.holdDamage));
+    const holder = track && !changedItems.has(participant.pokemon)
       ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
     const amounts = new Map();
     // With an exact recipient there is only one printed loss to meet.
     // Once some assignment covers it, another can add no support to
     // this stat value. A knockout can cover every possible start too.
     const loss = !knockout && reader.exactLoss?.(target);
-    const ability = training && !reader.proposing && !fixedDamage ? abilityIndex(participant, prep) : -1;
+    const ability = track ? abilityIndex(participant, prep) : -1;
     const byAbility = ability < 0 ? null : new Map();
     // When keeping the item too, only an assignment with that
     // same item can cover its row.
