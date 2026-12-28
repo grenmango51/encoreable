@@ -559,6 +559,11 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
           if (!base) continue;
           candidate.moves.push(base.name);
         }
+        const copied = boxes.copiedBases;
+        if (copied && candidate.moves.length < ruleTable.maxMoveCount && !candidate.moves.some(m => copied.includes(m))) {
+          const base = guesses.find(m => copied.includes(m.name) && legal(candidate, [...candidate.moves, m.name]));
+          if (base) candidate.moves.push(base.name);
+        }
         for (const move of guesses) {
           if (candidate.moves.length >= ruleTable.maxMoveCount) break;
           if (candidate.moves.some(m => dex.moves.get(m).id === move.id)) continue;

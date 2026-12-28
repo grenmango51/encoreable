@@ -273,9 +273,9 @@ function poweredChoice({ built }, slot, dex) {
 }
 
 function* alternateBases(set, allow = () => true) {
-  const { zOptions, standIns } = set.boxes || {};
-  if (!zOptions?.length || !standIns?.length) return;
-  const bases = zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move);
+  const { zOptions = [], copiedBases = [], standIns } = set.boxes || {};
+  if (!standIns?.length || !zOptions.length && !copiedBases.length) return;
+  const bases = [...zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move), ...copiedBases];
   const j = set.moves.findIndex(m => standIns.includes(m) && bases.includes(m));
   const at = j >= 0 ? j : set.moves.findIndex(m => standIns.includes(m));
   if (at < 0) return;
