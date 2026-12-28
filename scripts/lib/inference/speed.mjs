@@ -1821,13 +1821,12 @@ export function attachSpeed(battle, {
   // out by a different opponent. Carry those restrictions across
   // each pair, with one stored Speed and one item on each side.
   // All other choices, including abilities, can vary at each sort.
-  const pairedSpeeds = (pairs, domains, refused) => {
+  const pairedSpeeds = (pairs, domains, refused, revisit, budget) => {
     if (pairs.length === 1 && pairs[0].every(o => !o.speed || heldOrders.get(o.speed.state).length === 1)) return;
     // Count the whole product before using any of it. A large pair
     // stays at the independent bounds already read.
     const cells = pairs.length * pairs[0][0].rec.flat.spe.length * pairs[0][1].rec.flat.spe.length;
-    const limit = 8_000_000;
-    if (cells > limit) return;
+    if (cells > budget) return;
     const profiles = side => {
       const orders = pairs.map(pair => pair[side]), { rec } = orders[0];
       const read = orders.filter(o => o.speed);
@@ -1848,14 +1847,15 @@ export function attachSpeed(battle, {
         });
         if (profile.some(row => !row || row.table.length !== rec.flat.spe.length)) return;
         const key = allowed.join('') + '|' + profile.map(({ p, table }) => p + ':' + table.join()).join('|');
-        if (!classes.has(key)) classes.set(key, { profile, allowed, fits: false });
+        if (!classes.has(key)) classes.set(key, { profile, allowed, supported: new Uint8Array(allowed.length) });
         byItem.set(id, classes.get(key));
       }
-      const lost = () => held ? held.ids.filter(id => byItem.get(domain.classOf(id))?.fits === false) : [];
-      return { rec, held, lost, classes: [...classes.values()], live: new Uint8Array(rec.flat.spe.length) };
+      return { rec, held, domain, byItem, classes: [...classes.values()], live: new Uint8Array(rec.flat.spe.length) };
     };
     const a = profiles(0), b = profiles(1);
-    if (!a || !b || cells * a.classes.length * b.classes.length > limit) return;
+    if (!a || !b) return;
+    const cost = cells * a.classes.length * b.classes.length;
+    if (cost > budget) return;
     for (const left of a.classes) for (const right of b.classes) {
       const checks = [];
       let possible = true;
@@ -1868,26 +1868,42 @@ export function attachSpeed(battle, {
       if (!possible) continue;
       for (let i = 0; i < a.live.length; i++) if (left.allowed[i] && a.rec.flat.spe[i]) {
         for (let j = 0; j < b.live.length; j++) if (right.allowed[j] && b.rec.flat.spe[j]) {
-          if (left.fits && right.fits && a.live[i] && b.live[j]) continue;
+          if (left.supported[i] && right.supported[j]) continue;
           if (checks.every(({ fast, x, y }) => !(fast ? outOfOrder(x[i], y[j]) : outOfOrder(y[j], x[i])))) {
-            left.fits = right.fits = true;
+            left.supported[i] = right.supported[j] = 1;
             a.live[i] = b.live[j] = 1;
           }
         }
       }
     }
-    if (!a.live.some(Boolean) || [a, b].some(side => side.lost().includes(side.held?.actual))) return;
-    for (const { rec, live, lost } of [a, b]) {
-      for (const item of lost()) {
+    if (!a.live.some(Boolean)) return cost;
+    for (const { held, byItem, domain } of [a, b]) {
+      if (held && !byItem.get(domain.classOf(held.actual))?.supported.some(Boolean)) return cost;
+    }
+    for (const { rec, live, domain, byItem, held } of [a, b]) {
+      // A Speed supported only by a different item must not be used
+      // when checking the same holder against another opponent.
+      let changed = false;
+      for (const [id, { allowed, supported }] of byItem) {
+        if (!domain || !allowed.some((yes, i) => yes && !supported[i])) continue;
+        domain.byItem.set(id, supported);
+        changed = true;
+      }
+      if (changed) for (const item of held.ids) {
+        const profile = byItem.get(domain.classOf(item));
+        if (!profile || profile.supported.some(Boolean)) continue;
         if (!refused.has(rec.id)) refused.set(rec.id, new Set());
         refused.get(rec.id).add(item);
       }
-      if (!live.some((v, i) => v !== rec.flat.spe[i])) continue;
+      const cutSpeed = live.some((v, i) => v !== rec.flat.spe[i]);
+      if (changed || cutSpeed) revisit(rec);
+      if (!cutSpeed) continue;
       const before = measure(rec);
       rec.flat.spe.set(live);
       const cut = cutOf(rec, before);
       if (cut) events.push({ turn: battle.turn, what: `${label(rec)}'s orders against one opponent`, cuts: [cut] });
     }
+    return cost;
   };
 
   /**
@@ -1936,14 +1952,34 @@ export function attachSpeed(battle, {
         if (!refused.has(rec.id)) refused.set(rec.id, new Set());
         for (const id of lost) refused.get(rec.id).add(id);
       }
-      domains.set(speed.state, { byItem, classOf });
-      keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)));
+      domains.set(speed.state, { byItem, classOf, rec, speed });
       const before = measure(rec);
       rec.flat.spe.set(supported);
       const cut = cutOf(rec, before);
       if (cut) events.push({ turn: battle.turn, what: `${label(rec)}'s orders with one held item`, cuts: [cut] });
     }
-    for (const pair of pairedOrders.values()) pairedSpeeds(pair, domains, refused);
+    // A later order can invalidate the last witness for an earlier
+    // one. Recheck just the other pairs touching a changed holder.
+    // Each pair gets its original pass. All retries share one
+    // additional pair budget. A skipped comparison adds no cuts.
+    const pending = new Set(pairedOrders.values()), seen = new Set();
+    const limit = 8_000_000;
+    let remaining = limit;
+    for (const pair of pending) {
+      pending.delete(pair);
+      const retry = seen.has(pair);
+      if (retry && !remaining) continue;
+      seen.add(pair);
+      const cost = pairedSpeeds(pair, domains, refused, rec => {
+        for (const other of pairedOrders.values()) {
+          if (other !== pair && other[0].some(o => o.rec === rec)) pending.add(other);
+        }
+      }, retry ? remaining : limit);
+      if (retry) remaining -= cost || 0;
+    }
+    for (const { rec, speed, byItem, classOf } of domains.values()) {
+      keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)));
+    }
     for (const rule of rules) {
       // Counting all spreads and collecting the two grids costs far
       // more than applying an order. Only measure when the rule drops a
