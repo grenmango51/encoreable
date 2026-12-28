@@ -626,6 +626,33 @@ function allOut(lines) {
   return out;
 }
 
+// From 9 to 14 March 2025, when a residual drain could not heal, Showdown
+// called it a refused move by the one losing HP and erased the last move's
+// target. Restore only a successful move at the sole foe still on the field.
+function blockedDrain(lines) {
+  if (!lines.includes('|gametype|singles') || !playedBefore(lines, Date.UTC(2025, 3, 1))) return lines;
+  const out = [];
+  let at;
+  for (const line of lines) {
+    if (line.startsWith('|move|')) at = out.length;
+    const [, foe, effect] = /^\|cant\|([^|]+)\|move: Heal Block\|([^|]+)$/.exec(line) || [];
+    if (foe && at != null) {
+      const [, , user, name] = out[at].split('|');
+      const move = Dex.moves.get(name), result = out[at + 1];
+      if (user[1] !== foe[1] && move.target === 'normal' && out[at] === `|move|${user}|${name}||[still]` &&
+          out.at(-1).startsWith(`|-damage|${foe}|`) && out.at(-1).endsWith(`|[from] ${effect}|[of] ${user}`) &&
+          (move.status && result === `|-status|${foe}|${move.status}` ||
+           move.flags?.futuremove && result === `|-start|${user}|move: ${name}`)) {
+        out[at] = `|move|${user}|${name}|${foe}`;
+        continue;
+      }
+    }
+    if (!line.startsWith('|move|') && line !== '|' && NEXT_ACTION.test(line)) at = null;
+    out.push(line);
+  }
+  return out;
+}
+
 // A Psychic Noise that found Heal Block there already said that it failed to block again, until 22 April 2024.
 function blocked(lines) {
   let move = '';
@@ -1384,5 +1411,5 @@ function askedFirst(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
