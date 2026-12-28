@@ -1479,11 +1479,14 @@ function missedHit({ built }, diff, turns, slots) {
   const top = ratio * (100 - (roll?.value ?? (ROLLS >> 1))) / 100, bottom = top / 0.85;
   const steps = ratio > 1 ? [Math.max(1.01, top * lost / (lost + hidden)), (top + bottom) / 2, bottom] :
     [Math.min(0.99, bottom * (lost + hidden) / lost), (top + bottom) / 2, top];
-  const dealt = seen.find(line => line.startsWith('|-damage|'))?.split('|');
+  // A Substitute can take the hit without any HP line. In that case
+  // the last printed loss could even be the recoil user's own.
+  const covered = recoil && /^\|-activate\|([^|]+)\|Substitute\|\[damage\]$/.exec(seen[0]);
+  const dealt = covered ? null : seen.find(line => line.startsWith('|-damage|'))?.split('|');
   // A drain or a recoil off a knockout is a share of the HP that was left, not
   // of the hit.
   if ((recoil || drain && dealt?.[2] === drain) && /^0 fnt/.test(dealt?.[3])) return;
-  const struck = drain || (recoil ? dealt?.[2] : who);
+  const struck = drain || (recoil ? covered?.[1] || dealt?.[2] : who);
   // A share of the hit is shown out of the maximum of the one it goes to. The
   // hit itself was shown right, so the share also goes by the other maximum.
   return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps,
