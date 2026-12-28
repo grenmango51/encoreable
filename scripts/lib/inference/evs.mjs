@@ -1552,7 +1552,7 @@ function damageLinks() {
   // A knockout uses the starts at or below a simulated roll. Keep
   // its table on a separate allowance just like its row probes.
   let room = DAMAGE_ROWS, knockouts = DAMAGE_ROWS;
-  function collect(axes, target, maximum, losses, faint) {
+  function collect(axes, target, maximum, { losses, faint, exits, previous, line }) {
     if (!maximum || axes.length !== 2) return;
     const side = axes.findIndex(a => a.rec === target);
     if (side < 0) return;
@@ -1564,16 +1564,47 @@ function damageLinks() {
     for (const [n, indices] of losses) masks.set(n, indices.reduce((bits, i) => bits | storedBit(i), 0n));
     const at = (i, j) => side ? i * width + j : j * width + i;
     const cells = new Array(size);
+    // Two hits reading the same pair can each match a display but
+    // disagree on the exact HP between them. Join losses once per
+    // display, then reuse the result for every tested pair of stats.
+    const before = prior && prior.line === previous && prior.ends;
+    const joins = new Map(), ends = faint ? null : new Map();
+    for (const [loss, paths] of exits) {
+      const pairs = new Map();
+      for (const [k, first, last] of paths) {
+        const bit = storedBit(k);
+        for (const [n, bits] of before?.get(first) || []) {
+          if (bits & bit) pairs.set(n, (pairs.get(n) || 0n) | bit);
+        }
+        if (!ends) continue;
+        if (!ends.has(last)) ends.set(last, new Map());
+        const from = ends.get(last);
+        from.set(loss, (from.get(loss) || 0n) | bit);
+      }
+      if (before) joins.set(loss, pairs);
+    }
+    const rolls = [];
     let asked = 0;
     return {
       note(i, j, row) {
         asked++;
+        const pos = at(i, j);
+        const earlier = before && prior.rolls[pos];
         let support = 0n;
-        for (const n of row) support |= masks.get(n) ?? 0n;
-        cells[at(i, j)] = support;
+        // An unasked row has no history. A row without a matching
+        // roll already rules out every maximum in its own table.
+        for (const n of row) if (masks.has(n)) {
+          if (ends) (rolls[pos] ??= []).push(n);
+          if (!earlier) support |= masks.get(n);
+          else for (const old of earlier) support |= joins.get(n).get(old) ?? 0n;
+        }
+        cells[pos] = support;
       },
-      verify(i, j, k) {
-        if (!((cells[at(i, j)] ?? -1n) & storedBit(k))) throw new Error('VERIFY_ROWS lost a compatible maximum');
+      verify(i, j, k, loss) {
+        const pos = at(i, j), earlier = before && prior.rolls[pos];
+        if (earlier && !exits.get(loss).some(([h, first]) => h === k &&
+            earlier.some(n => (before.get(first)?.get(n) ?? 0n) & storedBit(h)))) return;
+        if (!((cells[pos] ?? -1n) & storedBit(k))) throw new Error('VERIFY_ROWS lost a compatible maximum');
       },
       apply() {
         const witness = cells[other.own * width + own.own] ?? -1n;
@@ -1582,8 +1613,9 @@ function damageLinks() {
         if (prior) {
           count('EV hits joined on both stats');
           cells.forEach((bits, i) => { prior.cells[i] = (prior.cells[i] ?? -1n) & bits; });
+          Object.assign(prior, { ends, rolls, line });
         } else {
-          links.push({ maximum, own, other, cells });
+          links.push({ maximum, own, other, cells, ends, rolls, line });
           if (faint) knockouts -= size;
           else room -= size;
         }
@@ -1799,7 +1831,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
           if (preferred && first === oldStart && (!Number.isInteger(oldEnd) || last === oldEnd)) preferred.add(loss);
           if (!losses.has(loss)) losses.set(loss, []);
           losses.get(loss).push(i);
-          if (path) {
+          if (path || links && axes.length === 2 && maxHP) {
             if (!exits.has(loss)) exits.set(loss, []);
             exits.get(loss).push([i, first, last]);
           }
@@ -1811,7 +1843,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const starts = faint && [...losses.keys()];
     const enough = faint && Math.max(...starts);
     const rolled = new Map();
-    const link = links?.collect(axes, target, maxHP, losses, faint);
+    const link = links?.collect(axes, target, maxHP, { losses, faint, exits, previous: previousAt, line: lineAt });
     // A prepared pair runs this same projection once per assignment.
     // Already witnessed inputs need no new partner, but the remaining
     // inputs must be exhausted before the union can be published.
@@ -1847,7 +1879,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
             ref[0][a] = 1;
             if (axes[1]) ref[1][b] = 1;
             for (const j of losses.get(n)) {
-              link?.verify(a, b, j);
+              link?.verify(a, b, j, n);
               ref.at(-1)[j] = 1;
             }
           }

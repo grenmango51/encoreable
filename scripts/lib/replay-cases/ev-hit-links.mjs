@@ -45,4 +45,23 @@ export default async ({ played }) => {
   const [mix] = knockout(64, 128, 4).sets[1];
   assert(acceptsEVs({ ...kn, link: null }, mix.evs, mix.nature, mix.ivs));
   assert(!acceptsEVs(kn, mix.evs, mix.nature, mix.ivs));
+
+  // With both sets hidden, the hits have to agree on the exact HP
+  // printed as 81%. The two mixed inputs work separately, never
+  // together, even though each hit fits that spread in isolation.
+  const twice = (hp, def, seed) => played('gen3ou', [
+    [{ species: 'Nidoking', gender: 'M', level: 51, ability: 'Poison Point', moves: ['Earthquake'],
+      nature: 'Timid', ivs: { atk: 0 }, evs: { spa: 252, spe: 252 } }],
+    [{ species: 'Snorlax', gender: 'M', level: 47, ability: 'Immunity', moves: ['Amnesia'], nature: 'Bold', evs: { hp, def } }],
+  ], ['move 1', 'move 1'], [['move 1', 'move 1']], 0, '1,2,3,' + seed);
+  const two = twice(252, 252, 23);
+  const both = await inferSpreads({ ...two, known: [false, false] });
+  assert(both.complete);
+  assert.deepEqual(both.warnings, []);
+  const linked = JSON.parse(JSON.stringify(both.knowledge.get('p2:0')));
+  for (const witness of [two, twice(0, 252, 147), twice(252, 200, 28)]) {
+    assert(verifiedReplay(two.observed, witness.observed).match);
+    assert(acceptsEVs(linked, witness.sets[1][0].evs, 'Bold', {}));
+  }
+  assert(!acceptsEVs(linked, { hp: 0, def: 200 }, 'Bold', {}));
 };
