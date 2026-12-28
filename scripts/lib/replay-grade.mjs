@@ -107,7 +107,7 @@ async function reduceControl(inputs, original, inputLog) {
     return { ...player, team: Teams.pack(team) };
   });
   const result = await playInput(withPlayers(inputLog, players));
-  if (!problems(result).length && verifiedReplay(observed, result.channels[channel]).match) return result;
+  if (!problems(result).length && verifiedReplay(observed, result.channels[channel], false, result.channels[-1]).match) return result;
 }
 
 export function sourceGame(spec) {
@@ -206,7 +206,7 @@ export async function screenGame(game, format, maxTrials) {
         phase = 'replay';
         const fresh = await playInput(built.inputLog);
         const legal = problems(fresh);
-        const check = verifiedReplay(inputs.observed, fresh.channels[inputs.channel], true);
+        const check = verifiedReplay(inputs.observed, fresh.channels[inputs.channel], true, fresh.channels[-1]);
         if (legal.length) {
           out.result = 'ILLEGAL';
           out.error = legal.slice(0, 3).join(' ');
@@ -423,7 +423,7 @@ async function alternatives(inf, inputs, teams, played, inputLog, limit, seed) {
       counts.tested++;
       if (reasons.length) counts.rejected++;
       const alt = await playInput(withPlayers(inputLog, played.players.with(s, player)));
-      if (alt.errors.length || !verifiedReplay(observed, alt.channels[channel]).match) {
+      if (alt.errors.length || !verifiedReplay(observed, alt.channels[channel], false, alt.channels[-1]).match) {
         counts.unresolved++;
         continue;
       }
@@ -473,7 +473,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     let fresh = inf.built?.inputLog?.length ? await playInput(inf.built.inputLog, control) : null;
     let legal = fresh ? problems(fresh) : ['no input log'];
     if (control && fresh && inf.complete && legal.length) {
-      row.rawMatch = verifiedReplay(observed, fresh.channels[inputs.channel]).match;
+      row.rawMatch = verifiedReplay(observed, fresh.channels[inputs.channel], false, fresh.channels[-1]).match;
       row.rawProblems = legal.slice(0, 3);
       const reduced = await reduceControl(inputs, fresh, inf.built.inputLog);
       if (reduced) {
@@ -482,7 +482,7 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
         legal = [];
       }
     }
-    const check = fresh ? verifiedReplay(observed, fresh.channels[inputs.channel], true) : { match: false, opening: 0 };
+    const check = fresh ? verifiedReplay(observed, fresh.channels[inputs.channel], true, fresh.channels[-1]) : { match: false, opening: 0 };
     row.legal = !legal.length;
     if (!row.legal) row.problems = legal.slice(0, 4);
     row.opening = check.opening;
