@@ -391,6 +391,9 @@ export function delayedTarget(line) {
   return end && Dex.forGen(3).moves.get(end[2]).flags?.futuremove && end[1];
 }
 
+const SLOT_ORDER = Date.UTC(2025, 0, 28, 22, 51, 17);
+const recipient = line => /^\|-heal\|(p[12]a: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
+
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
   // Some servers name the setter on entry damage. Read the same
@@ -400,8 +403,7 @@ function gen3(lines) {
   // were shuffled. Today the recipients give the order. The same two
   // taking status damage or item heals show a compatible order,
   // even where a tie could have put either heal first.
-  if (playedBefore(lines, Date.UTC(2025, 0, 28, 22, 51, 17))) {
-    const recipient = line => /^\|-heal\|(p[12]a: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
+  if (playedBefore(lines, SLOT_ORDER)) {
     const residual = /^\|-(?:damage|heal)\|(p[12]a: [^|]+)\|[^|]*\|\[from\] (?:brn|psn|item: Leftovers)$/;
     for (const [i, line] of out.entries()) {
       const first = recipient(line), second = first && recipient(out[i + 1]);
@@ -770,14 +772,20 @@ function crowned(lines) {
 }
 
 // Until 7bb2fd186 slot effects were shuffled by side. A pair of
-// adjacent delayed attacks has two possible readings. Match the first
+// adjacent delayed attacks or heals has two possible readings. Match the first
 // announcement Showdown makes, leaving it to reproduce every line of
-// both hits. Never move an HP line without its own target and effect.
+// both effects. Never move an HP line without its own target and effect.
 export function delayedOrder(header, lines) {
-  if (!Array.isArray(header) || !header.includes('|gen|9') || !header.includes('|gametype|singles')) return;
+  if (!Array.isArray(header) || !header.includes('|gametype|singles')) return;
+  const heals = header.includes('|gen|3');
+  if (!heals && !header.includes('|gen|9')) return;
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
-  if (!(stamp > 0 && stamp * 1000 < Date.UTC(2025, 0, 28, 22, 51, 17))) return;
-  function hit(i) {
+  if (!(stamp > 0 && stamp * 1000 < SLOT_ORDER)) return;
+  function effect(i) {
+    if (heals) {
+      const who = recipient(lines[i]);
+      return who && { who, end: i + 1 };
+    }
     const [, who, move] = /^\|-end\|(p[12]a: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
     if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
@@ -789,8 +797,8 @@ export function delayedOrder(header, lines) {
   }
   const pairs = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].startsWith('|-end|')) continue;
-    const a = hit(i), b = a && hit(a.end);
+    if (!lines[i].startsWith(heals ? '|-heal|' : '|-end|')) continue;
+    const a = effect(i), b = a && effect(a.end);
     if (!b || a.who[1] === b.who[1]) continue;
     pairs.push([i, a.end, b.end]);
     i = b.end - 1;
