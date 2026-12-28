@@ -4085,6 +4085,447 @@ function backward(recs, options) {
 }
 
 /**
+ * One exact HP path per Pokemon through everything the verified log showed,
+ * when every spread is pinned. Chosen in the order the changes happened, so a
+ * hit that depended on its attacker's HP takes the attacker's chosen HP, and a
+ * hit whose recoil was printed deals an amount the recoil allows. Where more
+ * than one value fits, the scaffold's own is kept; when a later coupled step
+ * leaves nothing under that choice, the step whose choice fed it tries its
+ * remaining options.
+ *
+ * Returns the exact HP tokens by raw-log index, and for every hit on the path
+ * the damage roll that produces it, keyed by the draw ordinal that roll took.
+ */
+function exactPaths(raw, recs, byId, unprovedAt) {
+  const entries = [];
+  for (const rec of recs) for (const [i, e] of rec.history.entries()) entries.push({ rec, i, e });
+  entries.sort((x, y) => x.e.seq - y.e.seq);
+  const cur = new Map();
+  const chosen = new Map(recs.map(rec => [rec, []]));
+  const rolls = new Map();
+  const pairedTo = new Map();
+  const passed = new Set();
+  const dealtBy = new Map();
+  const usedBack = new Map();
+  let coupled = Infinity;
+  let cutAt = unprovedAt;
+  let stopAt = Infinity;
+  const unproved = new Set();
+  const startOf = (rec) => {
+    const pre = rec.history[0]?.pre;
+    if (!pre) return null;
+    for (const [k, hs] of pre) {
+      if (!rec.chain || rec.chain.has(k)) return [k, hs[0]];
+    }
+    return null;
+  };
+  const secretAt = new Map();
+  const omniAt = new Map();
+  for (const rec of recs) {
+    for (const { at, hist } of rec.shown) {
+      const split = !rec.exact && at >= 2 && /^\|split\|/.test(raw[at - 2] || '');
+      const exactAt = split && raw[at] !== raw[at - 1] ? at - 1 : at;
+      secretAt.set(`${rec.id}|${hist}`, exactAt);
+      omniAt.set(`${rec.id}|${hist}`, split ? at - 1 : at);
+    }
+  }
+  const scaffoldHp = (rec, hist) => {
+    const at = secretAt.get(`${rec.id}|${hist}`);
+    const m = at === undefined ? null : /^(\d+)\//.exec(String(hpLine(raw[at])?.token || ''));
+    return m ? Number(m[1]) : null;
+  };
+  const entryOfChange = new Map();
+  const lastEntryOfRec = new Map();
+  const prevOfEntry = new Int32Array(entries.length).fill(-1);
+  const lastBefore = entries.map(() => new Map());
+  const priorBackSteps = entries.map(() => []);
+  const backStepsById = new Map();
+  const subCur = new Map();
+  const prevSubOfEntry = new Int32Array(entries.length).fill(-1);
+  const hasLaterSub = new Uint8Array(entries.length);
+  const firstSubOfTrack = new Map();
+  const lastSubOfTrack = new Map();
+  const subRolls = new Map();
+  const shareSource = new Map();
+  for (let idx = 0; idx < entries.length; idx++) {
+    const { rec, e } = entries[idx];
+    entryOfChange.set(e.change, idx);
+    if (lastEntryOfRec.has(rec)) prevOfEntry[idx] = lastEntryOfRec.get(rec);
+    for (const [r, prevIdx] of lastEntryOfRec) lastBefore[idx].set(r, prevIdx);
+    lastEntryOfRec.set(rec, idx);
+    if (e.backGroup?.distinct) {
+      const list = backStepsById.get(e.backGroup.id) || [];
+      priorBackSteps[idx] = list.slice();
+      list.push(idx);
+      backStepsById.set(e.backGroup.id, list);
+    }
+    const st = e.change.subTrack;
+    if (st) {
+      if (e.change.rollAt != null) subRolls.set(e.change.rollAt, idx);
+      if (!firstSubOfTrack.has(st)) firstSubOfTrack.set(st, idx);
+      const prevSub = lastSubOfTrack.get(st);
+      if (prevSub !== undefined) {
+        prevSubOfEntry[idx] = prevSub;
+        hasLaterSub[prevSub] = 1;
+      }
+      lastSubOfTrack.set(st, idx);
+    }
+    if (e.change.shareOf) {
+      const source = subRolls.get(e.change.shareOf.rollAt);
+      if (source !== undefined) {
+        shareSource.set(idx, source);
+        hasLaterSub[source] = 1;
+      }
+    }
+  }
+  const depsOf = (idx) => {
+    const { e } = entries[idx];
+    const out = new Set();
+    if (prevOfEntry[idx] >= 0) out.add(prevOfEntry[idx]);
+    if (prevSubOfEntry[idx] >= 0) out.add(prevSubOfEntry[idx]);
+    if (shareSource.has(idx)) out.add(shareSource.get(idx));
+    if (e.change.maker) {
+      const mIdx = lastBefore[idx].get(e.change.maker.rec);
+      if (mIdx !== undefined) out.add(mIdx);
+    }
+    for (const bIdx of priorBackSteps[idx]) out.add(bIdx);
+    if (e.change.dealtOf && e.change.victim) {
+      const vIdx = entryOfChange.get(e.change.victim);
+      if (vIdx !== undefined && vIdx < idx) out.add(vIdx);
+    }
+    if (e.change.totals) {
+      for (const c of e.change.hits) {
+        const hIdx = entryOfChange.get(c);
+        if (hIdx !== undefined && hIdx < idx) out.add(hIdx);
+      }
+    }
+    if (e.change.sourceStates) {
+      const sIdx = lastBefore[idx].get(e.change.dealtBy);
+      if (sIdx !== undefined) out.add(sIdx);
+      for (const ex of e.change.extras || []) {
+        if (!FLAT.includes(ex.stat)) {
+          const xIdx = lastBefore[idx].get(byId.get(ex.owner));
+          if (xIdx !== undefined) out.add(xIdx);
+        }
+      }
+    }
+    if (e.change.pair) {
+      const oIdx = entryOfChange.get(e.change.pair.other);
+      if (oIdx !== undefined && oIdx < idx) out.add(oIdx);
+      const pIdx = lastBefore[idx].get(e.change.pair.partner);
+      if (pIdx !== undefined) out.add(pIdx);
+    }
+    return out;
+  };
+  const liveRecs = new Array(entries.length);
+  const liveDealt = new Array(entries.length);
+  const livePairs = new Array(entries.length);
+  const liveBacks = new Array(entries.length);
+  const liveSubs = new Array(entries.length);
+  {
+    const seenRecs = new Set();
+    const neededDealt = new Set();
+    const neededPairs = [];
+    const seenBacks = new Set();
+    const seenSubs = new Set();
+    for (let idx = entries.length - 1; idx >= 0; idx--) {
+      const { rec, e } = entries[idx];
+      const c = e.change;
+      seenRecs.add(rec);
+      if (c.sourceStates) {
+        if (c.dealtBy) seenRecs.add(c.dealtBy);
+        for (const ex of c.extras || []) {
+          if (!FLAT.includes(ex.stat) && byId.get(ex.owner)) seenRecs.add(byId.get(ex.owner));
+        }
+      }
+      if (c.pair?.partner) seenRecs.add(c.pair.partner);
+      if (shareSource.has(idx)) neededDealt.add(shareSource.get(idx));
+      if (c.victim && c.dealtOf) {
+        const u = entryOfChange.get(c.victim);
+        if (u !== undefined) neededDealt.add(u);
+      }
+      if (c.totals && c.hits) {
+        for (const h of c.hits) {
+          const u = entryOfChange.get(h);
+          if (u !== undefined) neededDealt.add(u);
+        }
+      }
+      if (c.pair) {
+        const u = entryOfChange.get(c.pair.other);
+        if (u !== undefined && u < idx) neededPairs.push(idx);
+      }
+      if (e.backGroup?.distinct) seenBacks.add(e.backGroup.id);
+      if (c.subTrack) seenSubs.add(c.subTrack);
+      neededDealt.delete(idx);
+      liveRecs[idx] = [...seenRecs];
+      liveDealt[idx] = [...neededDealt];
+      livePairs[idx] = neededPairs.filter(j => (entryOfChange.get(entries[j].e.change.pair.other) ?? Infinity) < idx);
+      liveBacks[idx] = [...seenBacks].filter(id => (backStepsById.get(id)?.[0] ?? Infinity) < idx);
+      liveSubs[idx] = [...seenSubs].filter(st => (firstSubOfTrack.get(st) ?? Infinity) < idx);
+    }
+  }
+  const nogood = new Map();
+  let pathSteps = 4096;
+  const step = (idx) => {
+    if (idx === entries.length) return true;
+    const stateKey = `${idx}|${liveRecs[idx].map(r => `${cur.get(r)?.[0] ?? -1}:${cur.get(r)?.[1] ?? -1}`).join(',')}|${liveDealt[idx].map((u) => {
+      const d = dealtBy.get(entries[u].e.change);
+      return d ? `${d.amount}:${d.v}` : '';
+    }).join(',')}|${livePairs[idx].map(j => `${pairedTo.get(entries[j].e.change) ?? ''}:${passed.has(entries[j].e.change.pair.other) ? 1 : 0}`).join(',')}|${liveBacks[idx].map(id => usedBack.get(id) || 0).join(',')}|${liveSubs[idx].map(st => subCur.get(st) ?? -1).join(',')}`;
+    if (nogood.has(stateKey)) return nogood.get(stateKey);
+    if (--pathSteps < 0) return new Set();
+    const { rec, i, e } = entries[idx];
+    const alive = rec.alive?.[i];
+    if (!alive) return new Set();
+    let state = cur.get(rec);
+    if (!state) {
+      let k0;
+      let hs0;
+      for (const [ck, chs] of e.pre) {
+        if (!rec.chain || rec.chain.has(ck)) { k0 = ck; hs0 = chs; break; }
+      }
+      if (k0 === undefined) return new Set();
+      state = [k0, hs0[0]];
+    }
+    const [k, h] = state;
+    const later = alive.get(k) || [];
+    const hp = KEY_HP[k];
+    const M = rec.hpTable[hp];
+    const subTrack = e.change.subTrack || null;
+    const splitSub = !!(subTrack && hasLaterSub[idx] === 1);
+    const taken = shareSource.has(idx) ? dealtBy.get(entries[shareSource.get(idx)].e.change) : null;
+    let sPrev = 0;
+    const realFace = e.change.realFace;
+    const candidates = [];
+    if (e.change.same) {
+      if (later.includes(h) && dimAllowed(e.change, k) && (!e.change.allowSet || e.change.allowSet.has(M * HP_BITS + h)) && (!e.change.allow || e.change.allow(M, h, k))) {
+        candidates.push({ h2: h, v: null, roll: undefined, backBit: 0, sNext: undefined });
+      }
+    } else if (e.change.band) {
+      const lo = e.change.band === 'up' ? h : 0;
+      const hi = e.change.band === 'down' ? h : M;
+      for (const x of later) {
+        if (x < lo || x > hi) continue;
+        if (taken && !e.change.shareOf.allows(keyGroup(e.change, k) * HP_BITS + h, x, taken.amount)) continue;
+        candidates.push({ h2: x, v: null, roll: undefined, backBit: 0, sNext: undefined });
+      }
+    } else {
+      const attacker = e.change.sourceStates ? cur.get(e.change.dealtBy) : null;
+      const dimExtras = e.change.sourceStates
+        ? (e.change.extras || []).map((ex, m) => (!FLAT.includes(ex.stat) ? { col: 2 + m, stat: ex.stat, cur: cur.get(byId.get(ex.owner)) } : null)).filter(x => x?.cur)
+        : [];
+      const stepTied = tiedStat(rec, e.change);
+      const stepHeld = stepTied ? rec.ties[stepTied] : null;
+      const stepVia = viaAliveOf(e.change.via);
+      const g = keyGroup(e.change, k) * HP_BITS + h;
+      const packs = e.change.table.get(g) || [];
+      const rs = e.change.rolls?.get(g);
+      const subDealtArr = subTrack ? e.change.subDealt?.get(g) : null;
+      sPrev = !subTrack ? 0
+        : prevSubOfEntry[idx] >= 0 ? subCur.get(subTrack)
+          : (subTrack.hold.owner ? subTrack.hold.at(hp) : subTrack.hold.start);
+      const bms = e.backGroup?.distinct ? e.change.backMasks?.get(g) : null;
+      const curBackMask = bms ? (usedBack.get(e.backGroup.id) || 0) : 0;
+      const fatal = e.survived ? e.change.lethal?.get(g) : null;
+      const amounts = e.change.dealtOf?.get(g);
+      const dealt = amounts && e.change.victim ? dealtBy.get(e.change.victim) : null;
+      let total = null;
+      let totalV = null;
+      if (e.change.totals) {
+        const got = e.change.hits.map(c => dealtBy.get(c));
+        if (got.every(Boolean)) {
+          total = got.reduce((t, x) => t + x.amount, e.change.rest);
+          if (e.change.perA && got.every(x => x.v === got[0].v)) totalV = got[0]?.v ?? null;
+        }
+      }
+      const byCandKey = new Map();
+      const addCand = (h2, v, roll, backBit, sNext) => {
+        const candKey = splitSub ? `${h2}|${v}|${backBit}|${sNext}` : `${h2}|${v}|${backBit}`;
+        const prev = byCandKey.get(candKey);
+        if (!prev) {
+          const c = { h2, v, roll, backBit, sNext };
+          byCandKey.set(candKey, c);
+          candidates.push(c);
+        } else if (realFace !== null && realFace !== undefined && roll === realFace) {
+          prev.roll = roll;
+          prev.sNext = sNext;
+        } else if (subTrack && !splitSub && prev.roll !== realFace && !e.change.broke && sNext > prev.sNext) {
+          prev.roll = roll;
+          prev.sNext = sNext;
+        } else if (roll !== undefined && roll < ROLLS
+          && (prev.roll === undefined || prev.roll >= ROLLS || roll === e.change.realRoll)) {
+          prev.roll = roll;
+          prev.sNext = sNext;
+        }
+      };
+      for (let j = 0; j < packs.length; j++) {
+        if (fatal && !fatal[j]) continue;
+        const packed = packs[j];
+        const h2 = fatal ? 1 : packed % HP_BITS;
+        if (!later.includes(h2)) continue;
+        const tag = Math.floor(packed / HP_BITS);
+        const v = tag % SPAN;
+        if (stepVia && !stepVia[v]) continue;
+        if (stepHeld && !tieHas(stepHeld, k, v)) continue;
+        if (dealt && (amounts[j] !== dealt.amount || v !== dealt.v)) continue;
+        if (taken && !e.change.shareOf.allows(g, packed, taken.amount)) continue;
+        if (total !== null && (e.change.totals[Math.floor(tag / SPAN)] !== total || (totalV !== null && v !== totalV))) continue;
+        if (e.change.dealtOk && !e.change.dealtOk.has(v * HP_BITS + h - h2)) continue;
+        if (e.change.dealtByHp && !e.change.dealtByHp.get(hp)?.has(h - h2)) continue;
+        if (e.change.sourceStates) {
+          const si = Math.floor(tag / SPAN);
+          const members = e.change.sourceMembers ? e.change.sourceMembers[si] : [e.change.sourceStates[si]];
+          const okState = members.some((st) => {
+            if (attacker && st[0] !== null && (st[0] !== maxHp(e.change.dealtBy, KEY_HP[attacker[0]]) || st[1] !== attacker[1])) return false;
+            return dimExtras.every(dx => st[dx.col] === KEY_DIM[dx.stat][dx.cur[0]]);
+          });
+          if (!okState) continue;
+        }
+        let sNext = undefined;
+        if (subTrack) {
+          const dmg = subDealtArr[j];
+          if ((dmg >= sPrev) !== e.change.broke) continue;
+          sNext = e.change.broke ? 0 : sPrev - dmg;
+        }
+        const roll = rs ? rs[j] : undefined;
+        if (bms) {
+          for (let rem = bms[j] & ~curBackMask; rem; rem &= rem - 1) {
+            addCand(h2, v, roll, rem & -rem, sNext);
+          }
+        } else {
+          addCand(h2, v, roll, 0, sNext);
+        }
+      }
+    }
+    if (!candidates.length) {
+      const outDeps = depsOf(idx);
+      if (pathSteps >= 0) nogood.set(stateKey, outDeps);
+      return outDeps;
+    }
+    const pair = e.change.pair;
+    let pairWant = undefined;
+    let pairTheirs = null;
+    if (pair) {
+      pairWant = pairedTo.get(e.change);
+      if (pairWant === undefined && !passed.has(pair.other)) {
+        const ps = cur.get(pair.partner) ?? startOf(pair.partner);
+        const r = ps ? pair.at((hp * SPAN) * HP_BITS + h, (KEY_HP[ps[0]] * SPAN) * HP_BITS + ps[1]) : null;
+        if (r) [pairWant, pairTheirs] = r;
+      }
+      if (pairWant !== undefined && candidates.some(c => c.h2 === pairWant)) {
+        const kept = candidates.filter(c => c.h2 === pairWant);
+        candidates.splice(0, candidates.length, ...kept);
+      }
+    }
+    const own = e.token !== null ? scaffoldHp(rec, i) : null;
+    if (candidates.length > 1 && (own !== null || e.change.backUncertain || splitSub)) {
+      const rankCand = (c) => {
+        const ownRoll = !e.change.backUncertain || (c.roll !== undefined && c.roll < ROLLS);
+        const matchesOwn = own !== null && c.h2 === own;
+        return (ownRoll ? 2 : 0) + (matchesOwn ? 1 : 0);
+      };
+      candidates.sort((a, b) => rankCand(b) - rankCand(a)
+        || (splitSub ? ((b.roll === realFace) - (a.roll === realFace)) || (b.sNext - a.sNext) : 0));
+    }
+
+    const ownDeps = depsOf(idx);
+    const accConflict = new Set();
+    const prevCur = cur.get(rec);
+    const prevCoupled = coupled;
+    const prevCutAt = cutAt;
+    const prevStopAt = stopAt;
+    const hasRollSlot = e.change.rollAt !== null && e.change.rollAt !== undefined;
+    const hadRoll = hasRollSlot && rolls.has(e.change.rollAt);
+    const prevRoll = hadRoll ? rolls.get(e.change.rollAt) : undefined;
+    const hadDealt = dealtBy.has(e.change);
+    const prevDealt = dealtBy.get(e.change);
+    const hadPassed = pair ? passed.has(e.change) : false;
+    const hadPairedOther = pair ? pairedTo.has(pair.other) : false;
+    const prevPairedOther = hadPairedOther ? pairedTo.get(pair.other) : undefined;
+    const hadSub = !!subTrack && subCur.has(subTrack);
+    const prevSub = hadSub ? subCur.get(subTrack) : undefined;
+    const backId = e.backGroup?.distinct ? e.backGroup.id : null;
+    const prevBackMask = backId ? (usedBack.get(backId) || 0) : 0;
+    const lineAt = omniAt.get(`${rec.id}|${i}`);
+    const hadUnproved = lineAt !== undefined && unproved.has(lineAt);
+
+    for (const cand of candidates) {
+      const { h2 } = cand;
+      if (pair) {
+        if (pairWant !== undefined && h2 === pairWant) {
+          if (pairTheirs !== null) pairedTo.set(pair.other, pairTheirs);
+        } else {
+          coupled = Math.min(coupled, e.change.painTurn);
+        }
+        passed.add(e.change);
+      }
+      if (backId && cand.backBit) usedBack.set(backId, prevBackMask | cand.backBit);
+      if ((e.change.band && !e.change.proved) || e.change.uncertain || e.change.unpinned) {
+        let at = lineAt ?? e.change.logAt;
+        for (let p = idx + 1; at === undefined && p < entries.length; p++) {
+          at = omniAt.get(`${entries[p].rec.id}|${entries[p].i}`);
+        }
+        cutAt = Math.min(cutAt, at ?? Infinity);
+        if (lineAt !== undefined) unproved.add(lineAt);
+        if (e.change.backUncertain && (cand.roll === undefined || cand.roll >= ROLLS)) {
+          stopAt = Math.min(stopAt, at ?? Infinity);
+        }
+      }
+      chosen.get(rec)[i] = h2;
+      cur.set(rec, [k, h2]);
+      if (subTrack) subCur.set(subTrack, cand.sNext);
+      if (cand.v !== null) dealtBy.set(e.change, { amount: subTrack ? sPrev - cand.sNext : h - h2, v: cand.v });
+      if (hasRollSlot) {
+        if (cand.roll !== undefined && cand.roll < ROLLS) rolls.set(e.change.rollAt, cand.roll);
+        else rolls.delete(e.change.rollAt);
+      }
+
+      const res = step(idx + 1);
+      if (res === true) return true;
+
+      if (prevCur !== undefined) cur.set(rec, prevCur); else cur.delete(rec);
+      if (subTrack) { if (hadSub) subCur.set(subTrack, prevSub); else subCur.delete(subTrack); }
+      chosen.get(rec)[i] = undefined;
+      coupled = prevCoupled;
+      cutAt = prevCutAt;
+      stopAt = prevStopAt;
+      if (lineAt !== undefined && !hadUnproved) unproved.delete(lineAt);
+      if (backId) {
+        if (prevBackMask) usedBack.set(backId, prevBackMask);
+        else usedBack.delete(backId);
+      }
+      if (hadDealt) dealtBy.set(e.change, prevDealt); else dealtBy.delete(e.change);
+      if (hasRollSlot) { if (hadRoll) rolls.set(e.change.rollAt, prevRoll); else rolls.delete(e.change.rollAt); }
+      if (pair) {
+        if (!hadPassed) passed.delete(e.change);
+        if (hadPairedOther) pairedTo.set(pair.other, prevPairedOther); else pairedTo.delete(pair.other);
+      }
+
+      if (pathSteps < 0 || !res.has(idx)) return res;
+      for (const dIdx of res) if (dIdx !== idx) accConflict.add(dIdx);
+      for (const dIdx of ownDeps) accConflict.add(dIdx);
+    }
+    if (pathSteps >= 0) nogood.set(stateKey, accConflict);
+    return accConflict;
+  };
+  if (step(0) !== true) return null;
+
+  const tokens = new Map();
+  for (const rec of recs) {
+    if (rec.exact) continue;
+    const k = cur.get(rec)?.[0];
+    if (k === undefined) continue;
+    for (const { hist, ahead } of rec.shown) {
+      if (ahead) continue;
+      const h = chosen.get(rec)[hist];
+      if (h === undefined) return null;
+      tokens.set(secretAt.get(`${rec.id}|${hist}`), h ? `${h}/${rec.hpTable[KEY_HP[k]]}` : '0');
+    }
+  }
+  return { tokens, rolls, coupled, cutAt, stopAt, unproved };
+}
+
+/**
  * Replay a recorded evidence trace against a strictly narrower `knowledge`
  * without starting a Showdown BattleStream. Returns null if any cached display
  * interval is missing, letting the caller fall back to a full pass.
@@ -4323,282 +4764,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
   let outRolls = null;
   let outCoupled = coupled;
   if (exact) {
-    const entries = [];
-    for (const rec of recs) for (const [i, e] of rec.history.entries()) entries.push({ rec, i, e });
-    entries.sort((x, y) => x.e.seq - y.e.seq);
-    const cur = new Map();
-    const chosen = new Map(recs.map(rec => [rec, []]));
-    const rollsMap = new Map();
-    const dealtBy = new Map();
-    let pCoupled = Infinity;
-    let cutAt = unprovedAt;
-    let stopAt = Infinity;
-    const unproved = new Set();
-    const secretAt = new Map();
-    const omniAt = new Map();
-    for (const rec of recs) {
-      for (const { at, hist } of rec.shown) {
-        const split = !rec.exact && at >= 2 && /^\|split\|/.test(tracePre[at - 2] || '');
-        const exactAt = split && tracePre[at] !== tracePre[at - 1] ? at - 1 : at;
-        secretAt.set(`${rec.id}|${hist}`, exactAt);
-        omniAt.set(`${rec.id}|${hist}`, split ? at - 1 : at);
-      }
-    }
-    const scaffoldHp = (rec, hist) => {
-      const at = secretAt.get(`${rec.id}|${hist}`);
-      const m = at === undefined ? null : /^(\d+)\//.exec(String(hpLine(tracePre[at])?.token || ''));
-      return m ? Number(m[1]) : null;
-    };
-    const entryOfChange = new Map();
-    const lastEntryOfRec = new Map();
-    const prevOfEntry = new Int32Array(entries.length).fill(-1);
-    const lastBefore = entries.map(() => new Map());
-    for (let idx = 0; idx < entries.length; idx++) {
-      const { rec, e } = entries[idx];
-      entryOfChange.set(e.change, idx);
-      if (lastEntryOfRec.has(rec)) prevOfEntry[idx] = lastEntryOfRec.get(rec);
-      for (const [r, prevIdx] of lastEntryOfRec) lastBefore[idx].set(r, prevIdx);
-      lastEntryOfRec.set(rec, idx);
-    }
-    const depsOf = (idx) => {
-      const { e } = entries[idx];
-      const out = new Set();
-      if (prevOfEntry[idx] >= 0) out.add(prevOfEntry[idx]);
-      if (e.change.dealtOf && e.change.victim) {
-        const vIdx = entryOfChange.get(e.change.victim);
-        if (vIdx !== undefined && vIdx < idx) out.add(vIdx);
-      }
-      if (e.change.totals) {
-        for (const c of e.change.hits) {
-          const hIdx = entryOfChange.get(c);
-          if (hIdx !== undefined && hIdx < idx) out.add(hIdx);
-        }
-      }
-      if (e.change.sourceStates) {
-        const sIdx = lastBefore[idx].get(e.change.dealtBy);
-        if (sIdx !== undefined) out.add(sIdx);
-        for (const ex of e.change.extras || []) {
-          if (!FLAT.includes(ex.stat)) {
-            const xIdx = lastBefore[idx].get(byId.get(ex.owner));
-            if (xIdx !== undefined) out.add(xIdx);
-          }
-        }
-      }
-      return out;
-    };
-    const liveRecs = new Array(entries.length);
-    const liveDealt = new Array(entries.length);
-    {
-      const seenRecs = new Set();
-      const neededDealt = new Set();
-      for (let idx = entries.length - 1; idx >= 0; idx--) {
-        const { rec, e } = entries[idx];
-        const c = e.change;
-        seenRecs.add(rec);
-        if (c.sourceStates) {
-          if (c.dealtBy) seenRecs.add(c.dealtBy);
-          for (const ex of c.extras || []) {
-            if (!FLAT.includes(ex.stat) && byId.get(ex.owner)) seenRecs.add(byId.get(ex.owner));
-          }
-        }
-        if (c.victim && c.dealtOf) {
-          const u = entryOfChange.get(c.victim);
-          if (u !== undefined) neededDealt.add(u);
-        }
-        if (c.totals && c.hits) {
-          for (const h of c.hits) {
-            const u = entryOfChange.get(h);
-            if (u !== undefined) neededDealt.add(u);
-          }
-        }
-        neededDealt.delete(idx);
-        liveRecs[idx] = [...seenRecs];
-        liveDealt[idx] = [...neededDealt];
-      }
-    }
-    const nogood = new Map();
-    let pathSteps = 4096;
-    const step = (idx) => {
-      if (idx === entries.length) return true;
-      const stateKey = `${idx}|${liveRecs[idx].map(r => `${cur.get(r)?.[0] ?? -1}:${cur.get(r)?.[1] ?? -1}`).join(',')}|${liveDealt[idx].map((u) => {
-        const d = dealtBy.get(entries[u].e.change);
-        return d ? `${d.amount}:${d.v}` : '';
-      }).join(',')}`;
-      if (nogood.has(stateKey)) return nogood.get(stateKey);
-      if (--pathSteps < 0) return new Set();
-      const { rec, i, e } = entries[idx];
-      const aliveMap = rec.alive?.[i];
-      if (!aliveMap) return new Set();
-      let state = cur.get(rec);
-      if (!state) {
-        let k0;
-        let hs0;
-        for (const [ck, chs] of e.pre) {
-          if (!rec.chain || rec.chain.has(ck)) { k0 = ck; hs0 = chs; break; }
-        }
-        if (k0 === undefined) return new Set();
-        state = [k0, hs0[0]];
-      }
-      const [k, h] = state;
-      const later = aliveMap.get(k) || [];
-      const hp = KEY_HP[k];
-      const M = maxHp(rec, hp);
-      const realFace = e.change.realFace;
-      const candidates = [];
-      if (e.change.same) {
-        if (later.includes(h) && (!e.change.allowDims || e.change.allowDims.values.has(KEY_DIM[e.change.allowDims.dim][k]))
-          && (!e.change.allowSet || e.change.allowSet.has(M * HP_BITS + h)) && (!e.change.allow || e.change.allow(M, h))) {
-          candidates.push({ h2: h, v: null, roll: undefined });
-        }
-      } else if (e.change.band) {
-        const lo = e.change.band === 'up' ? h : 0;
-        const hi = e.change.band === 'down' ? h : M;
-        for (const x of later) if (x >= lo && x <= hi) candidates.push({ h2: x, v: null, roll: undefined });
-      } else {
-        const attacker = e.change.sourceStates ? cur.get(e.change.dealtBy) : null;
-        const dimExtras = e.change.sourceStates
-          ? (e.change.extras || []).map((ex, m) => (!FLAT.includes(ex.stat) ? { col: 2 + m, stat: ex.stat, cur: cur.get(byId.get(ex.owner)) } : null)).filter(x => x?.cur)
-          : [];
-        const stepTied = tiedStat(rec, e.change);
-        const stepHeld = stepTied ? rec.ties[stepTied] : null;
-        const stepVia = viaAliveOf(e.change.via);
-        const g = (hp * SPAN + (e.change.dim ? KEY_DIM[e.change.dim][k] : 0)) * HP_BITS + h;
-        const packs = e.change.table.get(g) || [];
-        const rs = e.change.rolls?.get(g);
-        const fatal = e.survived ? e.change.lethal?.get(g) : null;
-        const amounts = e.change.dealtOf?.get(g);
-        const dealt = amounts && e.change.victim ? dealtBy.get(e.change.victim) : null;
-        let total = null;
-        let totalV = null;
-        if (e.change.totals) {
-          const got = e.change.hits.map(c => dealtBy.get(c));
-          if (got.every(Boolean)) {
-            total = got.reduce((t, x) => t + x.amount, e.change.rest);
-            if (e.change.perA && got.every(x => x.v === got[0].v)) totalV = got[0]?.v ?? null;
-          }
-        }
-        const byCandKey = new Map();
-        const addCand = (h2, v, roll) => {
-          const candKey = `${h2}|${v}`;
-          const prev = byCandKey.get(candKey);
-          if (!prev) {
-            const c = { h2, v, roll };
-            byCandKey.set(candKey, c);
-            candidates.push(c);
-          } else if (realFace !== null && realFace !== undefined && roll === realFace) {
-            prev.roll = roll;
-          } else if (roll !== undefined && roll < ROLLS
-            && (prev.roll === undefined || prev.roll >= ROLLS || roll === e.change.realRoll)) {
-            prev.roll = roll;
-          }
-        };
-        for (let j = 0; j < packs.length; j++) {
-          if (fatal && !fatal[j]) continue;
-          const packed = packs[j];
-          const h2 = fatal ? 1 : packed % HP_BITS;
-          if (!later.includes(h2)) continue;
-          const tag = Math.floor(packed / HP_BITS);
-          const v = tag % SPAN;
-          if (stepVia && !stepVia[v]) continue;
-          if (stepHeld && !tieHas(stepHeld, k, v)) continue;
-          if (dealt && (amounts[j] !== dealt.amount || v !== dealt.v)) continue;
-          if (total !== null && (e.change.totals[Math.floor(tag / SPAN)] !== total || (totalV !== null && v !== totalV))) continue;
-          if (e.change.dealtOk && !e.change.dealtOk.has(v * HP_BITS + h - h2)) continue;
-          if (e.change.dealtByHp && !e.change.dealtByHp.get(hp)?.has(h - h2)) continue;
-          if (e.change.sourceStates) {
-            const si = Math.floor(tag / SPAN);
-            const members = e.change.sourceMembers ? e.change.sourceMembers[si] : [e.change.sourceStates[si]];
-            const okState = members.some((st) => {
-              if (attacker && st[0] !== null && (st[0] !== maxHp(e.change.dealtBy, KEY_HP[attacker[0]]) || st[1] !== attacker[1])) return false;
-              return dimExtras.every(dx => st[dx.col] === KEY_DIM[dx.stat][dx.cur[0]]);
-            });
-            if (!okState) continue;
-          }
-          addCand(h2, v, rs ? rs[j] : undefined);
-        }
-      }
-      if (!candidates.length) {
-        const outDeps = depsOf(idx);
-        if (pathSteps >= 0) nogood.set(stateKey, outDeps);
-        return outDeps;
-      }
-      const own = e.token !== null ? scaffoldHp(rec, i) : null;
-      if (candidates.length > 1 && (own !== null || e.change.backUncertain)) {
-        const rankCand = (c) => {
-          const ownRoll = !e.change.backUncertain || (c.roll !== undefined && c.roll < ROLLS);
-          const matchesOwn = own !== null && c.h2 === own;
-          return (ownRoll ? 2 : 0) + (matchesOwn ? 1 : 0);
-        };
-        candidates.sort((a, b) => rankCand(b) - rankCand(a));
-      }
-      const ownDeps = depsOf(idx);
-      const accConflict = new Set();
-      const prevCur = cur.get(rec);
-      const prevCoupled = pCoupled;
-      const prevCutAt = cutAt;
-      const prevStopAt = stopAt;
-      const hasRollSlot = e.change.rollAt !== null && e.change.rollAt !== undefined;
-      const hadRoll = hasRollSlot && rollsMap.has(e.change.rollAt);
-      const prevRoll = hadRoll ? rollsMap.get(e.change.rollAt) : undefined;
-      const hadDealt = dealtBy.has(e.change);
-      const prevDealt = dealtBy.get(e.change);
-      const lineAt = omniAt.get(`${rec.id}|${i}`);
-      const hadUnproved = lineAt !== undefined && unproved.has(lineAt);
-      for (const cand of candidates) {
-        const { h2 } = cand;
-        if ((e.change.band && !e.change.proved) || e.change.uncertain || e.change.unpinned) {
-          let at = lineAt ?? e.change.logAt;
-          for (let p = idx + 1; at === undefined && p < entries.length; p++) {
-            at = omniAt.get(`${entries[p].rec.id}|${entries[p].i}`);
-          }
-          cutAt = Math.min(cutAt, at ?? Infinity);
-          if (lineAt !== undefined) unproved.add(lineAt);
-          if (e.change.backUncertain && (cand.roll === undefined || cand.roll >= ROLLS)) {
-            stopAt = Math.min(stopAt, at ?? Infinity);
-          }
-        }
-        chosen.get(rec)[i] = h2;
-        cur.set(rec, [k, h2]);
-        if (cand.v !== null) dealtBy.set(e.change, { amount: h - h2, v: cand.v });
-        if (hasRollSlot) {
-          if (cand.roll !== undefined && cand.roll < ROLLS) rollsMap.set(e.change.rollAt, cand.roll);
-          else rollsMap.delete(e.change.rollAt);
-        }
-        const res = step(idx + 1);
-        if (res === true) return true;
-        if (prevCur !== undefined) cur.set(rec, prevCur); else cur.delete(rec);
-        chosen.get(rec)[i] = undefined;
-        pCoupled = prevCoupled;
-        cutAt = prevCutAt;
-        stopAt = prevStopAt;
-        if (lineAt !== undefined && !hadUnproved) unproved.delete(lineAt);
-        if (hadDealt) dealtBy.set(e.change, prevDealt); else dealtBy.delete(e.change);
-        if (hasRollSlot) { if (hadRoll) rollsMap.set(e.change.rollAt, prevRoll); else rollsMap.delete(e.change.rollAt); }
-        if (pathSteps < 0 || !res.has(idx)) return res;
-        for (const dIdx of res) if (dIdx !== idx) accConflict.add(dIdx);
-        for (const dIdx of ownDeps) accConflict.add(dIdx);
-      }
-      if (pathSteps >= 0) nogood.set(stateKey, accConflict);
-      return accConflict;
-    };
-    let found = null;
-    if (step(0) === true) {
-      const tokens = new Map();
-      let okTok = true;
-      for (const rec of recs) {
-        if (rec.exact) continue;
-        const k = cur.get(rec)?.[0];
-        if (k === undefined) continue;
-        for (const { hist, ahead } of rec.shown) {
-          if (ahead) continue;
-          const h = chosen.get(rec)[hist];
-          if (h === undefined) { okTok = false; break; }
-          tokens.set(secretAt.get(`${rec.id}|${hist}`), h ? `${h}/${maxHp(rec, KEY_HP[k])}` : '0');
-        }
-        if (!okTok) break;
-      }
-      if (okTok) found = { tokens, rolls: rollsMap, coupled: pCoupled, cutAt, stopAt, unproved };
-    }
+    const found = exactPaths(tracePre, recs, byId, unprovedAt);
     outCoupled = Math.min(coupled, found?.coupled ?? Infinity, beforeTurn);
     outExact = found && exactTurns(tracePre, found.tokens, tracePrefix, outCoupled, found.cutAt, found.stopAt, found.unproved);
     outRolls = found?.rolls || null;
@@ -15009,450 +15175,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
-  /**
-   * One exact HP path per Pokemon through everything the verified log showed,
-   * when every spread is pinned. Chosen in the order the changes happened, so a
-   * hit that depended on its attacker's HP takes the attacker's chosen HP, and a
-   * hit whose recoil was printed deals an amount the recoil allows. Where more
-   * than one value fits, the scaffold's own is kept; when a later coupled step
-   * leaves nothing under that choice, the step whose choice fed it tries its
-   * remaining options.
-   *
-   * Returns the exact HP tokens by raw-log index, and for every hit on the path
-   * the damage roll that produces it, keyed by the draw ordinal that roll took.
-   */
-  function paths(raw) {
-    const entries = [];
-    for (const rec of recs) for (const [i, e] of rec.history.entries()) entries.push({ rec, i, e });
-    entries.sort((x, y) => x.e.seq - y.e.seq);
-    const cur = new Map();
-    const chosen = new Map(recs.map(rec => [rec, []]));
-    const rolls = new Map();
-    const pairedTo = new Map();
-    const passed = new Set();
-    const dealtBy = new Map();
-    const usedBack = new Map();
-    let coupled = Infinity;
-    let cutAt = unprovedAt;
-    let stopAt = Infinity;
-    const unproved = new Set();
-    const startOf = (rec) => {
-      const pre = rec.history[0]?.pre;
-      if (!pre) return null;
-      for (const [k, hs] of pre) {
-        if (!rec.chain || rec.chain.has(k)) return [k, hs[0]];
-      }
-      return null;
-    };
-    const secretAt = new Map();
-    const omniAt = new Map();
-    for (const rec of recs) {
-      for (const { at, hist } of rec.shown) {
-        const split = !rec.exact && at >= 2 && /^\|split\|/.test(raw[at - 2] || '');
-        const exactAt = split && raw[at] !== raw[at - 1] ? at - 1 : at;
-        secretAt.set(`${rec.id}|${hist}`, exactAt);
-        omniAt.set(`${rec.id}|${hist}`, split ? at - 1 : at);
-      }
-    }
-    const scaffoldHp = (rec, hist) => {
-      const at = secretAt.get(`${rec.id}|${hist}`);
-      const m = at === undefined ? null : /^(\d+)\//.exec(String(hpLine(raw[at])?.token || ''));
-      return m ? Number(m[1]) : null;
-    };
-    const entryOfChange = new Map();
-    const lastEntryOfRec = new Map();
-    const prevOfEntry = new Int32Array(entries.length).fill(-1);
-    const lastBefore = entries.map(() => new Map());
-    const priorBackSteps = entries.map(() => []);
-    const backStepsById = new Map();
-    const subCur = new Map();
-    const prevSubOfEntry = new Int32Array(entries.length).fill(-1);
-    const hasLaterSub = new Uint8Array(entries.length);
-    const firstSubOfTrack = new Map();
-    const lastSubOfTrack = new Map();
-    const subRolls = new Map();
-    const shareSource = new Map();
-    for (let idx = 0; idx < entries.length; idx++) {
-      const { rec, e } = entries[idx];
-      entryOfChange.set(e.change, idx);
-      if (lastEntryOfRec.has(rec)) prevOfEntry[idx] = lastEntryOfRec.get(rec);
-      for (const [r, prevIdx] of lastEntryOfRec) lastBefore[idx].set(r, prevIdx);
-      lastEntryOfRec.set(rec, idx);
-      if (e.backGroup?.distinct) {
-        const list = backStepsById.get(e.backGroup.id) || [];
-        priorBackSteps[idx] = list.slice();
-        list.push(idx);
-        backStepsById.set(e.backGroup.id, list);
-      }
-      const st = e.change.subTrack;
-      if (st) {
-        if (e.change.rollAt != null) subRolls.set(e.change.rollAt, idx);
-        if (!firstSubOfTrack.has(st)) firstSubOfTrack.set(st, idx);
-        const prevSub = lastSubOfTrack.get(st);
-        if (prevSub !== undefined) {
-          prevSubOfEntry[idx] = prevSub;
-          hasLaterSub[prevSub] = 1;
-        }
-        lastSubOfTrack.set(st, idx);
-      }
-      if (e.change.shareOf) {
-        const source = subRolls.get(e.change.shareOf.rollAt);
-        if (source !== undefined) {
-          shareSource.set(idx, source);
-          hasLaterSub[source] = 1;
-        }
-      }
-    }
-    const depsOf = (idx) => {
-      const { e } = entries[idx];
-      const out = new Set();
-      if (prevOfEntry[idx] >= 0) out.add(prevOfEntry[idx]);
-      if (prevSubOfEntry[idx] >= 0) out.add(prevSubOfEntry[idx]);
-      if (shareSource.has(idx)) out.add(shareSource.get(idx));
-      if (e.change.maker) {
-        const mIdx = lastBefore[idx].get(e.change.maker.rec);
-        if (mIdx !== undefined) out.add(mIdx);
-      }
-      for (const bIdx of priorBackSteps[idx]) out.add(bIdx);
-      if (e.change.dealtOf && e.change.victim) {
-        const vIdx = entryOfChange.get(e.change.victim);
-        if (vIdx !== undefined && vIdx < idx) out.add(vIdx);
-      }
-      if (e.change.totals) {
-        for (const c of e.change.hits) {
-          const hIdx = entryOfChange.get(c);
-          if (hIdx !== undefined && hIdx < idx) out.add(hIdx);
-        }
-      }
-      if (e.change.sourceStates) {
-        const sIdx = lastBefore[idx].get(e.change.dealtBy);
-        if (sIdx !== undefined) out.add(sIdx);
-        for (const ex of e.change.extras || []) {
-          if (!FLAT.includes(ex.stat)) {
-            const xIdx = lastBefore[idx].get(byId.get(ex.owner));
-            if (xIdx !== undefined) out.add(xIdx);
-          }
-        }
-      }
-      if (e.change.pair) {
-        const oIdx = entryOfChange.get(e.change.pair.other);
-        if (oIdx !== undefined && oIdx < idx) out.add(oIdx);
-        const pIdx = lastBefore[idx].get(e.change.pair.partner);
-        if (pIdx !== undefined) out.add(pIdx);
-      }
-      return out;
-    };
-    const liveRecs = new Array(entries.length);
-    const liveDealt = new Array(entries.length);
-    const livePairs = new Array(entries.length);
-    const liveBacks = new Array(entries.length);
-    const liveSubs = new Array(entries.length);
-    {
-      const seenRecs = new Set();
-      const neededDealt = new Set();
-      const neededPairs = [];
-      const seenBacks = new Set();
-      const seenSubs = new Set();
-      for (let idx = entries.length - 1; idx >= 0; idx--) {
-        const { rec, e } = entries[idx];
-        const c = e.change;
-        seenRecs.add(rec);
-        if (c.sourceStates) {
-          if (c.dealtBy) seenRecs.add(c.dealtBy);
-          for (const ex of c.extras || []) {
-            if (!FLAT.includes(ex.stat) && byId.get(ex.owner)) seenRecs.add(byId.get(ex.owner));
-          }
-        }
-        if (c.pair?.partner) seenRecs.add(c.pair.partner);
-        if (shareSource.has(idx)) neededDealt.add(shareSource.get(idx));
-        if (c.victim && c.dealtOf) {
-          const u = entryOfChange.get(c.victim);
-          if (u !== undefined) neededDealt.add(u);
-        }
-        if (c.totals && c.hits) {
-          for (const h of c.hits) {
-            const u = entryOfChange.get(h);
-            if (u !== undefined) neededDealt.add(u);
-          }
-        }
-        if (c.pair) {
-          const u = entryOfChange.get(c.pair.other);
-          if (u !== undefined && u < idx) neededPairs.push(idx);
-        }
-        if (e.backGroup?.distinct) seenBacks.add(e.backGroup.id);
-        if (c.subTrack) seenSubs.add(c.subTrack);
-        neededDealt.delete(idx);
-        liveRecs[idx] = [...seenRecs];
-        liveDealt[idx] = [...neededDealt];
-        livePairs[idx] = neededPairs.filter(j => (entryOfChange.get(entries[j].e.change.pair.other) ?? Infinity) < idx);
-        liveBacks[idx] = [...seenBacks].filter(id => (backStepsById.get(id)?.[0] ?? Infinity) < idx);
-        liveSubs[idx] = [...seenSubs].filter(st => (firstSubOfTrack.get(st) ?? Infinity) < idx);
-      }
-    }
-    const nogood = new Map();
-    let pathSteps = 4096;
-    const step = (idx) => {
-      if (idx === entries.length) return true;
-      const stateKey = `${idx}|${liveRecs[idx].map(r => `${cur.get(r)?.[0] ?? -1}:${cur.get(r)?.[1] ?? -1}`).join(',')}|${liveDealt[idx].map((u) => {
-        const d = dealtBy.get(entries[u].e.change);
-        return d ? `${d.amount}:${d.v}` : '';
-      }).join(',')}|${livePairs[idx].map(j => `${pairedTo.get(entries[j].e.change) ?? ''}:${passed.has(entries[j].e.change.pair.other) ? 1 : 0}`).join(',')}|${liveBacks[idx].map(id => usedBack.get(id) || 0).join(',')}|${liveSubs[idx].map(st => subCur.get(st) ?? -1).join(',')}`;
-      if (nogood.has(stateKey)) return nogood.get(stateKey);
-      if (--pathSteps < 0) return new Set();
-      const { rec, i, e } = entries[idx];
-      const alive = rec.alive?.[i];
-      if (!alive) return new Set();
-      let state = cur.get(rec);
-      if (!state) {
-        let k0;
-        let hs0;
-        for (const [ck, chs] of e.pre) {
-          if (!rec.chain || rec.chain.has(ck)) { k0 = ck; hs0 = chs; break; }
-        }
-        if (k0 === undefined) return new Set();
-        state = [k0, hs0[0]];
-      }
-      const [k, h] = state;
-      const later = alive.get(k) || [];
-      const hp = KEY_HP[k];
-      const M = maxHp(rec, hp);
-      const subTrack = e.change.subTrack || null;
-      const splitSub = !!(subTrack && hasLaterSub[idx] === 1);
-      const taken = shareSource.has(idx) ? dealtBy.get(entries[shareSource.get(idx)].e.change) : null;
-      let sPrev = 0;
-      const realFace = e.change.realFace;
-      const candidates = [];
-      if (e.change.same) {
-        if (later.includes(h) && dimAllowed(e.change, k) && (!e.change.allowSet || e.change.allowSet.has(M * HP_BITS + h)) && (!e.change.allow || e.change.allow(M, h, k))) {
-          candidates.push({ h2: h, v: null, roll: undefined, backBit: 0, sNext: undefined });
-        }
-      } else if (e.change.band) {
-        const lo = e.change.band === 'up' ? h : 0;
-        const hi = e.change.band === 'down' ? h : M;
-        for (const x of later) {
-          if (x < lo || x > hi) continue;
-          if (taken && !e.change.shareOf.allows(keyGroup(e.change, k) * HP_BITS + h, x, taken.amount)) continue;
-          candidates.push({ h2: x, v: null, roll: undefined, backBit: 0, sNext: undefined });
-        }
-      } else {
-        const attacker = e.change.sourceStates ? cur.get(e.change.dealtBy) : null;
-        const dimExtras = e.change.sourceStates
-          ? (e.change.extras || []).map((ex, m) => (!FLAT.includes(ex.stat) ? { col: 2 + m, stat: ex.stat, cur: cur.get(byId.get(ex.owner)) } : null)).filter(x => x?.cur)
-          : [];
-        const stepTied = tiedStat(rec, e.change);
-        const stepHeld = stepTied ? rec.ties[stepTied] : null;
-        const stepVia = viaAliveOf(e.change.via);
-        const g = keyGroup(e.change, k) * HP_BITS + h;
-        const packs = e.change.table.get(g) || [];
-        const rs = e.change.rolls?.get(g);
-        const subDealtArr = subTrack ? e.change.subDealt?.get(g) : null;
-        sPrev = !subTrack ? 0
-          : prevSubOfEntry[idx] >= 0 ? subCur.get(subTrack)
-            : (subTrack.hold.owner ? subTrack.hold.at(hp) : subTrack.hold.start);
-        const bms = e.backGroup?.distinct ? e.change.backMasks?.get(g) : null;
-        const curBackMask = bms ? (usedBack.get(e.backGroup.id) || 0) : 0;
-        const fatal = e.survived ? e.change.lethal?.get(g) : null;
-        const amounts = e.change.dealtOf?.get(g);
-        const dealt = amounts && e.change.victim ? dealtBy.get(e.change.victim) : null;
-        let total = null;
-        let totalV = null;
-        if (e.change.totals) {
-          const got = e.change.hits.map(c => dealtBy.get(c));
-          if (got.every(Boolean)) {
-            total = got.reduce((t, x) => t + x.amount, e.change.rest);
-            if (e.change.perA && got.every(x => x.v === got[0].v)) totalV = got[0]?.v ?? null;
-          }
-        }
-        const byCandKey = new Map();
-        const addCand = (h2, v, roll, backBit, sNext) => {
-          const candKey = splitSub ? `${h2}|${v}|${backBit}|${sNext}` : `${h2}|${v}|${backBit}`;
-          const prev = byCandKey.get(candKey);
-          if (!prev) {
-            const c = { h2, v, roll, backBit, sNext };
-            byCandKey.set(candKey, c);
-            candidates.push(c);
-          } else if (realFace !== null && realFace !== undefined && roll === realFace) {
-            prev.roll = roll;
-            prev.sNext = sNext;
-          } else if (subTrack && !splitSub && prev.roll !== realFace && !e.change.broke && sNext > prev.sNext) {
-            prev.roll = roll;
-            prev.sNext = sNext;
-          } else if (roll !== undefined && roll < ROLLS
-            && (prev.roll === undefined || prev.roll >= ROLLS || roll === e.change.realRoll)) {
-            prev.roll = roll;
-            prev.sNext = sNext;
-          }
-        };
-        for (let j = 0; j < packs.length; j++) {
-          if (fatal && !fatal[j]) continue;
-          const packed = packs[j];
-          const h2 = fatal ? 1 : packed % HP_BITS;
-          if (!later.includes(h2)) continue;
-          const tag = Math.floor(packed / HP_BITS);
-          const v = tag % SPAN;
-          if (stepVia && !stepVia[v]) continue;
-          if (stepHeld && !tieHas(stepHeld, k, v)) continue;
-          if (dealt && (amounts[j] !== dealt.amount || v !== dealt.v)) continue;
-          if (taken && !e.change.shareOf.allows(g, packed, taken.amount)) continue;
-          if (total !== null && (e.change.totals[Math.floor(tag / SPAN)] !== total || (totalV !== null && v !== totalV))) continue;
-          if (e.change.dealtOk && !e.change.dealtOk.has(v * HP_BITS + h - h2)) continue;
-          if (e.change.dealtByHp && !e.change.dealtByHp.get(hp)?.has(h - h2)) continue;
-          if (e.change.sourceStates) {
-            const si = Math.floor(tag / SPAN);
-            const members = e.change.sourceMembers ? e.change.sourceMembers[si] : [e.change.sourceStates[si]];
-            const okState = members.some((st) => {
-              if (attacker && st[0] !== null && (st[0] !== maxHp(e.change.dealtBy, KEY_HP[attacker[0]]) || st[1] !== attacker[1])) return false;
-              return dimExtras.every(dx => st[dx.col] === KEY_DIM[dx.stat][dx.cur[0]]);
-            });
-            if (!okState) continue;
-          }
-          let sNext = undefined;
-          if (subTrack) {
-            const dmg = subDealtArr[j];
-            if ((dmg >= sPrev) !== e.change.broke) continue;
-            sNext = e.change.broke ? 0 : sPrev - dmg;
-          }
-          const roll = rs ? rs[j] : undefined;
-          if (bms) {
-            for (let rem = bms[j] & ~curBackMask; rem; rem &= rem - 1) {
-              addCand(h2, v, roll, rem & -rem, sNext);
-            }
-          } else {
-            addCand(h2, v, roll, 0, sNext);
-          }
-        }
-      }
-      if (!candidates.length) {
-        const outDeps = depsOf(idx);
-        if (pathSteps >= 0) nogood.set(stateKey, outDeps);
-        return outDeps;
-      }
-      const pair = e.change.pair;
-      let pairWant = undefined;
-      let pairTheirs = null;
-      if (pair) {
-        pairWant = pairedTo.get(e.change);
-        if (pairWant === undefined && !passed.has(pair.other)) {
-          const ps = cur.get(pair.partner) ?? startOf(pair.partner);
-          const r = ps ? pair.at((hp * SPAN) * HP_BITS + h, (KEY_HP[ps[0]] * SPAN) * HP_BITS + ps[1]) : null;
-          if (r) [pairWant, pairTheirs] = r;
-        }
-        if (pairWant !== undefined && candidates.some(c => c.h2 === pairWant)) {
-          const kept = candidates.filter(c => c.h2 === pairWant);
-          candidates.splice(0, candidates.length, ...kept);
-        }
-      }
-      const own = e.token !== null ? scaffoldHp(rec, i) : null;
-      if (candidates.length > 1 && (own !== null || e.change.backUncertain || splitSub)) {
-        const rankCand = (c) => {
-          const ownRoll = !e.change.backUncertain || (c.roll !== undefined && c.roll < ROLLS);
-          const matchesOwn = own !== null && c.h2 === own;
-          return (ownRoll ? 2 : 0) + (matchesOwn ? 1 : 0);
-        };
-        candidates.sort((a, b) => rankCand(b) - rankCand(a)
-          || (splitSub ? ((b.roll === realFace) - (a.roll === realFace)) || (b.sNext - a.sNext) : 0));
-      }
-
-      const ownDeps = depsOf(idx);
-      const accConflict = new Set();
-      const prevCur = cur.get(rec);
-      const prevCoupled = coupled;
-      const prevCutAt = cutAt;
-      const prevStopAt = stopAt;
-      const hasRollSlot = e.change.rollAt !== null && e.change.rollAt !== undefined;
-      const hadRoll = hasRollSlot && rolls.has(e.change.rollAt);
-      const prevRoll = hadRoll ? rolls.get(e.change.rollAt) : undefined;
-      const hadDealt = dealtBy.has(e.change);
-      const prevDealt = dealtBy.get(e.change);
-      const hadPassed = pair ? passed.has(e.change) : false;
-      const hadPairedOther = pair ? pairedTo.has(pair.other) : false;
-      const prevPairedOther = hadPairedOther ? pairedTo.get(pair.other) : undefined;
-      const hadSub = !!subTrack && subCur.has(subTrack);
-      const prevSub = hadSub ? subCur.get(subTrack) : undefined;
-      const backId = e.backGroup?.distinct ? e.backGroup.id : null;
-      const prevBackMask = backId ? (usedBack.get(backId) || 0) : 0;
-      const lineAt = omniAt.get(`${rec.id}|${i}`);
-      const hadUnproved = lineAt !== undefined && unproved.has(lineAt);
-
-      for (const cand of candidates) {
-        const { h2 } = cand;
-        if (pair) {
-          if (pairWant !== undefined && h2 === pairWant) {
-            if (pairTheirs !== null) pairedTo.set(pair.other, pairTheirs);
-          } else {
-            coupled = Math.min(coupled, e.change.painTurn);
-          }
-          passed.add(e.change);
-        }
-        if (backId && cand.backBit) usedBack.set(backId, prevBackMask | cand.backBit);
-        if ((e.change.band && !e.change.proved) || e.change.uncertain || e.change.unpinned) {
-          let at = lineAt ?? e.change.logAt;
-          for (let p = idx + 1; at === undefined && p < entries.length; p++) {
-            at = omniAt.get(`${entries[p].rec.id}|${entries[p].i}`);
-          }
-          cutAt = Math.min(cutAt, at ?? Infinity);
-          if (lineAt !== undefined) unproved.add(lineAt);
-          if (e.change.backUncertain && (cand.roll === undefined || cand.roll >= ROLLS)) {
-            stopAt = Math.min(stopAt, at ?? Infinity);
-          }
-        }
-        chosen.get(rec)[i] = h2;
-        cur.set(rec, [k, h2]);
-        if (subTrack) subCur.set(subTrack, cand.sNext);
-        if (cand.v !== null) dealtBy.set(e.change, { amount: subTrack ? sPrev - cand.sNext : h - h2, v: cand.v });
-        if (hasRollSlot) {
-          if (cand.roll !== undefined && cand.roll < ROLLS) rolls.set(e.change.rollAt, cand.roll);
-          else rolls.delete(e.change.rollAt);
-        }
-
-        const res = step(idx + 1);
-        if (res === true) return true;
-
-        if (prevCur !== undefined) cur.set(rec, prevCur); else cur.delete(rec);
-        if (subTrack) { if (hadSub) subCur.set(subTrack, prevSub); else subCur.delete(subTrack); }
-        chosen.get(rec)[i] = undefined;
-        coupled = prevCoupled;
-        cutAt = prevCutAt;
-        stopAt = prevStopAt;
-        if (lineAt !== undefined && !hadUnproved) unproved.delete(lineAt);
-        if (backId) {
-          if (prevBackMask) usedBack.set(backId, prevBackMask);
-          else usedBack.delete(backId);
-        }
-        if (hadDealt) dealtBy.set(e.change, prevDealt); else dealtBy.delete(e.change);
-        if (hasRollSlot) { if (hadRoll) rolls.set(e.change.rollAt, prevRoll); else rolls.delete(e.change.rollAt); }
-        if (pair) {
-          if (!hadPassed) passed.delete(e.change);
-          if (hadPairedOther) pairedTo.set(pair.other, prevPairedOther); else pairedTo.delete(pair.other);
-        }
-
-        if (pathSteps < 0 || !res.has(idx)) return res;
-        for (const dIdx of res) if (dIdx !== idx) accConflict.add(dIdx);
-        for (const dIdx of ownDeps) accConflict.add(dIdx);
-      }
-      if (pathSteps >= 0) nogood.set(stateKey, accConflict);
-      return accConflict;
-    };
-    if (step(0) !== true) return null;
-
-    const tokens = new Map();
-    for (const rec of recs) {
-      if (rec.exact) continue;
-      const k = cur.get(rec)?.[0];
-      if (k === undefined) continue;
-      for (const { hist, ahead } of rec.shown) {
-        if (ahead) continue;
-        const h = chosen.get(rec)[hist];
-        if (h === undefined) return null;
-        tokens.set(secretAt.get(`${rec.id}|${hist}`), h ? `${h}/${maxHp(rec, KEY_HP[k])}` : '0');
-      }
-    }
-    return { tokens, rolls, coupled, cutAt, stopAt, unproved };
-  }
-
   return {
     state,
-    paths,
+    paths: raw => exactPaths(raw, recs, byId, unprovedAt),
     buildTrace(preRaw, prefixObj, out) {
       if (!traceable || !baseKnowledge || allSubTracks.length) return null;
       const cleanSteps = traceSteps.map((s) => {
