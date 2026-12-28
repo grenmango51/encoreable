@@ -1075,10 +1075,11 @@ async function playedAgain(trial, turn, hook) {
 
 // A holder can take its first hit long before it deals one. Collect
 // the simulator's equipment questions over the whole prefix in one pass.
-export async function itemQuestions(trial, turn) {
+export async function itemQuestions(trial, turn, by) {
   const questions = new Map();
   await playedAgain(trial, turn, battle => {
     const lookups = installClosedLookups(battle, (pid, event) => {
+      if (by && (battle.effect?.effectType !== by.effectType || battle.effect.id !== by.id)) return;
       if (event === '#grounded' || event === '#item:*') return;
       if (!questions.has(pid)) questions.set(pid, new Set());
       questions.get(pid).add(event);
@@ -2760,6 +2761,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const keptAway = async (slot, trial) => {
       const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       const d = difference(trial), actors = actorsOf(d);
+      // An ability can leave the hit unchanged until a teammate also
+      // has an ability it asks about. The teammate may since have left.
+      const changed = validator.dex.abilities.get(trial.sets[slot.s][slot.i].ability);
+      if (level(trial.score, best.score) && Number.isFinite(trial.score[2]) &&
+          Object.values(changed).some(fn => typeof fn === 'function' && /\.hasAbility\b/.test(String(fn)))) {
+        const asked = await itemQuestions(trial, d.turn, changed);
+        for (const other of slots) {
+          if (other === slot || other.pinned || other.s !== slot.s) continue;
+          const events = asked.get(`${other.side}:${other.i}`);
+          for (const ability of other.abilities) {
+            if (ability === trial.sets[other.s][other.i].ability || !events?.has(`#ability:${toID(ability)}`)) continue;
+            const paired = !done() && await test(replace(trial.sets, other, { ability }), trial);
+            if (!paired) continue;
+            if (better(paired.score, next.score)) next = paired;
+            if (!further() && readable(paired)) await solveHits(paired);
+            if (further()) return true;
+          }
+        }
+      }
       // An ability can restore the missing announcement
       // too early. Keep it while fitting the order of the effects.
       if (d.turn === diff.turn && d.index < diff.index && d.actual === diff.expected &&
