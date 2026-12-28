@@ -1492,7 +1492,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
  * take another slot.
  * Item gains trace back to the same starting slots in every view.
  */
-export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
+export function setsFromLog(lines, side, formatid, { standIn = false, masks = [] } = {}) {
   const dex = Dex.forFormat(formatid);
   const mons = [];
   const member = details => ({
@@ -1533,9 +1533,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const tagsOf = line => Object.fromEntries(line.split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
 
-  // Names as the log shows them - a Pokemon Illusion was disguised as is still
-  // printed under its own name - and everything else as it really happened.
-  for (const line of lines) {
+  // A trial can reassign an entrance to the Illusion user. Its original
+  // switch still shows the teammate's name, shininess and possibly a forme
+  // hidden in preview. Use it only here, before choosing legal sets.
+  for (const line of masks.length ? lines.concat(masks) : lines) {
     const p = line.split('|');
     if (!['switch', 'drag', 'replace'].includes(p[1])) continue;
     const who = identOf(p[2]);
