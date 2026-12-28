@@ -629,10 +629,11 @@ function withoutCommandingMiss(lines, i, partners) {
   if (tag === undefined || !commanding.has(what)) return;
   const slots = new Set(tag.split(',').filter(slot => /^p[12][ab]$/.test(slot)));
   for (let j = i + 1; j < lines.length; j++) {
-    const [, event, target, effect] = lines[j].split('|');
+    const [, event, target, effect, detail] = lines[j].split('|');
     let recipient;
     if (event === '-miss' && target === who) recipient = effect;
-    else if (event === '-immune' || (event === '-activate' && effect?.startsWith('move: '))) recipient = target;
+    else if (event === '-immune' || (event === '-activate' && /^(?:move|ability): /.test(effect)) ||
+        (event === '-ability' && detail === 'boost' && lines[j + 1]?.startsWith(`|-boost|${target}|`))) recipient = target;
     if (!/^p[12][ab]: /.test(recipient)) break;
     slots.add(recipient.slice(0, 3));
   }

@@ -55,6 +55,19 @@ export default async ({ played, bench, spare }) => {
   assert.deepEqual(inTodaysLines(extra), blocked);
   assert.deepEqual(inTodaysLines(blocked), blocked);
 
+  // An ability can announce that the user's ally also received the move.
+  for (const [species, ability, move] of [['Oranguru', 'Telepathy', 'Trick Room'], ['Raichu', 'Lightning Rod', 'Nuzzle']]) {
+    const abilityLog = played('gen9championsvgc2026regmd', [
+      [{ ...pair[0], moves: ['Order Up'] }, pair[1], ...bench],
+      [{ species: 'Bellibolt', ability: 'Electromorphosis', evs, moves: ['Discharge'] },
+        { species, ability, evs, moves: [move] }, ...bench],
+    ], ['team 1234', 'team 1234'], [['move 1 +2, pass', species === 'Raichu' ? 'move 1, move 1 +1' : 'move 1, move 1']], 0)
+      .observed.map(l => l.startsWith('|t:|') ? '|t:|1796348867' : l);
+    const pos = abilityLog.findIndex(l => l.endsWith('|[spread] p1a')) + 1;
+    assert(pos && abilityLog[pos].includes(ability));
+    assert.deepEqual(inTodaysLines(abilityLog.toSpliced(pos, 0, '|-miss|p2a: Bellibolt|p1b: Tatsugiri')), abilityLog);
+  }
+
   // Both partners are commanding. The other miss does not establish
   // a second recipient, and this move really did use spread damage.
   const mirror = played('gen9championsvgc2026regmd', [pair, pair], ['team 1234', 'team 1234'],
