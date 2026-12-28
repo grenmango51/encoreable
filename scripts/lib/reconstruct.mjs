@@ -2332,9 +2332,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       else if (counting?.accuracy?.i === st.draws && counting.accuracy.n === n && d === 100) {
         const { i } = counting.accuracy;
         const result = origChance.call(this, n, d);
-        const entry = chanceEntry({ i, n, d }, true);
+        const entry = chanceEntry({ i, n, d }, counting.accuracy.hit);
         if (entry) out.set(i, { ...entry, accuracy: true, shifts: entry.wrong });
-        if (!result) diverged = true;
+        if (result !== counting.accuracy.hit) diverged = true;
         return result;
       } else if (at.k === turn && fracRolls && battle.event?.id === 'FractionalPriority') {
         fracRolls.push({ i: st.draws, n, d, eff: battle.effect, holder: battle.effectState?.target });
@@ -2381,11 +2381,12 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   battle.runEvent = function (eventid, target, source, sourceEffect, relayVar, onEffect, fastExit) {
     if (at.k === turn && !st.dry) {
       // A repeated accuracy check inside the hit loop can stop the
-      // move without a miss line. The recorded count needs this hit.
+      // move without a miss line. The recorded count also tells us
+      // when the next check has to stop it.
       if (eventid === 'Accuracy' && counting?.move === sourceEffect && sourceEffect?.multiaccuracy &&
-          sourceEffect.hit > 1 && sourceEffect.hit <= counting.want && !diverged) {
+          sourceEffect.hit > 1 && counting.want !== null && sourceEffect.hit <= counting.want + 1 && !diverged) {
         const n = origRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
-        counting.accuracy = { i: st.draws, n };
+        counting.accuracy = { i: st.draws, n, hit: sourceEffect.hit <= counting.want };
         return n;
       }
       if (eventid === 'ModifySecondaries' && secondaryScope && !secondaryScope.inHit) {
@@ -2571,8 +2572,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const fits = bracket(source, target, move, clone, items, seen, current, real, thrown, null, own);
     if (fits && counting?.move === move) {
       // The previous strike can have several exact HP results that
-      // all print alike. The next one can tell them apart.
-      if (counting.last?.target === target) fits.previous = counting.last.i;
+      // all print alike. Change the pair on the last hit only, when
+      // no later strike can depend on the HP left by this one.
+      if (counting.last?.target === target && move.hit === counting.want) fits.previous = counting.last.i;
       counting.last = { i, target };
     }
     if (fits) out.set(i, fits);
