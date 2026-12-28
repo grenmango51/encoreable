@@ -1862,6 +1862,16 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
           if (!found || far < found.far || far === found.far && v < found.v) found = { v, iv, far };
         }
       }
+      // With the EV budget spent on other stats, the two end IVs
+      // can straddle the goal with no points left to get there.
+      if (!found && training.evs && s === stat) {
+        for (const iv of training.ivsOf(set, s)) {
+          const now = value(s, nature, 0, iv);
+          if (now < least || now > most) continue;
+          const far = Math.abs(now - wanted);
+          if (!found || far < found.far) found = { v: 0, iv, far };
+        }
+      }
       left -= found ? found.v : Infinity;
       if (left < 0) break;
       if (s === stat) off = found.far;
