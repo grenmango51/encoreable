@@ -1156,15 +1156,21 @@ function breaksHealth(line, rec, byIdent) {
 }
 
 // Stop at changes that can replace the holder or its maximum.
-function priorHealth({ view, hpLine, byIdent }, rec, i) {
+function priorHealth({ view, hpLine, byIdent, battle, suggest }, rec, i) {
+  let prior;
   for (let j = i - 1; j >= 0; j--) {
     const e = view[j];
-    if (breaksHealth(e.line, rec, byIdent)) return;
+    if (breaksHealth(e.line, rec, byIdent)) break;
     const before = hpLine(e.line);
     if (before?.side !== rec.side || before.name !== rec.name) continue;
-    if (before.token.includes('/')) return { before, previous: e.at };
-    return;
+    if (!before.token.includes('/') || prior && prior.before.token !== before.token) break;
+    prior = { before, previous: e.at };
+    // Gen 3 has no silent bench heal. A matching entrance repeats
+    // the same exact HP, even if a status changed on switch-out.
+    // Later formats can run HP-changing SwitchOut callbacks.
+    if (battle.gen !== 3 || suggest || before.kind !== 'switch' && before.kind !== 'drag') break;
   }
+  return prior;
 }
 
 // Work from two printed displays of the same Pokémon.
@@ -1739,19 +1745,20 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     // Ask while the original simulator call is still on the stack, then
     // require the anticipated line to fall inside that very call.
     const expected = battle.log.length;
-    let previous, previousAt, current, lineAt;
-    for (const { line, at } of view) {
-      if (at < expected && breaksHealth(line, target, context.byIdent)) {
-        previous = null;
-        continue;
-      }
-      const hp = hpLine(line);
-      if (!hp || hp.side !== target.side || hp.name !== target.name) continue;
-      if (at < expected) { previous = hp; previousAt = at; }
-      else { current = hp; lineAt = at; break; }
+    const i = view.findIndex(e => e.at >= expected);
+    if (i < 1) return;
+    const priorHP = priorHealth(context, target, i);
+    if (!priorHP) return;
+    const { before: previous, previous: previousAt } = priorHP;
+    let current, lineAt;
+    for (let j = i; j < view.length; j++) {
+      const hp = hpLine(view[j].line);
+      if (hp?.side !== target.side || hp.name !== target.name) continue;
+      current = hp;
+      lineAt = view[j].at;
+      break;
     }
-    if (current?.kind !== '-damage' || !previous?.token.includes('/') ||
-        (faint ? current.token !== '0' : !current.token.includes('/'))) return;
+    if (current?.kind !== '-damage' || (faint ? current.token !== '0' : !current.token.includes('/'))) return;
     // Only private proposals may use the trial's exact HP after the
     // change. Proofs start from every HP behind the printed fraction.
     const shared = context.suggest && previous.kind === '-sethp';
