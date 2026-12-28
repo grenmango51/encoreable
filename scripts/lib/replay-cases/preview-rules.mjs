@@ -31,4 +31,17 @@ export default async ({ played, readOff, searchReplay, bench }) => {
     const preview = battle.observed.slice(0, battle.observed.indexOf('|start'));
     assert.equal(formatWhenPlayed('gen9nationaldex', preview).includes(rule), !tier.endsWith('mega'));
   }
+
+  for (const [species, ability, format] of [
+    ['Landorus', 'Sand Force', 'gen9ou@@@+pokemon:landorus'],
+    ['Landorus-Therian', 'Intimidate', 'gen9ou'],
+  ]) {
+    const { observed } = played(format, [
+      [{ species, ability, moves: ['Earthquake'] }],
+      [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0);
+    const replay = formatWhenPlayed('gen9ou', observed);
+    assert.equal(replay, format);
+    assert.equal(readOff({ observed, formatid: replay })[0][0].species, species);
+  }
 };
