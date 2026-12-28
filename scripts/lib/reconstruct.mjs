@@ -3421,13 +3421,21 @@ function probeCheckpoint(battle) {
       return;
     }
     if (node instanceof Map || ArrayBuffer.isView(node)) throw new Error('Unsupported snapshot');
+    // watchParty installs a getter closing over the last probe's
+    // output. Remove it before reading any set in another probe.
+    if (node instanceof Pokemon) {
+      const set = Object.getOwnPropertyDescriptor(node, 'set');
+      parts.push(() => Object.defineProperty(node, 'set', set));
+    }
     const keys = Reflect.ownKeys(node);
     const values = keys.map(k => node[k]);
     if (Array.isArray(node) && keys.length === node.length + 1 && keys.at(-1) === 'length') {
       const len = node.length;
       parts.push(() => {
         if (node.length !== len) node.length = len;
-        for (let i = 0; i < len; i++) if (node[i] !== values[i]) node[i] = values[i];
+        for (let i = 0; i < len; i++) {
+          if (node[i] !== values[i] || !(i in node)) node[i] = values[i];
+        }
       });
     } else {
       const known = new Set(keys);
@@ -3462,7 +3470,7 @@ function restoreSnapshot(snap, subs, reset) {
   if (reset?.restore) {
     try {
       const battle = reset.restore();
-      battle.__rng.pins = new Map(Object.entries(subs || {}).map(([i, v]) => [Number(i), v]));
+      pinSnapshot(battle.__rng, subs);
       reset.used = true;
       count('turn probes reset');
       return battle;
@@ -3492,13 +3500,19 @@ function restoreSnapshot(snap, subs, reset) {
   st.draws = snap.draws;
   st.reseeds = snap.reseeds;
   st.sinceReseed = snap.sinceReseed;
-  if (reset && reset.calls === 5) {
+  // Action probes can install getters on a queued target. Start
+  // only at a clean turn boundary, with no inherited actions.
+  if (reset?.calls === 5 && !battle.queue.list.length && !battle.activeMove) {
     try { reset.restore = probeCheckpoint(battle); }
     catch { count('turn probe checkpoints declined'); }
   }
-  const pairs = Object.entries(subs || {}).map(([i, v]) => [Number(i), Number(v)]);
-  if (pairs.length) st.pins = new Map(pairs);
+  pinSnapshot(st, subs);
   return battle;
+}
+
+function pinSnapshot(st, subs) {
+  const pairs = Object.entries(subs || {}).map(([i, v]) => [Number(i), Number(v)]);
+  st.pins = pairs.length ? new Map(pairs) : null;
 }
 
 // During priority resolution Showdown may choose a fresh target. The
