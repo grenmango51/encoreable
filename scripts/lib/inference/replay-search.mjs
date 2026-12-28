@@ -5580,6 +5580,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         let free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
         if (free.built.report.complete) { next = free; return true; }
+        // Both guessed items can have raised Speed. Removing the
+        // one that locked a choice then leaves its rival too early.
+        if (paceOf(free, refused) === 'late') {
+          const d = difference(free), rival = mover(d.actual, d);
+          if (rival?.items.length && !rival.pinned && dex.items.get(free.sets[rival.s][rival.i].item).onModifySpe &&
+              await tryChange(rival, { item: '' }, free)) return true;
+        }
         // A move that needs its target to hold something (Poltergeist) says that it is another item.
         const [asked, failed] = [difference(free).expected, difference(free).actual].map(line => String(line).split('|'));
         if (asked[1] === 'move' && failed.includes('[still]') && !asked.includes('[still]') && asked.slice(1, 4).join() === failed.slice(1, 4).join() &&
