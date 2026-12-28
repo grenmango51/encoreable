@@ -4122,14 +4122,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          // Once a spurious announcement is gone, a teammate's
-          // effect can still be extra or missing at the same line.
-          if (!further() && level(trial.score, best.score) && difference(trial).actual !== diff.actual &&
-              (await trySparing(trial) || await tryUnspared(trial))) return true;
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
-          if (!further() && readable(trial)) await solveHits(trial, undefined, slot);
+          const fitted = !further() && readable(trial) ? await solveHits(trial, undefined, slot) : trial;
           if (further()) return true;
+          // Removing confusion can expose a secondary or the attacker's
+          // own item at the same line. Keep the eater's corrected spread.
+          if (level(fitted.score, best.score) && difference(fitted).actual !== diff.actual &&
+              (await trySparing(fitted) || await tryUnspared(fitted) || await tryAnnouncement(fitted))) return true;
         }
       } finally { model.destroy(); }
       return false;
