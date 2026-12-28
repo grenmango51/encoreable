@@ -5690,7 +5690,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
             });
-            if (!withinGroups()) break targets;
+            // The limit stops the next group. A final group that
+            // crossed it can still finish the cover on this pass.
             // As in the single-class pass, a completed empty prefix
             // under a fixed item supplies no spreads to the union.
             if (read.empty && !pool) continue;
