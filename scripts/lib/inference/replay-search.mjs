@@ -2849,9 +2849,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (told && (told.strict || !tied)) return reached;
         if (told) told.strict = true;
         else pairs.push(pair);
+        const opposite = { first: pair.second, second: pair.first, tables: [tables[1], tables[0]] };
         if (tie) {
           // Require support in both directions for this pair only.
-          pairs.push({ first: pair.second, second: pair.first, tables: [tables[1], tables[0]] });
+          pairs.push(opposite);
           tie = false;
         }
         // A shared end-of-turn effect can run in the opposite order
@@ -2859,10 +2860,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const prior = closing && turns[d.turn].slice(0, d.index).filter(opensMoveAct).map(holderOf);
         const reverse = prior && prior.indexOf(who[1]) >= 0 && prior.indexOf(who[1]) < prior.indexOf(who[0]) &&
           tagsOf(lines[0]).from === tagsOf(lines[1]).from;
+        // A shared recovery can run on both holders before the first
+        // holder's next effect. Try a tie before reversing their order.
+        const last = closing && turns[d.turn][d.index - 1];
+        const together = last && !tied && holderOf(last) === who[1] && last.startsWith('|-heal|') &&
+          lines[0].startsWith('|-heal|') && tagsOf(last).from && tagsOf(last).from === tagsOf(lines[0]).from;
         // Both meet halfway. Where that undoes an earlier hit, one of them alone
         // may still have the room.
         const meet = async held => {
-          const speeds = !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
+          const speeds = together && orderedSpeeds([...pairs, opposite], known, true, held) ||
+            !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
             orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
           let { sets } = base;
           const changed = [];
