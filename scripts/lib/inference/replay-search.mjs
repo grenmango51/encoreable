@@ -4602,7 +4602,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:item`];
           const placed = !further() && await inPlace(model, { trial, moved });
-          const rival = !further() && !placed && actorsOf(difference(trial)).find(x => x && x !== slot);
+          const contenders = !further() && !placed && actorsOf(difference(trial));
+          // Delaying one actor can reveal a third ahead of the same
+          // expected move. Try delaying that one as well.
+          const third = contenders && slot === actors[1] && contenders[0] === actors[0] && contenders[1];
+          if (third && third !== slot && !third.pinned) pairs.push({ trial, moved, rival: third });
+          const rival = contenders && contenders.find(x => x && x !== slot);
           if (rival && !rival.pinned) pairs.push({ trial, moved, rival });
           // The other one can still be ahead by an ability that it was only guessed to have (Prankster).
           const behind = rival && !rival.pinned && dex.abilities.get(trial.sets[rival.s][rival.i].ability).onModifyPriority && await ranked(model, { trial, moved }, 1);
