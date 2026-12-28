@@ -25,7 +25,7 @@
 import { createRequire } from 'module';
 
 import { baseFormat, expandedFormat } from '../formats.mjs';
-import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
+import { checkedTeam, hpGuess, replayMovePool, trainingFor } from '../replay-teams.mjs';
 import { evSliders, inferEVs } from './evs.mjs';
 import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
@@ -348,14 +348,24 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
   const sheets = {};
   for (const [s, team] of baseSets.entries()) {
-    sheets[`p${s + 1}`] = {
+    const side = `p${s + 1}`;
+    sheets[side] = {
       exact: false,
-      members: team.map(m => ({
-        name: m.name || m.species,
-        moves: new Set((m.moves || []).map(move => dex.moves.get(move).id)),
-        maxhp: 0,
-        illusion: setsIllusion(dex, m.ability),
-      })),
+      members: team.map(m => {
+        const name = m.name || m.species;
+        const moves = new Set((m.moves || []).map(move => dex.moves.get(move).id));
+        // Reassigning an entrance can free the apparent user's fourth
+        // move. Its absence from the original guess cannot identify a
+        // later disguise. Keep the other teammates' guesses unchanged.
+        if (!known?.[s] && m.boxes?.assumedMoves?.length && !m.boxes.standIns?.length && moves.size === 4 &&
+            forcedAts.some(at => {
+              const who = lines[at].split('|')[2];
+              return identSide(who) === side && identName(who) === name;
+            })) {
+          for (const move of replayMovePool(dex, formatid, dex.species.get(m.species).id)) moves.add(move);
+        }
+        return { name, moves, maxhp: 0, illusion: setsIllusion(dex, m.ability) };
+      }),
     };
   }
   const unmasked = unmaskIllusion(lines, sheets, new Set(forcedAts));
