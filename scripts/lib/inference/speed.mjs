@@ -226,19 +226,30 @@ export function attachSpeed(battle, {
     note(`${label(rec)}'s Speed`, 'no one candidate value says what it is, so its turn order was not used');
     return null;
   }));
-  // With items and abilities unshown, the speeds under each that bears on
-  // them: a bound takes the faster Pokemon's highest and the slower one's
-  // lowest (`hi`, `lo`), so it holds whichever was real. Gens 2 and 3 roll for every
-  // Quick Claw at once and print nothing. Ask about both draws at every sort.
-  const clawed = (read, roll) => () => {
-    const undo = override(battle, 'quickClawRoll', roll);
-    try { return read(); } finally { undo(); }
-  };
+  const alike = (a, b) => a.owner === b.owner && !a.tables && !b.tables && a.table.every((v, s) => v === b.table[s]);
+  // The Gen 3 roll is silent. Ask both ways even when a transfer
+  // identified the holder. When equipment is hidden, discover the
+  // alternatives across both reads and keep both rows per item.
   const speedsUnder = (rec, read) => {
-    if (!hidden) return speedsOf(rec, read);
-    const compute = r => speedsOf(rec, r);
-    if (battle.gen > 3 || battle.ruleTable.isBanned('item:quickclaw')) return hidden.speeds(read, compute);
-    return hidden.speeds(read, compute, clawed(read, true), clawed(read, false));
+    const compute = fn => speedsOf(rec, fn);
+    if (!speedInputs || battle.gen > 3 || battle.ruleTable.isBanned('item:quickclaw')) {
+      return hidden ? hidden.speeds(read, compute) : compute(read);
+    }
+    const opposite = !battle.quickClawRoll;
+    const alternate = () => {
+      const undo = override(battle, 'quickClawRoll', opposite);
+      try { return read(); } finally { undo(); }
+    };
+    if (hidden) return hidden.speeds(read, compute, alternate);
+    const base = compute(read);
+    if (!base) return null;
+    const other = compute(alternate);
+    if (!other || other.owner !== base.owner) return null;
+    if (alike(base, other)) return base;
+    const bound = pick => ({
+      owner: base.owner, table: Float64Array.from(base.table, (v, i) => pick(v, other.table[i])),
+    });
+    return { ...base, hi: bound(Math.max), lo: bound(Math.min) };
   };
   const speedMemo = (prefixKey, rec, read) => {
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
@@ -775,7 +786,6 @@ export function attachSpeed(battle, {
     }
     return speeds.table.some(v => v !== speeds.table[0]);
   };
-  const alike = (a, b) => a.owner === b.owner && !a.tables && !b.tables && a.table.every((v, s) => v === b.table[s]);
   // Whether a table gives, at the replay's own Stat Points, the speed an item
   // was sorted by.
   const sortedBy = (speeds, item, speed = item.speed) => speeds.ownSpeed === speed;

@@ -59,7 +59,8 @@ function member(ctx, name, used, preferred = []) {
     const ivs = training.evs && (rare() || rng.random() < 0.1)
       ? Object.fromEntries(STAT_IDS.map(s => [s, rng.random() < 0.65 ? 31 : rng.random(32)])) : undefined;
     const fixed = attempt < 4 ? preferred.map(m => dex.moves.get(m).name).filter(Boolean) : [];
-    const odd = rare() ? [...replayMovePool(dex, validator.format.id, species.id)] : [];
+    // Keep the generation pool stable for the same planted battle seed.
+    const odd = rare() ? [...replayMovePool(dex, validator.format.id, species.id, { historical: false })] : [];
     if (odd.length) fixed.unshift(dex.moves.get(rng.sample(odd)).name);
     const chosen = [...new Set(fixed.concat(ranked(rng, moves.map(m => m.name), ruleTable.maxMoveCount)))];
     const set = {

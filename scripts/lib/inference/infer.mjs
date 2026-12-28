@@ -42,7 +42,7 @@ import {
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, creditReused, evidencePass as readEvidence, reusedRowEvents } from './evidence.mjs';
+import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -1071,7 +1071,14 @@ function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
       const blankMon = item => ({
         name: sp.name, species: sp.name, item, ability: set.ability || sp.abilities[0] || '', moves: [], nature: 'Serious', evs: {}, ivs: {}, level: set.level || 50,
       });
-      legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {})).map(item => item.name));
+      // National Dex admits past items in checkItem, then checks their
+      // availability in its set rule. Ask it with no moves, changing
+      // only the item. A rejection of the species itself tells us nothing.
+      const rule = validator.ruleTable.has('natdexmod') && dex.formats.get('natdexmod').onValidateSet;
+      const rejected = item => rule && rule.call(validator, blankMon(item), validator.format, {}, {})?.length;
+      const checkSet = rule && !rejected('');
+      legalItems.set(sp.id, allItems.filter(item => !validator.checkItem(blankMon(item.name), item, {}) &&
+        !(checkSet && rejected(item.name))).map(item => item.name));
     }
     const taken = new Set(itemClause
       ? team.filter((m, j) => j !== i && m.boxes?.item === 'read' && m.item).map(m => toID(m.item))
@@ -4179,9 +4186,9 @@ function natureReader(dex, id) {
     }
     // The caller narrows its knowledge in place once the pass is read.
     const before = cloneKnowledge(new Map([[id, sub]])).get(id);
-    const start = eventsNow() + reusedRowEvents;
+    const start = readingEvents() + reusedRowEvents;
     const read = await pass();
-    const events = eventsNow() + reusedRowEvents - start;
+    const events = readingEvents() + reusedRowEvents - start;
     if (from && said(from.pass) !== said(read)) {
       throw new Error(`VERIFY_NATURES: ${id} reads otherwise as ${nature} than as ${from.nature} (read ${from.pass.natureRead})`);
     }
@@ -4201,7 +4208,7 @@ async function settleClosedFocus({
   let anyMoved = false;
   let prevMovedNatures = null;
   for (let pass = 0; pass < maxPasses; pass++) {
-    if (pass > 0 && (Date.now() >= deadline || eventsNow() >= eventDeadline)) break;
+    if (pass > 0 && (Date.now() >= deadline || readingEvents() >= eventDeadline)) break;
     const basePass = await readEvidence({
       inputLog, observed, channel, knowledge: kn, cache, simCache, record: false,
       joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates, focusSet,
@@ -4240,7 +4247,7 @@ async function settleClosedFocus({
       for (const [nat, sub] of k.natures) {
         if (isEmptiedKn(sub)) continue;
         if (runOnly && !runOnly.has(nat)) continue;
-        if (Date.now() >= deadline || eventsNow() >= eventDeadline) { cutShort = true; break; }
+        if (Date.now() >= deadline || readingEvents() >= eventDeadline) { cutShort = true; break; }
         const passKn = new Map(kn);
         passKn.set(id, sub);
         const { pass: subPass } = await readNature(nat, sub, () => readEvidence({
@@ -4283,9 +4290,10 @@ const STAGE2_QUESTION = 2;
 // reading to the end. A spectator's are too many for a floor to finish, and in
 // the other formats it narrowed nothing.
 const STAGE2_LEAST = 10_000_000;
-const rowSavings = new WeakMap();
+const rowWork = new WeakMap();
+const priorReading = best => (best?.work?.events || 0) + (rowWork.get(best)?.adjustment || 0);
 const stage2Question = (best, least = 1) => {
-  const prior = (best?.work?.events || 0) + (rowSavings.get(best) || 0);
+  const prior = priorReading(best) + (rowWork.get(best)?.reused || 0);
   const events = Math.max(least, STAGE2_QUESTION * prior);
   count('closed stage 2 budget basis', events);
   return events;
@@ -4349,7 +4357,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       ...options, sets, forced, hypotheses: false, noRestarts: true, readings: false, joints: false,
       proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
       maxRounds: 6, maxProbes: 160, spend: { rebuilds: 18 * budgetScale, fruitless: new Set() },
-      eventDeadline: Math.min(options.eventDeadline ?? Infinity, eventsNow() + 550_000 * budgetScale),
+      eventDeadline: Math.min(options.eventDeadline ?? Infinity, readingEvents() + 550_000 * budgetScale),
     }) : null;
   let playback = expandedFormat(formatid) ? await searchReadings(options, propose) : null;
   if (spectator) {
@@ -4438,7 +4446,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const cache = new Map();
   // The climb pauses at `pause` events while the team search has teams left.
   let pause = Infinity;
-  const going = () => Date.now() < deadline && eventsNow() < pause;
+  const going = () => Date.now() < deadline && readingEvents() < pause;
   const runHypothesis = async (candSets, extra = {}) => {
     const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : extra.final ? '|final' : ''}`;
     // Unused slots cannot change the playback but can violate Item Clause.
@@ -4472,7 +4480,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     if (!extra.final) res.finalSkipped = true;
     const diff = res.built.report.diffs[0];
     if (player) options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
-    if (!res.complete && eventsNow() >= pause) res.cutShort = true;
+    if (!res.complete && readingEvents() >= pause) res.cutShort = true;
     else cache.set(key, res);
     return res;
   };
@@ -4869,7 +4877,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     }
     // A pause leaves the step to be taken again, from what it has rebuilt.
-    if (eventsNow() >= pause && !nextBest?.complete) {
+    if (readingEvents() >= pause && !nextBest?.complete) {
       skipped.splice(0, skipped.length, ...waiting);
       return;
     }
@@ -4912,7 +4920,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   };
   if (!playback) {
     if (oneSided && FIRST_GUESS_EVENTS) {
-      pause = eventsNow() + FIRST_GUESS_EVENTS * budgetScale;
+      pause = readingEvents() + FIRST_GUESS_EVENTS * budgetScale;
       await firstGuess();
       pause = Infinity;
     }
@@ -4923,7 +4931,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       else teamSearch = trial?.more;
     }
     if (!playback && !best?.complete) {
-      if (teamSearch || spectator) pause = eventsNow() + (spectator ? SPECTATOR_CLIMB_EVENTS : CLIMB_EVENTS) * budgetScale;
+      if (teamSearch || spectator) pause = readingEvents() + (spectator ? SPECTATOR_CLIMB_EVENTS : CLIMB_EVENTS) * budgetScale;
       await climb();
       pause = Infinity;
     }
@@ -5022,7 +5030,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     if (readFirst) await readPlayback();
     const stageStartEvents = eventsNow();
     const stage2aPrior = readFirst ? stage2Question(best, stage2Least) :
-      Math.max(stage2Least, STAGE2_QUESTION * (best?.work?.events || 0));
+      Math.max(stage2Least, STAGE2_QUESTION * priorReading(best));
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
     // A doubles replay can reach this point without any reading. Let
     // callback counts size its probes up to the VGC player allowance.
@@ -5131,7 +5139,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     if (!readFirst) {
       // One final reading on the Stage-2A-pruned hidden lists.
-      const climbEvents = playback ? 0 : (best?.work?.events || 0);
+      const climbEvents = playback ? 0 : priorReading(best);
       const climbChecks = playback ? [] : (best?.checks || []);
       const finalPlayback = playback || {
         built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
@@ -5155,9 +5163,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const priorEvents = readFirst ? stage2aPrior : stage2Question(best, stage2Least);
     const stage2bEventCap = STAGE2_SCALE * Math.min(2_500_000, Math.max(1_000_000, Math.floor(priorEvents * 0.3)));
     // Stage 2B starts after the equipment checks and the final reading.
-    const stage2bStart = eventsNow();
+    const stage2bFrom = eventsNow(), stage2bStart = readingEvents();
     let stage2EventDeadline = stage2bStart + stage2bEventCap;
-    const withinStage2 = () => Date.now() < deadline && eventsNow() < stage2EventDeadline;
+    const withinStage2 = () => Date.now() < deadline && readingEvents() < stage2EventDeadline;
 
     let prunedBaseKn = cloneKnowledge(best.knowledge);
     if (readFirst && refutedCount && withinStage2()) {
@@ -5301,11 +5309,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // Removing equipment first may make a doubles reading much cheaper.
     // Keep at least the work just spent on those equipment checks.
     const share = Math.max(stage2bEventCap, Math.floor(priorEvents * 0.5), readFirst ? 0 : stage2aEvents);
-    const stage2bMax = STAGE2_SCALE * (share + (rowSavings.get(best) || 0));
+    const stage2bMax = STAGE2_SCALE * (share + (rowWork.get(best)?.reused || 0));
     const classRead = async (fn) => {
-      const from = eventsNow();
+      const from = readingEvents();
       try { return await fn(); } finally {
-        classReadEvents += eventsNow() - from;
+        classReadEvents += readingEvents() - from;
         classReadsDone++;
         const want = Math.ceil(classReadEvents / classReadsDone * classReads * 1.25);
         stage2EventDeadline = Math.max(stage2EventDeadline, stage2bStart + Math.min(stage2bMax, want));
@@ -5324,7 +5332,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
 
       if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
-        process.stderr.write(`[closed 2B] ${pid} items ${items.length} (inert ${inertItems.length}) abilities ${abilities.length} (inert ${inertAbils.length}): ${rawClasses.length} classes, stage events left ${stage2EventDeadline - eventsNow()}\n`);
+        process.stderr.write(`[closed 2B] ${pid} items ${items.length} (inert ${inertItems.length}) abilities ${abilities.length} (inert ${inertAbils.length}): ${rawClasses.length} classes, stage events left ${stage2EventDeadline - readingEvents()}\n`);
       }
       if (rawClasses.length <= 1 || !withinStage2()) {
         // Still apply single-class exact knowledge when all surviving equipment is inert (1 class)!
@@ -5604,9 +5612,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const fullB = spB === spreadsLeft(blank.get(`p${b.s + 1}:${b.i}`)) ? 0 : 1;
         return fullA - fullB || spB - spA;
       });
-      const groupStart = eventsNow();
+      const groupEvents = eventsNow(), groupStart = readingEvents();
       const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
-      const withinGroups = () => Date.now() < deadline && eventsNow() < until;
+      const withinGroups = () => Date.now() < deadline && readingEvents() < until;
       if (open.length && withinGroups()) {
         // Find stateful items the dry alternatives couldn't read. Missing
         // a hint can cost a cut, never a candidate.
@@ -5673,12 +5681,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
           count('closed grouped item reads narrowed');
         }
-        count('closed grouped item reads events', eventsNow() - groupStart);
+        count('closed grouped item reads events', eventsNow() - groupEvents);
       }
     }
 
     refBase.close();
-    count('closed stage 2B events', eventsNow() - stage2bStart);
+    count('closed stage 2B events', eventsNow() - stage2bFrom);
     if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
       const { counts } = takeCensus();
       process.stderr.write(`[closed census] ${JSON.stringify(Object.fromEntries(Object.entries(counts).filter(([k]) => !k.endsWith(' events'))))}\n`);
@@ -5890,7 +5898,7 @@ async function inferOnce({
   // Restarts and alternate readings return their evidence to this caller.
   // Apply the display projection once, after the readings are combined.
   const options = { ...arguments[0], sets, spend, deferSharedAttacks: true };
-  const overEventCap = () => eventsNow() >= Math.min(eventDeadline, pauseAt);
+  const overEventCap = () => readingEvents() >= Math.min(eventDeadline, pauseAt);
   const overBudget = () => Date.now() >= deadline || overEventCap();
   const markBudgetLimit = () => { limits.add(Date.now() >= deadline ? 'deadline' : 'eventCap'); };
   const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
@@ -10016,7 +10024,7 @@ export async function inferSpreads(options) {
   if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
     options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
   }
-  const from = meter(), reused = reusedRowEvents;
+  const from = meter(), reused = reusedRowEvents, adjustment = readingEvents() - eventsNow();
   // The census counts the outermost inference on this thread, the ones it
   // runs inside included.
   if (!inferring++) clearCensus();
@@ -10039,7 +10047,10 @@ export async function inferSpreads(options) {
   } finally { inferring--; }
   const used = since(from);
   if (res?.work) res.work.events = used.events;
-  if (res && reusedRowEvents > reused) rowSavings.set(res, reusedRowEvents - reused);
+  const change = readingEvents() - eventsNow() - adjustment;
+  if (res && (reusedRowEvents > reused || change)) {
+    rowWork.set(res, { reused: reusedRowEvents - reused, adjustment: change });
+  }
   if (res) res.cpu = used.cpu === null ? null : Number(used.cpu.toFixed(2));
   if (res && !inferring) res.census = takeCensus();
   return res;
