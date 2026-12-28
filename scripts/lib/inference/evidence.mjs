@@ -4820,7 +4820,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let checkedEvents = 0, checkingAt = null;
   const proofEvents = () => (checkingAt ?? eventsNow()) - checkedEvents;
   const verifyAlternatives = fn => {
-    if (!ev || checkingAt !== null) return fn();
+    // A Stat Point reading has its own search meter. Checking another
+    // hidden assignment must not use a later equipment class's share.
+    if (!ev) return checkRow(fn);
+    if (checkingAt !== null) return fn();
     checkingAt = eventsNow();
     try { return fn(); }
     finally {
@@ -7510,7 +7513,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         : hit.sStates.map(s => s.join(':')).join(',');
 
     const checkHiddenRows = verifyHidden() && hit.liveAt?.length > 0;
-    const referenceRows = hit.alts || checkHiddenRows;
+    // A verification pass on open natures needs the very same shared
+    // rows as the normal reading. Ask about each patch after lookup,
+    // including patches whose rows came from an earlier pass.
+    const referenceRows = hit.alts || (checkHiddenRows && (ev || !hit.natureUnion));
     const canonAssign = alt => alt.map(([slot, id]) => [slot.rec.id, slot.kind, id])
       .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
     const patchShape = `${hit.readers.map(r => `${r.who}:${r.key}`).join(',')}|${hit.targetHp ? 1 : 0}${hit.sourceHp ? 1 : 0}`;
@@ -8434,7 +8440,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             return stageMemo;
           };
           const altPosts = hit.alts?.map(() => new Map());
-          const rowFor = (uA, uD) => cacheSim(`r|${uT.sig}|${uS.sig}|${uA.sig}|${uD.sig}`, () => {
+          const cachedRow = (uA, uD) => cacheSim(`r|${uT.sig}|${uS.sig}|${uA.sig}|${uD.sig}`, () => {
             count('class rows computed');
             if (hit.natureUnion) count('nature damage class rows computed');
             const patches = rowPatches(uT, uS, uA, uD);
@@ -8456,8 +8462,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             };
             const out = shared ? alternativeRow(patches, read) : read(false);
             if (vhRows) vhRows.set(patchKey(patches), out);
-            return checkHiddenRows ? queueVerifyAlts(out, patches) : out;
+            return out;
           });
+          const rowFor = checkHiddenRows && !hit.alts
+            ? (uA, uD) => queueVerifyAlts(cachedRow(uA, uD), rowPatches(uT, uS, uA, uD))
+            : cachedRow;
           try {
             for (let ai = 0; ai < nAC; ai++) {
               const uA = uAs[ai];

@@ -20,19 +20,35 @@ export default async ({ played, spare, bench }) => {
   })));
   // Some HP inputs make this amount lethal. Across the others the
   // same simulator answer may serve many maxima and current HPs.
-  clearCensus();
-  const before = readingEvents(), raw = eventsNow(), checked = checkedRowEvents;
-  const pass = await evidencePass({ ...game, knowledge, cache: new Map(), natureHits: { project: 'p2:0' },
-    hidden: { 'p2:0': { items: ['', 'Leftovers'], abilities: ['Intimidate'] } },
-  });
-  assert.equal(pass.cutoff, null);
-  const saved = takeCensus().counts['Damage events independent of HP'];
-  assert(saved > 0);
-  // A reused event still counts toward the next reading's allowance.
-  // Optional verification reruns are measured only by the raw meter.
-  const actual = eventsNow() - raw - (checkedRowEvents - checked);
-  assert(readingEvents() - before >= actual + saved);
-  const support = pass.recs.find(r => r.id === 'p2:0').natureSupport.get('Serious').spd;
-  assert(support[32 * 33 + 32]);
-  assert(!support[0]);
+  const read = async () => {
+    clearCensus();
+    const before = readingEvents(), raw = eventsNow(), checked = checkedRowEvents;
+    const pass = await evidencePass({ ...game, knowledge, cache: new Map(), natureHits: { project: 'p2:0' },
+      hidden: { 'p2:0': { items: ['', 'Leftovers'], abilities: ['Intimidate'] } },
+    });
+    assert.equal(pass.cutoff, null);
+    const saved = takeCensus().counts['Damage events independent of HP'];
+    assert(saved > 0);
+    // A reused event still counts toward the next reading's allowance.
+    // Optional verification reruns are measured only by the raw meter.
+    const actual = eventsNow() - raw - (checkedRowEvents - checked);
+    assert(readingEvents() - before >= actual + saved);
+    const support = pass.recs.find(r => r.id === 'p2:0').natureSupport.get('Serious').spd;
+    assert(support[32 * 33 + 32]);
+    assert(!support[0]);
+    return { support, cost: readingEvents() - before, checked: checkedRowEvents - checked, saved };
+  };
+  const ordinary = await read();
+  if (process.env.ENCOREABLE_VERIFY_HIDDEN) return;
+  const previous = process.env.ENCOREABLE_VERIFY_HIDDEN;
+  try {
+    process.env.ENCOREABLE_VERIFY_HIDDEN = '1';
+    const verified = await read();
+    assert.deepEqual(verified.support, ordinary.support);
+    assert.equal(verified.cost, ordinary.cost);
+    assert(verified.checked > ordinary.checked);
+  } finally {
+    if (previous === undefined) delete process.env.ENCOREABLE_VERIFY_HIDDEN;
+    else process.env.ENCOREABLE_VERIFY_HIDDEN = previous;
+  }
 };
