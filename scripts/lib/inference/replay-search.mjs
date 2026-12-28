@@ -2665,12 +2665,36 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     }
     const announcement = command => !!command?.startsWith('-') && !HP_FIELD[command];
-    const earlierHit = order === 'repair' && best.score[2] >= -2 && best.score[2] < 0;
+    const returning = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] &&
+      turns[diff.turn].slice(0, diff.index).some(line => line.startsWith('|switch|' + want[2] + '|'));
+    const earlierHit = (returning || order === 'repair') && best.score[2] >= -2 && best.score[2] < 0;
     if (options.maxTrials == null && diff.turn > 1 && (earlierHit || announcement(want[1]) !== announcement(got[1]))) {
       const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn);
       for (const pins of guesses) {
         if (done()) break;
-        const trial = await test(best.sets, { built: { ...best.built, pins } }, 'prior');
+        let trial = await test(best.sets, { built: { ...best.built, pins } }, returning ? 'rolls' : 'prior');
+        // A roll that leaves the right HP for a later heal can upset
+        // recoil. An earlier recoil can depend on the HP of whoever
+        // made the Substitute that broke, even after it was passed.
+        if (returning && trial && !trial.built.report.complete) {
+          const prior = difference(trial);
+          // Recoil loses its optional [of] tag in the public protocol.
+          if (prior.turn < diff.turn && tagsOf(prior.expected || '').from === 'Recoil' &&
+              turns[prior.turn]?.[prior.index - 1]?.startsWith('|-damage|' + want[2] + '|')) {
+            const holder = prior.expected.split('|')[2];
+            const turn = turns.slice(0, prior.turn).findLastIndex(lines => lines.some(line =>
+              line.startsWith(`|-damage|${holder}|`) && tagsOf(line).from === 'Recoil'));
+            const maker = turn > 0 && substituteMaker({ turn, index: turns[turn].length - 1 }, turns, holder);
+            const slot = maker && slots.find(x => x.side === identSide(maker) && x.name === identName(maker));
+            if (slot && !slot.pinned && !slot.max) {
+              for (const patch of nearbyHp(formatid, best.sets[slot.s][slot.i], training, 32)) {
+                if (done()) break;
+                const both = await test(replace(best.sets, slot, patch), { built: { ...best.built, pins } }, 'rolls');
+                if (both && better(both.score, best.score)) { trial = both; break; }
+              }
+            }
+          }
+        }
         if (trial && better(trial.score, best.score)) {
           best = trial;
           continue search;
@@ -3180,6 +3204,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return false;
       }
       if (actions && await tryStopped(base, lines, actors)) return true;
+      // The order of a stopped action can fit by moving its opponent
+      // first, but then their end-of-turn effects run in the wrong order.
+      // Let the faster actor choose a later move instead.
+      if (reversed && validator.dex.gen <= 3) {
+        const stopped = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith(`|cant|${lines[0][2]}|`));
+        if (stopped && !stopped.split('|')[4] && await tryPriority(base, actors[0], true, stopped.split('|'))) return true;
+      }
       if (actions && actors[1] && !actors[1].pinned && lines[1][1] === 'move') {
         const slot = actors[1], set = base.sets[slot.s][slot.i];
         const { dex } = validator;
@@ -4219,7 +4250,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const trySparing = async (base = best, before = [], prior = base) => {
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2])), id = slot && `${slot.side}:${slot.i}`;
-      const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): |^(?:brn|psn|tox)$/.test(from);
+      const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): /.test(from);
       // A move's activation may come before the entrant's own ability.
       // Ask about the items checked there before a guess hides that check.
       const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
@@ -4237,14 +4268,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const immune = want[1] === '-immune' && want[2] === got[2] && got[1] === '-damage' &&
         tagsOf(d.expected).from === `ability: ${set.ability}` && set.item;
       if (!activated && !redirected && !immune && (!hurt && (from || !effect) || same)) return false;
-      const events = redirected ? ['Immunity'] : activated || immune ? [] : [...SPARING, ...hurt ? ['Damage'] : []];
+      // A status already present can cost HP in just the trial. Changing
+      // the ability that spares its holder can upset earlier hits on an ally.
+      const cause = hurt && validator.dex.conditions.get(from).effectType;
+      const status = cause === 'Status';
+      const events = redirected ? ['Immunity'] : activated || immune ? [] : status ? ['Damage'] : [...SPARING, ...hurt ? ['Damage'] : []];
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
       const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
       const pace = immune && validator.dex.items.get(set.item).onModifySpe;
       const samePace = pace && pacingItems(slot, set).get(String(pace));
-      const items = !slot.items.length ? [] : immune ? (samePace ? [samePace, ''] : ['']) : redirected ? await sparingItems(validator, base, slot, d.turn, events) :
-        [...await askedByName(base, slot), ...activated || hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)];
+      const items = status || !slot.items.length ? [] : immune ? (samePace ? [samePace, ''] : ['']) : redirected ? await sparingItems(validator, base, slot, d.turn, events) :
+        [...await askedByName(base, slot), ...activated || hurt && cause !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)];
       const spared = [];
       const abilities = slot.abilities.filter(ability => ability !== set.ability && spares(ability, ''));
       const edits = [...items.map(item => ({ item })), ...abilities.map(ability => ({ ability }))];
@@ -4272,7 +4307,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const paced = await placed({ trial, moved: [`${by.side}:${by.i}:${Object.keys(patch)[0]}`] });
           if (further()) return true;
           if (paced) solved = await solveHits(paced.trial);
-        } else if ((chaining || activated) && readable(trial)) solved = await solveHits(trial);
+        } else if ((chaining || activated || status) && readable(trial)) solved = await solveHits(trial);
         if (further() || chaining && !readable(trial) && await solveWithout(trial, by)) return true;
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(by, trial, patch);
@@ -5209,7 +5244,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const trySealed = async () => {
       const names = (line, { side, name }) => identSide(line.split('|')[2]) === side && identName(line.split('|')[2]) === name;
       const rest = (turns[diff.turn] || []).slice(Math.max(0, diff.index)), before = turns.slice(0, diff.turn).flat();
-      const struggled = slots.find(x => rest.some(line => /^\|move\|[^|]*\|Struggle\|/.test(line) && names(line, x)));
+      const forced = rest.filter(line => /^\|move\|[^|]*\|Struggle\|/.test(line));
+      // A transformation can leave the user with a guessed move from
+      // the copied set even after that opponent has left the field.
+      for (const line of forced) {
+        const source = pacedBy(line.split('|')[2], diff, turns, slots);
+        if (!source || source.pinned || names(line, source)) continue;
+        const moves = withoutFillers(best.sets[source.s][source.i]);
+        if (moves && await tryChange(source, { moves })) return true;
+      }
+      const struggled = slots.find(x => forced.some(line => names(line, x)));
       if (!struggled) return false;
       // A legal alternative may have played instead of a refusal.
       if (want[1] === 'move' && want[3] === 'Struggle' && got[1] === 'move' && got[2] === want[2] &&
