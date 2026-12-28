@@ -5972,7 +5972,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               ivs: { hp: training.ivCap }, hpType: undefined };
             const moves = withoutFillers(set);
             if (moves && !pack(replace(start.sets, by, high)[by.s], by.s)) high.moves = moves;
-            edges.push({ read, patches: [[by, high], ...low.patch ? [[low.slot, low.patch]] : []] });
+            edges.push({ patches: [[by, high], ...low.patch ? [[low.slot, low.patch]] : []] });
           }
           const gifts = new Map(), key = `${by.side} ${by.name}`;
           const missed = read.missedHP(key);
