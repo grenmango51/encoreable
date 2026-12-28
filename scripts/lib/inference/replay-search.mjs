@@ -5968,9 +5968,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (await tryPair(slot, low)) return true;
         }
       }
-      // A repeated hit can show the right damage but share one HP
-      // too much. Keep the two maxima and try a nearby stat on that hit.
-      for (const input of shared.hit.reads) {
+      // Either direction can be off by one. The return hit can
+      // leave too little HP for the next recoil or recovery.
+      const reply = lines.findLast(line => line.slot === shared.dealt.slot && line.shared?.dealt?.slot === last.slot);
+      for (const input of shared.hit.reads.concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
