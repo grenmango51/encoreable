@@ -464,9 +464,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const by = line.now - last.now, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const earlier = hits.filter(h => h.maker === broken.maker && h.at < broken.at);
         const previous = spent && earlier.some(h => h.source === broken.source && h.amount === spent);
-        if (part && earlier.length && line.turn === lastTurn && line === lines.at(-1) && shown) {
+        if (part && earlier.length && shown && line.cover) {
           const step = stepOf(broken.behind, Math.abs(line.by), { share: part / of }, true);
-          line.remainder = { earlier, sharesOf: hp => [step(hp)].flat().map(Math.abs) };
+          line.remainder = { earlier, size, sharesOf: hp => [step(hp)].flat().map(Math.abs) };
         }
         const left = (max, whole = line.max) => size(max) - (previous ? Math.round(spent * whole / line.max) : spent);
         const share = cut => (max, whole) => Math.max(1, cut(left(max, whole) * part / of));
@@ -768,6 +768,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const slot = holders.get(line.who);
       Object.assign(line, { room: behind(line), slot, body: bodyAt(slot, line.max) });
+      if (line.remainder) {
+        const { who, max } = line.cover.maker, slot = holders.get(who);
+        line.remainder.maker = { who, max, slot, body: bodyAt(slot, max) };
+      }
     }
     // Over several Pokemon an effect adds them up (Download), which says nothing of one alone.
     const alone = [...compared.values()].filter(({ read }) => read[0].slot && read.every(x => x.slot === read[0].slot));
@@ -974,30 +978,38 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
 // The simulator logs no HP for a Substitute. Give its hits a separate
 // history just for fitting rolls. A heal on the way uses the same die,
 // and the last heal uses what was left, as on a knockout.
-function withCover(lines) {
-  const end = lines.at(-1);
+function withCover(lines, end = lines.at(-1)) {
   const { earlier, sharesOf } = end.remainder;
   const who = end.cover.maker, max = who.initial;
-  let last = { who, max, now: max };
+  const base = { who, max, substitute: end.remainder };
+  let last = { ...base, now: max };
   const out = [last];
   let at = 0;
   for (const line of lines) {
     while (at < earlier.length && earlier[at].at < line.at) {
       const hit = earlier[at++];
       if (hit.behind !== last.now || hit.amount >= hit.behind) return lines;
-      last = { who, max, last, hit, now: hit.behind - hit.amount };
+      last = { ...base, last, hit, now: hit.behind - hit.amount };
       out.push(last);
     }
     if (line === end) {
       if (last.now !== line.cover.behind) return lines;
-      const left = { who, max, last, now: 0 };
+      const left = { ...base, last, now: 0 };
       out.push(left, { ...line, left, ofRest: { sharesOf } });
     } else if (line.cover?.maker === who) {
       const shared = { hit: line.cover, sign: Math.sign(line.by) };
-      out.push({ ...line, shared });
+      const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
+      out.push({ ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) });
     } else out.push(line);
   }
   return out;
+}
+
+// All the recoveries of one holder have to fit under the same two
+// maxima, including the ones before a fresh Substitute went up.
+export function coveredHistory(lines, who) {
+  for (const end of lines) if (end.who === who && end.remainder) lines = withCover(lines, end);
+  return lines;
 }
 
 /**
@@ -1263,8 +1275,9 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
     }
     return dealt.get(hit);
   };
-  const maxima = new Map(), max = ({ slot, body, max }) => {
-    if (!changed(slot) || !body) return max;
+  const maxima = new Map(), max = ({ slot, body, max: original, substitute }) => {
+    if (substitute) return substitute.size(max(substitute.maker));
+    if (!changed(slot) || !body) return original;
     const key = `${slot.side}:${slot.i} ${body}`, set = sets[slot.s][slot.i];
     if (!maxima.has(key)) maxima.set(key, hpAt(model, species.get(body), set, set.evs.hp));
     return maxima.get(key);
