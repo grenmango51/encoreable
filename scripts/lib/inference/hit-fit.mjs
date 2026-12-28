@@ -597,14 +597,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const [was, is] = [wholes(last, max), wholes(line, max)];
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
           }, amounts } }) });
-        // It is a share of the same roll the hit had, so whatever that one was, the
-        // two lines say how many times the one maximum is the other.
         if (!dealt) {
-          if (amounts && found.at(-1).exact && hit.maker?.initial === hit.behind) {
-            intact = { line, exact: found.at(-1).exact, change };
-          }
+          const { exact } = found.at(-1);
+          if (exact && hit.maker?.initial === hit.behind) intact = { line, exact, change };
           continue;
         }
+        // It is a share of the same roll the hit had, so whatever that one was, the
+        // two lines say how many times the one maximum is the other.
         const [had, left] = [dealt.last, dealt].map(x => x && behind(x));
         if (had && left && had[1] > left[0]) {
           found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
@@ -758,9 +757,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1 });
       if (hit.maker && shown[1] === 'activate') {
-        // The first hit on a fresh Substitute can leave it up only
-        // at a different maximum. Link its roll to the visible share
-        // just like a hit on the holder, using the maker's new HP.
+        // The roll must leave the Substitute up at the maker's new
+        // maximum and give the visible share. Only on the first hit
+        // is the amount left just the size at that maximum.
         if (intact?.line.cover === hit && hit.maker.who === who && hit.maker.max === hit.max) {
           const { line, exact, change } = intact, size = shareStep(hit.max, hit.behind);
           const row = found.at(-1);

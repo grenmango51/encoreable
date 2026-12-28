@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { clearCensus, takeCensus } from '../inference/census.mjs';
-import { fittingRolls, readHits } from '../inference/hit-fit.mjs';
+import { trainingFor } from '../replay-teams.mjs';
+import { fittingRolls, readHits, rollsFor } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, splitTurns } from '../reconstruct.mjs';
 
-const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played, searchReplay }) => {
   // The first drain prints the same HP on two spreads. The second
@@ -33,17 +34,28 @@ export default async ({ played, searchReplay }) => {
   assert(!a.hit.exact.amounts(ratio).flat().includes(b.healed));
   assert(a.hit.exact.amounts(ratio, [], 1, b.hit.max).flat().includes(b.healed));
 
-  const refit = async (before, after, rolledBefore = true) => {
+  const refit = async (before, after, rolledBefore = true, resize = false) => {
     const { turn, slots, turns } = after;
     assert.deepEqual(before.turns.slice(0, turn), turns.slice(0, turn));
     assert.notDeepEqual(before.turns[turn], turns[turn]);
-    const packedTeams = before.game.sets.map(team => Teams.pack(team));
+    let packedTeams = before.game.sets.map(team => Teams.pack(team));
     const built = await reconstruct({ ...before.game, packedTeams });
     assert(built.report.complete);
-    const { lines } = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
-    const rolls = fittingRolls(lines, built.dice);
+    const read = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
+    let rolls = fittingRolls(read.lines, built.dice);
+    assert.deepEqual(fittingRolls(read.lines, built.dice), rolls);
+    if (resize) {
+      assert(!rolls);
+      const share = read.hits.find(hit => hit.turn === turn && hit.exact?.of);
+      assert(share && read.hits.some(hit => hit.key === share.exact.of && hit.exact?.amounts));
+      const { formatid, sets } = after.game, model = new Battle({ formatid });
+      for (const set of sets.flat()) set.level = 100;
+      try {
+        rolls = rollsFor(model, read, built.dice, sets, before.game.sets, trainingFor(formatid));
+      } finally { model.destroy(); }
+      packedTeams = sets.map(team => Teams.pack(team));
+    }
     assert(rolls);
-    assert.deepEqual(fittingRolls(lines, built.dice), rolls);
     assert(Object.values(rolls.turns).every(t => t >= 2 && (rolledBefore ? t < turn : t === turn)));
     const pins = { ...built.pins, turns: { ...built.pins.turns, ...rolls.turns }, subs: { ...built.pins.subs, ...rolls.subs } };
     const again = await reconstruct({ ...after.game, packedTeams, pins,
@@ -65,8 +77,8 @@ export default async ({ played, searchReplay }) => {
   await refit(recoil('1,2,3,1'), recoil('1,2,3,7'), false);
   // A roll that breaks the Substitute can show the same recoil as
   // one that leaves it up. The new roll must reproduce both lines.
-  const survives = seed => history(played('gen3ou', [
-    [{ species: 'Umbreon', gender: 'M', ability: 'Synchronize', nature: 'Bold', moves: ['Substitute'] }],
+  const survives = (seed, hp = 252) => history(played('gen3ou', [
+    [{ species: 'Umbreon', gender: 'M', ability: 'Synchronize', nature: 'Bold', moves: ['Substitute'], evs: { hp } }],
     [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp: 4, atk: 252 } }],
   ], ['move 1', 'move 2'], [['move 1', 'move 1']], 0, '1,2,3,' + seed), 2);
   const intact = survives(1), broken = survives(5);
@@ -75,6 +87,9 @@ export default async ({ played, searchReplay }) => {
   const loss = play => play.turns[2].find(l => l.includes('[from] Recoil'));
   assert.equal(loss(intact), loss(broken));
   await refit(survives(2), intact, false);
+  // At the smaller maximum every roll reaching the required recoil
+  // would break the Substitute. At the larger one the same roll fits.
+  await refit(survives(12, 64), intact, false, true);
   // The first hit leaves the same 80% in both trials. The known
   // attacker's recoil distinguishes the exact HP after the first hit.
   const strike = played('gen3ou', [
