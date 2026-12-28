@@ -3670,7 +3670,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const guessedHeal = (slot, sets) => slot?.items.length && !slot.pinned &&
       validator.dex.items.get(sets[slot.s][slot.i].item).onTryHeal;
-    const chase = async (from = [{ trial: best, moved: [] }], depthLimit = 6) => {
+    const chase = async (from = [{ trial: best, moved: [] }]) => {
       if (!from.length) return false;
       const begun = trials(), limit = begun + (from[0].moved.length ? 160 : 320) * budgetScale;
       const model = new Battle({ formatid });
@@ -3700,7 +3700,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       try {
         let front = from;
-        for (let depth = 0; depth < depthLimit && front.length; depth++) {
+        for (let depth = 0; depth < 6 && front.length; depth++) {
           const made = [];
           for (const { trial, moved } of front) {
             // The first few steps mend most hits. After those, solve them all.
@@ -6709,14 +6709,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const strong = name && happinessFor(validator.dex, [name]), slot = strong != null && shownBy(who);
         if (slot && !slot.pinned) {
-          // A weaker move can mask a bulky recipient. Try fitting its
-          // spread first when another hit will need that same spread.
-          if (chaining && training.evs && !shownBy(want[2])?.pinned &&
-              turns.slice(diff.turn + 1).some(lines => lines.some(l => l.startsWith(`|-damage|${want[2]}|`) && !tagsOf(l).from)) &&
-              await chase(undefined, 2)) break experiments;
-          // A weaker move may fit this hit but force too much Attack
-          // for the next. Try the ordinary spread fit at full power first.
-          if (!turns.slice(0, diff.turn).some(turn => turn.some(l => l.startsWith(`|move|${who}|`)))) {
+          // A weaker move can mask both the Attack needed for the
+          // user's later moves and the bulk needed for another hit,
+          // even if the user has already attacked someone else.
+          const first = !turns.slice(0, diff.turn).some(turn => turn.some(l => l.startsWith(`|move|${who}|`)));
+          if (first || chaining && training.evs && !shownBy(want[2])?.pinned &&
+              turns.slice(diff.turn + 1).some(turn => turn.some(l => l.startsWith(`|-damage|${want[2]}|`) && !tagsOf(l).from))) {
             await solveHits(best, [[false, true], [false, false]]);
             if (further()) break experiments;
           }

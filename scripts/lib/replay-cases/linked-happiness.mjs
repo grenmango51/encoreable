@@ -8,8 +8,8 @@ export default async ({ played, readOff, searchReplay }) => {
     const game = played('gen9nationaldex', [
       [{ species: 'Swampert', ability: 'Torrent', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Stealth Rock'] }],
       [{ species: 'Lopunny', item: 'Lopunnite', ability: 'Limber', nature: 'Jolly', evs: { atk: 252, spe: 252 },
-        happiness, moves: ['Return', 'Drain Punch'] }],
-    ], ['team 1', 'team 1'], [['move 1', 'move 1 mega'], ['move 1', 'move 2']], 0, '1,2,3,1');
+        happiness, moves: ['Return', 'Drain Punch', 'Agility'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 3 mega'], ['move 1', 'move 1'], ['move 1', 'move 2']], 0, '1,2,3,1');
     const trial = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, null, { opening: 18, pause: true });
     assert(trial.built.report.complete, JSON.stringify(trial.built.report.diffs[0]));
   }
