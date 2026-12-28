@@ -1659,7 +1659,7 @@ function supportDamage(axes, hpAlive, losses, link, ask) {
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains, links, heldStats, prepared = false) {
+function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats, prepared = false }) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   // Knockouts have their own allowance so a new proof never displaces
@@ -1669,7 +1669,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats, p
   // under the full-product accounting. Use the rows saved so far.
   let reserved = prepared ? 0 : remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, rowsForHit, held, afterSkippedBatch, onLoss) => {
+  return (hit, inputs, rowsForHit, held, afterSkippedBatch, ability) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1854,10 +1854,11 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats, p
         // Only a completed projection and a damage line inside this
         // simulator call can exclude a class. Test the same losses as
         // the stat projection, including every compatible HP maximum.
-        keepDamageItems(heldStats, axes[0], held, losses, starts,
+        keepDamageSupport(heldStats, axes[0], held, losses, starts,
           axes[0].rec === target && maxHP, maxima.indexOf(hit.target.maxhp));
       }
-      if (onLoss) onLoss(losses);
+      if (ability) keepDamageSupport(abilityStats, axes[0], ability, losses, starts,
+        axes[0].rec === target && maxHP, maxima.indexOf(hit.target.maxhp));
       // A hit recovered by skipping an earlier batch must not displace
       // the shared reader's independent link to the HP history.
       if (!afterSkippedBatch && !prepared) context.covered?.add(start);
@@ -1872,7 +1873,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats, p
 
 // The live and shared readers express compatible losses in the same
 // coordinates: a simulator amount and all maximum indices that fit it.
-function keepDamageItems(heldStats, { rec, stat, space, own }, { amounts, slot }, losses, starts, maxHP, ownHP) {
+function keepDamageSupport(byStatSpace, { rec, stat, space, own }, { amounts, slot }, losses, starts, maxHP, ownHP) {
   // A hit on the hidden holder also ties its item to every
   // maximum that can display this loss. The rolls in a Damage
   // event are already a union across all starting HP values.
@@ -1880,7 +1881,7 @@ function keepDamageItems(heldStats, { rec, stat, space, own }, { amounts, slot }
   const min = starts && Math.min(...starts);
   const atMaximum = new Map();
   const masks = new Map();
-  for (const [item, rows] of amounts) {
+  for (const [id, rows] of amounts) {
     let mask = 0n, hp = 0n;
     const byStat = hpMasks && space.values.map(() => 0n);
     for (const [i, value] of space.values.entries()) {
@@ -1897,14 +1898,14 @@ function keepDamageItems(heldStats, { rec, stat, space, own }, { amounts, slot }
         byStat[i] |= maximaByLoss.get(n);
       }
     }
-    masks.set(item, mask);
-    hpMasks?.set(item, hp);
-    if (byStat) atMaximum.set(item, byStat);
+    masks.set(id, mask);
+    hpMasks?.set(id, hp);
+    if (byStat) atMaximum.set(id, byStat);
   }
-  // Which items are inert can differ between moves, so expand
+  // Which ids are inert can differ between moves, so expand
   // their common row before intersecting with an earlier one.
   const keep = (space, stat, own, masks, conditional) => {
-    const prior = heldStats.get(space), earlier = prior?.possible;
+    const prior = byStatSpace.get(space), earlier = prior?.possible;
     const links = conditional ? new Map() : prior?.links;
     const possible = new Map();
     for (const id of slot.ids) {
@@ -1916,8 +1917,8 @@ function keepDamageItems(heldStats, { rec, stat, space, own }, { amounts, slot }
         links.set(id, !old ? next : !next ? old : next.map((m, j) => m & old[j]));
       }
     }
-    if (own >= 0 && ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own))) {
-      heldStats.set(space, { rec, stat, own, possible, links });
+    if (own >= 0 && ((possible.get(toID(rec.pokemon.set[slot.kind])) ?? 0n) & storedBit(own))) {
+      byStatSpace.set(space, { rec, stat, own, possible, links });
       return true;
     }
   };
@@ -2246,7 +2247,7 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
-  const heldStats = new Map(), refused = new Map(), orders = new Map();
+  const heldStats = new Map(), abilityStats = new Map(), refused = new Map(), orders = new Map();
   // A private HP trial returns its proposals before the order pass.
   // It never reads a Speed table or projects an order.
   const speed = !context.suggest && attachSpeed(battle, {
@@ -2422,8 +2423,8 @@ function readTraining(context) {
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
-    damage: damageReader(context, spaceOf, displaysFor, chains, links, heldStats),
-    preparedPair: !context.suggest && damageReader(context, spaceOf, displaysFor, chains, null, null, true),
+    damage: damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats }),
+    preparedPair: !context.suggest && damageReader(context, spaceOf, displaysFor, chains, null, { prepared: true }),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: responseReader(context, spaceOf, displaysFor, chains, links),
@@ -2502,6 +2503,23 @@ function readTraining(context) {
         });
       }
       heldLinks(heldStats, refused, events, battle.turn, context.summaries);
+      // A later hit can settle a stat the first ability check left
+      // open. Ask for the same starting ability at every surviving
+      // value, including the HP maximum paired with each defence.
+      for (const [space, { rec, possible, links, stat }] of abilityStats) {
+        const joint = rec.links?.get(stat);
+        const hp = joint && abilityStats.get(joint.maximum);
+        const supports = (id, mask) => space.values.some((_, i) => {
+          if (!(mask & storedBit(i)) || (space.allowed && !space.allowed[i])) return false;
+          const maxima = links?.get(id);
+          if (!maxima || !hp || joint.axis.space !== space) return true;
+          const fits = maxima[i] & (hp.possible.get(id) ?? -1n);
+          return joint.support.some((row, h) => (row & storedBit(i)) && (fits & storedBit(h)));
+        });
+        const lost = [...possible].filter(([id, mask]) => !supports(id, mask));
+        if (lost.some(([id]) => id === toID(rec.pokemon.set.ability))) continue;
+        for (const [id] of lost) (rec.refusedAbilities ||= new Set()).add(id);
+      }
       readTypes(context);
     },
     result: () => ({ checks, events, refused, hiddenTaint: tainted(),
@@ -2551,7 +2569,7 @@ function heldDamage(answer, knowledge, equipment) {
         if (indices.length) losses.set(amount, indices);
       }
     }
-    if (keepDamageItems(axes, { rec, stat, space, own }, held, losses, null, maxHP, ownHP)) holder.changed = true;
+    if (keepDamageSupport(axes, { rec, stat, space, own }, held, losses, null, maxHP, ownHP)) holder.changed = true;
   }
   function finish(id, before) {
     const holder = holders.get(id);
