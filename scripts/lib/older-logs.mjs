@@ -195,6 +195,10 @@ function replaced(lines) {
     }
     const [, copier, ability] = COPIED.exec(out[i]) || [];
     if (!copier) continue;
+    // Before 3a67660d9 a pending copy on re-entry could announce
+    // the same ability both when copied and when starting.
+    if (out[i - 1] === `|-ability|${copier}|${ability}` && out[i + 1] === out[i - 1] &&
+        playedBefore(lines, Date.UTC(2025, 7, 13, 18, 11, 49))) out.splice(i + 1, 1);
     let first = i;
     for (let k = i - 1; k >= 0 && !NEXT_ACTION.test(out[k]); k--) {
       const at = out[k].split('|')[2] === copier, by = `|[from] ability: ${ability}`;
