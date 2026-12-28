@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { teamInLogOrder } from '../replay-teams.mjs';
-
-const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
+import { gradingOrder } from '../replay-grade.mjs';
 
 export default async ({ played, readOff }) => {
   const game = played('gen3ou', [
@@ -15,6 +12,6 @@ export default async ({ played, readOff }) => {
   // ones. Revealing its species must leave Dugtrio in its graded slot.
   const [lead, shown, gap] = readOff(game)[0];
   assert.equal(gap.boxes.species, 'assumed');
-  const team = teamInLogOrder(game.formatid, Teams.pack(game.sets[0]), [lead, gap, shown], 'p1');
-  assert.deepEqual(Teams.unpack(team).map(p => p.species), ['Skarmory', 'Celebi', 'Dugtrio']);
+  const team = gradingOrder(game.sets[0], [lead, gap, shown]);
+  assert.deepEqual(team.map(p => p.species), ['Skarmory', 'Celebi', 'Dugtrio']);
 };

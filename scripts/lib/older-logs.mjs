@@ -395,17 +395,18 @@ function balloonFirst(lines) {
 }
 
 // Through Gen 4 what a move takes with a hit (Thief, Knock Off, Rapid Spin) comes before what
-// an ability does to whoever touched its holder, since 11 April 2026. It came after that before.
+// the resulting ability announces, since 11 April 2026. It came after that before.
 const TAKES_FIRST = Date.UTC(2026, 3, 12), TAKES = /\|\[from\] move: (?:Thief|Covet|Knock Off|Rapid Spin)(?:\||$)/;
 const TOUCHED = /^\|-(?:status|start|damage)\|([^|]*)\|.*\|\[from\] ability: (?:Static|Poison Point|Flame Body|Effect Spore|Cute Charm|Rough Skin)\|\[of\] /;
 function takesFirst(lines) {
   if (!lines.some(line => /^\|gen\|[1-4]$/.test(line)) || !playedBefore(lines, TAKES_FIRST)) return lines;
   const out = lines.slice();
   for (let i = 0; i < out.length; i++) {
-    const user = TOUCHED.exec(out[i])?.[1];
-    if (!user) continue;
+    const affected = TOUCHED.exec(out[i])?.[1] ||
+      /^\|-start\|([^|]*)\|typechange\|[^|]*\|\[from\] ability: /.exec(out[i])?.[1];
+    if (!affected) continue;
     const at = from(out, i + 1, line => line.startsWith('|-') && !TAKES.test(line)), end = from(out, at, line => TAKES.test(line));
-    if (end === at || !out.slice(at, end).some(line => line.includes(`|[of] ${user}`) || line.split('|')[2] === user)) continue;
+    if (end === at || !out.slice(at, end).some(line => line.includes(`|[of] ${affected}`) || line.split('|')[2] === affected)) continue;
     out.splice(i, end - i, ...out.slice(at, end), ...out.slice(i, at));
     i = end - 1;
   }
@@ -424,6 +425,14 @@ const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after
 // charge, a recharge or a Perish Song as well.
 const FAINT_FIRST = Date.UTC(2026, 9, 19);
 const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
+export function delayedTarget(line) {
+  const end = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(line);
+  return end && Dex.forGen(3).moves.get(end[2]).flags?.futuremove && end[1];
+}
+
+const SLOT_ORDER = Date.UTC(2025, 0, 28, 22, 51, 17);
+const recipient = line => /^\|-heal\|(p[12]a: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
+
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
   // Some servers name the setter on entry damage. Read the same
@@ -431,24 +440,33 @@ function gen3(lines) {
   const out = lines.map(inTodaysWords), sooner = playedBefore(lines, FAINT_FIRST);
   // Until 7bb2fd186 a slot's delayed heal belonged to the side and two
   // were shuffled. Today the recipients give the order. The same two
-  // taking status damage immediately after show a compatible order,
+  // taking status damage or item heals show a compatible order,
   // even where a tie could have put either heal first.
-  if (playedBefore(lines, Date.UTC(2025, 0, 28, 22, 51, 17))) {
-    const recipient = line => /^\|-heal\|(p[12]a: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
-    const hurt = line => /^\|-damage\|(p[12]a: [^|]+)\|[^|]*\|\[from\] (?:brn|psn)$/.exec(line)?.[1];
+  if (playedBefore(lines, SLOT_ORDER)) {
+    const residual = /^\|-(?:damage|heal)\|(p[12]a: [^|]+)\|[^|]*\|\[from\] (?:brn|psn|item: Leftovers)$/;
     for (const [i, line] of out.entries()) {
       const first = recipient(line), second = first && recipient(out[i + 1]);
       if (!second || first.slice(0, 2) === second.slice(0, 2)) continue;
-      const at = i + (/^\|-weather\|[^|]*\|\[upkeep\]$/.test(out[i + 2]) ? 3 : 2);
-      if (hurt(out[at]) === second && hurt(out[at + 1]) === first) [out[i], out[i + 1]] = [out[i + 1], line];
+      const order = new Set();
+      for (let j = i + 2; j < out.length && !NEXT_ACTION.test(out[j]); j++) {
+        const who = residual.exec(out[j])?.[1];
+        if (who) order.add(who);
+      }
+      if (order.has(first) && order.values().next().value === second) [out[i], out[i + 1]] = [out[i + 1], line];
     }
   }
   // An entry ability used to leave a stat lowered until after the
-  // residuals. Only move the restoration up if nobody acted in between.
+  // residuals, or even the first hit after an end-of-turn replacement.
   if (sooner) for (const [i, line] of out.entries()) {
     const holder = /^\|-enditem\|([^|]*)\|White Herb$/.exec(line)?.[1];
     if (!holder || out[i + 1] !== `|-clearnegativeboost|${holder}|[silent]`) continue;
-    const drop = out.findLastIndex((l, k) => k < i && (l.startsWith('|-unboost|') || l !== '|' && NEXT_ACTION.test(l)));
+    let drop = out.findLastIndex((l, k) => k < i && (l.startsWith('|-unboost|') || l !== '|' && NEXT_ACTION.test(l)));
+    // A hit with no further drop can have triggered the overdue update.
+    if (out[drop]?.startsWith('|move|') && out[drop].split('|')[4] === holder &&
+        out[i - 1].startsWith(`|-damage|${holder}|`) && out.slice(drop + 1, i - 1).every(l => /^\|-(?:supereffective|resisted|crit)\|/.test(l))) {
+      const turn = out.findLastIndex((l, k) => k < drop && l !== '|' && NEXT_ACTION.test(l));
+      if (out[turn]?.startsWith('|turn|')) drop = turn - 1;
+    }
     if (drop >= 2 && drop + 1 < i && out[drop].startsWith(`|-unboost|${holder}|`) &&
         /^\|-ability\|[^|]*\|[^|]*\|boost$/.test(out[drop - 1]) && out[drop - 2]?.startsWith('|switch|')) {
       out.splice(drop + 1, 0, ...out.splice(i, 2));
@@ -458,13 +476,13 @@ function gen3(lines) {
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
     if (out[i].startsWith('|turn|')) { turn++; began = i; }
-    const delayed = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(out[i]);
-    if (delayed && Dex.forGen(3).moves.get(delayed[2]).flags?.futuremove) {
-      // A replacement request can publish the last move before the
+    const delayed = delayedTarget(out[i]);
+    if (delayed) {
+      // A turn boundary or replacement request can publish the last move before the
       // simulator appends the delayed attack's miss to it.
-      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed[1]) {
-        const last = out.findLastIndex((line, j) => j < i && j > began && /^\|(?:move|-anim)\|/.test(line));
-        if (last >= 0 && !out[last].includes('|[miss]') && out.slice(last + 1, i).some(line => line.startsWith('|switch|'))) {
+      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed) {
+        const last = out.findLastIndex((line, j) => j < i && /^\|(?:move|-anim)\|/.test(line));
+        if (last >= 0 && !out[last].includes('|[miss]') && (last < began || out.slice(last + 1, i).some(line => line.startsWith('|switch|')))) {
           out[last] += '|[miss]';
         }
       }
@@ -486,7 +504,12 @@ function gen3(lines) {
     if (fell) {
       const active = out[at + 1] === `|-activate|${fell}|move: Destiny Bond` ||
         /^\|-activate\|[^|]*\|move: Grudge\|/.test(out[at + 1]);
-      if (active) out.splice(at, 2, out[at + 1], out[at]);
+      // Neither faint callback announces anything today if the
+      // attacker has already fainted from its own move.
+      const first = active && out[at - 1]?.startsWith('|faint|') && out[at - 1].slice(7);
+      if (first && out.slice(0, at).findLast(line => line.startsWith('|move|'))?.startsWith(`|move|${first}|`)) {
+        out.splice(at + 1, 1);
+      } else if (active) out.splice(at, 2, out[at + 1], out[at]);
       if (late) {
         out.splice(i, 1);
         out.splice(from(out, active ? i + 1 : i, line => line.startsWith('|faint|')), 0, LATE_SWITCH);
@@ -497,6 +520,15 @@ function gen3(lines) {
     const entered = [];
     for (let k = i; k < last; k++) {
       const pokemon = out[k].split('|')[2];
+      // Spikes now precede the entrant's cure. Its status was still
+      // present when the simulator printed the damage.
+      const status = out[k].split('|')[4]?.split(' ')[1];
+      if (status) {
+        const cure = out.indexOf(`|-curestatus|${pokemon}|${status}|[msg]`, last);
+        if (cure >= last && cure < end) for (let j = cure + 1; j < end; j++) {
+          if (ownOf(pokemon)(out[j]) && out[j].startsWith('|-damage|')) out[j] = out[j].replace(/(\|\d+\/\d+)\|/, `$1 ${status}|`);
+        }
+      }
       const own = out.slice(last, end).filter(ownOf(pokemon));
       entered.push([out[k], own.sort((a, b) => WEATHER.test(a) - WEATHER.test(b))]);
     }
@@ -534,8 +566,15 @@ function gen3(lines) {
     const down = turn ? entered.findIndex(([line, own], k) => k < entered.length - 1 && own.includes(`|-damage|${line.split('|')[2]}|0 fnt|[from] Spikes`)) : -1;
     const loser = down >= 0 && entered[down][0].split('|')[2];
     if (loser && out[end] === `|faint|${loser}`) {
-      const next = from(out, end + 1, line => !/^\|(?:switch|move|turn|win|tie)\|/.test(line));
-      const relief = out[next]?.startsWith(`|switch|${loser.slice(0, 3)}`) ? from(out, next + 1, line => !NEXT_ACTION.test(line)) : next;
+      // A replacement can fall to the same entry hazard. Finish
+      // that side's requests before admitting the waiting opponent.
+      let next = end, relief;
+      do {
+        next = from(out, next + 1, line => !/^\|(?:switch|move|turn|win|tie)\|/.test(line));
+        relief = out[next]?.startsWith(`|switch|${loser.slice(0, 3)}`) ? from(out, next + 1, line => !NEXT_ACTION.test(line)) : next;
+        if (relief === next || out[relief] !== `|faint|${out[next].split('|')[2]}`) break;
+        next = relief;
+      } while (next < out.length);
       const before = entered.slice(0, down + 1).flat(2);
       if (relief > next || /^\|(?:win|tie)\|/.test(out[next] || '')) {
         const others = relief > next ? [...entered.slice(down + 1).flat(2), ...rest] : [];
@@ -817,15 +856,20 @@ function crowned(lines) {
 }
 
 // Until 7bb2fd186 slot effects were shuffled by side. A pair of
-// adjacent delayed attacks has two possible readings. Match the first
+// adjacent delayed attacks or heals has two possible readings. Match the first
 // announcement Showdown makes, leaving it to reproduce every line of
-// both hits. Never move an HP line without its own target and effect.
+// both effects. Never move an HP line without its own target and effect.
 export function delayedOrder(header, lines) {
-  if (!Array.isArray(header) || !header.includes('|gen|9') ||
-      !header.includes('|gametype|singles') && !header.includes('|gametype|doubles')) return;
+  if (!Array.isArray(header) || !header.includes('|gametype|singles') && !(header.includes('|gen|9') && header.includes('|gametype|doubles'))) return;
+  const heals = header.includes('|gen|3');
+  if (!heals && !header.includes('|gen|9')) return;
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
-  if (!(stamp > 0 && stamp * 1000 < Date.UTC(2025, 0, 28, 22, 51, 17))) return;
-  function hit(i) {
+  if (!(stamp > 0 && stamp * 1000 < SLOT_ORDER)) return;
+  function effect(i) {
+    if (heals) {
+      const who = recipient(lines[i]);
+      return who && { who, end: i + 1 };
+    }
     const [, who, move] = /^\|-end\|(p[12][ab]: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
     if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
@@ -838,8 +882,8 @@ export function delayedOrder(header, lines) {
   }
   const pairs = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].startsWith('|-end|')) continue;
-    const a = hit(i), b = a && hit(a.end);
+    if (!lines[i].startsWith(heals ? '|-heal|' : '|-end|')) continue;
+    const a = effect(i), b = a && effect(a.end);
     if (!b || a.who[1] === b.who[1]) continue;
     pairs.push([i, a.end, b.end]);
     i = b.end - 1;
@@ -988,7 +1032,9 @@ const shed = lines => lines.map((line, i) =>
 const FREED = Date.UTC(2025, 3, 18), OWN_END = /\|\[from\] (?:item: Leftovers|Leech Seed|brn|psn|tox|Nightmare|Curse)(?:\||$)/;
 function freed(lines) {
   const gen = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5));
-  if (!Number.isInteger(gen) || gen < 1 || gen > 5 || !playedBefore(lines, FREED)) return lines;
+  if (!Number.isInteger(gen) || gen < 1 || gen > 5) return lines;
+  const silentExit = playedBefore(lines, FREED);
+  if (!silentExit && !lines.some(line => line.startsWith('|-activate|') && line.includes('|[of] '))) return lines;
   const held = new Map(), out = [], place = who => String(who).split(':')[0];
   let acted = 0;
   for (const [i, line] of lines.entries()) {
@@ -998,6 +1044,16 @@ function freed(lines) {
         Dex.mod(`gen${gen}`).moves.get(what.slice(6)).volatileStatus === 'partiallytrapped') {
       held.set(who, { what: what.slice(6), by: of.slice(5), left: false });
     }
+    // A new volatile can release the target before the end of the turn.
+    // Ask which starts print that release, even after the trapper left.
+    if (kind === '-start' && held.has(who) && !lines[i + 1]?.startsWith(`|-end|${who}|`)) {
+      const start = Dex.mod(`gen${gen}`).conditions.get(what).onStart;
+      if (String(start).includes('[partiallytrapped]')) {
+        out.push(line, `|-end|${who}|${held.get(who).what}|[partiallytrapped]|[silent]`);
+        held.delete(who);
+        continue;
+      }
+    }
     if (kind === '-end' && line.includes('|[partiallytrapped]')) held.delete(who);
     if (['switch', 'drag', 'faint'].includes(kind)) {
       for (const [one, trap] of held) {
@@ -1006,7 +1062,7 @@ function freed(lines) {
       }
     }
     if (['move', 'switch', 'drag', 'cant', 'faint'].includes(kind)) acted = out.length;
-    if (kind === 'upkeep') for (const [one, { what, left }] of held) {
+    if (silentExit && kind === 'upkeep') for (const [one, { what, left }] of held) {
       if (!left) continue;
       const last = out.findLastIndex((line, k) => k > acted && line.split('|')[2] === one && OWN_END.test(line));
       // With no residual of its own, the old log cannot place the

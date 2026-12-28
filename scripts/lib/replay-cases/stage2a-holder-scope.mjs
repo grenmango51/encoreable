@@ -299,4 +299,46 @@ export default async ({ played, bench }) => {
     if (prevVR10 === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
     else process.env.ENCOREABLE_VERIFY_ROWS = prevVR10;
   }
+
+  // 11. Package 11 static guards (Mirror Herb, Rocky Helmet, Punching Glove,
+  // Safety Goggles) + moveChange shifted tables:
+  // (a) Calm Mind + Seismic Toss (contact, fixed damage) against Corviknight
+  // (holding ''): Mirror Herb and Rocky Helmet must NOT be treated as inert
+  // and must be refuted, while Punching Glove and Safety Goggles remain
+  // possible (statically proved inert).
+  const game11a = played('gen9ou', [
+    [{ species: 'Blissey', gender: 'F', ability: 'Natural Cure', item: '', nature: 'Calm', evs: { hp: 252, spd: 252 }, moves: ['Calm Mind', 'Seismic Toss'] }],
+    [{ species: 'Corviknight', ability: 'Pressure', item: '', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Protect', 'Roost'] }],
+  ], ['team 1', 'team 1'], [
+    ['move 1', 'move 1'], // Calm Mind boosts p1:0 SpA/SpD -> refutes Mirror Herb
+    ['move 2', 'move 2'], // Seismic Toss contacts p2:0 -> refutes Rocky Helmet
+  ], 1);
+  const p2Read11a = setsFromLog(game11a.observed, 'p2', game11a.formatid, { standIn: true, channel: 1 }).sets;
+  const r11a = await inferSpreads({ ...game11a, sets: [game11a.sets[0], p2Read11a], known: [true, false], battleDate: '2026-12-20' });
+  assert(r11a.complete, `expected complete rebuild for game11a, got ${r11a.stop}`);
+  const eq11a = r11a.equipment.get('p2:0');
+  assert(!eq11a.items.includes('Mirror Herb'), 'Mirror Herb must be refuted after foe Calm Mind');
+  assert(!eq11a.items.includes('Rocky Helmet'), 'Rocky Helmet must be refuted after contact Seismic Toss');
+  assert(eq11a.items.includes('Punching Glove'), 'Punching Glove must remain possible when p2:0 never used a punching move');
+  assert(eq11a.items.includes('Safety Goggles'), 'Safety Goggles must remain possible without powder/sandstorm/hail');
+  assert(r11a.pokemon.find(p => p.id === 'p2:0').contains(game11a.sets[1][0].evs, game11a.sets[1][0].nature, game11a.sets[1][0].ivs), 'real game11a p2:0 spread must survive');
+
+  // (b) Poison Powder against Corviknight (holding ''): Safety Goggles must
+  // NOT be treated as inert and must be refuted, while Mirror Herb, Rocky
+  // Helmet and Punching Glove remain possible.
+  const game11b = played('gen9ou', [
+    [{ species: 'Venusaur', ability: 'Overgrow', item: '', nature: 'Modest', evs: { hp: 252, spa: 252 }, moves: ['Poison Powder', 'Protect'] }],
+    [{ species: 'Corviknight', ability: 'Pressure', item: '', nature: 'Impish', evs: { hp: 252, def: 252 }, moves: ['Roost', 'Protect'] }],
+  ], ['team 1', 'team 1'], [
+    ['move 1', 'move 1'], // Poison Powder hits Corviknight -> refutes Safety Goggles
+  ], 1);
+  const p2Read11b = setsFromLog(game11b.observed, 'p2', game11b.formatid, { standIn: true, channel: 1 }).sets;
+  const r11b = await inferSpreads({ ...game11b, sets: [game11b.sets[0], p2Read11b], known: [true, false], battleDate: '2026-12-20' });
+  assert(r11b.complete, `expected complete rebuild for game11b, got ${r11b.stop}`);
+  const eq11b = r11b.equipment.get('p2:0');
+  assert(!eq11b.items.includes('Safety Goggles'), 'Safety Goggles must be refuted after Poison Powder hits');
+  for (const keptItem of ['Mirror Herb', 'Rocky Helmet', 'Punching Glove']) {
+    assert(eq11b.items.includes(keptItem), `${keptItem} must remain possible when its trigger never occurred`);
+  }
+  assert(r11b.pokemon.find(p => p.id === 'p2:0').contains(game11b.sets[1][0].evs, game11b.sets[1][0].nature, game11b.sets[1][0].ivs), 'real game11b p2:0 spread must survive');
 };

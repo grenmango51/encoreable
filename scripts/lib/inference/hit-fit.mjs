@@ -387,7 +387,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
     for (const hit of hits) {
       const used = !hit.reads.length && hits.findLast(x => x.turn < hit.turn && x.waits && x.amount === hit.amount);
-      if (used) Object.assign(hit, { reads: used.reads, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
+      if (used) Object.assign(hit, { reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
     }
     for (const hit of hits) {
       const who = `${hit.target.side.id} ${hit.target.name}`;
@@ -465,12 +465,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const left = (max, whole = line.max) => size(max) - (previous ? Math.round(spent * whole / line.max) : spent);
         const share = cut => (max, whole) => Math.max(1, cut(left(max, whole) * part / of));
         const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.maker.max) === (raised?.value ?? amount ?? -by)) : [];
-        if (cuts.length) line.gift = { ...broken.maker,
+        if (cuts.length) line.gift = { ...broken.maker, previous,
           amounts: (max, whole) => cuts.map(cut => (raised ? raised.apply(cut(max, whole)) : cut(max, whole))) };
       }
       // A drain or recoil off what was left of the Substitute can instead
       // tell us how much an earlier hit took, even when that hit printed no HP.
-      if (broken?.maker && !line.gift && broken.amount >= broken.behind && shown && last?.shown && line.now && line.now !== max) {
+      if (broken?.maker && broken.amount >= broken.behind && shown && last?.shown && line.now && line.now !== max) {
         const earlier = hits.findLast(x => x.at < broken.at && x.maker === broken.maker && x.behind - x.amount === broken.behind);
         const gained = line.by > 0, [part, of] = (gained ? broken.drain : broken.recoil) || [];
         if (earlier && part && !(gained && FULL.test(tokenOf(line.line)))) {
@@ -483,6 +483,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const amount = [step(left)].flat();
             if (amount.some(x => x >= from && x <= to)) fits.push(earlier.behind - left);
           }
+          // Keep the paired maxima when the same attacker can scale
+          // the earlier hit too. Otherwise prefer the earlier hit unless
+          // the Substitute changed hands.
+          if (fits.length && !line.gift?.previous && broken.maker.who === `${broken.target.side.id} ${broken.target.name}`) delete line.gift;
           if (fits.length) earlier.spent = { turn: line.turn, index: line.index, gained, leaves: true,
             takes: [Math.min(...fits) / earlier.max, Math.max(...fits) / earlier.max] };
         }
@@ -685,6 +689,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }, amounts: (times, stats, rest = 1) => [[Math.floor(amountAt(stats?.[0] ?? raises?.value) * rest + 1e-6)]] } }) });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
+    const sustained = new Map();
     for (const hit of hits) {
       if (!hit.behind || !starts.has(hit.turn)) continue;
       const who = `${hit.target.side.id} ${hit.target.name}`;
@@ -698,6 +703,18 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] };
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1 });
+      if (hit.maker && shown[1] === 'activate') {
+        // If this hit broke it too soon, make room by shrinking the
+        // earlier hits on the same Substitute in proportion as well.
+        const group = sustained.get(hit.maker) || [];
+        group.push({ row: found.at(-1), amount: hit.amount });
+        sustained.set(hit.maker, group);
+        if (group.length > 1 && played[1] === 'end') {
+          const total = group.reduce((sum, h) => sum + h.amount, 0);
+          const scale = (total - hit.amount + hit.behind - 1) / total;
+          for (const { row, amount } of group) row.takes[1] = amount * scale / row.max;
+        }
+      }
     }
     // A move that only reaches a target with more HP than its user's (Endeavor) says which of
     // the two had more, and with it how many times the one maximum is the other.
@@ -1250,7 +1267,7 @@ function dice(seed) {
  * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, only, jointHP, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, only, jointHP, refitPower = false, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -1270,17 +1287,28 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const lowered = evs => STAT_IDS.filter(s => evs[s] < 0).length;
   // Each as high as the type allows, for as many EVs less, leaves the most to invest.
   const typeOf = ivs => model.dex.getHiddenPower({ ...Object.fromEntries(STAT_IDS.map(s => [s, training.ivCap])), ...ivs }).type;
-  const raised = set => STAT_IDS.reduce((set, s) => {
-    const iv = set.ivs?.[s] ?? training.ivCap, top = under && training.ivsOf?.(set, s).at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
+  // The damage rows were read with this move power. A stat refit
+  // that restores full power would no longer describe the same hit.
+  const attackers = new Set(hits.map(hit => hit.raises?.slot));
+  const fittingIVs = (slot, set, stat) => {
+    const own = set.ivs?.[stat] ?? training.ivCap;
+    if (!refitPower && model.gen < 6 && attackers.has(slot) && set.moves?.some(m => model.dex.moves.get(m).id === 'hiddenpower')) {
+      const same = training.ivsOf?.(set, stat, true).filter(iv => !((iv ^ own) & 2));
+      if (same?.length) return same;
+    }
+    return training.ivsOf?.(set, stat);
+  };
+  const raised = (slot, set) => STAT_IDS.reduce((set, s) => {
+    const iv = set.ivs?.[s] ?? training.ivCap, top = under && fittingIVs(slot, set, s)?.at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
     return top > iv && ev >= 0 && typeOf(ivs) === typeOf(set.ivs) ? { ...set, evs: { ...set.evs, [s]: ev }, ivs } : set;
   }, set);
   // An event leaves only some of them to choose from, and then the nearest of those counts.
-  const ivAt = ({ set, legal }, s, v) => {
+  const ivAt = ({ slot, set, legal }, s, v) => {
     const iv = training.ivCap + Math.min(0, v) / step;
     if (!training.ivsOf) return iv;
     if (!legal.has(s)) {
       const typed = model.gen < 7 && set.moves?.some(move => model.dex.moves.get(move).id.startsWith('hiddenpower')), own = set.ivs?.[s] ?? training.ivCap;
-      legal.set(s, training.ivsOf(set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
+      legal.set(s, fittingIVs(slot, set, s).filter(iv => !typed || (iv ^ own) % 2 === 0));
     }
     return legal.get(s).reduce((best, x) => (Math.abs(x - iv) < Math.abs(best - iv) ? x : best));
   };
@@ -1289,10 +1317,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!slot || slot.pinned || only && slot !== only) return null;
     if (!states.has(slot)) {
       const guess = sets[slot.s][slot.i], given = training.settled?.(guess) ?? guess, own = kindOf(given.nature), held = maxima?.has(slot);
-      const least = -under, set = raised(given);
+      const least = -under, set = raised(slot, given);
       // The highest that the type allows takes nothing off.
       const invested = (s, ev) => {
-        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== training.ivsOf?.(set, s).at(-1) ? training.ivCap - iv : 0;
+        const iv = set.ivs?.[s] ?? training.ivCap, less = least && iv !== fittingIVs(slot, set, s)?.at(-1) ? training.ivCap - iv : 0;
         return less ? ev - ev % step - less * step : ev;
       };
       const evs = Object.fromEntries(STAT_IDS.map(s => [s, invested(s, set.evs[s] || 0)])), first = { ...evs };

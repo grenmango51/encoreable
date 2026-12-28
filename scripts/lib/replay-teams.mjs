@@ -207,9 +207,6 @@ export function teamInLogOrder(formatid, packed, seen, side, party = team => tea
   const dex = Dex.forFormat(formatid);
   const left = checkedTeam(formatid, Teams.unpack(packed), side);
   const ordered = seen.map(mon => {
-    // When grading a blind roster, this position belongs to an unseen
-    // member. Match all the visible species before filling the gaps.
-    if (mon.boxes?.species === 'assumed') return null;
     // The validator can choose an internal forme with the same public
     // details. A wildcard preview can also conceal a whole family of
     // formes until its first switch-in.
@@ -222,7 +219,6 @@ export function teamInLogOrder(formatid, packed, seen, side, party = team => tea
     return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
       gender: mon.gender || set.gender };
   });
-  for (const [i, mon] of ordered.entries()) if (!mon) ordered[i] = left.shift();
   // Event and transfer restrictions can also concern gender or shininess.
   // Validate the team that will actually be handed to the simulator.
   return Teams.pack(checkedTeam(formatid, party([...ordered, ...left]), side));
@@ -388,7 +384,8 @@ function legalFillers(validator, team) {
   const valid = team => !validator.validateTeam(team.map(set => ({
     ...copySet(set), nature: 'Serious', evs: { hp: 1 },
   })))?.length;
-  if (!team.some(m => m.boxes.standIns.length) || valid(team)) return team;
+  const optional = set => set.item && set.boxes.item === 'assumed';
+  if (!team.some(m => m.boxes.standIns.length || optional(m)) || valid(team)) return team;
   const subset = (set, moves) => Object.defineProperty({ ...set, moves }, 'boxes', {
     value: { ...set.boxes, standIns: set.boxes.standIns.filter(m => moves.includes(m)) },
   });
@@ -397,15 +394,27 @@ function legalFillers(validator, team) {
     return subset(set, required.length ? required : set.moves.slice(0, 1));
   });
   if (!valid(result)) {
-    const conflict = rejectedTeam(validator, team);
-    if (conflict) throw refused(validator, conflict);
-    return team;
+    // Two individually legal guesses can break a team clause together.
+    // Try the same revealed moves without optional items, then restore
+    // each item the validator accepts before adding moves back.
+    const guesses = result.filter(optional).map(set => [set, set.item]);
+    for (const [set] of guesses) set.item = '';
+    if (!valid(result)) {
+      const conflict = rejectedTeam(validator, team);
+      if (conflict) throw refused(validator, conflict);
+      return team;
+    }
+    for (const [set, item] of guesses) {
+      set.item = item;
+      if (!valid(result)) set.item = '';
+    }
   }
   for (const [i, set] of team.entries()) {
     for (const move of set.boxes.standIns) {
       const current = result[i];
       if (current.moves.includes(move)) continue;
       result[i] = subset(set, [...current.moves, move]);
+      result[i].item = current.item;
       if (!valid(result)) result[i] = current;
     }
   }
