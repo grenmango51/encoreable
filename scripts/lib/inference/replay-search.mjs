@@ -3220,6 +3220,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (locked && await tryChange(slot, { moves, item: '' }, base)) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
+      // The move that replaced this choice still had to precede it.
+      // At the same priority, try changing that user's Speed too.
+      if (!later && line[1] === 'move') {
+        const d = difference(base);
+        const before = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|') && l.split('|')[4] === line[2]);
+        const by = before && mover(before, d);
+        if (by && by !== slot && !by.pinned) {
+          const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
+          for (const patch of extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training)) {
+            if (known.includes(at) && await tryChange(by, patch, base)) return true;
+            for (const move of kinds.values()) if (places(move.id).includes(at) &&
+              await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+          }
+        }
+      }
       // With an ordinary one it can still be in the wrong place by its Speed alone.
       const ordinary = [...kinds.values()].sort((a, b) => Math.abs(places(a.id)[1]) - Math.abs(places(b.id)[1])).slice(0, 2);
       const model = ordinary.length && new Battle({ formatid });
