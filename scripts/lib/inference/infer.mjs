@@ -5666,7 +5666,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
           const started = groups.length;
           let union = task.union;
-          const pieces = task.pieces ??= [];
+          const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true };
           while (groups.length) {
             const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
@@ -5710,9 +5710,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               }
               continue targets;
             }
-            if (!task.retry) pieces.push({ pool, left, knowledge: read.focusKn });
             if (!union) union = cloneOneKn(read.focusKn);
             else uniteKnowledge(union, read.focusKn);
+            // A group that kept most spreads can hide a stronger cut
+            // the rest agree on. For a second complete cover keep the
+            // sharper answers and split the broad groups.
+            if (task.retry) continue;
+            if (pool?.length > 1 && left * 2 >= before) next.groups.push(...split(pool));
+            else if (!next.union) next.union = read.focusKn;
+            else uniteKnowledge(next.union, read.focusKn);
           }
           if (!union) continue;
           tighten(union);
@@ -5721,18 +5727,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           prunedBaseKn.set(pid, bound);
           for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
           count('closed grouped item reads narrowed');
-          // One barely informative group can hide a stronger cut the
-          // others agree on. Split only the weakest groups after all the
-          // first covers. A second union must still cover every item.
-          if (task.retry || remaining * 2 < before || !pieces.some(p => p.pool?.length > 1 && p.left >= remaining)) continue;
-          const next = [];
-          let kept;
-          for (const { pool, knowledge, left } of pieces) {
-            if (pool?.length > 1 && left >= remaining) next.push(...split(pool));
-            else if (!kept) kept = knowledge;
-            else uniteKnowledge(kept, knowledge);
-          }
-          if (next.length && kept) refine.push({ s, i, pid, abilities, groups: next, union: kept, retry: true });
+          if (remaining * 2 >= before && next.groups.length && next.union) refine.push(next);
         }
         count('closed grouped item reads events', eventsNow() - groupEvents);
       }
