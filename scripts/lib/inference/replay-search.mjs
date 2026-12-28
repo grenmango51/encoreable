@@ -5518,8 +5518,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const read = await hitsOf(start, diff);
           const back = read.hits.some(hit => hit.target === by && getters.has(hit.given?.slot));
           const gifts = new Map(), key = `${by.side} ${by.name}`;
+          const missed = read.missedHP(key);
           for (const one of theirs) {
-            const amount = Math.max(1, Math.floor(one.max * part + 1e-9)), wrong = one.wrong(one.max);
+            const amount = Math.max(1, Math.floor(one.max * part + 1e-9));
+            const wrong = one.wrong(one.max) + missed(one.max);
             if (!gifts.has(amount)) gifts.set(amount, []);
             gifts.get(amount).push({ ...one, wrong, amount });
           }

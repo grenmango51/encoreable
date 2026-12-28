@@ -795,7 +795,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
-    return { hits: found, lines, ranks, turned, paces: [...paces.values()], reversed, overtaken: Boolean(overtaken), chains, splits };
+    // A recovery between appearances can connect two runs of
+    // displayed HP. Count each uninterrupted history just once.
+    const missedHP = who => {
+      const starts = lines.filter(line => line.who === who && !line.step && line.stay.steps.length);
+      return max => starts.filter(line => !wholes(line, max)).length;
+    };
+    return { hits: found, lines, missedHP, ranks, turned, paces: [...paces.values()], reversed, overtaken: Boolean(overtaken), chains, splits };
   } finally { stream.destroy(); await drain; }
 }
 
