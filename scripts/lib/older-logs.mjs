@@ -1489,12 +1489,19 @@ function counted(lines) {
   });
 }
 
-// Some other servers show an Air Balloon before how many of its holder's side have fallen.
-function fallenFirst(lines) {
+// Some servers show an Air Balloon before the entry hazard (with
+// its setter named) and before the count of fallen teammates.
+function balloonOnEntry(lines) {
   const out = lines.slice();
   for (let i = 0; i < out.length; i++) {
     const holder = /^\|-item\|([^|]*)\|Air Balloon$/.exec(out[i])?.[1];
-    if (holder && out[i + 1] === `|-activate|${holder}|ability: Supreme Overlord` && out[i + 2]?.startsWith(`|-start|${holder}|fallen`)) out.splice(i, 0, ...out.splice(i + 1, 2));
+    if (!holder) continue;
+    const [, hit, cause] = /^\|-damage\|([^|]+)\|[^|]+\|\[from\] ([^|]+)\|\[of\] /.exec(out[i + 1]) || [];
+    if (hit === holder && out[i - 1]?.startsWith(`|switch|${holder}|`) && Dex.conditions.get(cause).onSwitchIn) {
+      [out[i], out[i + 1]] = [out[i + 1], out[i]];
+      i++;
+    }
+    if (out[i + 1] === `|-activate|${holder}|ability: Supreme Overlord` && out[i + 2]?.startsWith(`|-start|${holder}|fallen`)) out.splice(i, 0, ...out.splice(i + 1, 2));
   }
   return out;
 }
@@ -1608,5 +1615,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
