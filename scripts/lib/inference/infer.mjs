@@ -5643,7 +5643,31 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { items, statefulItems, abilities } = scout[pid];
           return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
-        targets: for (const task of agenda) {
+        // Even a singleton pool includes the rebuild's item. If the
+        // groups fail to narrow, use the remaining budget to finish
+        // an earlier partition instead. Keep each narrower class and
+        // ask about every other item alone, across all its abilities
+        // and natures. No partial union reaches the holder.
+        const unfinished = [];
+        function* attempts() {
+          yield* agenda;
+          for (const task of unfinished) {
+            if (!withinGroups()) return;
+            const before = spreadsLeft(prunedBaseKn.get(task.pid));
+            const classes = equipClasses.get(task.pid);
+            const wide = classes.filter(c => spreadsLeft(c.knowledge) >= before);
+            const rest = new Set(wide.flatMap(c => c.items));
+            if (!rest.size || rest.size > MAX_EQUIP_CLASSES || wide.length === classes.length) continue;
+            let union;
+            for (const c of classes) if (!wide.includes(c)) {
+              if (!union) union = cloneOneKn(c.knowledge);
+              else uniteKnowledge(union, c.knowledge);
+            }
+            count('closed item groups retried with classes');
+            yield { ...task, groups: [...rest].map(item => ({ item })), union, retry: true };
+          }
+        }
+        targets: for (const task of attempts()) {
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
@@ -5666,7 +5690,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             }
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until,
+              focusSet: focusSetFor(pid), maxPasses: 1, naturePasses: Boolean(task.retry),
             });
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
@@ -5681,7 +5706,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
                 count('closed item groups split');
                 groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
                 agenda.push({ ...task, union });
-              }
+              } else if (!task.retry) unfinished.push(task);
               continue targets;
             }
             if (!union) union = read.focusKn;
