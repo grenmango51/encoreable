@@ -5660,15 +5660,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A hit can transfer the user's remaining HP. Its earlier rounded
       // display may stand for several values distinguishable here.
-      if (want[1] === '-damage' && Number.isFinite(best.score[2])) {
-        const previous = turns[diff.turn][diff.index - 1]?.split('|');
+      if (['-damage', '-heal'].includes(want[1]) && Number.isFinite(best.score[2])) {
+        // The transfer itself can round alike until a later residual.
+        const lines = turns[diff.turn];
+        const at = tagsOf(diff.expected).from ? lines.slice(0, diff.index).findLastIndex(line =>
+          line.startsWith(`|-damage|${want[2]}|`) && !tagsOf(line).from) : diff.index;
+        const previous = lines[at - 1]?.split('|');
         if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
           const { hits, splits } = await hitsOf(best, diff);
-          const transfer = hits.find(h => h.turn === diff.turn && h.index === diff.index);
+          const transfer = hits.find(h => h.turn === diff.turn && h.index === at);
           const giver = transfer?.given?.slot;
           // Preserve an earlier hit on the giver while the target's maximum
           // is still free. The repair order can revisit both together.
-          const keep = transfer?.target && !transfer.target.pinned && !transfer.target.max &&
+          const keep = at === diff.index && transfer?.target && !transfer.target.pinned && !transfer.target.max &&
             order !== 'repair' && hits.some(h => h.target === giver);
           if (giver && !giver.pinned && !giver.max && !keep) {
             const nearby = slot => nearbyHp(formatid, best.sets[slot.s][slot.i], training);
@@ -5677,7 +5681,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // Where the HP came from a shared change, both maxima can
             // have to move together to keep the two earlier displays.
             const pair = splits.findLast(pair => pair.some(x => x.slot === giver));
-            const other = pair?.find(x => x.slot !== giver)?.slot;
+            const other = at !== diff.index ? transfer.target : pair?.find(x => x.slot !== giver)?.slot;
             if (other && !other.pinned && !other.max) {
               for (const partner of nearby(other).slice(0, 4)) {
                 if (await tryChange(other, partner)) break experiments;
