@@ -1050,10 +1050,15 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const earlier = adjacent && !same && prior.axis && rec.links?.get(prior.axis.stat);
   const reached = earlier && earlier.maximum === maximum && earlier.axis.space === prior.axis.space ?
     maximum.values.map(() => 0n) : null;
-  const paths = reached && !roll && maximum.values.map(() => new Map());
+  // Keep the two masks together through the exact intermediate HP.
+  // A pair that works at each transition separately may still need
+  // two different values for the same point in the history.
+  const partner = !roll && adjacent && prior.maximum === maximum && (reached ? prior.axis : same && prior.partner);
+  const extend = partner && prior.pairs && (same || prior.partner.space === axis.space);
+  let pairs = partner && maximum.values.map(() => new Map());
   const trail = roll || (same && prior?.trail) ?
     { roll, adjacent, prior: same ? prior?.trail : null, steps: new Map() } : null;
-  const remember = () => chains.set(rec, { at, next, union, axis, trail });
+  const remember = () => chains.set(rec, { at, next, union, axis, trail, maximum, partner: pairs && partner, pairs });
   return {
     remember,
     proposal: () => ({ axis, maximum, support: union, trail }),
@@ -1064,10 +1069,21 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const max = maximum.values[i];
       if (same && prior) mask &= (adjacent ? prior.next.get(max)?.get(first) : prior.union.get(max)) ?? 0n;
       if (!mask) return;
-      if (reached) {
-        const before = prior.next.get(max)?.get(first) ?? -1n;
-        reached[i] |= before;
-        if (paths) paths[i].set(before, (paths[i].get(before) || 0n) | mask);
+      if (reached) reached[i] |= prior.next.get(max)?.get(first) ?? -1n;
+      if (pairs) {
+        if (!pairs[i].has(last)) pairs[i].set(last, new Map());
+        const out = pairs[i].get(last);
+        const add = (a, b) => { if (b) out.set(a, (out.get(a) || 0n) | b); };
+        if (extend) {
+          const from = prior.pairs[i].get(first);
+          if (!from) pairs = null;
+          else for (const [a, b] of from) {
+            if (same) add(a, b & mask);
+            else add(b, a & mask);
+          }
+        } else add(prior.next.get(max)?.get(first) ?? -1n, mask);
+        // Abandon only this joint reading if the paths fan out.
+        if (out.size > 32) pairs = null;
       }
       if (trail) {
         if (!trail.steps.has(max)) trail.steps.set(max, []);
@@ -1087,7 +1103,18 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       if (!control || axis && !(control & storedBit(axis.own))) return false;
       if (reached && (reached[maximum.values.indexOf(maxhp)] & storedBit(prior.axis.own))) {
         earlier.support = earlier.support.map((mask, j) => mask & reached[j]);
-        if (paths) rec.endpoints = atEndpoint(maximum, prior.axis, axis, paths, rec.endpoints);
+      }
+      if (pairs) {
+        const here = pairs[maximum.values.indexOf(maxhp)].get(hp);
+        if (!here || ![...here].some(([a, b]) => (a & storedBit(partner.own)) && (b & storedBit(axis.own)))) pairs = null;
+        else {
+          const paths = pairs.map(byHP => {
+            const rows = new Map();
+            for (const states of byHP.values()) for (const [a, b] of states) rows.set(a, (rows.get(a) || 0n) | b);
+            return rows;
+          });
+          rec.endpoints = atEndpoint(maximum, partner, axis, paths, rec.endpoints);
+        }
       }
       remember();
       if (axis) {

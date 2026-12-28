@@ -52,4 +52,9 @@ export default async ({ played }) => {
   const combined = { def: 40, spd: 128 };
   assert(acceptsEVs(kn, combined, 'Calm', {}));
   assert(!acceptsEVs(linked, combined, 'Calm', {}));
+  // Each pair of consecutive hits works separately. Two roll paths
+  // reach the second display, neither continues through the third.
+  const interrupted = { def: 36, spd: 208 };
+  assert(acceptsEVs(kn, interrupted, 'Calm', {}));
+  assert(!acceptsEVs(linked, interrupted, 'Calm', {}));
 };
