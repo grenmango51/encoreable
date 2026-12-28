@@ -5816,6 +5816,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
+    // A series of recoveries can rule out the maximum even when each
+    // display works alone. Refit the rolls of the holder at a maximum
+    // that prints the whole series before disturbing other spreads.
+    const solveRecovery = async (model, read, start, reach) => {
+      const last = read.lines.at(-1), slot = last?.slot;
+      if (!training.evs || last?.kind !== '-heal' || !slot || slot.pinned || slot.max || !last.step) return;
+      const missed = read.missedHP(last.who);
+      if (!missed(last.max)) return;
+      const lines = read.lines.filter(line => line.who === last.who);
+      const set = start.sets[slot.s][slot.i];
+      let tries = 0;
+      for (const patch of nearbyHp(formatid, set, training, Infinity)) {
+        if (missed(fullHp({ ...set, ...patch }))) continue;
+        const sets = replace(start.sets, slot, patch);
+        if (!rollsFor(model, { lines }, start.built.dice, sets, start.sets, training)) continue;
+        const trial = await testFit(model, { lines }, start, sets, 'rolls');
+        if (trial && reach(trial) || done()) return true;
+        if (++tries >= 4) return;
+      }
+    };
     // An earlier hit may have taken its power from Speed. To change
     // the other hits without losing that one, try both stats together.
     let retriedRolls = false;
@@ -5876,7 +5896,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (rolled.reached || done()) return top;
             if (trial === best && !retriedRolls && Number.isFinite(trial.score[2])) {
               retriedRolls = true;
-              if (await solveCover(model, read, trial, reach) || await solvePower(model, read, trial, reach)) return top;
+              if (await solveCover(model, read, trial, reach) || await solvePower(model, read, trial, reach) ||
+                  await solveRecovery(model, read, trial, reach)) return top;
             }
             // With both orders visible, taking points for Speed can
             // spoil an earlier hit. Refit that one holder with its item
