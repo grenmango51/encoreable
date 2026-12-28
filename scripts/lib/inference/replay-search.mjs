@@ -6879,6 +6879,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = await test(replace(best.sets, slot, { item }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
+          // Restoring the targets can displace an item that
+          // accounted for an earlier hit. Refit it with the new item.
+          if (!further() && readable(trial)) await solveHits(trial);
           if (!further() && (arriving(difference(trial)) || actorsOf(difference(trial)).includes(slot))) await placed({ trial, moved: [] });
           if (further()) break experiments;
         }
