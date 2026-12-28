@@ -1002,22 +1002,34 @@ function supportingRolls(trail, max, k) {
 // later values with which it shares an endpoint. Only add a family
 // when some maximum really needs the distinction, and at most one
 // per holder to bound its cross product with the held item reading.
-function atEndpoint(maximum, first, second, paths) {
+function atEndpoint(maximum, first, second, paths, prior) {
+  // A later pair of hits can compare the same two stats in reverse.
+  // Intersect at the same maximum before grouping, so repeated hits
+  // never create a second family of branches.
+  const left = prior?.axes[1].space === first.space ? 1 : 0;
+  if (prior && (prior.maximum !== maximum || prior.axes[left].space !== first.space ||
+      prior.axes[1 - left].space !== second.space)) return prior;
   let width = 0;
   const products = [];
-  for (const pairs of paths) {
+  for (const [j, pairs] of paths.entries()) {
     const groups = new Map();
     for (let i = 0; i < first.space.values.length; i++) {
       const bit = storedBit(i);
       let mask = 0n;
       for (const [earlier, later] of pairs) if (earlier & bit) mask |= later;
+      if (mask && prior) {
+        let support = 0n;
+        for (const row of prior.products[j]) if (row[left] & bit) support |= row[1 - left];
+        mask &= support;
+      }
       if (mask) groups.set(mask, (groups.get(mask) || 0n) | bit);
     }
-    if (groups.size > 8) return;
+    if (groups.size > 8) return prior;
     width = Math.max(width, groups.size);
     products.push(Array.from(groups, ([right, left]) => [left, right]));
   }
-  if (width > 1) return packedBranches(maximum, [first, second], products, sequence(width));
+  if (width > 1 || prior && width) return { maximum, axes: [first, second], products, width };
+  return prior;
 }
 
 // Each compatible HP value remembers which values of one stored
@@ -1038,7 +1050,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const earlier = adjacent && !same && prior.axis && rec.links?.get(prior.axis.stat);
   const reached = earlier && earlier.maximum === maximum && earlier.axis.space === prior.axis.space ?
     maximum.values.map(() => 0n) : null;
-  const paths = reached && !rec.endpoints && !roll && maximum.values.map(() => new Map());
+  const paths = reached && !roll && maximum.values.map(() => new Map());
   const trail = roll || (same && prior?.trail) ?
     { roll, adjacent, prior: same ? prior?.trail : null, steps: new Map() } : null;
   const remember = () => chains.set(rec, { at, next, union, axis, trail });
@@ -1075,7 +1087,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       if (!control || axis && !(control & storedBit(axis.own))) return false;
       if (reached && (reached[maximum.values.indexOf(maxhp)] & storedBit(prior.axis.own))) {
         earlier.support = earlier.support.map((mask, j) => mask & reached[j]);
-        if (paths) rec.endpoints = atEndpoint(maximum, prior.axis, axis, paths);
+        if (paths) rec.endpoints = atEndpoint(maximum, prior.axis, axis, paths, rec.endpoints);
       }
       remember();
       if (axis) {
@@ -2495,7 +2507,10 @@ function readTraining(context) {
             (kn.axes ||= []).push({ stat, groups });
           }
         }
-        if (rec.endpoints) (kn.axes ||= []).push(...rec.endpoints);
+        if (rec.endpoints) {
+          const { maximum, axes, products, width } = rec.endpoints;
+          (kn.axes ||= []).push(...packedBranches(maximum, axes, products, sequence(width)));
+        }
         const change = cut(rec, before, context.summaries);
         if (change.after < change.before) events.push({
           turn: battle.turn, what: `${rec.name}'s linked investments`,
