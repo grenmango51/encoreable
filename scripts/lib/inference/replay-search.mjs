@@ -1426,6 +1426,11 @@ function pacedBy(who, diff, turns, slots) {
   return slots.find(x => x.side === identSide(name) && x.name === identName(name));
 }
 
+function missedCover(diff) {
+  const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
+  return held && fell && held[1] !== fell[1] && held[2] === fell[2] && held;
+}
+
 // The hit behind a differing HP display: who dealt it, who took it, and how
 // many times larger the damage has to be before some roll shows the loss: just
 // so, halfway, and by as much as leaves only the last roll. A drain or a recoil
@@ -1436,8 +1441,8 @@ function missedHit({ built }, diff, turns, slots) {
   if (!diff.expected) return;
   const [, kind, who, wanted] = String(diff.expected).split('|');
   const tags = tagsOf(diff.expected);
-  const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
-  if (held && fell && held[1] !== fell[1] && held[2] === fell[2]) {
+  const held = missedCover(diff);
+  if (held) {
     const more = held[1] === 'end';
     return { target: slots.find(x => x.side === identSide(who) && x.name === identName(who)), more,
       steps: more ? [1.08, 1.2, 1.4] : [0.93, 0.85, 0.7] };
@@ -6843,37 +6848,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) break experiments;
         }
       }
-      // If the Substitute itself broke too soon or too late, try the
-      // maker's HP endpoint. Keep it while refitting any earlier hits.
-      if (want[3] === 'Substitute' && got[3] === want[3] && want[2] === got[2] &&
-          want[1] !== got[1] && [want, got].every(p => ['-activate', '-end'].includes(p[1]))) {
-        const maker = makerBefore(turns, diff.turn, diff.index, want[2]);
-        const slot = maker && shownBy(maker);
-        if (slot && !slot.pinned && !slot.max) {
-          const set = best.sets[slot.s][slot.i];
-          const patch = extremes(slot, set, 'hp', validator.dex, set.nature, training)[want[1] === '-end' ? 1 : 0];
-          const trial = await test(replace(best.sets, slot, patch), best);
-          if (trial && better(trial.score, next.score)) next = trial;
-          if (!further() && trial && trial.score[0] < diff.turn && readable(trial)) {
-            const passes = [[false, true], [false, false]];
-            const fit = await solveHits(trial, passes);
-            if (!further() && !done() && fit.score[0] < diff.turn) {
-              // An earlier transfer onto the maker may now need
-              // a different maximum on the other participant, too.
-              const d = difference(fit);
-              const who = d.expected?.startsWith('|-heal|') && drained(turns[d.turn]?.[d.index - 1], d.expected);
-              const giver = who && shownBy(who);
-              if (giver && !giver.pinned && !giver.max && Number.isFinite(fit.score[2])) {
-                const set = fit.sets[giver.s][giver.i];
-                const high = gainOff(d, turns)?.[0] > 1;
-                const change = extremes(giver, set, 'hp', validator.dex, set.nature, training)[high ? 0 : 1];
-                const both = await test(replace(fit.sets, giver, change), fit, 'redraw');
-                if (both) await solveHits(both, passes);
-              }
-            }
+      // If the Substitute broke too soon or too late, refit earlier
+      // hits with the maker's maximum held at the appropriate end.
+      const cover = missedCover(diff);
+      if (cover) {
+        const endpoint = async (base, who, high, retry) => {
+          const slot = who && shownBy(who);
+          if (!slot || slot.pinned || slot.max || done()) return;
+          const set = base.sets[slot.s][slot.i];
+          const patch = extremes(slot, set, 'hp', validator.dex, set.nature, training)[high ? 0 : 1];
+          const trial = await test(replace(base.sets, slot, patch), base, retry);
+          if (!trial) return;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && trial.score[0] < diff.turn && readable(trial)) {
+            return solveHits(trial, [[false, true], [false, false]]);
           }
-          if (further()) break experiments;
+        };
+        const fit = await endpoint(best, makerBefore(turns, diff.turn, diff.index, cover[2]), cover[1] === 'activate');
+        // An earlier transfer onto the maker may now need a different
+        // maximum on the other participant, too.
+        if (fit && !further() && fit.score[0] < diff.turn && Number.isFinite(fit.score[2])) {
+          const d = difference(fit);
+          const giver = d.expected?.startsWith('|-heal|') && drained(turns[d.turn]?.[d.index - 1], d.expected);
+          if (giver) await endpoint(fit, giver, gainOff(d, turns)?.[0] > 1, 'redraw');
         }
+        if (further()) break experiments;
       }
       if (!Number.isFinite(best.score[2]) && String(diff.actual).startsWith('|-')) {
         const made = await tryBest();
