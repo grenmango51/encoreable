@@ -5708,7 +5708,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // The others that an order ties to one of these two, with each item that changes their Speeds and by how much.
     const besideOf = ({ fast, slow }, paces, sets) => {
       const beside = new Map(paces.flatMap(pace => (pace.slow.slot === fast.slot ? [[pace.fast.slot, 1]] : pace.fast.slot === slow.slot ? [[pace.slow.slot, -1]] : [])));
-      return [...beside].filter(([slot]) => slot && !slot.pinned && slot !== fast.slot && slot !== slow.slot).flatMap(([slot, way]) => paceChanges(slot, way, sets));
+      const others = [...beside].filter(([slot]) => slot && !slot.pinned && slot !== fast.slot && slot !== slow.slot);
+      // Before removing a third holder's item and disturbing an
+      // earlier hit, try the empty slot on the actor that was late.
+      if (others.some(([slot]) => sets[slot.s][slot.i].item) && fast.slot && !fast.slot.pinned && !sets[fast.slot.s][fast.slot.i].item) {
+        others.unshift([fast.slot, 1]);
+      }
+      return others.flatMap(([slot, way]) => paceChanges(slot, way, sets));
     };
     // Where no spreads fit all the hits, one of them can be the work of another one: note each time
     // in the field that could have been an Illusion, and without which they fit (`doubts.asked`, by
