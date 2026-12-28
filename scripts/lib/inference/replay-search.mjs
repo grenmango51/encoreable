@@ -2759,6 +2759,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const keptAway = async (slot, trial) => {
       const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       const d = difference(trial), actors = actorsOf(d);
+      // An ability explaining the later effectiveness can bring
+      // out an earlier survival effect. Try a smaller hit with
+      // the new ability before giving it up.
+      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:activate|ability|enditem)\|/.test(d.actual) &&
+          [diff.expected, diff.actual].some(l => /^\|-(?:resisted|supereffective|immune)\|/.test(l))) {
+        await solveHits(trial);
+        if (further()) return true;
+      }
       // Restoring priority can put this user ahead of a stopped
       // action, or make its own earlier flinch appear too soon.
       if (actors[1] === slot && priority(trial.sets[slot.s][slot.i]) &&
@@ -5993,7 +6001,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // One that goes by the user's HP has no roll to read a direction from.
             const [want, got] = [d.expected, d.actual].map(line => parseFloat(String(line).split('|')[3]));
             // A heal by a stat or by another one's maximum has none either.
-            const at = hitAt(d), missed = at?.weighed !== undefined ? at.weighed !== null && { more: at.weighed } :
+            const at = hitAt(d), missed = at?.held ? { more: false } : at?.weighed !== undefined ? at.weighed !== null && { more: at.weighed } :
               at?.leaves !== undefined || at?.gained ? want !== got && { more: want < got === !at.gained } : missedHit(trial, d, turns, slots);
             const back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
             const hit = hitAt(back ? back.diff : d);
