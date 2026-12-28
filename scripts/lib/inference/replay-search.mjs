@@ -1771,8 +1771,13 @@ export function unshownBy(formatid, set, shares, slot, turns) {
     for (const [i, line] of shown.entries()) {
       const p = line.split('|'), last = token, held = hidden;
       token = hpToken(p);
-      const all = displays.get(token) || [];
-      if (survived[i] && all.length && !all.includes(survived[i])) wrong++;
+      let all = displays.get(token) || [];
+      // Carry the HP this trial's survival effect left into the next
+      // recovery. A percentage can cover several starting values.
+      if (survived[i] && all.length) {
+        if (all.includes(survived[i])) all = [survived[i]];
+        else wrong++;
+      }
       if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
       hidden = all;
       // Below a hundred HP some percentages are never shown at all.
