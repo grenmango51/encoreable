@@ -1082,23 +1082,29 @@ function breaksHealth(line, rec, byIdent) {
   return !actor || actor === rec;
 }
 
-// Work from two printed displays of the same Pokémon. Stop at
-// changes that can replace the holder or its maximum.
-function healthChange({ battle, view, hpLine, byIdent }, rec, start = battle.log.length, faint = false) {
+// Stop at changes that can replace the holder or its maximum.
+function priorHealth({ view, hpLine, byIdent }, rec, i) {
+  for (let j = i - 1; j >= 0; j--) {
+    const e = view[j];
+    if (breaksHealth(e.line, rec, byIdent)) return;
+    const before = hpLine(e.line);
+    if (before?.side !== rec.side || before.name !== rec.name) continue;
+    if (before.token.includes('/')) return { before, previous: e.at };
+    return;
+  }
+}
+
+// Work from two printed displays of the same Pokémon.
+function healthChange(context, rec, start = context.battle.log.length, faint = false) {
+  const { view, hpLine } = context;
   const i = view.findIndex(e => e.at >= start);
   if (i < 1) return;
   const { line, at } = view[i];
   const after = hpLine(line);
   if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
       !after.token.includes('/') && !(faint && after.token === '0')) return;
-  for (let j = i - 1; j >= 0; j--) {
-    const e = view[j];
-    if (breaksHealth(e.line, rec, byIdent)) return;
-    const before = hpLine(e.line);
-    if (before?.side !== rec.side || before.name !== rec.name) continue;
-    if (before.token.includes('/')) return { line, at, before, previous: e.at, after, tags: tagsOf(line) };
-    return;
-  }
+  const prior = priorHealth(context, rec, i);
+  if (prior) return { line, at, ...prior, after, tags: tagsOf(line) };
 }
 
 // A hit with no roll and no unknown stat read can still constrain
@@ -2352,6 +2358,19 @@ function readTraining(context) {
       if (d?.after.kind === '-damage' && !d.tags.from) {
         return Number(d.before.token.split('/')[0]) - Number(d.after.token.split('/')[0]);
       }
+    },
+    attackerHP(rec) {
+      const p = rec.pokemon;
+      if (tainted() || p.transformed || p.species !== rec.startSpecies || p.baseMaxhp !== p.maxhp) return;
+      const i = context.view.findIndex(e => e.at >= battle.log.length);
+      const prior = priorHealth(context, rec, i);
+      if (!prior) return;
+      const starts = [];
+      for (const maxhp of spaceOf(rec, 'hp').values) {
+        const values = displaysFor(rec, maxhp).get(prior.before.token);
+        for (const hp of values || []) starts.push({ hp, maxhp });
+      }
+      if (starts.some(s => s.hp === p.hp && s.maxhp === p.maxhp)) return starts;
     },
     damageStarts(target, knockout) {
       const d = healthChange(context, target, battle.log.length, knockout);

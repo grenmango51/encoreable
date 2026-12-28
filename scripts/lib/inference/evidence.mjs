@@ -248,6 +248,15 @@ const PURE_RATIO_RE = /^\s*onModifyCritRatio\s*\(\s*(\w+)\s*\)\s*\{\s*return\s+\
 const ANNOUNCED_PRIO_RE = /^onFractionalPriority\(\w+,\s*(\w+),[^)]*\)\s*\{([^{}]*)\{\s*if\s*\(\1\.eatItem\(\)\)\s*\{\s*this\.add\(["']-activate["'],\s*\1,[^;]*\);\s*return\s+[\d.]+;?\s*\}\s*\}\s*\}$/;
 const PURE_LOCK_MODIFY_RE = /^\s*onModifyMove\s*\([^)]*\)\s*\{\s*\w+\.addVolatile\(\s*['"]([^'"]+)['"]\s*\)\s*;?\s*\}$/;
 const PURE_BEFORE_VETO_RE = /\b(?:chainModify|modify|damage|heal|boost|sethp|setStatus|addVolatile|random|randomChance)\b|\bmove\.\w+\s*=/;
+// Recognize a single constant modifier guarded only by the holder's
+// displayed HP inputs and the move type. Showdown evaluates the test.
+function hpModifier(src) {
+  const m = /^onModify\w+\(\w+,\s*(\w+)(?:,\s*\w+,\s*(\w+))?\)\s*\{\s*if\s*\(([^(){};]+)\)\s*\{\s*(?:this\.debug\(["'][\w ]+["']\);\s*)?return this\.chainModify\([\d.]+\);\s*\}\s*\}$/.exec(src);
+  if (!m || !m[3].includes('.hp')) return false;
+  const test = m[3].replace(/["']\w+["']/g, '').replace(/(\w+)\.(\w+)/g, (field, obj, key) =>
+    (obj === m[1] && (key === 'hp' || key === 'maxhp') || obj === m[2] && key === 'type') ? '' : field);
+  return /^[\s\d.<>=!&|*/+-]+$/.test(test);
+}
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
@@ -263,6 +272,7 @@ function getFnMeta(fn) {
   }
   meta = {
     typeGuard: tg ? tg[2] : null,
+    hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
     setsFlag: SETS_FLAG_RE.test(src),
@@ -9557,7 +9567,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // would need its own candidate state, so this path reads the first target
   // of the first batch. In particular it cannot borrow a previous hit's
   // damage, or the absence of a secondary effect, from the scaffold.
-  function preparedReplay(original, ctx, readBranch) {
+  function preparedReplay(original, ctx, readBranch, afterMiss) {
     const prep = original.preparation;
     if (!prep?.start || prep.hits !== 1 || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
     const source = original.source;
@@ -9671,6 +9681,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 // This read is the core hit loop's test for a living target,
                 // or a volatile check that its holder or linked source still stands.
                 const frames = new Error().stack?.split('\n');
+                // An item used on the opposite accuracy outcome can
+                // trigger a boost. The first HP test in Battle.boost
+                // asks if the user stands. Leave all its callbacks
+                // watched, and still require a miss with no extra die.
+                if (afterMiss && reading === 'preparation' && key === 'hp' &&
+                    p === source && p.isActive && value > 0 && missed() &&
+                    frames?.[2]?.includes('Battle.boost') && frames[3]?.includes('BattleActions.hitStepAccuracy')) {
+                  afterMiss();
+                  return value;
+                }
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
                   || ((training || (original.stored && original.T?.kn.known && p === source && value > 0 && p.isActive))
@@ -12678,6 +12698,46 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     else uncertain();
   }
 
+  // The simulator must choose the same branch at every exact HP that
+  // could have printed this bar. Never transfer an answer across hits.
+  function attackHealth(rec, slots, reader, proceed) {
+    const holder = rec.pokemon;
+    const ids = slots.find(s => s.rec === rec && s.kind === 'ability')?.ids ?? [holder.ability];
+    if (!ids.some(id => {
+      const effect = battle.dex.abilities.get(id);
+      return [effect.onModifyAtk, effect.onModifySpA].some(fn => typeof fn === 'function' && getFnMeta(fn).hpModifier);
+    })) return null;
+    const starts = reader.attackerHP?.(rec);
+    if (!starts) return null;
+    const checked = new Map();
+    function agrees() {
+      const { id, target, effect } = battle.event;
+      if ((id !== 'ModifyAtk' && id !== 'ModifySpA') || target !== holder || battle.effectState?.target !== holder ||
+          battle.effect?.effectType !== 'Ability' || typeof effect?.type !== 'string') return false;
+      const fn = resolveCallback(holder, battle.effect, 'on' + id);
+      if (typeof fn !== 'function' || !getFnMeta(fn).hpModifier) return false;
+      if (['onAny', 'onAlly', 'onSource', 'onFoe'].some(prefix => battle.effect[prefix + id])) return false;
+      if (!checked.has(fn)) checked.set(fn, new Map());
+      const cache = checked.get(fn);
+      if (!cache.has(effect.type)) {
+        const probe = Object.create(battle);
+        probe.debug = () => {};
+        const answers = new Set();
+        for (const p of starts) {
+          probe.event = { modifier: 1 };
+          fn.call(probe, 0, p, null, effect);
+          answers.add(probe.event.modifier);
+          if (answers.size > 1) break;
+        }
+        cache.set(effect.type, answers.size === 1);
+      }
+      if (!cache.get(effect.type)) return false;
+      proceed();
+      return true;
+    }
+    return { holder, agrees };
+  }
+
   function watchTraining(undo, uncertain, readStat, ownHP = null, standing = null) {
     const watch = (obj, prop, fn) => {
       const restore = watchProp(obj, prop, () => { if (calculating) fn(); });
@@ -12692,7 +12752,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const p = rec.pokemon;
       if (p !== ownHP && (!rec.kn.known || !rec.exact)) {
         for (const k of ['hp', 'maxhp', 'baseMaxhp']) {
-          if (k === 'hp' && p === standing?.holder && p.isActive && p.hp > 0) watchStanding(p, undo, uncertain, standing.proceed);
+          if (p === standing?.holder && standing.agrees && k !== 'baseMaxhp') {
+            const restore = watchProp(p, k, () => {
+              if (calculating && !livenessDepth && !standing.agrees()) uncertain();
+            }, () => { if (calculating && !ownReads) uncertain(); });
+            if (restore) undo.push(restore);
+            else uncertain();
+          } else if (k === 'hp' && p === standing?.holder && p.isActive && p.hp > 0) watchStanding(p, undo, uncertain, standing.proceed);
           else watch(p, k, () => { if (!livenessDepth) uncertain(); });
         }
       }
@@ -12765,6 +12831,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A large ability/item product can now fit after discarding inert
   // items. It must not displace a later, cheaper attacker's reading.
   const forTyped = preparationBudget(), forListener = preparationBudget();
+  const forMiss = preparationBudget(), forHealth = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -12800,8 +12867,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
-    const standing = !ev && !fixedDamage && !target.kn.known && starts.every(([, hp]) => hp > 0) ?
-      { holder: hit.target, proceed() { if (!verifying) budget = forStanding; } } : null;
+    let standing = null;
+    if (!ev && !fixedDamage) {
+      if (target.kn.known) {
+        standing = attackHealth(participant, prep.slots, reader, () => { if (!verifying) budget = forHealth; });
+      } else if (starts.every(([, hp]) => hp > 0)) {
+        standing = { holder: hit.target, proceed() { if (!verifying) budget = forStanding; } };
+      }
+    }
     // Each new assignment needs at least one branch. Without a loss
     // or knockout shortcut the same input space is read in full on
     // every branch. Leave the budget for later hits if this table
@@ -12898,7 +12971,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           else for (const n of all) aggregate.get(value).add(n);
         }
       }
-    });
+    }, !ev && target.kn.known && (() => { if (!verifying) budget = forMiss; }));
     if (!replay) return;
     const reserve = !ev && target.kn.known && (size => {
       if (!canFit(size)) budget = forTyped;
