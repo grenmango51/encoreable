@@ -6938,12 +6938,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // When changing either stat alone falls short, try both ends
       // together. Showdown decides whether any roll then fits.
       const tryEnds = async () => {
-        if (!missedBy || !training.evs) return false;
-        const pair = reads.readings(missedBy.target).filter(r => r.calculation);
+        if (!training.evs) return false;
+        // A survival item can announce itself before the damage line.
+        // Try a weaker hit even though no HP figure is available yet.
+        const held = want[1] === '-damage' && got[1] === '-enditem' && want[2] === got[2] &&
+          validator.dex.items.get(got[3]).onDamage;
+        if (!missedBy && !held) return false;
+        const pair = reads.readings(missedBy ? missedBy.target : shownBy(want[2])).filter(r => r.calculation);
         if (pair.length === 2 && pair[0].slot !== pair[1].slot) {
           const [a, b] = pair.map(({ slot, stat, raises }) => ({ slot,
             patch: extremes(slot, best.sets[slot.s][slot.i], stat, validator.dex,
-              options.sets[slot.s][slot.i].nature, training)[raises === missedBy.more ? 0 : 1] }));
+              options.sets[slot.s][slot.i].nature, training)[raises === Boolean(missedBy?.more) ? 0 : 1] }));
           return a.patch && b.patch && tryChange(a.slot, a.patch, best, b);
         }
       };
