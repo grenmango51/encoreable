@@ -5545,7 +5545,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 await offerItems(gear, trial, slot, own);
                 if (!gear.size) continue;
                 const fit = fitHits(model, read.hits, trial.sets, { training, only: slot, gear, paces: read.reversed,
-                  fixed: x => Boolean(options.sets[x.s][x.i].nature), ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
+                  fixed, ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
                 if (!fit.length || fit.unpaced || fit.unfit) continue;
                 const edited = await test(replace(trial.sets, slot, fit[0].patch), trial, 'speeds');
                 if (edited && reach(edited) || done()) return top;
