@@ -239,15 +239,27 @@ export function curedInOrder(names, lines, side) {
   return ascends();
 }
 
+export const HANDED_ON = /^\|-activate\|[^|]*\|ability: Symbiosis\|[^|]*\|\[of\] (.*)$/;
+
 /**
  * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
- * line shows what held the Pokemon and the next one leaves it there.
+ * log shows what held the Pokemon. An ally can replace a consumed
+ * item before the HP line, naming its recipient.
  */
 export function heldHit(lines, index) {
   const [, kind, who, , tag] = String(lines[index]).split('|');
   if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
-  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
+  let at = index + 1;
+  if (kind === '-enditem' && HANDED_ON.exec(lines[at])?.[1] === who) at++;
+  if (lines[at]?.startsWith('|split|')) at++;
+  const [, next, taker, hp, from] = String(lines[at]).split('|');
   if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
+}
+
+// Number of announcements before the damage line (or its raw split).
+export function heldBefore(lines, index) {
+  const count = HANDED_ON.test(lines[index - 1]) ? 2 : 1;
+  if (heldHit(lines, index - count)) return count;
 }
 
 /**
@@ -291,7 +303,7 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1) {
       // A knockout, even one cut to leave 1 HP, only bounds the hit from below.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
         const strength = strong.get(use.able.shift());
-        if (has && strength && !heldHit(lines, i - 1)) {
+        if (has && strength && !heldBefore(lines, i)) {
           const by = use.times * strength / defence(who, changes.get(who) || 0);
           use.hits.push({ lost: left.get(who) - share, by, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
         }
