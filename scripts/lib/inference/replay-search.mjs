@@ -5347,7 +5347,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const moves = withoutFillers(best.sets[source.s][source.i]);
         if (moves && await tryChange(source, { moves })) return true;
       }
-      const struggled = slots.find(x => forced.some(line => names(line, x)));
+      // A called move can report that it ran out of PP while the
+      // caller still has some. Revisit earlier opponents in that case too.
+      const empty = want[1] === 'cant' && want[3] === 'nopp';
+      const struggled = empty ? shownBy(want[2]) : slots.find(x => forced.some(line => names(line, x)));
       if (!struggled) return false;
       // A legal alternative may have played instead of a refusal.
       if (want[1] === 'move' && want[3] === 'Struggle' && got[1] === 'move' && got[2] === want[2] &&
@@ -5362,13 +5365,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!dex.abilities.get(ability).onDeductPP || ability === best.sets[foe.s][foe.i].ability ||
               !before.some(line => /^\|(?:switch|drag)\|/.test(line) && names(line, foe))) continue;
           if (await tryChange(foe, { ability })) return true;
-          if (struggled.pinned || !struggled.items.length) continue;
+          if (empty || struggled.pinned || !struggled.items.length) continue;
           const set = best.sets[struggled.s][struggled.i];
           for (const item of dex.items.all()) {
             if (item.isChoice && item.name !== set.item && canHold(validator, set, item) &&
                 await tryChange(struggled, { item: item.name }, best, { slot: foe, patch: { ability } })) return true;
           }
         }
+        if (empty) continue;
         const told = before.findLast(line => /^\|(?:switch|drag)\||^\|-start\|[^|]*\|(?:move: )?Imprison$/.test(line) && names(line, foe));
         if (!told?.startsWith('|-start|')) continue;
         for (const sealed of [[last], shown(struggled)]) {
@@ -5376,6 +5380,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (moves.length <= 4 && moves.length > shown(foe).length && await tryChange(foe, { moves })) return true;
         }
       }
+      if (empty) return false;
       // Or an item bars all it knows (Assault Vest), or a foe did (Taunt), where it was only guessed to know another.
       const own = shown(struggled), { species, item: held } = best.sets[struggled.s][struggled.i];
       const pool = struggled.pinned ? [] : [...replayMovePool(validator.dex, formatid, validator.dex.species.get(species).id)].map(id => validator.dex.moves.get(id).name);
