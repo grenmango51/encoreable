@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { fittingRolls, readHits } from '../inference/hit-fit.mjs';
+import { battleLines } from '../protocol.mjs';
+import { reconstruct, ROLLS, splitTurns } from '../reconstruct.mjs';
+
+const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
+
+export default async ({ played }) => {
+  // Many identical amounts, interleaved with other draws. Every hit
+  // must find its own die without rescanning all previous turns.
+  const mon = spe => ({ species: 'Blissey', ability: 'Natural Cure', moves: ['Pound', 'Double Slap'],
+    item: 'Leftovers', nature: 'Bold', ivs: { atk: 0 }, evs: { hp: 240, def: 252, spe } });
+  const seed = '1,2,3,1', turn = 10;
+  const game = played('gen3ou', [[mon(4)], [mon(12)]], ['move 2', 'move 2'],
+    Array.from({ length: turn - 1 }, () => ['move 1', 'move 1']), 0, seed);
+  const built = await reconstruct({ ...game, seed, packedTeams: game.sets.map(team => Teams.pack(team)) });
+  assert(built.report.complete);
+  const turns = splitTurns(battleLines(game.observed));
+  const slots = game.sets.map(([set], s) => ({ s, i: 0, side: 'p' + (s + 1), name: set.species }));
+  const { lines } = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
+  let reads = 0;
+  const dice = built.dice.map(d => ({ ...d, get at() { reads++; return d.at; } }));
+  assert.equal(fittingRolls(lines, dice), null);
+  const expected = dice.filter(d => !d.chance && d.from === ROLLS && d.to === -1);
+  assert(expected.length > 2 * turn);
+  assert.deepEqual(lines.flatMap(line => line.hit ? [line.hit.die?.i] : []), expected.map(d => d.i));
+  assert(reads <= dice.length, String(reads));
+};
