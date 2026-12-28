@@ -3312,6 +3312,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const edits = actors.map(slot => slot ? extremes(slot, base.sets[slot.s][slot.i], 'spe', validator.dex,
         options.sets[slot.s][slot.i].nature, training) : []);
+      // A faster outgoing Pokémon may have fainted before its own
+      // choice ran. Try a later priority with the new Speed so that
+      // both the preceding hit and the replacement order can match.
+      if (switching && base === best && edits[0].length && !done()) {
+        const first = lines[0][2].slice(0, 3), who = occupants(d, turns).get(first);
+        if (who && turns[d.turn].slice(0, d.index).includes('|faint|' + who) && unsaid(d.turn, who)) {
+          const slot = actors[0];
+          const faster = await test(replace(base.sets, slot, edits[0][0]), base);
+          if (faster && better(faster.score, next.score)) { next = faster; return true; }
+          if (faster && difference(faster).turn === d.turn && difference(faster).index < d.index &&
+              await tryPriority(faster, slot, true, ['', 'faint', who])) return true;
+        }
+      }
       // A double switch can need both outgoing investments to
       // change. Preserve those while fixing an earlier order.
       if (switching && base === best && order === 'repair' && expandedFormat(formatid) && edits.every(list => list.length)) {
