@@ -2553,9 +2553,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       else unhelped.set(spot, failed + 1);
     }
     // Several Speeds put in order at once deal the dice of a turn out anew, so
-    // there any line but the next actor's can be a die.
+    // even the right move can now be missing its miss annotation.
     const unlucky = (d = difference(drawn)) => otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ||
-      retry === 'speeds' && ![d.expected, d.actual].every(line => opensMoveAct(line) || String(line).startsWith('|switch|'));
+      retry === 'speeds' && (sameMove(...[d.expected, d.actual].map(line => String(line).split('|'))) ||
+        ![d.expected, d.actual].every(line => opensMoveAct(line) || String(line).startsWith('|switch|')));
     while (base && (!retry || retry === 'speeds') && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
       !drawn.built.report.complete && unlucky()) {
       const redrawn = await test(sets, drawn, 'redraw');
