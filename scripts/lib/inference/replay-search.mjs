@@ -4737,6 +4737,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of slot.items.length && set.item ? [set.item, ''] : [set.item]) {
           const trial = !done() && await test(replace(base.sets, slot, { moves, item }), base);
           if (!trial) break;
+          // A lower priority can put the stopped actor behind a third
+          // Pokémon too. Try the original priority with other Speeds.
+          if (trial.score[0] === d.turn && trial.score[1] > d.index && actorsOf(difference(trial))[0] === slot) {
+            const step = { trial: base, moved: [] }, rival = actors[0];
+            await inPlace(model, step);
+            if (!further() && rival && !rival.pinned) await tryRival(model, { ...step, rival });
+          }
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:swap`, ...(item === set.item ? [] : [`${slot.side}:${slot.i}:item`])];
           if (!further()) await inPlace(model, { trial, moved });
