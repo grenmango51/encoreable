@@ -5166,7 +5166,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         finally { model.destroy(); }
       }
       // The hits and the order it moved in can need others to change along with it.
-      if (!further()) await solveHits();
+      if (!further()) await solveWithPace();
       if (further()) return [];
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
     };
@@ -6070,6 +6070,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (start === best && !round && !health && !paced) {
               const hit = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`), hurt = hit?.target;
               const attacker = hit?.raises?.slot;
+              // The comparison can be the line that failed. In that case
+              // a hit can give way before the order does on a faster spread.
+              const highest = read.turned?.first?.stat === 'spe' && read.turned.slot;
               const ranked = attacker && read.ranks.some(rank => rank.slot === attacker && rank.first.stat === 'spe' &&
                 rank.others.some(other => other.stat === hit.raises.stat));
               for (const { fast, slow: { slot } } of read.paces) {
@@ -6078,7 +6081,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 // An announced highest Speed also caps the attack that
                 // fits below it. An earlier faster rival can hold the
                 // item that leaves room for both to rise.
-                if (ranked && slot === attacker && fast.slot?.items.length && !fast.slot.pinned) {
+                if ((ranked && slot === attacker || highest && highest === slot) && fast.slot?.items.length && !fast.slot.pinned) {
                   for (const [, item] of paceChanges(fast.slot, 1, trial.sets)) tryPaceItem(fast.slot, item);
                 }
               }
@@ -6599,16 +6602,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       } finally { model.destroy(); }
     };
-    const solve = async () => {
-      if (solved.has(position)) return;
-      solved.add(position);
+    const solveWithPace = async () => {
       const fitted = await solveHits();
       for (const [slot, items] of paceItems) for (const item of items) {
-        if (further() || done()) return;
+        if (further() || done()) return fitted;
         const edited = await test(replace(best.sets, slot, { item }), best);
         if (edited && better(edited.score, next.score)) next = edited;
         if (edited && !further() && readable(edited)) await solveHits(edited);
       }
+      return fitted;
+    };
+    const solve = async () => {
+      if (solved.has(position)) return;
+      solved.add(position);
+      const fitted = await solveWithPace();
+      if (done()) return;
       if (!further()) await tryTurned();
       if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
