@@ -5726,7 +5726,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const update = pokemon.updateMaxHp;
         override(pokemon, 'updateMaxHp', function (...args) {
           const before = this.baseMaxhp, at = battle.log.length;
-          const full = this.hp === before && this.maxhp === before;
+          const full = !state.dry && this.hp === before && this.maxhp === before;
           const result = update.apply(this, args);
           if (!state.dry && !state.ended && before !== this.baseMaxhp) {
             noTrace();
@@ -5735,12 +5735,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             // heal. With no intervening change, every surviving key
             // starts the new history full. Keep the keys, not the old
             // display: the reverse scan uses one maximum throughout.
+            const fresh = full && !state.hold && this.hp === this.maxhp && this.maxhp === this.baseMaxhp &&
+              !this.illusion && !this.transformed && !rec.fixedHp;
+            // Even when we must stop, finish any pending hit at the old maximum.
             sync(at);
             const first = rec.history[0]?.change;
-            if (!state.ended && !state.hold && full && this.hp === this.maxhp && this.maxhp === this.baseMaxhp &&
-                !this.illusion && !this.transformed && !rec.fixedHp && !rec.pending.length &&
-                rec.history.length === 1 && first.same && first.turn === battle.turn &&
-                rec.shown.length === 1 && !rec.hpLent.size && !rec.coupled.size) {
+            if (fresh && !state.ended && !rec.pending.length && rec.history.length === 1 && first.same &&
+                first.turn === battle.turn && rec.shown.length === 1 && !rec.hpLent.size && !rec.coupled.size) {
               hpSpecies = this.species;
               rec.hpTable = Int32Array.from({ length: SPAN }, (_, v) => rec.stat('hp', v));
               rec.knKeys = [...rec.chain.keys()];
