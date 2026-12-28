@@ -681,18 +681,39 @@ export function attachSpeed(battle, {
       }
     };
   }
-  for (const [dispatch, targetAt] of [['singleEvent', 3], ['runEvent', 1]]) {
-    const orig = battle[dispatch];
-    battle[dispatch] = function (...args) {
-      const top = open[open.length - 1];
-      if (!top || top.dispatch !== dispatch || top.depth > 0 || state.dry) {
-        if (top) top.depth++;
-        try { return orig.apply(this, args); } finally { if (top) top.depth--; }
+  {
+    const origSingle = battle.singleEvent;
+    battle.singleEvent = function (a0, a1, a2, a3, a4, a5, a6, a7) {
+      const n = open.length;
+      if (!n) return origSingle.call(this, a0, a1, a2, a3, a4, a5, a6, a7);
+      const top = open[n - 1];
+      if (top.dispatch !== 'singleEvent' || top.depth > 0 || state.dry) {
+        top.depth++;
+        try { return origSingle.call(this, a0, a1, a2, a3, a4, a5, a6, a7); } finally { top.depth--; }
       }
-      const span = { holder: args[targetAt], effect: dispatch === 'singleEvent' ? args[1] : null, start: battle.log.length };
+      const span = { holder: a3, effect: a1, start: battle.log.length };
       top.depth++;
       try {
-        return orig.apply(this, args);
+        return origSingle.call(this, a0, a1, a2, a3, a4, a5, a6, a7);
+      } finally {
+        top.depth--;
+        span.end = battle.log.length;
+        top.entry.spans.push(span);
+      }
+    };
+    const origRun = battle.runEvent;
+    battle.runEvent = function (a0, a1, a2, a3, a4, a5, a6) {
+      const n = open.length;
+      if (!n) return origRun.call(this, a0, a1, a2, a3, a4, a5, a6);
+      const top = open[n - 1];
+      if (top.dispatch !== 'runEvent' || top.depth > 0 || state.dry) {
+        top.depth++;
+        try { return origRun.call(this, a0, a1, a2, a3, a4, a5, a6); } finally { top.depth--; }
+      }
+      const span = { holder: a1, effect: null, start: battle.log.length };
+      top.depth++;
+      try {
+        return origRun.call(this, a0, a1, a2, a3, a4, a5, a6);
       } finally {
         top.depth--;
         span.end = battle.log.length;

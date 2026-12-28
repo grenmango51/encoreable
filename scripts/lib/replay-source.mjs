@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { blockedCopy, delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -264,6 +264,8 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...clausesThen(dex, rules, lines),
     ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
+    ...(keptName(lines, date) && lines.some(line => line.startsWith('|poke|') &&
+      shownAbilities(dex, parseDetails(line.split('|')[3]).species).includes('Illusion')) ? [toID(BENCHED_NAME)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
     ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
@@ -1345,7 +1347,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
       if (use && kind === '-damage' && !own && !line.includes('|[from]')) {
         const { species, level } = shown.get(who), kept = [...screens], key = JSON.stringify([species, level, max, !!use.crit, kept]);
         if (!rolled.has(key)) rolled.set(key, beatUpRolls(formatid, dex, { species, level, max: max === 100 ? 0 : max }, !!use.crit, kept));
-        use.hits.push({ target: who, was: left.get(who).now, now, follows: use.hits.at(-1)?.target === who, ...rolled.get(key) });
+        use.hits.push({ target: who, crit: !!use.crit, was: left.get(who).now, now, follows: use.hits.at(-1)?.target === who, ...rolled.get(key) });
         use.crit = false;
       }
       left.set(who, { now, max });
@@ -1390,8 +1392,10 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
   // use before the second of any. A later call to the same party
   // member can settle its strength before the next unseen member
   // multiplies the guesses and pushes it out of the shortlist.
+  // Within a position, try critical hits first. They can separate
+  // strengths still tied on the ordinary hits before pruning.
   const hits = steps.flatMap(({ use }) => use?.hits.map((hit, rank) => ({ hit, rank, use })) || [])
-    .map((x, i) => ({ ...x, i })).sort((a, b) => a.rank - b.rank);
+    .map((x, i) => ({ ...x, i })).sort((a, b) => a.rank - b.rank || Number(!!b.hit?.crit) - Number(!!a.hit?.crit));
   const through = new Map();
   let best;
   for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
