@@ -949,6 +949,13 @@ function refusalNeedsHolderMove(dex, formatid, effect, moveName) {
   return needs;
 }
 
+// A called move can be refused before its move line (and [from] tag).
+// In that case the same user's caller immediately precedes the refusal.
+function callerBeforeRefusal(dex, previous, who) {
+  const p = previous?.split('|');
+  if (p?.[1] === 'move' && p[2] === who && dex.moves.get(p[3]).callsMove) return p[3];
+}
+
 const callerOwnMoveTests = new Map();
 
 /**
@@ -2029,7 +2036,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
     if (kind === 'cant' && p[4] && !from) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
-      else addMove(movesetOf(sKey), p[4], false, lines[idx]);
+      else {
+        const caller = callerBeforeRefusal(dex, unmasked[idx - 1], p[2]);
+        if (!caller || callerNeedsOwnMove(dex, formatid, caller, p[4])) addMove(movesetOf(sKey), p[4], false, lines[idx]);
+      }
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
       // move, and the simulator says it does so only when that foe knows it.
       const side = slotOf(p[2])?.slice(0, 2);
@@ -2348,7 +2358,7 @@ export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) 
     for (const { name, move } of pending.get(pos) || []) if (names.has(by ?? name)) missing.add(move);
     pending.delete(pos);
   };
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const p = String(line).split('|');
     const who = String(p[2] || '');
     if (!who.startsWith(side)) continue;
@@ -2372,6 +2382,7 @@ export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) 
     }
     const shown = p[1] === 'move' ? p[3] : p[1] === 'cant' && p[4] && !/^ability: /.test(p[3] || '') ? p[4] : null;
     if (!shown || transformed.has(pos)) continue;
+    if (p[1] === 'cant' && callerBeforeRefusal(dex, lines[i - 1], who)) continue;
     const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
     if (from) continue;
     const move = toID(shown);
