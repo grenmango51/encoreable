@@ -5126,11 +5126,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if ((diff.turn === 0 || arriving(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
-        // Giving up Speed can reverse the order of two entrances
-        // before the best stat is announced.
-        if (now === 'spe' && arriving(d)) {
-          await placed(step);
+        // Giving up Speed can reverse earlier entry or end-of-turn
+        // effects. Keep the new order when refitting any hit it disturbed.
+        if (now === 'spe' && (arriving(d) || closing(d))) {
+          const paced = await placed(step);
           if (further()) return [];
+          if (paced) made.push(paced);
         }
         // A Speed that is its best stat can put it ahead of one it moved after, which then
         // had an item for it (Choice Scarf).
