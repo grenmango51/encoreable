@@ -4455,6 +4455,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // when the target's item is in plain view.
     const tryModified = async (base = best) => {
       const d = difference(base), got = String(d.actual).split('|');
+      // A modifier of the move's priority can also change which
+      // targets it reaches. An immunity may start with a hint.
+      if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
+        const [, kind, who, name] = (turns[d.turn]?.[d.index - 1] || '').split('|');
+        const by = kind === 'move' && shownBy(who);
+        if (by && !by.pinned && by.abilities.length) {
+          const move = validator.dex.moves.get(name), set = base.sets[by.s][by.i];
+          // A simple ability change gets its own order refit in
+          // swaps. Speed alone cannot undo a guessed priority item.
+          if (by.items.length && validator.dex.items.get(set.item).onFractionalPriority) {
+            for (const ability of by.abilities) {
+              if (placeOf(move, { ability }) === placeOf(move, set)) continue;
+              if (await tryChange(by, { ability, item: '' })) return true;
+              const [fast] = extremes(by, set, 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
+              if (fast && await tryChange(by, { ability, item: '', ...fast })) return true;
+            }
+          }
+        }
+      }
       const flinch = got[1] === 'cant' && got[3] === 'flinch';
       // Modifying a move can also avoid an ability's reaction to a hit.
       // The new item may change how much the preceding hit took.
