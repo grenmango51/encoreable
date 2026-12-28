@@ -4657,8 +4657,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
-        if (readable(trial)) undone.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
-        const other = difference(trial);
+        const other = difference(trial), step = { trial, moved: [`${slot.side}:${slot.i}:${field}`] };
+        if (readable(trial)) undone.push(step);
+        // Hiding the announcement can change an earlier order. Try
+        // the replacement with Speeds that restore that order.
+        else if (better(base.score, trial.score) && actorsOf(other).length) {
+          const earlier = await placed(step);
+          if (further()) return true;
+          if (earlier) undone.push(earlier);
+        }
         // The ability can have spared its holder something before (Inner Focus), which an item did.
         if (ability && better(base.score, trial.score) && await trySparing(trial, [], base)) return true;
         // The hit the item was given for: others that make it larger or smaller
