@@ -375,6 +375,19 @@ function waited(lines) {
       else held.push({ after: waiting.indexOf(use), item, holder, told });
       continue;
     }
+    // An item now used after entry is still there for Frisk. When
+    // the other slot was identified, restore both in position order.
+    if (entered && held.length && lines[i].startsWith('|-item|')) {
+      const [, side, pos, source] = /^\|-item\|(p[12])([ab]): [^|]+\|[^|]+(\|\[from\] ability: Frisk\|\[of\] [^|]+)/.exec(lines[i]) || [];
+      const partner = side && side + (pos === 'a' ? 'b: ' : 'a: ');
+      const other = partner && !lines[i + (pos === 'a' ? 1 : -1)]?.includes(source) &&
+        held.find(x => x.holder.startsWith(partner) && x.told[0].startsWith('|-enditem|'));
+      if (other) {
+        const shown = `|-item|${other.holder}|${other.item}${source}`;
+        out.push(...(pos === 'a' ? [lines[i], shown] : [shown, lines[i]]));
+        continue;
+      }
+    }
     if (held.length && lines[i].startsWith('|replace|')) {
       const shown = lines[i].split('|')[2];
       for (const use of held) {
