@@ -25,6 +25,35 @@ export default function ({ played }) {
     assert.deepEqual(inTodaysLines(old), observed);
   }
 
+  // A pre-move check belongs to the next action.
+  const game = played('gen9doublesou', [
+    [deer, mon('Regigigas', 'Slow Start', 'Double-Edge')],
+    [mon('Froslass', 'Cursed Body', 'Confuse Ray'), mon('Slowbro', 'Regenerator', 'Calm Mind')],
+  ], ['team 12', 'team 12'], [['move 1 -2, move 1 1', 'move 1 2, move 1']], 0);
+  const swap = game.observed.findIndex(l => l.includes('|Skill Swap|||'));
+  const early = game.observed.findIndex(l => l === '|-start|p1a: Wyrdeer|ability: Slow Start');
+  assert(swap > 0 && game.observed[early + 1].endsWith('|confusion'), game.observed.slice(-17).join('\n'));
+  const previous = game.observed.with(swap, game.observed[swap].replace('|Skill Swap|', '|move: Skill Swap|'));
+  previous.splice(swap + 1, 1);
+  previous.splice(swap + 2, 0, ...previous.splice(early - 1, 1));
+  assert.deepEqual(inTodaysLines(previous), game.observed);
+
+  // The next action can also announce its preparation before the move.
+  const chilly = played('gen9doublesou', [
+    [deer, mon('Whimsicott', 'Prankster', 'Protect')],
+    [mon('Landorus-Therian', 'Intimidate', 'Bulk Up'), mon('Slowking', 'Regenerator', 'Chilly Reception'),
+      mon('Garchomp', 'Rough Skin', 'Protect')],
+  ], ['team 12', 'team 123'], [['move 1 1, move 1', 'move 1, move 1']], 0);
+  const recent = chilly.observed.map(l => l.startsWith('|t:|') ? '|t:|1720000000' : l);
+  const swapAt = recent.findIndex(l => l.includes('|Skill Swap|Intimidate|Intimidate|'));
+  const acted = recent.findIndex((l, i) => i > swapAt && l.startsWith('|-ability|p1a: Wyrdeer|'));
+  const preparing = recent.findIndex(l => l.endsWith('|Chilly Reception|[premajor]'));
+  assert(swapAt > 0 && acted > swapAt && preparing > acted, recent.slice(-18).join('\n'));
+  const prior = recent.with(swapAt, recent[swapAt].replace('|Skill Swap|', '|move: Skill Swap|'));
+  prior.splice(preparing, 1);
+  prior.splice(swapAt + 1, 0, ...prior.splice(acted, preparing - acted));
+  assert.deepEqual(inTodaysLines(prior), recent);
+
   // The user's new ability announces its activation, then its start.
   const { observed } = played('gen9doublesou', [
     [mon('Vaporeon', 'Water Absorb', 'Surf'), { ...mon('Vulpix', 'Flash Fire', 'Tail Whip'), level: 5 }, deer],
