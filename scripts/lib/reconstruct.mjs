@@ -600,12 +600,14 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
     if (!packed) continue;
     const battle = new Battle({ formatid, p1: { name: 'p1', team: packed }, p2: { name: 'p2', team: packed } });
     const items = Object.values(battle.dex.data.Items);
+    const multiple = battle.sides[0].pokemon.filter(p => p.ability === 'illusion').length > 1;
     out[`p${s + 1}`] = {
       exact: channel === -1 || channel === s + 1,
       leads: battle.sides[0].active.length,
       members: battle.sides[0].pokemon.map(p => ({
         name: p.name,
         moves: new Set(p.baseMoves),
+        ...(multiple && { item: p.item }),
         ability: toID(p.set.ability),
         megas: new Set([
           battle.actions.canMegaEvo(p),
