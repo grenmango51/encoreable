@@ -400,7 +400,9 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
   if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
   const dex = Dex.forFormat(formatid);
   const patched = linesForForced(baseSets, known, lines, formatid, forcedAts);
-  const masks = forcedAts.map(at => lines[at]);
+  // A later reveal or a move can also rewrite an entrance. Its
+  // original display may be the only sight of the copied teammate.
+  const masks = lines.filter((line, at) => patched[at] !== line && /^\|(?:switch|drag)\|/.test(line));
   const { itemClause } = formatItems(formatid);
   return baseSets.map((team, s) => {
     if (known?.[s] || !team.some(x => x?.boxes)) return team;
@@ -574,6 +576,19 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       (!more || doubted.includes(stay.at) || named(stay) && (identity || costOfEntering(stay, said))))
       .sort((a, b) => doubted.includes(b.at) - doubted.includes(a.at) || (doubted.includes(a.at) ? doubted.indexOf(a.at) - doubted.indexOf(b.at) :
         Number(named(b)) - Number(named(a)) || b.at - a.at));
+    // When the same missing ability points to a disguise again,
+    // try the unresolved entrances together before spending one
+    // reading per appearance. Keep each single guess available.
+    if (actual?.startsWith('|-ability|')) {
+      const who = actual.split('|')[2];
+      const same = open.filter(stay => stay.slot + ': ' + stay.name === who);
+      // Playback may already have guessed the earlier entrances
+      // before the team search asked for another reading.
+      if (same.some(stay => stay.turn < turn) && same.some(stay => stay.turn === turn)) {
+        const together = [...new Set([...forced, ...same.map(stay => stay.at)])].sort((a, b) => a - b);
+        if (!tried.has(String(together)) && fits(together)) return [together];
+      }
+    }
     return [...asked.flatMap(({ at }) => steady.filter(other => other.includes(at))),
       ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(fits)].filter(next => !tried.has(String(next)));
   };

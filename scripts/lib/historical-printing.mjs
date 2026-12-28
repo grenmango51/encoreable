@@ -156,6 +156,40 @@ Dex.data.Rulesets[toID(SILENT_FLASH)] = {
   onBegin() { silentFlash(this); },
 };
 
+// Before 08562488b an attack that knocked out a departing Pokemon
+// could reveal its disguise before the faint. This still printed on
+// February 9. Request it only where the replay shows that reveal.
+export const EXIT_NAME = 'Exit Name Mod';
+export const revealedLeaving = (lines, date) => date < Date.UTC(2026, 1, 10) &&
+  lines.some((line, i) => {
+    if (!line.startsWith('|replace|')) return false;
+    const target = line.split('|')[2];
+    const attack = lines.findLast((l, k) => k < i && /^\|(?:move|turn)\|/.test(l));
+    const [, , , move, mask, called] = attack?.split('|') || [];
+    return move && called === '[from] ' + move && lines[i - 1] === `|-damage|${mask}|0 fnt` &&
+      lines[i + 1] === `|-end|${target}|Illusion` && lines[i + 2] === `|faint|${target}`;
+  });
+
+function exitName(battle) {
+  const { add } = battle;
+  battle.add = function (...parts) {
+    const mon = parts[1];
+    if (parts[0] === 'faint' && mon?.beingCalledBack && mon.illusion) {
+      // Ask the simulator to print the reveal on a copy. The real
+      // switch and faint must still run against the original Pokemon.
+      const shown = Object.create(mon);
+      shown.beingCalledBack = false;
+      this.dex.abilities.get('Illusion').onEnd.call(this, shown);
+      parts[1] = shown;
+    }
+    return add.apply(this, parts);
+  };
+}
+Dex.data.Rulesets[toID(EXIT_NAME)] = {
+  effectType: 'Rule', name: EXIT_NAME, desc: 'Shows a disguise broken by a knockout while switching out',
+  onBegin() { exitName(this); },
+};
+
 // From 08562488b until 20923d437 the simulator kept the disguise
 // on the bench until the next entrance. A party cure printed it.
 export const BENCHED_NAME = 'Benched Name Mod';
@@ -260,6 +294,7 @@ Dex.data.Rulesets[toID(EARLY_HINT)] = {
 
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(EXIT_NAME))) exitName(battle);
   if (battle.ruleTable.has(toID(BENCHED_NAME))) benchName(battle);
   if (battle.ruleTable.has(toID(SECOND_IMMUNITY))) showSecond(battle);
   if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
