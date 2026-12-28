@@ -823,7 +823,11 @@ function inputSpace(battle, rec, stat, formes = null) {
     count('EV stat pairs', byPair.length);
     sets.push({ natures, byPair, byInput });
   }
-  return { values: byForme?.get(species) || [...values.keys()], sets, species, byForme };
+  // A stored value alone no longer identifies the witness row if
+  // several rows happened to coincide on entry.
+  const group = byForme && sets.find(s => s.natures.includes(p.set.nature || 'Serious'));
+  const own = group?.byPair[(p.set.evs[stat] || 0) * (kn.ivCap + 1) + (p.set.ivs[stat] ?? kn.ivCap)];
+  return { values: byForme?.get(species) || [...values.keys()], sets, species, byForme, own };
 }
 
 /** Project a proved stat restriction back to all inputs. Keep the
@@ -1690,7 +1694,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       const own = rec.pokemon.storedStats[stat];
       if (own !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return;
       const space = spaceOf(rec, stat);
-      axes.push({ rec, stat, space, own: space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
+      axes.push({ rec, stat, space, own: space.own ?? space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
     }
     const size = axes.reduce((n, axis) => n * axis.alive.length, 1);
     if (!faint) {
@@ -2188,8 +2192,30 @@ function itemReading(rec, axes, omitted) {
   if (reading.link || reading.axes.length) return { ...reading, pairs: {} };
 }
 
+// A changed Speed needs an identified forme on this stay. On a
+// return, use only what the entrance itself shows. Never borrow the
+// last announcement for a transformation or an ambiguous replacement.
+function announcedFormes({ battle, view, byIdent, suggest }) {
+  const changes = new Map();
+  if (suggest) return changes;
+  for (const { line, at } of view) {
+    if (!/^\|(?:detailschange|-formechange|switch|drag|replace|-transform)\|/.test(line)) continue;
+    const [, kind, who, details] = line.split('|');
+    const rec = byIdent.get(`${identSide(who)}:${identName(who)}`);
+    if (!rec) continue;
+    if (!changes.has(rec)) {
+      if (kind !== 'detailschange' && kind !== '-formechange') continue;
+      changes.set(rec, []);
+    }
+    const name = kind !== 'replace' && kind !== '-transform' && details?.split(',')[0];
+    const forme = name && battle.dex.species.get(name);
+    changes.get(rec).push({ at, forme: forme?.exists ? forme : null });
+  }
+  return changes;
+}
+
 /** Called within evidence.mjs's instrumented replay. Unknown or remapped
- * stored Speed, a changed forme, or an unexplained action speed leaves the
+ * stored Speed, an unidentified forme or an unexplained action speed leaves the
  * order unused. The existing order reader does every comparison, including
  * uncertain priorities and the union over hidden equipment. */
 function readTraining(context) {
@@ -2204,24 +2230,7 @@ function readTraining(context) {
   const cutoff = context.prefix?.cutoffAt;
   if (cutoff < Infinity) context = { ...context, view: context.view.filter(e => e.at < cutoff) };
   const { battle, recs, state, events, checks, tainted } = context;
-  // Only an announcement of the actual forme can support a new
-  // Speed table. At a later entrance require a fresh identification.
-  const changes = new Map();
-  if (!context.suggest) for (const { line, at } of context.view) {
-    if (!/^\|(?:detailschange|-formechange|switch|drag|replace)\|/.test(line)) continue;
-    const [, kind, who, details] = line.split('|');
-    const rec = context.byIdent.get(`${identSide(who)}:${identName(who)}`);
-    if (!rec) continue;
-    if (kind === 'detailschange' || kind === '-formechange') {
-      const forme = battle.dex.species.get(details?.split(',')[0]);
-      if (forme.exists) {
-        if (!changes.has(rec)) changes.set(rec, []);
-        changes.get(rec).push({ at, forme });
-        continue;
-      }
-    }
-    changes.get(rec)?.push({ at });
-  }
+  const changes = announcedFormes(context);
   const inputs = new Map();
   const spaceOf = (rec, stat) => {
     const key = rec.id + '|' + stat;
@@ -2490,10 +2499,7 @@ function readTraining(context) {
           if (!masks.has(alive)) masks.set(alive, alive.reduce((m, yes, i) => yes ? m | storedBit(i) : m, 0n));
           possible.set(id, masks.get(alive) & (prior?.get(id) ?? -1n));
         }
-        const { set } = rec.pokemon;
-        const own = space.byForme ? space.sets.find(g => g.natures.includes(set.nature || 'Serious'))?.byPair[
-          (set.evs.spe || 0) * (rec.kn.ivCap + 1) + (set.ivs.spe ?? rec.kn.ivCap)] :
-          space.values.indexOf(rec.pokemon.storedStats.spe);
+        const own = space.own ?? space.values.indexOf(rec.pokemon.storedStats.spe);
         if (own >= 0 && ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own))) {
           table.set(space, { rec, stat: 'spe', own, possible, links: heldStats.get(space)?.links });
         }
@@ -2594,7 +2600,7 @@ function heldDamage(answer, knowledge, equipment) {
       || inputSpace(battle, { pokemon, kn: rec.kn }, key);
     const space = spaceFor(stat), maxHP = !attack && spaceFor('hp');
     if (space.species !== forme || (maxHP && maxHP.species !== forme)) return;
-    const own = space.values.indexOf(owner.ownStat(stat, forme));
+    const own = space.own ?? space.values.indexOf(owner.ownStat(stat, forme));
     const ownHP = maxHP && maxHP.values.indexOf(owner.ownStat('hp'));
     // A public percentage may fit several starts and maxima. Keep
     // all maxima that allowed this amount from any surviving start.
