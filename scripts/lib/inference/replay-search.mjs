@@ -3017,7 +3017,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return { ...patch, evs: next.evs, ...(training.evs && { ivs: next.ivs }) };
     };
-    const fitOrder = async (model, { trial: base, moved, tie = false }) => {
+    const fitOrder = async (model, { trial: base, moved, tie = false, keep }) => {
       const speedOf = set => model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
       const known = new Map(), pairs = [], formes = new Set();
       // Another item can put an earlier turn out of order. The hits
@@ -3044,7 +3044,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const name = switching ? active.get(ident.slice(0, 3)) : ident;
           if (!name) return null;
           const slot = pacedBy(name, d, turns, slots);
-          if (!slot || slot.pinned) return { side: identSide(name), name: identName(name) };
+          if (!slot || slot.pinned || slot === keep) return { side: identSide(name), name: identName(name) };
           if (!known.has(slot)) {
             const set = training.settled(base.sets[slot.s][slot.i]);
             const now = speedOf(set);
@@ -5126,12 +5126,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if ((diff.turn === 0 || arriving(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
-        // Giving up Speed can reverse earlier entry or end-of-turn
-        // effects. Keep the new order when refitting any hit it disturbed.
-        if (now === 'spe' && (arriving(d) || closing(d))) {
-          const paced = await placed(step);
+        // Giving up Speed can reverse the order of two entrances
+        // before the best stat is announced.
+        if (now === 'spe' && arriving(d)) {
+          await placed(step);
           if (further()) return [];
-          if (paced) made.push(paced);
         }
         // A Speed that is its best stat can put it ahead of one it moved after, which then
         // had an item for it (Choice Scarf).
@@ -6153,6 +6152,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // the same.
             played = await otherDice(played);
             if (reach(played)) return top;
+            // Keep the spread fitting both the hits and the announcement.
+            // A different Speed can restore an earlier end-of-turn order.
+            if (other?.slot && closing(difference(played))) {
+              const ordered = await fitOrder(model, { trial: played, moved: [], keep: other.slot });
+              if (ordered && reach(ordered.trial)) return top;
+            }
             if (!furthest || better(played.score, furthest)) [furthest, idle] = [played.score, 0];
             else idle++;
             trial = played;
