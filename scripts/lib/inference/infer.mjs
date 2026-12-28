@@ -364,7 +364,7 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
             })) {
           for (const move of replayMovePool(dex, formatid, dex.species.get(m.species).id)) moves.add(move);
         }
-        return { name, moves, maxhp: 0, illusion: setsIllusion(dex, m.ability) };
+        return { name, moves, item: toID(m.item), maxhp: 0, illusion: setsIllusion(dex, m.ability) };
       }),
     };
   }
