@@ -1616,8 +1616,11 @@ export function splitOff(trial, diff, turns, channel) {
 
 // An amount that follows from the maximum, named by its cause: one that names none
 // is that of its Pokemon's own move just before (Soft-Boiled, Substitute).
-function shareName(line, acted = '') {
+function shareName(line, acted = '', dex) {
   const { from, wisher } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted.split('|');
+  // The simulator identifies fixed hits. Learn the amount from its log
+  // just as for a fixed heal, without trying to infer a fraction first.
+  if (!from && kind === '-damage' && mover && mover !== who && dex?.moves.get(move).damage) return `hit ${mover} ${move}`;
   // Another one's Wish can go by that one's maximum.
   if (wisher && wisher !== identName(who)) return;
   if (!from && /^-(heal|damage)$/.test(kind) && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
@@ -1644,7 +1647,7 @@ const constant = key => `${key}, same amount`;
 // plays narrows it; one that is no fixed share ends up with none left. It can still
 // be one for each Pokemon: Stealth Rock and Salt Cure go by its type. Or it is one that
 // is taken once more every time (Toxic).
-export function learnShares(shares, log) {
+export function learnShares(shares, log, dex) {
   const before = new Map(), count = countCauses();
   let acted;
   for (let i = 0; i < log.length; i++) {
@@ -1659,7 +1662,7 @@ export function learnShares(shares, log) {
     // Keep what a survival effect left in this trial. At low levels even
     // one remaining HP can print as different percentages.
     if (hp === 1 && heldHit(log, i - 1)) shares.set(log[i - 1], hp);
-    const cause = shareName(line, acted), times = count(p, cause), name = max && was && hp !== max && cause;
+    const cause = shareName(line, acted, dex), times = count(p, cause), name = max && was && hp !== max && cause;
     if (!name) continue;
     const lost = Math.abs(hp - was);
     const narrow = (key, amount) => {
@@ -1670,6 +1673,7 @@ export function learnShares(shares, log) {
     // the same number of HP at every maximum tried on this holder.
     const flat = constant(`${name} ${who}`);
     shares.set(flat, !shares.has(flat) || shares.get(flat) === lost ? lost : null);
+    if (name.startsWith('hit ')) continue;
     for (const key of [name, `${name} ${who}`]) {
       narrow(key, lost);
       narrow(grown(key), lost / times);
@@ -1719,6 +1723,7 @@ function lastOf(token, { amount, max }) {
 // read wrong costs a few trials. What a Leech Seed took from another one can be told
 // as `given`: the maximum and the share by `drainedBy`.
 export function unshownBy(formatid, set, shares, slot, turns) {
+  const battle = new Battle({ formatid });
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
   const shown = [], names = [], times = [], gifts = [], survived = [], tokens = new Map(), count = countCauses();
   let acted, before;
@@ -1730,14 +1735,13 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       const left = shares.get(before);
       survived.push(left && p[1] === '-damage' && before.split('|')[2] === p[2] && left);
       shown.push(line);
-      names.push(shareName(line, acted));
+      names.push(shareName(line, acted, battle.dex));
       times.push(count(p, names.at(-1)));
       gifts.push(drainedBy(before, line, tokens));
     }
     if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
     before = line;
   }
-  const battle = new Battle({ formatid });
   battle.reportPercentages = shown.some(line => /\/100/.test(line));
   battle.setPlayer('p1', { name: '', team: [set] });
   printAsBefore(battle);
@@ -2456,7 +2460,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       work.rebuilds++;
       for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     }
-    learnShares(shares, built.log);
+    learnShares(shares, built.log, validator.dex);
     for (const [who, max] of usualMaxima(built.log)) {
       const slot = slots.find(slot => `${slot.side} ${slot.name}` === who);
       if (slot) maxed.set(slot, { max, set: sets[slot.s][slot.i] });
