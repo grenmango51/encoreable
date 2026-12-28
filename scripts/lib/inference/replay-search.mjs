@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { announcedMove, battleLines, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf, verifyTrial } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { bodyOf, checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
@@ -2209,7 +2209,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     options = { ...options, sets };
   }
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(),
-    retries: { redraw: new WeakMap(), full: new WeakMap() }, trialPlan: {} };
+    retries: { redraw: new WeakMap(), full: new WeakMap(), failed: new Map() }, trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best;
@@ -2452,12 +2452,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     }
     // A later search order can resume the same trial and ask for the
-    // same dice search. Only that trial, with its own sets and pins,
-    // shares a result. Reconsider refused choices in the new order.
+    // same dice search. Reconsider refused choices in the new order.
     const cache = base?.sets === sets && base.sampleSeed === sampleSeed ? retries[retry] : null;
-    const previous = cache?.get(base);
+    const direct = cache?.get(base);
     const wide = unshown(base);
-    const built = previous ?? await reconstruct({
+    const pins = base?.built.pins, layouts = pins?.layouts ?? base?.built.layouts;
+    const snapshotHint = base?.built.report.diffs?.[0]?.turn;
+    // Two edits can also arrive at identical retry inputs independently.
+    // Share only the simulator answer. Every order still visits this trial,
+    // learns from its log and tries its own follow-up edits. Disguise searches
+    // schedule their competing readings by rebuild count, so leave those alone.
+    const short = retry && retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity;
+    const input = short && JSON.stringify([packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
+    const previous = direct ?? (short && retries.failed.get(input));
+    const check = short && previous && globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES;
+    const built = previous && !check ? previous : await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
@@ -2472,17 +2481,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }),
       // Where no roll of a hit comes near, no die before it is why.
       ...(retry !== 'full' && { directed: 0.03 }),
-      pins: base?.built.pins, settledRolls: retry === 'rolls',
+      pins, settledRolls: retry === 'rolls',
       // An unseen choice keeps its number only under the layout it was found in.
-      layouts: base?.built.pins?.layouts ?? base?.built.layouts,
+      layouts,
       // When one slot changes, the first disagreement often stays on
       // this turn. Save the new team's state there on its way through.
-      snapshotHint: base?.built.report.diffs?.[0]?.turn,
+      snapshotHint,
     });
-    if (previous) work.reused++;
-    else {
-      if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
-      cache?.set(base, built);
+    if (built !== previous && built.pins) built.pins = { ...built.pins, layouts: built.layouts };
+    if (!direct) cache?.set(base, built);
+    if (previous) {
+      if (check) verifyTrial(previous, built, 'repeated retry');
+      if (short) count('repeated retries reused');
+      work.reused++;
+    } else {
+      // Retain a bounded window of failures, leaving long logs and
+      // complete witnesses out of the cache.
+      if (short && !built.report.complete && built.rawLog.length + built.dice.length < 1024) {
+        if (retries.failed.size >= 256) retries.failed.delete(retries.failed.keys().next().value);
+        retries.failed.set(input, built);
+      }
       work.rebuilds++;
       for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     }

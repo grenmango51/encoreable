@@ -4159,6 +4159,11 @@ const turnPlaySignature = run => JSON.stringify(
   (_, value) => (value instanceof Map ? [...value] : value),
 );
 
+export function verifyTrial(result, expected, why) {
+  const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
+  if (signature(result) !== signature(expected)) throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${why}`);
+}
+
 /** A run up to turn `t`, from that turn's snapshot when one fits. */
 const runTo = async (common, subs, t, steer = null) => {
   const from = snapshotFor(common, subs, t);
@@ -7377,10 +7382,7 @@ export async function reconstruct(options) {
     if ((options.trialPlan || options.snapshotHint >= 1) && options.stopAtMismatch &&
       globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES && Date.now() < (options.deadline ?? Infinity)) {
       const expected = await reconstructAll({ ...options, snapshotHint: null, trialPlan: null });
-      const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
-      if (signature(result) !== signature(expected)) {
-        throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${options.snapshotHint ? `turn ${options.snapshotHint} snapshot` : 'shared turn plan'}`);
-      }
+      verifyTrial(result, expected, options.snapshotHint ? `turn ${options.snapshotHint} snapshot` : 'shared turn plan');
       count('trial probe snapshots verified');
     }
     return result;
