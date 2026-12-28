@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifiedReplay } from '../reconstruct.mjs';
 import { inferSpreads } from '../inference/infer.mjs';
 import { acceptsEVs, evSummary } from '../inference/evs.mjs';
 
@@ -22,4 +23,26 @@ export default async ({ played }) => {
       assert(evSummary(kn).spreads < evSummary({ ...kn, link: null }).spreads);
     }
   }
+
+  // The damage on a knockout is clipped. Both investments have
+  // witnesses separately, but no roll covers them together.
+  const knockout = (hp, def, seed) => played('gen3ou', [
+    [{ species: 'Slaking', gender: 'M', ability: 'Truant', nature: 'Adamant',
+      moves: ['Strength'], evs: { atk: 252, spe: 252 } }],
+    [{ species: 'Heracross', gender: 'M', ability: 'Guts', nature: 'Lonely',
+      moves: ['Rest'], evs: { hp, def, spe: 4 }, ivs: { hp: 0, def: 0 } }],
+  ], ['move 1', 'move 1'], [], 0, '1,2,3,' + seed);
+  const clipped = knockout(0, 0, 3);
+  const reading = await inferSpreads({ ...clipped, known: [false, false] });
+  assert(reading.complete);
+  assert.deepEqual(reading.warnings, []);
+  const kn = reading.knowledge.get('p2:0');
+  for (const witness of [clipped, knockout(64, 0, 1), knockout(0, 128, 4)]) {
+    assert(verifiedReplay(clipped.observed, witness.observed).match);
+    const [set] = witness.sets[1];
+    assert(acceptsEVs(kn, set.evs, set.nature, set.ivs));
+  }
+  const [mix] = knockout(64, 128, 4).sets[1];
+  assert(acceptsEVs({ ...kn, link: null }, mix.evs, mix.nature, mix.ivs));
+  assert(!acceptsEVs(kn, mix.evs, mix.nature, mix.ivs));
 };
