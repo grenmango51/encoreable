@@ -1402,6 +1402,7 @@ function pacedBy(who, diff, turns, slots) {
 // and takes one. A Substitute only shows whether it held, so its hit has no
 // amount. Nothing where no hit was shown.
 function missedHit({ built }, diff, turns, slots) {
+  if (!diff.expected) return;
   const [, kind, who, wanted] = String(diff.expected).split('|');
   const tags = tagsOf(diff.expected);
   const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
