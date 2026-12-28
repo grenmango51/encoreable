@@ -5745,7 +5745,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
     const solvePaired = async (start) => {
       if (!Number.isFinite(start.score[2])) return;
-      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [];
+      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [], edges = [];
       for (const [i, line] of lines.entries()) {
         const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
           slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
@@ -5774,6 +5774,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             return all;
           });
+          // Equal transfers need not fit the same earlier hit. Also try the
+          // widest gap in maxima when the recipient still gets too little.
+          const recipient = each.find(own => own[0].slot.side === identSide(who[0]) && own[0].slot.name === identName(who[0]));
+          if (recipient && who[1] && by.side === identSide(who[1]) && by.name === identName(who[1]) && training.evs &&
+              parseFloat(diff.expected.split('|')[3]) > parseFloat(diff.actual?.split('|')[3]) && !by.pinned && !by.max) {
+            const low = recipient.reduce((a, b) => a.max <= b.max ? a : b);
+            const set = start.sets[by.s][by.i], moves = withoutFillers(set);
+            const high = { evs: invest(set.evs, 'hp', training.cap, training.budget),
+              ivs: { ...training.settled(set).ivs, hp: training.ivCap }, ...(moves && { moves }), hpType: undefined };
+            edges.push({ patches: [[by, high], ...low.patch ? [[low.slot, low.patch]] : []] });
+          }
           // Only what it gives counts of the one it is taken from: the nearest maximum with each amount.
           const gifts = new Map(), key = `${by.side} ${by.name}`;
           for (const one of theirs) {
@@ -5793,9 +5804,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (least >= now.wrong) continue;
           for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
         }
-        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
+        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12).concat(edges)) {
           if (done()) return;
-          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
+          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...('hpType' in patch ? patch : alone(model, start, slot, patch)), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;
