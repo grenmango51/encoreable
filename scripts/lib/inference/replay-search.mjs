@@ -4369,6 +4369,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // when the target's item is in plain view.
     const tryModified = async (base = best) => {
       const d = difference(base), got = String(d.actual).split('|');
+      // A modifier of the move's priority can also change which
+      // targets it reaches. An immunity may start with a hint.
+      if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
+        const [, kind, who, name] = (turns[d.turn]?.[d.index - 1] || '').split('|');
+        const by = kind === 'move' && shownBy(who);
+        if (by && !by.pinned && by.abilities.length) {
+          const move = validator.dex.moves.get(name), set = base.sets[by.s][by.i];
+          for (const ability of by.abilities) {
+            if (placeOf(move, { ability }) === placeOf(move, set)) continue;
+            if (await tryChange(by, { ability })) return true;
+            // A guessed item can put its holder last once the
+            // priority advantage is gone.
+            if (by.items.length && validator.dex.items.get(set.item).onFractionalPriority &&
+                await tryChange(by, { ability, item: '' })) return true;
+          }
+        }
+      }
       const flinch = got[1] === 'cant' && got[3] === 'flinch';
       if (!flinch && (base === best || !['-unboost', '-status', '-start'].includes(got[1]))) return false;
       const others = [];
