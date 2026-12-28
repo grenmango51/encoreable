@@ -10218,18 +10218,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // whose Damage outcomes fit the known target's HP. Only read
         // original slots on the same attacker as the stored stat.
         const slots = [];
+        const record = ev && natureHits.holdDamage && !natureHits.covered?.has(ctx.startAt);
         if (ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
             changes.every(c => c.natureAxis.support.size)) {
           const ability = abilityIndex(original.S, prep);
           if (ability >= 0) slots.push(ability);
-          if (natureHits.holdDamage && !changedItems.has(original.S.pokemon)) {
+          if (record && !changedItems.has(original.S.pokemon)) {
             const item = prep.slots.findIndex(slot => slot.rec === original.S && slot.kind === 'item');
             if (item >= 0) slots.push(item);
           }
         }
         const support = changes.flatMap((c, i) => !slots.length ? [...c.natureAxis.support] :
           Array.from(c.natureAxis.support, ([g, row]) => [g, row, runs[i][0]]));
-        natureAxis = { ...axis, support, slots };
+        natureAxis = { ...axis, support, slots, record };
       }
       count('hits read under alternate move preparations');
       original.supported = true;
@@ -12056,11 +12057,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support, equipment, slots }, token) {
+  function readNatureAxis(rec, { dep, attack, support, equipment, slots, record }, token) {
     const byHp = new Map(), losses = equipment?.length && new Map();
-    const assigned = new Map();
+    const assigned = slots?.length ? new Map() : null;
     for (const [g, row, assignment] of support) {
-      const sets = slots?.map(i => {
+      const sets = assigned && slots.map(i => {
         const [slot, id] = assignment[i];
         if (!assigned.has(slot)) assigned.set(slot, new Map());
         const fits = assigned.get(slot);
@@ -12084,9 +12085,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (losses?.size) for (const table of equipment) natureHits.holdDamage(battle, dep, table, losses, attack);
-    for (const [slot, fits] of assigned) {
+    if (assigned) for (const [slot, fits] of assigned) {
       if (slot.kind === 'ability') keepAbilities(dep.owner, slot.ids, fits);
-      if (fits.size > 1) natureHits.holdDamage?.(battle, dep, { slot, fits }, null, true);
+      // The first pass already linked covered hits to the holder.
+      if (record && fits.size > 1) record(battle, dep, { slot, fits }, null, true);
     }
     const masks = dep.owner.natureSupport ||= new Map();
     for (const nature of dep.owner.kn.natures.keys()) {
