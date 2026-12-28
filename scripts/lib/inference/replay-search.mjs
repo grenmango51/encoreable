@@ -1559,6 +1559,11 @@ function widened(ratio, amount, hidden) {
 // A broken Substitute can determine the recoil or drain, even when the
 // difference shows up only on a later heal. Try the maximum of its maker,
 // who may have passed it on to another occupant of the same position.
+function makerBefore(turns, turn, index, target) {
+  const before = [...turns.slice(0, turn).flat(), ...turns[turn].slice(0, index)];
+  return before.findLast(l => l.startsWith(`|-start|${target.slice(0, 3)}:`) && l.split('|')[3] === 'Substitute')?.split('|')[2];
+}
+
 function substituteMaker(diff, turns, who) {
   const lines = turns[diff.turn];
   for (let i = diff.index; i > 0; i--) {
@@ -1567,8 +1572,7 @@ function substituteMaker(diff, turns, who) {
     if (!['Recoil', 'drain'].includes(tagsOf(line).from)) continue;
     const [, end, target, effect] = lines[i - 1].split('|');
     if (end !== '-end' || effect !== 'Substitute') continue;
-    const before = [...turns.slice(0, diff.turn).flat(), ...lines.slice(0, i - 1)];
-    return before.findLast(l => l.startsWith(`|-start|${target.slice(0, 3)}:`) && l.split('|')[3] === effect)?.split('|')[2];
+    return makerBefore(turns, diff.turn, i - 1, target);
   }
 }
 
@@ -6836,6 +6840,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await chase(made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;
         for (const { trial } of weather ? made : []) {
           await solveHits(trial);
+          if (further()) break experiments;
+        }
+      }
+      // If the Substitute itself broke too soon or too late, try the
+      // maker's HP endpoint. Keep it while refitting any earlier hits.
+      if (want[3] === 'Substitute' && got[3] === want[3] && want[2] === got[2] &&
+          want[1] !== got[1] && [want, got].every(p => ['-activate', '-end'].includes(p[1]))) {
+        const maker = makerBefore(turns, diff.turn, diff.index, want[2]);
+        const slot = maker && shownBy(maker);
+        if (slot && !slot.pinned && !slot.max) {
+          const set = best.sets[slot.s][slot.i];
+          const patch = extremes(slot, set, 'hp', validator.dex, set.nature, training)[want[1] === '-end' ? 1 : 0];
+          const trial = await test(replace(best.sets, slot, patch), best);
+          if (trial && better(trial.score, next.score)) next = trial;
+          if (!further() && trial && trial.score[0] < diff.turn && readable(trial)) {
+            await solveHits(trial, [[false, true], [false, false]]);
+          }
           if (further()) break experiments;
         }
       }
