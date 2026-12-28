@@ -2112,9 +2112,11 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
       !current.checkItem({ ...set, item: item.name }, item, {}) &&
       old.checkItem({ ...set, item: item.name }, old.dex.items.get(item.id), {})).map(it => it.name) : [];
     const barred = set.boxes?.barredItems || [], required = requiredItems(current, set.species);
-    // The one item that its forme cannot be without is as good as shown.
+    // A required item is as good as shown. For an unsettled disguise,
+    // retry every item suggested by the log, even one missing from usage.
     const items = set.boxes?.item === 'assumed' && required?.size !== 1
-      ? [...new Set([...(prior?.items || []), '', ...extra, set.item].map(id => dex.items.get(id).name || ''))].filter(item => !barred.includes(item) && (required?.has(item) ?? true)) : [];
+      ? [...new Set([...(set.boxes.assumedItems || []), ...(prior?.items || []), '', ...extra, set.item]
+        .map(id => dex.items.get(id).name || ''))].filter(item => !barred.includes(item) && (required?.has(item) ?? true)) : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
     const guesses = spreads.map(({ evs, nature, ivs }) => ({
       evs: fullEvs(evs), nature: set.nature || nature || 'Serious', ...(ivs && { ivs }),
@@ -5109,7 +5111,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const [, kind, who, name] = actual.split('|');
       const tags = tagsOf(actual);
       const effect = kind === '-activate' ? name : tags.from;
-      const ability = kind === '-ability' ? name : /^ability: (.+)$/.exec(effect)?.[1];
+      // A copy names the acquired ability first. The copier's own
+      // ability is the one to retry if the announcement is absent.
+      const ability = /^ability: (.+)$/.exec(effect)?.[1] || (kind === '-ability' && name);
       const item = ['-item', '-enditem'].includes(kind) ? name : /^item: (.+)$/.exec(effect)?.[1];
       // A field effect that ended too early, or lasted too long: the item that
       // makes it last is on whoever set it, who may have left since. It can
