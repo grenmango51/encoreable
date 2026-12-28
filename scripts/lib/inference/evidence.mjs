@@ -12832,12 +12832,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // items. It must not displace a later, cheaper attacker's reading.
   const forTyped = preparationBudget(), forListener = preparationBudget();
   const forMiss = preparationBudget(), forHealth = preparationBudget();
+  const forModifiedMove = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
     const fixedDamage = !!hit.move.damage;
     if (fixedDamage && target.kn.known) return;
-    let budget = knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
+    let budget = hit.modifiedMove ? forModifiedMove :
+      knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
     if (!budget.rows || !budget.branches) {
@@ -12868,7 +12870,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     let standing = null;
-    if (!ev && !fixedDamage) {
+    if (!ev && !fixedDamage && !hit.modifiedMove) {
       if (target.kn.known) {
         standing = attackHealth(participant, prep.slots, reader, () => { if (!verifying) budget = forHealth; });
       } else if (starts.every(([, hp]) => hp > 0)) {
@@ -12971,9 +12973,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           else for (const n of all) aggregate.get(value).add(n);
         }
       }
-    }, !ev && target.kn.known && (() => { if (!verifying) budget = forMiss; }));
+    }, !ev && target.kn.known && (() => { if (!verifying && !hit.modifiedMove) budget = forMiss; }));
     if (!replay) return;
-    const reserve = !ev && target.kn.known && (size => {
+    const reserve = !ev && target.kn.known && !hit.modifiedMove && (size => {
       if (!canFit(size)) budget = forTyped;
     });
     // A table that needs the other listener to be checked used to
@@ -13021,10 +13023,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const onLoss = fits && (losses => {
       if (losses.size === 1 && losses.has(loss)) keepAbilities(participant, prep.slots[ability].ids, fits);
     });
+    const separate = budget.skipped || budget === forStanding || hit.modifiedMove;
     return reader.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, budget.skipped || budget === forStanding, onLoss);
+    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, separate, onLoss);
   }
 
   // Keep the original amount as well as every returned amount across
@@ -13125,8 +13128,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if ((!face && !fixedDamage) || (knockout && reader.proposing) || hit.blockedBySub || source === target ||
         move.isZ || move.isMax || (move.multihit && !reader.outgoing) || move.noFaint ||
         (move.spreadHit && !reader.repeatHit) ||
-        (!ev && move.basePowerCallback) || move.damageCallback || (move.damage && !fixedDamage) || move.ohko ||
-        (!ev && (move.onModifyMove || move.onModifyType)) || move.onDamage) return;
+        move.damageCallback || (move.damage && !fixedDamage) || move.ohko || move.onDamage) return;
+    // A changed type, category or power cannot be taken from the rebuilt
+    // move. Rewind through the simulator's callbacks under every hidden
+    // assignment. A power callback may take the known user's own inputs,
+    // never an unknown set's type or power from its provisional IVs.
+    if (!ev && !hit.modifiedMove && (move.onModifyMove || move.onModifyType || move.basePowerCallback)) {
+      const known = byPokemon.get(source).kn.known;
+      if (collect || reader.proposing || fixedDamage || !prepLooked?.start || !prepLooked.trainingSlots?.length ||
+          (!move.onModifyMove && !move.onModifyType) || source.transformed || (!known && !byPokemon.get(target).kn.known) ||
+          (move.basePowerCallback && (!known || move.basePowerCallback.length !== 1))) return;
+      return storedAlternatives({ ...hit, modifiedMove: true }, knockout);
+    }
     const handlers = () => battle.findEventHandlers(target, 'Damage', source);
     if (!collect && hiddenSlots.length) {
       // A simple dry row starts at the prepared move and ends
