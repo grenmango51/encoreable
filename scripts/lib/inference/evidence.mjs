@@ -62,6 +62,21 @@ let livenessDepth = 0;
   };
 }
 
+// A verifier runs the slow path in addition to the ordinary reading.
+// Keep those events in the meter and out of the closed search's limits.
+// A check inside another check only costs the difference once.
+export let checkedRowEvents = 0;
+export const readingEvents = () => eventsNow() - checkedRowEvents;
+function checkRow(fn) {
+  const start = readingEvents();
+  try { return fn(); }
+  finally {
+    const cost = readingEvents() - start;
+    checkedRowEvents += cost;
+    count('row verification events', cost);
+  }
+}
+
 export let reusedRowEvents = 0;
 export const creditReused = (events) => { reusedRowEvents += events; };
 
@@ -6775,16 +6790,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // with them or it does not.
         const probe = (p) => [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
           Math.floor(p.maxhp / 2), Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
+        const changes = p => {
+          let moved = false;
+          for (const h of probe(p)) if (!sameRow(runShape([{ pokemon: p, hp: h }]), base)) moved = true;
+          if (!sameRow(runShape([{ pokemon: p, maxhp: p.maxhp + 1 }]), base)) moved = true;
+          return moved;
+        };
         const moves = (p, stages) => {
-          if (!stages.size && p.hp > 0 && !VERIFY_ROWS) return false;
-          const hadRead = stages.size > 0 || p.hp <= 0;
-          let movedHp = false;
-          for (const h of probe(p)) if (!sameRow(runShape([{ pokemon: p, hp: h }]), base)) movedHp = true;
-          if (!sameRow(runShape([{ pokemon: p, maxhp: p.maxhp + 1 }]), base)) movedHp = true;
-          if (VERIFY_ROWS && !hadRead && movedHp) {
+          if (stages.size || p.hp <= 0) return changes(p);
+          if (VERIFY_ROWS && checkRow(() => changes(p))) {
             throw new Error(`HP probe moved ${what} without reading ${p.name}'s HP`);
           }
-          return movedHp;
+          return false;
         };
         targetHp = moves(target, tStages);
         sourceHp = moves(source, sStages);
@@ -7222,20 +7239,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const bucket = useBuckets ? altBuckets[i] : null;
           const cached = bucket?.rows?.get(key);
           const earlier = cached?.row;
-          if (earlier && !VERIFY_ROWS) {
+          if (earlier) {
             count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
             if (hit.natureUnion) reusedRowEvents += cached.events;
+            if (VERIFY_ROWS) {
+              const row = checkRow(() => withHidden(hit.alts[i], () => dryRow(hit, patches, new Map())));
+              if (!sameRow(earlier, row)) throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
+            }
             for (let j = 0; j < earlier.length; j++) out.push(earlier[j]);
             continue;
           }
-          const from = bucket ? eventsNow() : 0;
-          const row = withHidden(hit.alts[i], () => dryRow(hit, patches, earlier ? new Map() : posts[i]));
-          if (earlier && (earlier.length !== row.length || earlier.some((v, k) => row[k] !== v))) {
-            throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
-          }
-          if (!earlier && !hiddenTaint && bucket?.rows && bucket.state.remaining > 0) {
+          const from = bucket ? readingEvents() : 0;
+          const row = withHidden(hit.alts[i], () => dryRow(hit, patches, posts[i]));
+          if (!hiddenTaint && bucket?.rows && bucket.state.remaining > 0) {
             bucket.state.remaining -= 216 + 2 * key.length + 16 * row.length;
-            bucket.rows.set(key, { row, events: eventsNow() - from });
+            bucket.rows.set(key, { row, events: readingEvents() - from });
           }
           for (let j = 0; j < row.length; j++) out.push(row[j]);
         }
@@ -7263,19 +7281,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const key = JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp]));
         const cached = shared.rows.get(key);
         const earlier = cached?.row;
-        if (earlier && !VERIFY_ROWS) {
+        if (earlier) {
           count('prepared class rows reused');
           reusedRowEvents += cached.events;
+          if (VERIFY_ROWS && !sameRow(earlier, checkRow(() => run(true)))) {
+            throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
+          }
           return earlier;
         }
-        const from = eventsNow();
-        const row = run(!!earlier);
-        if (earlier && (earlier.length !== row.length || earlier.some((v, i) => row[i] !== v))) {
-          throw new Error(`VERIFY_ROWS: hidden class row changed for ${what}`);
-        }
-        if (!earlier && !hiddenTaint && shared.state.remaining > 0) {
+        const from = readingEvents();
+        const row = run(false);
+        if (!hiddenTaint && shared.state.remaining > 0) {
           shared.state.remaining -= 216 + 2 * key.length + 16 * row.length;
-          shared.rows.set(key, { row, events: eventsNow() - from });
+          shared.rows.set(key, { row, events: readingEvents() - from });
         }
         return row;
       };
@@ -7963,7 +7981,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               if (VERIFY_ROWS && (post || sm)) {
                 if (sm) { sm.active = false; sm.lastClean = false; }
                 let full;
-                try { full = dryRow(hit, patches, new Map()); } finally { if (sm) sm.active = true; }
+                try { full = checkRow(() => dryRow(hit, patches, new Map())); } finally { if (sm) sm.active = true; }
                 if (full.length !== out.length || full.some((v, i) => v !== out[i])) {
                   throw new Error(`a memoised damage row differs from the full one: ${what}, ${out.join(',')} against ${full.join(',')}`);
                 }
@@ -8009,7 +8027,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const uS = { s, xVec: xReaders.map(r => r.dep.at(s ? s[r.col] : ownValue(r.dep))) };
             for (const [ai, di] of [[0, 0], [nAC - 1, nDC - 1]]) {
               const read = (a, d) => dryRow(hit, rowPatches(tState, uS, a, d), new Map());
-              const full = hit.natureUnion ? unionRow(uAs[ai], uDs[di], read) : read(uAs[ai], uDs[di]);
+              const full = checkRow(() => hit.natureUnion ? unionRow(uAs[ai], uDs[di], read) : read(uAs[ai], uDs[di]));
               const merged = classRows[((ti * nSC + si) * nAC + ai) * nDC + di];
               if (full.length !== merged.length || full.some((v, i) => v !== merged[i])) {
                 throw new Error(`a merged HP state's damage row differs from its own: ${what}, ${merged.join(',')} against ${full.join(',')}`);
@@ -8201,7 +8219,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (reuse) {
       count('Damage events shared without handlers or different dice');
       if (VERIFY_ROWS) {
-        const fresh = damageEventShared(hit, ctx, T, M, h, x, granted);
+        const fresh = checkRow(() => damageEventShared(hit, ctx, T, M, h, x, granted));
         if (!sameAnswer(value, fresh)) throw new Error(`VERIFY_ROWS: shared Damage answer differed on hit ${hit.ord}`);
       }
     } else if (shared && !value.lines.length) shared.set(x, value);
@@ -8237,7 +8255,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!VERIFY_ROWS) return old;
       }
       track.read = false;
-      const out = read(track);
+      const out = old ? checkRow(() => read(track)) : read(track);
       if (old && !sameAnswer(out, old)) throw new Error('VERIFY_ROWS changed a Damage event shared across HP');
       if (!track.read && !hiddenTaint && track.shared.size < 8192) track.shared.set(key, out);
       return out;
