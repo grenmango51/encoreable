@@ -582,7 +582,7 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
       leads: battle.sides[0].active.length,
       members: battle.sides[0].pokemon.map(p => ({
         name: p.name,
-        moves: new Set(p.set.moves.map(toID)),
+        moves: new Set(p.baseMoves),
         ability: toID(p.set.ability),
         megas: new Set([
           battle.actions.canMegaEvo(p),
