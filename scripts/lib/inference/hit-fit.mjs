@@ -98,6 +98,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     choice === 'move' && mon?.side.id === identSide(who) && mon.name === identName(who));
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
+  const lethal = new Map();
   let hooked = false, portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
@@ -322,6 +323,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             if (b.event.effect?.id === 'drain') reversedDrains.add(b.log.length);
             else if (b.activeMove && b.event.effect?.id === b.activeMove.id) rememberHeal(args[0], true);
           }
+          if (args[0] >= this.hp) lethal.set(b.log.length, args[0]);
           portions.set(b.log.length, portion);
           return damage.apply(this, args);
         };
@@ -453,7 +455,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (dealt?.turn === line.turn && (!dealt.now || dealt.held) && last && (line.now || shown?.[0]) && !cutAt) {
         dealt.spent = line;
         line.left = dealt;
-      } else if (dealt?.turn === line.turn && last && line.now && !cutAt) {
+      } else if (dealt?.turn === line.turn && last && !cutAt && (line.now || shown?.[0] && lethal.has(line.at - 1))) {
+        // Only the trial fainted. The simulator still supplied the
+        // full loss before clipping it to the HP left by earlier rolls.
+        if (!line.now) line.by = -lethal.get(line.at - 1);
         line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.by) / dealt.hit.amount, sign: Math.sign(line.by) };
       }
       // What Leech Seed takes from one Pokemon is a share of that one's maximum, and
@@ -1065,8 +1070,8 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   }
   // Some generations cut a share of a hit down and some round it. The ones played
   // tell which, as far as they came out differently.
-  const partOf = ({ shared: { hit }, now, last }) => {
-    const some = Math.abs(now - last.now);
+  const partOf = ({ shared: { hit }, by }) => {
+    const some = Math.abs(by);
     return [some, simplest((some - 0.5) / hit.amount, (some + 0.5) / hit.amount)];
   };
   const cuts = [Math.floor, Math.round], told = lines.filter(line => line.shared && line.last && line.now !== line.max).flatMap(line => {
@@ -1076,13 +1081,13 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const cut = cuts.filter(cut => !told.length || told.includes(cut));
   // What each roll of the hit behind a line can change the HP there by.
   const changeOf = line => {
-    const { hit, shared, now, last } = line;
+    const { hit, shared } = line;
     if (under) return under.change(line);
     if (line.back?.hit.die) return [line.back.hit.die, face => [line.back.step(line.back.hit.onFace(face))]];
     if (hit) return hit.die && [hit.die, face => [-hit.onFace(face)]];
     if (!shared?.hit.die) return;
     const { hit: dealt, sign } = shared, [, part] = partOf(line);
-    return [dealt.die, face => face === dealt.die.value ? [now - last.now] :
+    return [dealt.die, face => face === dealt.die.value ? [line.by] :
       [...new Set(line.part ? [line.part(dealt.onFace(face))].flat() : cut.map(cut => sign * Math.max(1, cut(dealt.onFace(face) * part + 1e-9))))]];
   };
   const fewest = states => [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
@@ -1139,7 +1144,8 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         return best.values();
       };
       const pair = paired.get(line), other = pair ? all.indexOf(pair.other.who) : -1;
-      const change = last && (under || now && now !== max) && !line.held && changeAt(line);
+      const survives = !now && room?.[0] > 0 && (line.hit || line.shared);
+      const change = last && (under || survives || now && now !== max) && !line.held && changeAt(line);
       const together = other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other]);
       const share = together && ((state, changes, die, face) => {
         const whole = maxOf(pair.other);
@@ -1172,7 +1178,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
               else add(0, changes, state, change[0], face);
             }
             for (let by = least; by <= most; by++) {
-              if (now && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, change[0], face);
+              if ((now || survives) && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, change[0], face);
             }
           }
         }
@@ -1191,7 +1197,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         // Only the trial reached full HP. Keep the earlier rolls that
         // fit the amount Showdown offered before it capped the heal.
         for (const state of states.values()) add(state.hps[k] + line.by, state.changes, state);
-      } else if (!states || !last || max !== last.max || now === max || !now || line.kind === '-sethp') {
+      } else if (!states || !last || max !== last.max || now === max || !now && !(survives && change) || line.kind === '-sethp') {
         // From any HP before it. The rolls that led there still count.
         for (const before of any()) add(now, before?.changes || 0, before);
       }
