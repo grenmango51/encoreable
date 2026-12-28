@@ -4149,14 +4149,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          // Once a spurious announcement is gone, a teammate's
-          // effect can still be extra or missing at the same line.
-          if (!further() && level(trial.score, best.score) && difference(trial).actual !== diff.actual &&
-              (await trySparing(trial) || await tryUnspared(trial))) return true;
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
-          if (!further() && readable(trial)) await solveHits(trial, undefined, slot);
+          const fitted = !further() && readable(trial) ? await solveHits(trial, undefined, slot) : trial;
           if (further()) return true;
+          // Removing confusion can expose a secondary or the attacker's
+          // own item at the same line. Keep the eater's corrected spread.
+          if (level(fitted.score, best.score) && difference(fitted).actual !== diff.actual &&
+              (await trySparing(fitted) || await tryUnspared(fitted) || await tryAnnouncement(fitted))) return true;
         }
       } finally { model.destroy(); }
       return false;
@@ -5926,7 +5926,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
     const solvePaired = async (start) => {
       if (!Number.isFinite(start.score[2])) return;
-      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [];
+      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [], edges = [];
       for (const [i, line] of lines.entries()) {
         const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
           slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
@@ -5959,6 +5959,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // giving the same amount. Keep the high end as well when it does.
           const read = await hitsOf(start, diff);
           const back = read.hits.some(hit => hit.target === by && getters.has(hit.given?.slot));
+          // Equal transfers need not fit the same earlier hit. Also try the
+          // widest gap in maxima when the recipient still gets too little.
+          const recipient = each.find(own => own[0].slot.side === identSide(who[0]) && own[0].slot.name === identName(who[0]));
+          if (recipient && who[1] && by.side === identSide(who[1]) && by.name === identName(who[1]) && training.evs &&
+              parseFloat(diff.expected.split('|')[3]) > parseFloat(diff.actual?.split('|')[3]) && !by.pinned && !by.max) {
+            const low = recipient.reduce((a, b) => a.max <= b.max ? a : b);
+            const set = start.sets[by.s][by.i];
+            // Keep the defenses that matched the preceding hit. A guessed
+            // move may still be needed to reproduce a stopped action's order.
+            const high = { evs: invest(set.evs, 'hp', training.cap, training.budget, 'spe'),
+              ivs: { hp: training.ivCap }, hpType: undefined };
+            const moves = withoutFillers(set);
+            if (moves && !pack(replace(start.sets, by, high)[by.s], by.s)) high.moves = moves;
+            edges.push({ patches: [[by, high], ...low.patch ? [[low.slot, low.patch]] : []] });
+          }
           const gifts = new Map(), key = `${by.side} ${by.name}`;
           const missed = read.missedHP(key);
           for (const one of theirs) {
@@ -5987,9 +6002,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, read: back && read, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
         }
         const gear = new Map();
-        for (const { patches, read } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
+        for (const { patches, read } of found.sort((a, b) => a.off - b.off).slice(0, 12).concat(edges)) {
           if (done()) return;
-          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
+          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...('hpType' in patch ? patch : alone(model, start, slot, patch)), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
           if (read) {
             // Refit an earlier attack with both maxima fixed. A new
