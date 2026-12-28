@@ -12879,6 +12879,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const forTyped = preparationBudget(), forListener = preparationBudget();
   const forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget();
+  let abilityRows = 4000;
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -12935,7 +12936,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       budget.skipped = true;
       return false;
     };
-    const table = (previous, id) => (_, inputs, ask) => {
+    const table = (previous, id, hasEvent) => (_, inputs, ask) => {
       if (fixedDamage) {
         if (inputs.length) throw UNRESOLVED_DRY;
         return new Map([[null, ask([])]]);
@@ -12946,11 +12947,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const rows = new Map();
       // A witness for the same stat and item under a different
       // ability cannot answer whether this ability fits the display.
-      const canSkip = !verifying && (!byAbility || covered(byAbility.get(id)));
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
-        if (canSkip && covered(previous?.get(value))) continue;
-        if (!verifying) {
+        const extra = !verifying && covered(previous?.get(value));
+        if (extra) {
+          // This assignment can add nothing to the stat or item.
+          // Never spend a later hit's budget on ability alone. An
+          // unasked Damage event leaves this ability possible too.
+          const outcomes = byAbility?.get(id);
+          if (!outcomes || covered(outcomes)) continue;
+          if (hasEvent || !abilityRows) {
+            byAbility.set(id, null);
+            continue;
+          }
+          abilityRows--;
+        } else if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
           if (!budget.rows) {
             count('EV preparations over the row budget');
@@ -12960,7 +12971,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const row = ask([value], verifying ? undefined : enough);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
-        rows.set(value, row);
+        if (extra) for (const n of row) byAbility.get(id).add(n);
+        else rows.set(value, row);
       }
       return rows;
     };
@@ -12982,7 +12994,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
       const id = byAbility && assign[ability][1];
       if (byAbility && !verifying && !byAbility.has(id)) byAbility.set(id, new Set());
-      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, id), reader, standing);
+      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, id, hasEvent), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
@@ -13076,7 +13088,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const minimum = knockout && Math.min(...losses.keys());
       const fits = new Map();
       for (const [id, outcomes] of byAbility) {
-        fits.set(id, [...outcomes].some(n => knockout ? n >= minimum : losses.has(n)));
+        fits.set(id, !outcomes || [...outcomes].some(n => knockout ? n >= minimum : losses.has(n)));
       }
       keepAbilities(participant, prep.slots[ability].ids, fits);
     });
