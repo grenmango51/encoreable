@@ -655,7 +655,7 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       const rParts = String(rawLines[i] || '').split('|');
       const rMatch = /^(p[1-4])[a-d]: (.+)$/.exec(rParts[2] || '');
       const shownName = rMatch ? rMatch[2] : realName;
-      if (disguisedAs !== shownName && !(mayBeVisible && shownName === zoroarkName)) return false;
+      if (disguisedAs !== shownName && !(mayBeVisible && shownName === realName)) return false;
     }
   }
   return true;
@@ -670,6 +670,10 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
  * without `|replace|` while Illusion was unsuppressed.
  */
 function stayImpossibleForZoroark(rawLines, seenLines, stayAt, side, sheet) {
+  const users = (sheet?.members || []).filter(m => m.illusion);
+  if (users.length !== 1) return false;
+  const zoroark = users[0];
+  const rParts = String(rawLines[stayAt] || '').split('|');
   const m = /^((p[1-4])[a-d]): (.+)$/.exec(rParts[2] || '');
   if (!m || m[2] !== side) return false;
   const [, slot, , rawShownName] = m;
@@ -827,6 +831,10 @@ function sideConsistent(rawLines, seenLines, side, sheet, size, forcedOnSide) {
  */
 function analyseIllusionSide(lines, sheets, side) {
   const sheet = sheets?.[side];
+  const users = (sheet?.members || []).filter(m => m.illusion);
+  if (users.length !== 1) {
+    return { autoForced: [], open: [], valid: () => true, canExtend: () => true };
+  }
   const zoroark = users[0];
   const size = teamSizes(lines)[side];
   const base = unmaskIllusion(lines, { [side]: sheet });
