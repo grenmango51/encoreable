@@ -1975,11 +1975,11 @@ function keepDamageSupport(byStatSpace, { rec, stat, space, own }, { amounts, sl
   return kept;
 }
 
-// A held item can fit each stat in isolation but require two
-// different natures or too many EVs. For each completed item class,
+// An item or ability can fit each stat in isolation but require two
+// different natures or too many EVs. For each completed class,
 // try every nature at every surviving maximum. The cheapest allowed
 // pair per simulator value suffices: we leave unrelated links free.
-function affordableItem(axes, kn) {
+function affordableEquipment(axes, kn) {
   const costs = axes.map(({ stat, space }) => space.sets.map(({ byPair }) => {
     const seen = new Uint8Array(space.values.length), values = [];
     let at = 0;
@@ -2020,11 +2020,11 @@ function affordableItem(axes, kn) {
   };
 }
 
-// For each maximum, an item's completed readings give a product of
-// stat masks. Split on the items that still fit each value, leaving
-// the last stat as their union. This makes the products disjoint even
-// when several items explain the same set. A wide product falls back
-// to the pairwise links without using any partial results.
+// At each maximum, an original item or ability gives a product of
+// stat masks. Split on the choices that still fit each value, leaving
+// the last stat as their union. Even when several choices explain the
+// same set the products are disjoint. A wide product falls back to
+// pairwise links without using any partial results.
 function commonEquipment(axes, omitted, rec, kind) {
   const hp = axes.find(a => a.stat === 'hp');
   const stats = axes.filter(a => a !== hp).sort((a, b) => !!a.links - !!b.links);
@@ -2038,7 +2038,7 @@ function commonEquipment(axes, omitted, rec, kind) {
     groups.get(key).push(id);
   }
   if (groups.size < 2 || groups.size > 24) return;
-  const fits = affordableItem(axes, rec.kn);
+  const fits = affordableEquipment(axes, rec.kn);
   const lost = [...groups].filter(([, ids]) => !fits(ids[0]));
   if (lost.length === groups.size || lost.some(([, ids]) => ids.includes(toID(rec.pokemon.set[kind])))) return;
   for (const [key, ids] of lost) {
@@ -2150,7 +2150,7 @@ function packedBranches(maximum, stats, products, branches) {
 // A newly read Speed may allow every item at every surviving value.
 // If it has no link to another stat, keep trying the damage inputs
 // instead of losing their earlier links.
-function heldPairs(axes, omitted) {
+function equipmentPairs(axes, omitted) {
   const rows = [];
   for (const [i, first] of axes.entries()) {
     for (const other of axes.slice(i + 1)) {
@@ -2186,7 +2186,7 @@ function heldPairs(axes, omitted) {
   return rows;
 }
 
-function projectHeld(rec, space, { own, possible, stat }, omitted, previous) {
+function projectEquipment(rec, space, { own, possible, stat }, omitted, previous) {
   let support = 0n;
   for (const [id, fits] of possible) if (!omitted.has(id)) support |= fits;
   if (!(support & storedBit(own)) || !space.values.some((_, i) =>
@@ -2196,10 +2196,10 @@ function projectHeld(rec, space, { own, possible, stat }, omitted, previous) {
   return before;
 }
 
-// Two observations on one holder can each allow an investment only
-// with different items. Join their completed rows by the initial item,
-// leaving the other equipment free to differ. The fallback links
-// the first informative stat to the others separately, keeping more.
+// Two observations can each allow an investment only with different
+// items or abilities. Join completed rows by one original slot at a
+// time, leaving the other free to differ. The fallback links the
+// first informative stat to the others separately, keeping more.
 function equipmentLinks(table, refused, events, turn, summaries, kind) {
   const holders = new Map();
   for (const [space, { rec, stat, possible, links, own }] of table) {
@@ -2207,14 +2207,14 @@ function equipmentLinks(table, refused, events, turn, summaries, kind) {
     holders.get(rec).push({ space, stat, possible, links, own });
   }
   for (const [rec, axes] of holders) {
-    const omitted = kind === 'item' ? refused.get(rec.id) : (rec.refusedAbilities ||= new Set());
+    const omitted = refused.get(rec.id);
     const reading = equipmentReading(rec, axes, omitted, kind);
     let before;
     if (kind === 'ability') {
       // The hit can fit a different ability at each stat value.
       // Keep the union after requiring one ability across hits.
       for (const axis of axes) {
-        const previous = projectHeld(rec, axis.space, axis, omitted, before || summaries?.get(rec.kn));
+        const previous = projectEquipment(rec, axis.space, axis, omitted, before || summaries?.get(rec.kn));
         before ||= previous;
       }
     }
@@ -2231,7 +2231,7 @@ function equipmentLinks(table, refused, events, turn, summaries, kind) {
 function equipmentReading(rec, axes, omitted, kind) {
   if (axes.length < 2) return;
   axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
-  const reading = commonEquipment(axes, omitted, rec, kind) || { axes: heldPairs(axes, omitted) };
+  const reading = commonEquipment(axes, omitted, rec, kind) || { axes: equipmentPairs(axes, omitted) };
   if (reading.link || reading.axes.length) return { ...reading, pairs: {} };
 }
 
@@ -2333,7 +2333,8 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
-  const heldStats = new Map(), abilityStats = new Map(), refused = new Map(), orders = new Map();
+  const heldStats = new Map(), abilityStats = new Map(), orders = new Map();
+  const refused = new Map(), refusedAbilities = new Map();
   // A private HP trial returns its proposals before the order pass.
   // It never reads a Speed table or projects an order.
   const speed = !context.suggest && attachSpeed(battle, {
@@ -2551,7 +2552,7 @@ function readTraining(context) {
       for (const [space, axis] of heldStats) {
         const { rec } = axis;
         if (!space.allowed) continue;
-        const before = projectHeld(rec, space, axis, refused.get(rec.id));
+        const before = projectEquipment(rec, space, axis, refused.get(rec.id));
         if (!before) continue;
         events.push({ turn: battle.turn, what: `${rec.name}'s hits with one held item`, cuts: [cut(rec, before)] });
       }
@@ -2597,6 +2598,7 @@ function readTraining(context) {
       // open. Ask for the same starting ability at every surviving
       // value, including the HP maximum paired with each defence.
       for (const [space, { rec, possible, links, stat }] of abilityStats) {
+        if (!refusedAbilities.has(rec.id)) refusedAbilities.set(rec.id, new Set());
         const joint = rec.links?.get(stat);
         const hp = joint && abilityStats.get(joint.maximum);
         const supports = (id, mask) => space.values.some((_, i) => {
@@ -2608,15 +2610,14 @@ function readTraining(context) {
         });
         const lost = [...possible].filter(([id, mask]) => !supports(id, mask));
         if (lost.some(([id]) => id === toID(rec.pokemon.set.ability))) continue;
-        for (const [id] of lost) (rec.refusedAbilities ||= new Set()).add(id);
+        for (const [id] of lost) refusedAbilities.get(rec.id).add(id);
       }
       if (context.originalAbilities && abilityStats.size) {
-        equipmentLinks(abilityStats, null, events, battle.turn, context.summaries, 'ability');
+        equipmentLinks(abilityStats, refusedAbilities, events, battle.turn, context.summaries, 'ability');
       }
       readTypes(context);
     },
-    result: () => ({ checks, events, refused, hiddenTaint: tainted(),
-      refusedAbilities: recs.filter(rec => rec.refusedAbilities?.size).map(rec => [rec.id, rec.refusedAbilities]),
+    result: () => ({ checks, events, refused, refusedAbilities, hiddenTaint: tainted(),
       held: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
     }),
   };
@@ -2674,7 +2675,7 @@ function heldDamage(answer, knowledge, equipment) {
     }
     const reading = equipmentReading(rec, Array.from(axes, ([space, axis]) => ({ ...axis, space })), omitted, 'item');
     if (reading) intersectEVs(rec.kn, reading);
-    for (const [space, axis] of axes) projectHeld(rec, space, axis, omitted, before);
+    for (const [space, axis] of axes) projectEquipment(rec, space, axis, omitted, before);
     const items = choices.items.filter(item => !omitted.has(toID(item)));
     if (items.some(item => toID(item) === toID(rec.pokemon.set.item))) choices.items = items;
     return true;
@@ -2829,6 +2830,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
           holdDamage: damage?.record, natures: dex.natures.all().map(n => n.name) });
         const excludeAbilities = (id, refused) => {
+          if (!refused.size) return;
           const choices = equipment.get(id);
           choices.abilities = choices.abilities.filter(a => !refused.has(toID(a)));
         };
