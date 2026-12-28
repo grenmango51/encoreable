@@ -2650,18 +2650,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const pins of guesses) {
         if (done()) break;
         let trial = await test(best.sets, { built: { ...best.built, pins } }, returning ? 'rolls' : 'prior');
-        // A roll that leaves the right HP for a later heal can upset the
-        // attacker's recoil. Keep it while revisiting an earlier loss.
+        // A roll that leaves the right HP for a later heal can upset
+        // recoil. Try nearby maxima for the attacker with that roll.
         if (returning && trial && !trial.built.report.complete) {
           const prior = difference(trial);
           // Recoil loses its optional [of] tag in the public protocol.
           if (prior.turn < diff.turn && tagsOf(prior.expected || '').from === 'Recoil' &&
               turns[prior.turn]?.[prior.index - 1]?.startsWith('|-damage|' + want[2] + '|')) {
             const holder = prior.expected.split('|')[2];
-            for (const pair of earlierHitPins({ ...best.built, pins }, prior.turn - 1, holder)) {
-              if (done()) break;
-              const both = await test(best.sets, { built: { ...best.built, pins: pair } }, 'rolls');
-              if (both && better(both.score, best.score)) { trial = both; break; }
+            const slot = slots.find(x => x.side === identSide(holder) && x.name === identName(holder));
+            if (slot && !slot.pinned && !slot.max) {
+              for (const patch of nearbyHp(formatid, best.sets[slot.s][slot.i], training, 12)) {
+                if (done()) break;
+                const both = await test(replace(best.sets, slot, patch), { built: { ...best.built, pins } }, 'rolls');
+                if (both && better(both.score, best.score)) { trial = both; break; }
+              }
             }
           }
         }
