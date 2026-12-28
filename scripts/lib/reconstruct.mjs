@@ -4187,8 +4187,8 @@ const runTo = async (common, subs, t, steer = null) => {
   let res;
   if (memo && from?.turn === t) {
     // The snapshot identifies the turn and every outcome before it.
-    // Earlier pins can differ, but sameDice already checked their faces.
-    key = `${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinKey(subs, Infinity, from.draws)}`;
+    // Keep strict and HP-tolerant comparisons in separate contexts.
+    key = `${common.id}|${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinKey(subs, Infinity, from.draws)}`;
     res = memo.runs.get(key);
   }
   if (res && !memo.verify) {
