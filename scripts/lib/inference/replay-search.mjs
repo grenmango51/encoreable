@@ -4073,9 +4073,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const model = new Battle({ formatid });
       try {
         const { baseStats } = dex.species.get(set.species), value = stat => model.statModify(baseStats, { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
-        const [less, more] = value('atk') > value('spa') ? ['atk', 'spa'] : ['spa', 'atk'], { plus } = dex.natures.get(set.nature);
+        const [less, more] = value('atk') > value('spa') ? ['atk', 'spa'] : ['spa', 'atk'], { plus, minus } = dex.natures.get(set.nature);
         const evs = invest(set.evs, more, Math.max(set.evs[less], set.evs[more]), training.budget, less);
-        const natures = dex.natures.all().filter(n => n.minus === less || !n.plus).sort((a, b) => (b.plus === plus) - (a.plus === plus) || (b.plus === more) - (a.plus === more));
+        // Raising the other attack while keeping the same lowered stat
+        // can preserve an earlier order that a neutral nature loses.
+        const natures = dex.natures.all().filter(n => n.minus === less || !n.plus || n.plus === more && n.minus === minus)
+          .sort((a, b) => (b.plus === plus) - (a.plus === plus) || (b.plus === more) - (a.plus === more));
         for (const nature of natures.slice(0, 3)) {
           const trial = !done() && await test(replace(best.sets, slot, { nature: nature.name, evs: { ...evs, [less]: 0 } }), best);
           if (!trial) continue;
