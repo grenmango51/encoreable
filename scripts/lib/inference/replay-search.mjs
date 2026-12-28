@@ -5751,13 +5751,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species);
           const held = slot.variants.find(({ j, name }) => name === set.moves[j]) ||
             slot.variants.find(({ j, name }) => j >= 0 && toID(set.moves[j]) === dex.moves.get(name).id);
-          if (!held || !hits.some(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id)) continue;
-          // Where some spreads fit them all, the type is not what is wrong.
-          if (paired && !hits.some(hit => hit.raises?.slot === slot && hit.turn === difference(start).turn && moveOf(hit) === dex.moves.get(held.name).id)) continue;
+          if (!held) continue;
+          const dealt = hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id);
+          if (!dealt.length || paired && !dealt.some(hit => hit.turn === difference(start).turn)) continue;
           if (!(most ??= await amiss(start))) return;
           const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set(held.name === set.moves[held.j] ? [goesBy(dex.moves.get(held.name))] : []);
           // Another ability of one it hit can go by the type as well (Thick Fat).
-          const struck = [...new Set(hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id).map(hit => hit.target))].filter(x => x && !x.pinned);
+          const struck = [...new Set(dealt.map(hit => hit.target))].filter(x => x && !x.pinned);
           const answers = typed(slot, start).flatMap(patch => {
             const move = dex.moves.get(patch.moves[held.j]), by = goesBy(move), sets = replace(start.sets, slot, patch);
             return [{ by, sets }, ...struck.flatMap(other => {
