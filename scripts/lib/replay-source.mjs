@@ -32,7 +32,7 @@ import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, Dex, Teams, toID } = require('pokemon-showdown');
+const { Battle, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
 
 /** Pull the protocol log out of a saved replay page. */
 function logFromReplayHtml(html) {
@@ -283,8 +283,19 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
     for (;;) {
-      let conflict, boxes = [];
-      try { ({ boxes } = setsFromLog(lines, side, formatid, { standIn: true })); } catch (e) { conflict = e.conflict; }
+      let conflict, boxes = [], sets = [];
+      try { ({ boxes, sets } = setsFromLog(lines, side, formatid, { standIn: true })); } catch (e) { conflict = e.conflict; }
+      // Before 5e2fb9b0a a shown move could go with either hidden
+      // ability. A successful guess with one can still lose the other.
+      if (date < Date.UTC(2025, 7, 11, 20, 11) && rules.has('accuracytrapclause') && !formatid.includes('!accuracytrapclause')) {
+        const validator = TeamValidator.get(formatid);
+        const clause = dex.formats.get('accuracytrapclause').onValidateSet;
+        if (sets.some(set => set.boxes.ability === 'assumed' && set.boxes.shownMoves?.length &&
+          shownAbilities(dex, set.species).some(ability => clause.call(validator,
+            { ...set, ability, moves: set.boxes.shownMoves }, validator.format, {}, {})?.length))) {
+          conflict = { rule: '!accuracytrapclause' };
+        }
+      }
       // One chosen under a possible Illusion is refused to neither of the two that can have chosen it.
       const chosen = boxes.flatMap(box => box.assumedMoves || []).map(move => `move:${toID(move)}`).find(id => rules.isBanned(id) && !formatid.includes(`+${id}`));
       const rule = chosen ? `+${chosen}` : conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
