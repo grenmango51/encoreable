@@ -96,14 +96,23 @@ export default async ({ played, searchReplay }) => {
     [{ species: 'Skarmory', gender: 'M', ability: 'Keen Eye', nature: 'Impish', moves: ['Substitute', 'Drill Peck'], evs: { hp: 252, atk: 32, def: 220 } }],
     [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp: 252, atk: 252 } }],
   ], ['move 1', 'move 2'], [...Array.from({ length: 14 }, () => ['move 1', 'move 2']), ['move 2', 'move 1']], 0, '1,2,3,1');
-  for (const set of strike.sets.flat()) set.level = 100;
-  Object.assign(strike.sets[0][0].evs, { atk: 0, def: 252 });
-  clearCensus();
-  const start = await searchReplay({ ...strike, known: [false, true] }, null, { opening: 1 });
-  assert(start.built.report.diffs[0].expected.includes('[from] Recoil'));
-  const { built, work } = await start.more(() => true);
-  assert(built.report.complete && work.rebuilds <= 3, JSON.stringify(built.report.diffs[0]));
-  assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
+  // With no incoming hit it is the defence of the maker that
+  // needs to change, even though no damage to it was printed.
+  const fresh = played('gen3ou', [
+    [{ species: 'Umbreon', gender: 'M', ability: 'Synchronize', nature: 'Bold', moves: ['Substitute', 'Tail Whip'], evs: { hp: 252, spd: 4 } }],
+    [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Calm Mind'], evs: { hp: 4, atk: 252 } }],
+  ], ['move 2', 'move 2'], [...Array.from({ length: 14 }, () => ['move 2', 'move 2']),
+    ['move 1', 'move 2'], ['move 2', 'move 1']], 0, '1,2,3,4');
+  for (const game of [strike, fresh]) {
+    for (const set of game.sets.flat()) set.level = 100;
+    Object.assign(game.sets[0][0].evs, { atk: 0, def: 252 });
+    clearCensus();
+    const start = await searchReplay({ ...game, known: [false, true] }, null, { opening: 1 });
+    assert(start.built.report.diffs[0].expected.includes('[from] Recoil'));
+    const { built, work } = await start.more(() => true);
+    assert(built.report.complete && work.rebuilds <= 3, JSON.stringify(built.report.diffs[0]));
+    assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
+  }
 
   // The earlier roll was hidden behind the same displayed heal.
   await refit(await read(148, 172, 0, '1,2,3,6'), await read(148, 172, 0, '1,2,3,3'));
