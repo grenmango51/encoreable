@@ -81,4 +81,19 @@ export default async ({ played, searchReplay }) => {
   assert(verifiedReplay(inTodaysLines(sent), future.observed).match);
   assert.deepEqual(inTodaysLines(future.observed), future.observed);
   await check(future, inTodaysLines(sent));
+
+  // The earlier move left a status instead of a miss, then its
+  // user switched out before the failed release.
+  const status = [['team 1', 'team 12'], ['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'switch 2']];
+  const poison = played('gen9nationaldex', [
+    [{ species: 'Pyukumuku', ability: 'Unaware', moves: ['Bide'] }],
+    [{ species: 'Salazzle', ability: 'Corrosion', moves: ['Toxic'] },
+      { species: 'Volbeat', ability: 'Illuminate', moves: ['Protect'] }],
+  ], status[0], status.slice(1), 0, seed);
+  const toxic = published(poison, seed, status);
+  const changed = toxic.indexOf('|move|p2a: Salazzle|Toxic|p1a: Pyukumuku');
+  assert(changed >= 0 && poison.observed[changed] === '|move|p2a: Salazzle|Toxic||[still]');
+  assert(verifiedReplay(toxic, poison.observed).match);
+  assert(!verifiedReplay(toxic.with(changed, '|move|p2a: Salazzle|Toxic|p2a: Salazzle'), poison.observed).match);
+  await check(poison, toxic);
 };
