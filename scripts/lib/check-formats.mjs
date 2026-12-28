@@ -3977,9 +3977,9 @@ if (mine()) {
 // A private proposal may use the simulator's HP immediately after
 // a shared change. That HP stays out of the evidence.
 if (mine()) {
-  const play = def => {
+  const play = (def, hp = 248) => {
     const sets = [
-      [{ species: 'Weezing', ability: 'Levitate', nature: 'Serious', evs: { hp: 252, def }, moves: ['Pain Split'] }],
+      [{ species: 'Weezing', ability: 'Levitate', nature: 'Serious', evs: { hp, def }, moves: ['Pain Split'] }],
       [{ species: 'Marowak', ability: 'Rock Head', item: 'Thick Club', nature: 'Serious',
         evs: { atk: 132, spa: 132 }, moves: ['Rock Slide'] }],
     ].map((team, i) => Teams.unpack(Teams.pack(checkedTeam(adv, team, sides[i]))));
@@ -4012,9 +4012,15 @@ if (mine()) {
     sets: [[{ ...planted, nature: '', evs: fullEvs({}) }], real.sets[1]], known: [false, true],
     playerNames: ['A', 'B'], sampleSeed: 1, threads: 1, battleDate: '2026-12-19' });
   assert(inf.complete, JSON.stringify(inf.built.report.diffs));
-  assert(!inf.events.some(e => e.damage));
+  assert(inf.events.some(e => e.damage));
+  // These identical displays come from different exact HP. Keep both
+  // even when the private proposal started from just one of them.
+  const other = play(48, 220);
+  assert(verifiedReplay(real.observed, other.observed).match);
+  const privateHP = game => game.built.rawLog.find(l => l.startsWith('|-sethp|p1a: Weezing|'));
+  assert.notEqual(privateHP(real), privateHP(other));
   const kept = inf.pokemon.find(p => p.id === 'p1:0');
-  for (const set of [planted, changed]) assert(kept.contains(set.evs, set.nature, set.ivs));
+  for (const set of [planted, changed, other.sets[0][0]]) assert(kept.contains(set.evs, set.nature, set.ivs));
   console.log('PASS: the hit after a shared HP change guides a fresh trial.');
 }
 // Pain Split leaves both with the same HP, each shown out of its own maximum, so
