@@ -701,20 +701,25 @@ function bitten(lines) {
     for (let k = i + 1; k < lines.length && !OVER.test(lines[k]); k++) {
       if (/^\|-activate\|[^|]*\|trapped$/.test(lines[k])) held.push(k);
     }
-    const key = user + '|' + target, last = earlier.get(key);
-    earlier.delete(key);
+    const previous = earlier.get(user);
+    earlier.delete(user);
     if (held.length !== 1) continue;
     const [at] = held;
     told.set(at, []);
-    // When the original partner leaves between two hits, today's
-    // simulator announces both traps on the second hit.
-    if (lines[at] === `|-activate|${target}|trapped`) earlier.set(key, at);
-    if (!last || lines[at] !== `|-activate|${user}|trapped`) continue;
-    const between = lines.slice(last + 1, i);
-    if (!between.some(l => ENTERED.test(l) || l.startsWith('|faint|'))) continue;
+    // Two single announcements can become a pair. A user once
+    // held alone can now bind a second foe. Conversely, if only the
+    // foe was held, the original partner must have left between hits.
+    const foe = lines[at] === `|-activate|${target}|trapped`;
+    if (!foe && lines[at] !== `|-activate|${user}|trapped`) continue;
+    earlier.set(user, { at, target, foe });
+    if (!previous || previous.foe === foe) continue;
+    if (foe ? previous.target === target : previous.target !== target) continue;
+    const between = lines.slice(previous.at + 1, i);
+    if (!foe && !between.some(l => ENTERED.test(l) || l.startsWith('|faint|'))) continue;
     if (between.some(l => (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
         /\|(?:typechange|typeadd|trapped)(?:\||$)/.test(l)) && [user, target].includes(l.split('|')[2]))) continue;
-    told.set(at, [lines[at], lines[last]]);
+    earlier.delete(user);
+    told.set(at, foe ? [lines[previous.at], lines[at]] : [lines[at], lines[previous.at]]);
   }
   return told.size ? lines.flatMap((line, i) => told.get(i) || [line]) : lines;
 }
