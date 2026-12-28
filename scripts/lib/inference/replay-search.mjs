@@ -2663,17 +2663,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Another ability can bring back what the old one kept away before this line, such
     // as the damage of Spikes. An item can keep that away as well.
     const keptAway = async (slot, trial) => {
+      const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
+      const d = difference(trial), actors = actorsOf(d);
+      // Restoring priority can put the move ahead of an earlier
+      // stopped action. The latter may have chosen priority too.
+      if (actors[1] === slot && priority(trial.sets[slot.s][slot.i]) && d.expected.startsWith('|cant|') &&
+          await tryStopped(trial, [d.expected, d.actual].map(l => l.split('|')), actors)) return true;
       // Giving up a priority ability can explain the effect but put
       // another guessed priority user ahead of this one.
-      const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       if (priority(best.sets[slot.s][slot.i]) && !priority(trial.sets[slot.s][slot.i]) &&
-          actorsOf(difference(trial))[0] === slot) {
+          actors[0] === slot) {
         const model = new Battle({ formatid });
         try { await ranked(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] }); }
         finally { model.destroy(); }
         if (further()) return true;
       }
-      const actual = String(difference(trial).actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
+      const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
       if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
       // Where the guesses hold none that keeps it away, those the simulator asked for.
@@ -2935,9 +2940,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (told && (told.strict || !tied)) return reached;
         if (told) told.strict = true;
         else pairs.push(pair);
+        const opposite = { first: pair.second, second: pair.first, tables: [tables[1], tables[0]] };
         if (tie) {
           // Require support in both directions for this pair only.
-          pairs.push({ first: pair.second, second: pair.first, tables: [tables[1], tables[0]] });
+          pairs.push(opposite);
           tie = false;
         }
         // A shared end-of-turn effect can run in the opposite order
@@ -2945,10 +2951,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const prior = closing && turns[d.turn].slice(0, d.index).filter(opensMoveAct).map(holderOf);
         const reverse = prior && prior.indexOf(who[1]) >= 0 && prior.indexOf(who[1]) < prior.indexOf(who[0]) &&
           tagsOf(lines[0]).from === tagsOf(lines[1]).from;
+        // A shared recovery can run on both holders before the first
+        // holder's next effect. Try a tie before reversing their order.
+        const last = closing && turns[d.turn][d.index - 1];
+        const sharedHeal = last && !tied && holderOf(last) === who[1] && last.startsWith('|-heal|') &&
+          lines[0].startsWith('|-heal|') && tagsOf(last).from && tagsOf(last).from === tagsOf(lines[0]).from;
         // Both meet halfway. Where that undoes an earlier hit, one of them alone
         // may still have the room.
         const meet = async (held, tiedGroup = null) => {
-          const speeds = tiedGroup || !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
+          const speeds = tiedGroup || sharedHeal && orderedSpeeds([...pairs, opposite], known, true, held) ||
+            !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
             orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
           let { sets } = base;
           const changed = [];
@@ -4129,7 +4141,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const patch = heldSpread(model, set, 'spe', speed, natures, training, unread(slot, diff));
         const { plus } = dex.natures.get(set.nature);
         const same = natures.filter(name => dex.natures.get(name).plus === plus).slice(0, 4);
-        for (const edit of [patch, ...same.map(nature => ({ nature }))]) {
+        // The taste can require lowering the very stat our guess
+        // raised. Try the other bonuses when none can preserve it.
+        const choices = same.length || patch ? same : natures.slice(0, 4);
+        for (const edit of [patch, ...choices.map(nature => ({ nature }))]) {
           if (!edit) continue;
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
@@ -4138,7 +4153,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // effect can still be extra or missing at the same line.
           if (!further() && level(trial.score, best.score) && difference(trial).actual !== diff.actual &&
               (await trySparing(trial) || await tryUnspared(trial))) return true;
-          if (!further() && readable(trial)) await solveHits(trial);
+          // Refitting an earlier hit can otherwise give the eater
+          // the very nature we just changed to match the berry.
+          if (!further() && readable(trial)) await solveHits(trial, undefined, slot);
           if (further()) return true;
         }
       } finally { model.destroy(); }
@@ -5489,7 +5506,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
-    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
+    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]], keepNature) => {
+      const fixed = slot => slot === keepNature || Boolean(options.sets[slot.s][slot.i].nature);
       const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
       let top = start;
@@ -5598,7 +5616,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
-            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
+            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed, health,
               // After the ordinary fit held power fixed, let the chain
               // change it with the IVs. Replay then measures the new hit.
               refitPower: chaining && Boolean(resume), near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && [...paces.values()], chains: [...chains.values()], splits: read.splits, seed });
@@ -5634,7 +5652,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             ({ unfit } = patches);
             if (unfit && health && !round) {
               doubtStays(trial, { hits: asked, chains: [...chains.values()] }, (hits, chains) => !fitHits(model, hits, trial.sets, { training,
-                fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near, unshown, ranks: read.ranks, chains, splits: read.splits, seed: 1 }).unfit);
+                fixed, health, near, unshown, ranks: read.ranks, chains, splits: read.splits, seed: 1 }).unfit);
             }
             if (!patches.length) break;
             // The rolls that print every line so far at those spreads, as far as they can be told.
@@ -6431,6 +6449,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         } finally { model.destroy(); }
         if (further()) break experiments;
       }
+      // Try the priority of a choice the log never named before changing
+      // Speeds and having to refit all the hits those spreads took.
+      if (actors.length && await tryStopped(best, [want, got], actors)) break experiments;
       if (order === 'chain') {
         // Late in a long battle any change to one set moves a hit somewhere before it, so the
         // spreads for all of them together come first.
@@ -6457,7 +6478,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       if (!chaining && actors.length) {
-        if (await tryStopped(best, [want, got], actors)) break experiments;
         const model = new Battle({ formatid });
         try {
           if (await tryLater(model) || await tryUnlocked()) break experiments;
