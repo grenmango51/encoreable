@@ -1070,8 +1070,9 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   }
   // Some generations cut a share of a hit down and some round it. The ones played
   // tell which, as far as they came out differently.
-  const partOf = ({ shared: { hit }, by }) => {
-    const some = Math.abs(by);
+  const changeBy = line => line.by ?? line.now - line.last.now;
+  const partOf = line => {
+    const { hit } = line.shared, some = Math.abs(changeBy(line));
     return [some, simplest((some - 0.5) / hit.amount, (some + 0.5) / hit.amount)];
   };
   const cuts = [Math.floor, Math.round], told = lines.filter(line => line.shared && line.last && line.now !== line.max).flatMap(line => {
@@ -1087,7 +1088,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     if (hit) return hit.die && [hit.die, face => [-hit.onFace(face)]];
     if (!shared?.hit.die) return;
     const { hit: dealt, sign } = shared, [, part] = partOf(line);
-    return [dealt.die, face => face === dealt.die.value ? [line.by] :
+    return [dealt.die, face => face === dealt.die.value ? [changeBy(line)] :
       [...new Set(line.part ? [line.part(dealt.onFace(face))].flat() : cut.map(cut => sign * Math.max(1, cut(dealt.onFace(face) * part + 1e-9))))]];
   };
   const fewest = states => [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
