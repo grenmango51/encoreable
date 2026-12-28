@@ -677,7 +677,13 @@ function givenFirst(lines) {
     const [first, second] = [startOf(user, one), startOf(target, two)];
     // What the two had before ended ahead of both.
     const begun = from(lines, i + 1, line => line === SWAP_HINT || /^\|-end\|.*\|\[silent\]$/.test(line));
-    if (first === begun && second > first) out.splice(first, end - first, ...lines.slice(second, end), ...lines.slice(first, second));
+    if (first !== begun || second <= first) continue;
+    // Identical abilities on allies can affect the same holders twice.
+    // The later change can hit a limit. Keep the effects in sequence.
+    if (user.slice(0, 2) === target.slice(0, 2) && lines[first].startsWith('|-ability|') &&
+        lines[first].replace(`|${user}|`, `|${target}|`) === lines[second]) {
+      [out[first], out[second]] = [lines[second], lines[first]];
+    } else out.splice(first, end - first, ...lines.slice(second, end), ...lines.slice(first, second));
   }
   return out;
 }
