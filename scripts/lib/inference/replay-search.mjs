@@ -4416,6 +4416,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
+        // Giving up Speed can reverse the order of two entrances
+        // before the best stat is announced.
+        if (now === 'spe' && arriving(difference(trial))) {
+          await placed(step);
+          if (further()) return [];
+        }
         // A Speed that is its best stat can put it ahead of one it moved after, which then
         // had an item for it (Choice Scarf).
         const d = difference(trial), rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
