@@ -4272,6 +4272,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // A hit's secondary can appear as a stat gain when Showdown
+    // reverses the drop. Leave unrelated boosts to the order search.
+    const possibleSecondary = ([, kind, who], d = diff) => {
+      if (kind !== '-boost') return ['-unboost', '-status', '-start'].includes(kind);
+      const hit = turns[d.turn]?.slice(0, d.index).findLast(l => !l.startsWith('|-') || l.startsWith(`|-damage|${who}|`));
+      return hit?.startsWith('|-damage|') && !tagsOf(hit).from;
+    };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
     // what its item or its ability spares it. Without the one it had, the hits before it
     // can need other stats. It can then uncover the same on the next one that move hit, or
@@ -4284,7 +4291,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Ask about the items checked there before a guess hides that check.
       const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
       if (!slot || slot.pinned || before.includes(id)) return false;
-      const effect = got[1] === 'cant' ? got[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(got[1]);
+      const effect = got[1] === 'cant' ? got[3] === 'flinch' : possibleSecondary(got, d);
       // A prevented weather loss can leave another loss on the same
       // holder, even with exactly the same displayed HP.
       const same = got[1] === want[1] && got[2] === want[2] && (!hurt || from === tagsOf(d.expected).from);
@@ -4410,7 +4417,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const tags = tagsOf(String(d.actual)), source = got[1] === '-activate' ? got[3] : tags.from;
       const triggered = /^ability: (.+)$/.exec(source)?.[1];
       const reaction = triggered && validator.dex.abilities.get(triggered).onDamagingHit;
-      if (!reaction && !flinch && (base === best || !['-unboost', '-status', '-start'].includes(got[1]))) return false;
+      if (!reaction && !flinch && (base === best || !possibleSecondary(got, d))) return false;
       const others = [], target = reaction && tags.of || got[2];
       for (const move of hitsBeforeEffect(target, d)) {
         if (!reaction && !validator.dex.moves.get(move[3]).secondaries?.length) continue;
@@ -4432,7 +4439,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
     const tryUnspared = async (base = best) => {
       const got = String(difference(base).actual).split('|');
-      const slot = (want[1] === 'cant' ? want[3] === 'flinch' : ['-unboost', '-status', '-start'].includes(want[1])) &&
+      const slot = (want[1] === 'cant' ? want[3] === 'flinch' : possibleSecondary(want)) &&
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && base.sets[slot.s][slot.i], { dex } = validator, spares = (item, by = '') => SPARING.some(event => item[`on${by}${event}`]);
       if (!slot || got[1] === want[1] && got[2] === want[2]) return false;
@@ -5095,7 +5102,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const spared = async model => {
       const made = [], { from } = tagsOf(String(diff.actual));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2]));
-      if (!from && !['-unboost', '-status', '-start'].includes(got[1]) || /^(item|ability): /.test(from) ||
+      if (!from && !possibleSecondary(got) || /^(item|ability): /.test(from) ||
         !slot?.items.length || got[1] === want[1] && got[2] === want[2]) return made;
       reads ??= await inspectStats(best);
       const asked = [...reads.equipment.get(`${slot.side}:${slot.i}`) || []].sort((a, b) => b[0] - a[0])[0]?.[1];
