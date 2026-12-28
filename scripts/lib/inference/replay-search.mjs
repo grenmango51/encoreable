@@ -2654,7 +2654,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // attacker's recoil. Keep it while revisiting an earlier loss.
         if (returning && trial && !trial.built.report.complete) {
           const prior = difference(trial);
-          if (prior.turn < diff.turn && tagsOf(prior.expected).from === 'Recoil' && tagsOf(prior.expected).of === want[2]) {
+          // Recoil loses its optional [of] tag in the public protocol.
+          if (prior.turn < diff.turn && tagsOf(prior.expected || '').from === 'Recoil' &&
+              turns[prior.turn]?.[prior.index - 1]?.startsWith('|-damage|' + want[2] + '|')) {
             const holder = prior.expected.split('|')[2];
             for (const pair of earlierHitPins({ ...best.built, pins }, prior.turn - 1, holder)) {
               if (done()) break;
