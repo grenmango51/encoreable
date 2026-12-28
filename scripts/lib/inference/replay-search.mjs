@@ -3637,7 +3637,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // The item let go can have been what put an earlier order right (Choice Scarf).
     // With another one, an ability that changes its Speed can.
     const repaced = async (model, trial, slot) => {
-      if (trial.built.report.complete || !actorsOf(difference(trial)).includes(slot)) return trial;
+      if (trial.built.report.complete) return trial;
+      const d = difference(trial);
+      // The order the item used to settle can also be the one
+      // between two recoveries at the end of an earlier turn.
+      if (closing(d) && [d.expected, d.actual].some(line => pacedBy(holderOf(line), d, turns, slots) === slot)) {
+        return (await allInOrder(model, { trial, moved: [] }))?.trial || trial;
+      }
+      if (!actorsOf(d).includes(slot)) return trial;
       for (const ability of slot.abilities) {
         if (done() || !validator.dex.abilities.get(ability).onModifySpe || toID(ability) === toID(trial.sets[slot.s][slot.i].ability)) continue;
         const paced = await test(replace(trial.sets, slot, { ability }), trial);
@@ -6249,7 +6256,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           let played = await otherDice(first);
           // The item that fitted the hits can also have changed the order
           // of two entrants' effects before either chose a move.
-          if (!played.built.report.complete && arriving(difference(played))) {
+          if (!played.built.report.complete && (arriving(difference(played)) || closing(difference(played)))) {
             played = (await fitOrder(model, { trial: played, moved: [] }))?.trial || played;
           }
           if (better(played.score, next.score)) next = played;
