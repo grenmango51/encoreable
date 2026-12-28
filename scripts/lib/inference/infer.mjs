@@ -5502,7 +5502,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
           const started = groups.length;
           let union = task.union;
-          const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true };
+          const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
             const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
@@ -5548,13 +5548,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             }
             if (!union) union = cloneOneKn(read.focusKn);
             else uniteKnowledge(union, read.focusKn);
-            // A group that kept most spreads can hide a stronger cut
-            // the rest agree on. For a second complete cover keep the
-            // sharper answers and split the broad groups.
-            if (task.retry) continue;
-            if (pool?.length > 1 && left * 2 >= before) next.groups.push(...split(pool));
-            else if (!next.union) next.union = read.focusKn;
-            else uniteKnowledge(next.union, read.focusKn);
+            // Keep the other answers while splitting the pool that
+            // leaves the most spreads. Every further pass covers the
+            // original set of items again.
+            let keep = read.focusKn;
+            if (pool?.length > 1 && left > (next.left ?? 0)) {
+              keep = next.widest;
+              next.widest = read.focusKn;
+              next.left = left;
+              next.groups = split(pool);
+            }
+            if (keep && !next.union) next.union = keep;
+            else if (keep) uniteKnowledge(next.union, keep);
           }
           if (!union) continue;
           tighten(union);
@@ -5563,7 +5568,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           prunedBaseKn.set(pid, bound);
           for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
           count('closed grouped item reads narrowed');
-          if (remaining * 2 >= before && next.groups.length && next.union) refine.push(next);
+          if (next.left * 2 >= remaining && next.union) {
+            delete next.widest;
+            refine.push(next);
+          }
         }
         count('closed grouped item reads events', eventsNow() - groupEvents);
       }
