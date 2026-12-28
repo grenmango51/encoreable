@@ -1225,9 +1225,9 @@ function fallen(lines) {
   return lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
 }
 
-// Until 30 December 2022 nothing told of what a Glaive Rush leaves its user open to: it
-// follows what the move did to its target.
-const RUSHED = Date.UTC(2022, 11, 31);
+// 085529d50 added the warning after a hit on 30 December 2022.
+// Smogtours still omitted it on 9 January.
+const RUSHED = Date.UTC(2023, 0, 10);
 function rushed(lines) {
   if (!playedBefore(lines, RUSHED) || lines.some(line => line.startsWith('|-singlemove|') && line.includes('|Glaive Rush|'))) return lines;
   let user = null, target = null;
