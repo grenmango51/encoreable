@@ -6005,6 +6005,12 @@ async function reconstructOnce({
   // with no exact prefixes, tolerance or choice-radix changes.
   const failed = stopAtMismatch && common.turnPlays && !recorded && !localExact && !lookahead &&
     tally.limit == null ? new Map() : null;
+  // Two different searches of the same turn plan can reach the same
+  // failed play. Only the simulator run is common. Each search still
+  // pays for it and makes its own choices about where to backtrack.
+  const across = failed && read === trialPlan?.plain?.state0 && deadline === Infinity &&
+    !seedPlan && Number.isSafeInteger(maxVariants) && (trialPlan.plain.failedPlays ??= new Map());
+  const teamKey = across && JSON.stringify([header, channel, guessed, openSheet, maxVariants]);
   // Only resume a short trial within this reconstruction: same
   // validated teams, same command layout and exactly the same pins
   // up to that turn. A fresh play still verifies any success.
@@ -6041,6 +6047,14 @@ async function reconstructOnce({
     // On a cold restart, remember the prefix on the way there.
     const saveAt = first ? snapshotHint : common.trialPrefixes && !from && cleared > 1 &&
       !common.snaps.has(cleared) ? cleared : null;
+    // Let a play that has to save a snapshot actually produce it.
+    const sharedKey = across && !previous && teamKey + key;
+    const earlier = sharedKey && !saveAt && across.get(sharedKey);
+    if (earlier && !common.turnPlays.verify) {
+      tally.plays++;
+      count('failed plays reused across searches');
+      return structuredClone(earlier);
+    }
     let fresh;
     if (from) {
       const radices = { ...common.radices };
@@ -6067,6 +6081,12 @@ async function reconstructOnce({
       if (fresh.badTurn !== saveAt) common.snaps.delete(saveAt);
       else count(first ? 'first trial probe snapshots' : 'cleared trial probe snapshots');
     }
+    if (earlier) {
+      if (key !== trialKey() || turnPlaySignature(earlier) !== turnPlaySignature(fresh)) {
+        throw new ProbeVerificationError(`VERIFY_PROBES changed shared failure ${why}`);
+      }
+      count('failed plays verified across searches');
+    }
     if (previous) {
       if (turnPlaySignature(previous) !== turnPlaySignature(fresh)) {
         throw new ProbeVerificationError(`VERIFY_PROBES changed failed trial ${why}`);
@@ -6074,7 +6094,14 @@ async function reconstructOnce({
       count('identical failed trials verified');
     } else if (failed && fresh.badTurn !== null && key === trialKey()) {
       if (failed.size >= 4) failed.delete(failed.keys().next().value);
-      failed.set(key, { ...fresh, trace: [...fresh.trace] });
+      const saved = { ...fresh, trace: [...fresh.trace] };
+      failed.set(key, saved);
+      if (sharedKey && !earlier && saved.rawLog.length + saved.trace.length < 512) {
+        // The final report annotates its last difference and hands
+        // the caller the log. Keep the shared copy independent of both.
+        if (across.size >= 128) across.delete(across.keys().next().value);
+        across.set(sharedKey, structuredClone(saved));
+      }
     }
     return fresh;
   };
