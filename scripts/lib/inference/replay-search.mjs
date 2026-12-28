@@ -1861,6 +1861,16 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
           if (!found || far < found.far || far === found.far && v < found.v) found = { v, iv, far };
         }
       }
+      // With the EV budget spent on other stats, the two end IVs
+      // can straddle the goal with no points left to get there.
+      if (!found && training.evs && s === stat) {
+        for (const iv of training.ivsOf(set, s)) {
+          const now = value(s, nature, 0, iv);
+          if (now < least || now > most) continue;
+          const far = Math.abs(now - wanted);
+          if (!found || far < found.far) found = { v: 0, iv, far };
+        }
+      }
       left -= found ? found.v : Infinity;
       if (left < 0) break;
       if (s === stat) off = found.far;
@@ -6003,9 +6013,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (await tryPair(slot, low)) return true;
         }
       }
-      // A repeated hit can show the right damage but share one HP
-      // too much. Keep the two maxima and try a nearby stat on that hit.
-      for (const input of shared.hit.reads) {
+      // Either direction can be off by one. The return hit can
+      // leave too little HP for the next recoil or recovery.
+      const reply = lines.findLast(line => line.slot === shared.dealt.slot && line.shared?.dealt?.slot === last.slot);
+      for (const input of shared.hit.reads.concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
