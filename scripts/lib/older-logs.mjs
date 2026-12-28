@@ -620,9 +620,10 @@ function gen3(lines) {
 // stat after the commanding partner fainted. Only a printed zero can
 // disappear without changing what happened in the battle.
 // Before 7aa073fb2, a spread move could also print a miss on the
-// commanding partner. Drop it only immediately after the partner's
-// move and with two other targets still printed. With one remaining
-// target the change can affect damage, not just the log.
+// commanding partner. Showdown decides whether the move is spread
+// before checking protection and immunity. The tag lists only the
+// hits, so count the other printed recipients too. With fewer than
+// two, removing a target can change damage. Keep the tag unchanged.
 function commanded(lines) {
   if (!lines.some(line => line.includes('|ability: Commander|')) ||
       !lines.some(line => line.startsWith('|tier|[Gen 9 Champions]')) ||
@@ -634,10 +635,24 @@ function commanded(lines) {
     const [, kind, who, what, of] = line.split('|');
     if (kind === '-activate' && what === 'ability: Commander' && of?.startsWith('[of] ')) partners.set(of.slice(5), who);
     if (kind === 'faint') for (const [out, by] of partners) if (by === who) partners.set(out, null);
-    if (kind === 'switch' || kind === 'drag') partners.delete(who);
-    if (kind === '-miss' && what && of === undefined && partners.get(who) === what && lines[i - 1]?.startsWith(`|move|${who}|`)) {
-      const foes = who.startsWith('p1') ? 'p2' : 'p1';
-      if (lines[i - 1].endsWith(`|[spread] ${foes}a,${foes}b`)) return false;
+    if (kind === 'switch' || kind === 'drag' || kind === 'faint') partners.delete(who);
+    if (kind === '-miss' && what && of === undefined && lines[i - 1]?.startsWith(`|move|${who}|`)) {
+      const tag = lines[i - 1].split('|[spread] ')[1];
+      const commanding = new Set(partners.values());
+      if (tag !== undefined && commanding.has(what)) {
+        const slots = new Set(tag.split(',').filter(slot => /^p[12][ab]$/.test(slot)));
+        for (let j = i + 1; j < lines.length; j++) {
+          const [, event, target, effect] = lines[j].split('|');
+          let recipient;
+          if (event === '-miss' && target === who) recipient = effect;
+          else if (event === '-immune' || (event === '-activate' && effect?.startsWith('move: '))) recipient = target;
+          if (!/^p[12][ab]: /.test(recipient)) break;
+          slots.add(recipient.slice(0, 3));
+        }
+        slots.delete(who.slice(0, 3));
+        for (const by of commanding) if (by) slots.delete(by.slice(0, 3));
+        if (slots.size >= 2) return false;
+      }
     }
     if (NEXT_ACTION.test(line) && kind !== 'faint') {
       user = printedZero && kind === 'move' && what === 'Order Up' && partners.get(who) === null ? who : null;
