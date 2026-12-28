@@ -195,6 +195,10 @@ function replaced(lines) {
     }
     const [, copier, ability] = COPIED.exec(out[i]) || [];
     if (!copier) continue;
+    // Before 3a67660d9 a pending copy on re-entry could announce
+    // the same ability both when copied and when starting.
+    if (out[i - 1] === `|-ability|${copier}|${ability}` && out[i + 1] === out[i - 1] &&
+        playedBefore(lines, Date.UTC(2025, 7, 13, 18, 11, 49))) out.splice(i + 1, 1);
     let first = i;
     for (let k = i - 1; k >= 0 && !NEXT_ACTION.test(out[k]); k--) {
       const at = out[k].split('|')[2] === copier, by = `|[from] ability: ${ability}`;
@@ -1250,6 +1254,20 @@ function fallen(lines) {
 // 085529d50 added the warning after a hit on 30 December 2022.
 // Smogtours still omitted it on 9 January.
 const RUSHED = Date.UTC(2023, 0, 10);
+// Restoring the announcements does not restore when the modifier
+// ended (085529d50), or which stat it affected (6840c82e9).
+export function oldDamageTurn(lines) {
+  if (!playedBefore(lines, RUSHED)) return Infinity;
+  let turn = 0;
+  for (const line of lines) {
+    if (line.startsWith('|turn|')) turn = Number(line.slice(6));
+    if (line.startsWith('|-singlemove|') && line.includes('|Glaive Rush|') ||
+        line.startsWith('|-activate|') && line.endsWith('|ability: Supreme Overlord') &&
+        playedBefore(lines, Date.UTC(2022, 11, 10))) return turn;
+  }
+  return Infinity;
+}
+
 function rushed(lines) {
   if (!playedBefore(lines, RUSHED) || lines.some(line => line.startsWith('|-singlemove|') && line.includes('|Glaive Rush|'))) return lines;
   let user = null, target = null;
@@ -1504,6 +1522,13 @@ function tookOver(lines) {
 // How many had fallen for a Supreme Overlord was told from the middle of December 2022 on.
 function counted(lines) {
   return lines.flatMap((line, i) => {
+    // Before 0acd8f758 even the first lead revealed its ability.
+    // Keep that for the set reader when today's simulator is silent.
+    const early = /^\|-ability\|((p[1-4])[a-d]: [^|]*)\|Supreme Overlord$/.exec(line);
+    if (early && playedBefore(lines, Date.UTC(2022, 11, 10))) {
+      if (!lines.slice(0, i).some(l => l.startsWith(`|faint|${early[2]}`))) return [line + '|[silent]'];
+      line = `|-activate|${early[1]}|ability: Supreme Overlord`;
+    }
     const [, holder, side] = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Supreme Overlord$/.exec(line) || [];
     if (!holder || lines[i + 1]?.startsWith(`|-start|${holder}|fallen`)) return [line];
     const fallen = Math.min(5, lines.slice(0, i).filter(line => line.startsWith(`|faint|${side}`)).length);

@@ -273,9 +273,9 @@ function poweredChoice({ built }, slot, dex) {
 }
 
 function* alternateBases(set, allow = () => true) {
-  const { zOptions, standIns } = set.boxes || {};
-  if (!zOptions?.length || !standIns?.length) return;
-  const bases = zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move);
+  const { zOptions = [], copiedBases = [], standIns } = set.boxes || {};
+  if (!standIns?.length || !zOptions.length && !copiedBases.length) return;
+  const bases = [...zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move), ...copiedBases];
   const j = set.moves.findIndex(m => standIns.includes(m) && bases.includes(m));
   const at = j >= 0 ? j : set.moves.findIndex(m => standIns.includes(m));
   if (at < 0) return;
@@ -5185,7 +5185,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         finally { model.destroy(); }
       }
       // The hits and the order it moved in can need others to change along with it.
-      if (!further()) await solveHits();
+      if (!further()) {
+        await solveHits();
+        await solvePaceItems();
+      }
       if (further()) return [];
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
     };
@@ -5593,6 +5596,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         let free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
         if (free.built.report.complete) { next = free; return true; }
+        // Both guessed items can have raised Speed. Removing the
+        // one that locked a choice then leaves its rival too early.
+        if (paceOf(free, refused) === 'late') {
+          const d = difference(free), rival = mover(d.actual, d);
+          if (rival?.items.length && !rival.pinned && dex.items.get(free.sets[rival.s][rival.i].item).onModifySpe &&
+              await tryChange(rival, { item: '' }, free)) return true;
+        }
         // A move that needs its target to hold something (Poltergeist) says that it is another item.
         const [asked, failed] = [difference(free).expected, difference(free).actual].map(line => String(line).split('|'));
         if (asked[1] === 'move' && failed.includes('[still]') && !asked.includes('[still]') && asked.slice(1, 4).join() === failed.slice(1, 4).join() &&
@@ -6100,6 +6110,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (start === best && !round && !health && !paced) {
               const hit = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`), hurt = hit?.target;
               const attacker = hit?.raises?.slot;
+              // The comparison can be the line that failed. In that case
+              // a hit can give way before the order does on a faster spread.
+              const highest = read.turned?.first?.stat === 'spe' && read.turned.slot;
               const ranked = attacker && read.ranks.some(rank => rank.slot === attacker && rank.first.stat === 'spe' &&
                 rank.others.some(other => other.stat === hit.raises.stat));
               for (const { fast, slow: { slot } } of read.paces) {
@@ -6108,7 +6121,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 // An announced highest Speed also caps the attack that
                 // fits below it. An earlier faster rival can hold the
                 // item that leaves room for both to rise.
-                if (ranked && slot === attacker && fast.slot?.items.length && !fast.slot.pinned) {
+                if ((ranked && slot === attacker || highest && highest === slot) && fast.slot?.items.length && !fast.slot.pinned) {
                   for (const [, item] of paceChanges(fast.slot, 1, trial.sets)) tryPaceItem(fast.slot, item);
                 }
               }
@@ -6629,16 +6642,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       } finally { model.destroy(); }
     };
-    const solve = async () => {
-      if (solved.has(position)) return;
-      solved.add(position);
-      const fitted = await solveHits();
+    const solvePaceItems = async () => {
       for (const [slot, items] of paceItems) for (const item of items) {
-        if (further() || done()) return;
+        if (further() || done()) return true;
         const edited = await test(replace(best.sets, slot, { item }), best);
         if (edited && better(edited.score, next.score)) next = edited;
         if (edited && !further() && readable(edited)) await solveHits(edited);
       }
+    };
+    const solve = async () => {
+      if (solved.has(position)) return;
+      solved.add(position);
+      const fitted = await solveHits();
+      if (await solvePaceItems()) return;
       if (!further()) await tryTurned();
       if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
@@ -6887,7 +6903,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
-      if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
+      if (/^ability: /.test(cause)) {
+        // A silent alternative may change a hit before the first
+        // entrance on which the guessed ability announced itself.
+        const earlier = [];
+        if (await tryAnnouncement(best, new Set(), earlier)) break experiments;
+        for (const { trial } of earlier) if (behind(trial)) {
+          await solveHits(trial);
+          if (further()) break experiments;
+        }
+      }
       // Earlier hits may already fix both spreads. If this move reads
       // happiness, use Showdown's stronger end and the HP the trial left
       // to bisect the guesses. Only a replay can accept one.
