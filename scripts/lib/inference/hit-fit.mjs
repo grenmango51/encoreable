@@ -314,10 +314,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const { heal, damage } = mon;
         // A move can read a stat to heal (Strength Sap). Keep that
         // read even when the TryHeal callback deals the amount instead.
-        const rememberHeal = (amount, reversed = false) => {
+        const rememberHeal = (amount, reversed = false, source) => {
           const boost = raised?.made === amount ? raised : null;
           const by = !current && read?.move === b.activeMove && read?.value === (boost?.value ?? amount) ? read : null;
-          if (!reversed || by) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt, reversed });
+          if (!reversed || by) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt, reversed, source });
           raised = null;
         };
         mon.damage = function (...args) {
@@ -331,7 +331,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.heal = function (amount, ...args) {
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          rememberHeal(amount);
+          const [source] = args;
+          rememberHeal(amount, false, source?.side && `${source.side.id} ${source.name}`);
           return heal.call(this, amount, ...args);
         };
         mon.transformInto = function (other, ...args) {
@@ -426,7 +427,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       line.reversed = reversedDrains.has(line.at - 1);
       const heal = healed.get(line.at - 1);
       if (heal && line.kind === (heal.reversed ? '-damage' : '-heal')) line.healed = heal;
-      const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
+      // A silent heal can instead belong to the holder leaving
+      // the field after another Pokemon took contact damage.
+      const from = lines[lines.indexOf(line) - 1];
+      const gift = from?.kind === '-damage' && heal?.source === from.who && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
       // When the preceding loss used the last HP, the following
       // gain can be that amount instead of a share of either maximum.
