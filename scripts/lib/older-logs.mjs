@@ -90,12 +90,30 @@ const SWAP_HINT = '|-hint|Skill Swap does not announce the abilities of the PokÃ
 const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|Supreme Overlord\|/;
 const TOLD_AGAIN = /^\|-ability\|.*\|\[from\] ability: (Mummy|Lingering Aroma|Wandering Spirit)(?:\||$)/;
 function announced(lines) {
+  let failedAt;
   // Before 6513f4b18 an ability absorbing a hit asked about just
   // its type, missing an immunity bypass that let the move through.
   const typeOnly = playedBefore(lines, Date.UTC(2025, 4, 31, 7, 28, 46));
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
+    // Before d12b9c1e9 an already trapped user got just the zero
+    // boosts. Today the refused volatile also prints a failure.
+    // Some old logs omit the timestamps altogether.
+    if (line.startsWith('|move|') && user === target && lines[i + 1]?.startsWith(`|-boost|${user}|`) &&
+        lines[i + 1].endsWith('|0') && playedBefore(lines, Date.UTC(2026, 9, 16, 19, 30, 44)) !== false) {
+      const action = Dex.moves.get(move);
+      if (action.target === 'self' && action.boosts && action.volatileStatus && action.onTry && action.condition?.onStart) {
+        const stats = Object.keys(action.boosts);
+        if (stats.every((s, j) => lines[i + 1 + j] === `|-boost|${user}|${s}|0`) &&
+            lines.slice(0, i).findLast(l => l === `|-activate|${user}|trapped` ||
+              /^\|(?:switch|drag|faint|replace)\|/.test(l)) === `|-activate|${user}|trapped`) {
+          failedAt = i + stats.length;
+          return [`|move|${user}|${move}||[still]`];
+        }
+      }
+    }
+    if (i === failedAt) return [line, `|-fail|${user}`];
     if (line === '|-message|Sleep Clause Mod activated.' && !lines[i + 1]?.startsWith('|-hint|Sleep Clause Mod ')) {
       return [line, "|-hint|Sleep Clause Mod prevents players from putting more than one of their opponent's Pokemon to sleep at a time"];
     }
@@ -1223,9 +1241,9 @@ function fallen(lines) {
   return lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
 }
 
-// Until 30 December 2022 nothing told of what a Glaive Rush leaves its user open to: it
-// follows what the move did to its target.
-const RUSHED = Date.UTC(2022, 11, 31);
+// 085529d50 added the warning after a hit on 30 December 2022.
+// Smogtours still omitted it on 9 January.
+const RUSHED = Date.UTC(2023, 0, 10);
 function rushed(lines) {
   if (!playedBefore(lines, RUSHED) || lines.some(line => line.startsWith('|-singlemove|') && line.includes('|Glaive Rush|'))) return lines;
   let user = null, target = null;
