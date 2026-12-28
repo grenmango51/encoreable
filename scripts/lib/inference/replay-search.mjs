@@ -590,13 +590,13 @@ function shiftedPins(prior, current) {
 // dice move in every turn, and in the middle of it. In the first turn after `from` that
 // has other dice than before, hand each the face that `prior` drew for it, past the
 // orders only one of the two threw for. Every die after them moves as far as the last.
-function followedPins(prior, current, from, last = false) {
+function followedPins(prior, current, from) {
   if (!prior.dice?.length || !current.dice?.length || !prior.pins || !current.pins) return null;
   const byTurn = ({ dice }) => Map.groupBy(dice, d => d.mark);
   const before = byTurn(prior), after = byTurn(current), stop = current.report.diffs?.[0]?.turn;
   const alike = (a, b) => a.from === b.from && a.to === b.to && a.chance === b.chance;
   const orders = d => d.from >= 0 && d.to > 0;
-  for (let turn = last ? stop : from + 1; turn > from && turn <= stop; turn += last ? -1 : 1) {
+  for (let turn = Math.max(1, from + 1); turn <= stop; turn++) {
     const old = before.get(turn), now = after.get(turn);
     if (!old || !now) continue;
     const given = [];
@@ -2541,16 +2541,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       from = followed.turn;
       latest = await test(sets, { built: { ...prior.built, pins: followed.pins } }, 'align');
       if (better(latest.score, drawn.score)) drawn = latest;
-    }
-    // A long stretch of ties may shift the dice on every turn. If the
-    // earlier turns already replay, keep those draws and rejoin at the
-    // last changed sort before the failure.
-    if (retry === 'speeds' && drawn.score[0] < prior.score[0] && drawn.score[0] > 12) {
-      const followed = followedPins(prior.built, drawn.built, 0, true);
-      if (followed) {
-        const again = await test(sets, { built: { ...prior.built, pins: followed.pins } }, 'align');
-        if (better(again.score, drawn.score)) drawn = again;
-      }
     }
     // It can also put a Pokemon that never showed its choice out of place on a
     // turn the team before it got right: walk the choices of that turn. A spot
