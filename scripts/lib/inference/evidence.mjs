@@ -5184,8 +5184,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // An equipment pass asks for the stat support of its holder, or of
   // every holder when the whole team is being settled.
   const projectNature = natureHits?.project;
-  const natureFocus = typeof natureHits === 'string' ? natureHits
-    : typeof projectNature === 'string' ? projectNature : null;
+  // In doubles the class can also bear on a partner's hits. Read
+  // those rows too, even when only the holder keeps the projection.
+  const natureFocus = typeof natureHits === 'string' ? natureHits :
+    battle.gameType === 'singles' && typeof projectNature === 'string' ? projectNature : null;
   function damageDep(rec, stat) {
     const dep = depOf(rec, stat);
     if (dep || !natureHits || rec.unmapped.has(stat) || (!FLAT.includes(stat) && !KEY_DIM[stat])) return dep;
@@ -8696,7 +8698,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // every amount. With no handler (including the move's own), only the
     // amount is passed through the event. Reuse Showdown's answer for
     // that amount from this hit, after checking the new HP too.
-    const simple = rowRun && !ctx.watchEvent && (!hiddenSlots.length || !!ctx.preparedNoEvent) && !hit.alts && n !== null;
+    // A prepared branch installs one equipment assignment around
+    // this whole hit. Check the handlers at each HP under it too.
+    const fixed = ctx.preparedBare || rowRun && !hiddenSlots.length;
+    const simple = fixed && !ctx.watchEvent && !hit.alts && n !== null;
     let shared = null;
     if (simple && ctx.effect && ctx.effect.onDamage === undefined && byPokemon.has(ctx.source)) {
       const checks = hit.damageChecks ||= new Map();
@@ -8731,8 +8736,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return value;
   }
 
-  function damageEventShared(hit, ctx, T, M, h, x, granted, alt = null) {
-    const run = track => guarded(() => {
+  function runDamage(ctx, T, M, h, x, granted, track = null) {
+    return guarded(() => {
       const undo = patchAll([{ pokemon: T.pokemon, maxhp: M, hp: h }]);
       const from = battle.log.length;
       try {
@@ -8748,6 +8753,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         undo();
       }
     });
+  }
+
+  function damageEventShared(hit, ctx, T, M, h, x, granted, alt = null) {
+    const run = track => runDamage(ctx, T, M, h, x, granted, track);
     const read = track => alt === null ? run(track) : withHidden(hit.alts[alt], () => run(track));
     return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`, () => {
       const track = ctx.eventInputs;
@@ -9033,6 +9042,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
   }
 
+  const PREPARED_LIMIT = 8;
+  function preparedDamage(assignments, run) {
+    // A prepared assignment can introduce a chance absent from
+    // the replay's dice. Ask the simulator about both outcomes of
+    // a single yes/no question. Decline any other draws.
+    let asked = false, answer = false;
+    const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
+    const undo = override(battle.prng, 'randomChance', () => {
+      // Keep both answers inside the same preparation budget. A
+      // wider group can still be read after splitting its items.
+      if (asked || 2 * assignments > PREPARED_LIMIT) throw UNRESOLVED_DRY;
+      asked = true;
+      return answer;
+    });
+    try {
+      const first = run();
+      if (!asked) return [first];
+      asked = false;
+      answer = true;
+      count('prepared Damage events read with both chance outcomes');
+      return [first, run()];
+    } finally {
+      undo();
+      noDice();
+    }
+  }
+
   let statRoom = 350_000;
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
@@ -9041,7 +9077,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       && a.dep.stat === b.dep.stat && a.dep.forme === b.dep.forme);
     const replay = preparedReplay(original, ctx, ({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget }) => {
       const items = snapItems([target]);
-      const altCtx = { ...ctx, effect, items, shown, preparedNoEvent: !hasEvent };
+      const altCtx = { ...ctx, effect, items, shown, preparedBare: !hasEvent };
       const startKey = start ? `${start.event}:${start.repeats || 0}` : '';
       const prepared = { assign, startKey, ord: `${original.ord}:prep:${assign.map(([, id]) => id).join('|')}${startKey ? `:${startKey}` : ''}`, assignments };
       let prepEvents = null;
@@ -9053,12 +9089,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const key = `${M}|${h}|${x}`;
           if (!events.has(key)) {
             if (events.size >= 8192) throw UNRESOLVED_DRY;
-            const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
-            try {
-              events.set(key, [damageEventShared(prepared, altCtx, T, M, h, x, false)]);
-            } finally {
-              noDice();
-            }
+            events.set(key, memo(`prepdmgev|${prepared.ord}|${key}`,
+              () => preparedDamage(assignments, () => runDamage(altCtx, T, M, h, x, false))));
           }
           return events.get(key);
         };
@@ -9116,7 +9148,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const start = freshVolatile(slot, id, mode);
             if (start?.event) replay(assign, false, 1, { ...start, repeats: 0 });
           }
-        }, mode), 8);
+        }, mode), PREPARED_LIMIT);
       if (alternatives === false) return null;
       const runPreparedStat = () => {
         if (!ev || !original.S?.kn.known || T.kn.known || !statRoom || natureHits.covered?.has(ctx.startAt)) return null;
@@ -9133,7 +9165,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           count('EV pooled preparation events', cost);
         }
       };
-      if (alternatives?.length > 8) {
+      if (alternatives?.length > PREPARED_LIMIT) {
         return alternatives.length <= 32 ? runPreparedStat() : null;
       }
       const assignments = alternatives || [[]];
@@ -9470,7 +9502,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Damage event), all that changes above the largest amount is the
       // starting HP. Keep the order, tags, chosen faces and duplicates of
       // that path. Never extrapolate across its lethal boundary.
-      const translations = !modified && !hit.natureUnion && !support ? new Map() : null;
+      // A union over natures has the same property. Only the projection
+      // back to a particular stat needs more than these aligned arrays.
+      const translations = !modified && !support ? new Map() : null;
       for (const [g, [hp, d, h]] of groups) {
         const hitCached = prior?.get(g);
         if (hitCached) {
@@ -9510,7 +9544,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           count('damage tables shifted within a class');
           if (!VERIFY_ROWS) {
-            keep(g, translated);
+            if (hit.natureUnion) {
+              natureHpEntries += translated.pairs.length;
+              natureOutcomesDecoded += source.decoded;
+              byClass.set(key, { ...translated, decoded: source.decoded });
+            } else keep(g, translated);
             table.set(g, translated.pairs);
             rolls.set(g, translated.rs);
             lethal.set(g, translated.fatal);
@@ -9665,7 +9703,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (translated && (!sameRow(entry.pairs, translated.pairs) || !sameRow(entry.rs, translated.rs) || !sameRow(entry.fatal, translated.fatal))) {
           throw new Error(`a shifted damage table differs from the original on hit ${hit.ord}`);
         }
-        if (translations && !source && n && Number.isFinite(max)) translations.set(group, { h, max, entry });
+        if (translations && !source && n && Number.isFinite(max)) translations.set(group, { h, max, entry, decoded: natureOutcomesDecoded - decodedBefore });
         if (hit.natureUnion) natureHpEntries += n;
         else keep(g, entry);
         table.set(g, entry.pairs);

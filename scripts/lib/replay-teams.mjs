@@ -31,7 +31,7 @@ function otherFormeMoves(dex, formatid, speciesid) {
 
 // A mod can host both ladders. In particular Champions species that do
 // not appear in its regional Dex may have an empty default move pool.
-export function replayMovePool(dex, formatid, speciesid) {
+export function replayMovePool(dex, formatid, speciesid, { historical = true } = {}) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
   if (rules.has('natdexmod')) {
@@ -45,6 +45,18 @@ export function replayMovePool(dex, formatid, speciesid) {
       if (expanded) for (const move of dex.moves.all()) if (move.isNonstandard === 'Past') learned.add(move.id);
       const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid);
       for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+    }
+  }
+  // The Champions National Dex learnability hook also consults the
+  // main generation. Its historical sources need not be present in
+  // the mod's own learnset, even for species common to both.
+  if (historical && rules.has('natdexmod') && rules.checkCanLearn) {
+    const past = dex.mod('gen' + dex.gen);
+    const species = dex.species.get(speciesid), validator = TeamValidator.get(formatid);
+    if (past !== dex && past.species.get(speciesid).exists) {
+      for (const id of past.species.getMovePool(speciesid, true)) {
+        if (!pool.has(id) && !rules.checkCanLearn[0].call(validator, dex.moves.get(id), species, validator.allSources(species), {})) pool.add(id);
+      }
     }
   }
   const other = otherFormeMoves(dex, formatid, speciesid);
@@ -195,6 +207,9 @@ export function teamInLogOrder(formatid, packed, seen, side, party = team => tea
   const dex = Dex.forFormat(formatid);
   const left = checkedTeam(formatid, Teams.unpack(packed), side);
   const ordered = seen.map(mon => {
+    // When grading a blind roster, this position belongs to an unseen
+    // member. Match all the visible species before filling the gaps.
+    if (mon.boxes?.species === 'assumed') return null;
     // The validator can choose an internal forme with the same public
     // details. A wildcard preview can also conceal a whole family of
     // formes until its first switch-in.
@@ -207,6 +222,7 @@ export function teamInLogOrder(formatid, packed, seen, side, party = team => tea
     return { ...set, name: entered ? mon.name : set.name, shiny: entered ? mon.shiny : mon.shiny || set.shiny,
       gender: mon.gender || set.gender };
   });
+  for (const [i, mon] of ordered.entries()) if (!mon) ordered[i] = left.shift();
   // Event and transfer restrictions can also concern gender or shininess.
   // Validate the team that will actually be handed to the simulator.
   return Teams.pack(checkedTeam(formatid, party([...ordered, ...left]), side));

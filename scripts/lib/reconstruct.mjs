@@ -3805,13 +3805,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   let reading = tolerant && state0.openSheet;
   let ahead = null;
   let logAt = from ? from.logAt : 0;
+  let pendingMove = false;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
     // A redraw walks backwards. Saving only the requested turn leaves
     // the very next probe starting at zero again. Keep sparse positions
     // on the way there, using the same choice and dice checks as usual.
     const earlier = descending && snaps && steer === snapshotAt && k < snapshotAt && k % 8 === 0 && !snaps.has(k);
-    if (snaps && (!from || k > from.turn) && (k === snapshotAt || earlier) && k >= 1) {
+    if (!pendingMove && snaps && (!from || k > from.turn) && (k === snapshotAt || earlier) && k >= 1) {
       const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden, party, partySides });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
@@ -3832,6 +3833,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     at.k = k;
     at.logAt = logAt;
     starts[k] = logAt;
+    const prior = battle.lastMoveLine, previous = battle.log[prior];
     curTargetRead = k >= 1 ? new Map() : null;
     targetsWatched = false;
     targetVariants.clear();
@@ -3982,6 +3984,21 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // to choices decoded with the newly learned radix.
     if (state.slotDigits && (!variant || unseen === (radices?.[k] || 0))) slotDigitsByTurn[k] = state.slotDigits;
     if (state.invisible && !hidden.includes(k)) hidden.push(k);
+    // A locked action can fail before printing a move of its own.
+    // Showdown then amends the last move from an earlier turn. Check
+    // the whole earlier turn again even if it originally matched.
+    if (pendingMove || battle.log[prior] !== previous && previous?.startsWith('|move|')) {
+      const turn = starts.findLastIndex(start => start <= prior);
+      const old = compare(turn, battle.log.slice(starts[turn], starts[turn + 1]));
+      const changed = firstDivergence(old.wantHard, old.gotHard);
+      if (changed) {
+        diffs.push({ turn, ...changed });
+        badTurn = turn;
+        reading = false;
+        break;
+      }
+      pendingMove = false;
+    }
     const slice = battle.log.slice(logAt);
     logAt = battle.log.length;
 
@@ -3994,6 +4011,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // forfeit, the timer - and a last turn that printed everything it shows is
     // reproduced, whatever the simulator is still waiting for.
     const found = firstDivergence(wantHard, gotHard);
+    // Give only the last move line one more turn to acquire its tag.
+    // No snapshot or successful prefix may depend on that provisional line.
+    if (found && !state.unsatisfied && k + 1 < segments.length && (stopAt === undefined || k < stopAt) &&
+        sameMoveHead(found.expected, found.actual) && battle.lastMoveLine >= starts[k] &&
+        battle.log[battle.lastMoveLine] === found.actual && found.expected.endsWith('|[still]') &&
+        !firstDivergence(wantHard.slice(found.index + 1), gotHard.slice(found.index + 1))) {
+      pendingMove = true;
+      continue;
+    }
     const early = found && found.index < gotHard.length ? found : null;
     const finished = !found && !cutEarly && k === segments.length - 1;
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
