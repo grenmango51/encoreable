@@ -893,8 +893,12 @@ function readTypes({ battle, view, byIdent, events }) {
     const user = named(who), foe = named(target);
     if (!user || user.kn.known || !foe || user === foe) continue;
     const next = view[i + 1]?.line;
-    const effect = next === '|-supereffective|' + target ? 1 : next === '|-resisted|' + target ? -1 :
-      next?.startsWith('|-damage|' + target + '|') && !next.includes('|[from]') ? 0 : null;
+    // Gen 3 announces effectiveness before the critical hit or
+    // Substitute result, even if the target loses no HP itself.
+    const hit = next?.startsWith('|-damage|' + target + '|') && !next.includes('|[from]') ||
+      next === '|-crit|' + target || next === `|-activate|${target}|Substitute|[damage]` ||
+      next === `|-end|${target}|Substitute`;
+    const effect = next === '|-supereffective|' + target ? 1 : next === '|-resisted|' + target ? -1 : hit ? 0 : null;
     if (effect === null) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
