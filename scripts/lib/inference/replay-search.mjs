@@ -4379,19 +4379,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const tryModified = async (base = best) => {
       const d = difference(base), got = String(d.actual).split('|');
       const flinch = got[1] === 'cant' && got[3] === 'flinch';
-      if (!flinch && (base === best || !['-unboost', '-status', '-start'].includes(got[1]))) return false;
-      const others = [];
-      for (const move of hitsBeforeEffect(got[2], d)) {
-        if (!validator.dex.moves.get(move[3]).secondaries?.length) continue;
+      // Modifying a move can also avoid an ability's reaction to a hit.
+      // The new item may change how much the preceding hit took.
+      const tags = tagsOf(String(d.actual)), source = got[1] === '-activate' ? got[3] : tags.from;
+      const triggered = /^ability: (.+)$/.exec(source)?.[1];
+      const reaction = triggered && validator.dex.abilities.get(triggered).onDamagingHit;
+      if (!reaction && !flinch && (base === best || !['-unboost', '-status', '-start'].includes(got[1]))) return false;
+      const others = [], target = reaction && tags.of || got[2];
+      for (const move of hitsBeforeEffect(target, d)) {
+        if (!reaction && !validator.dex.moves.get(move[3]).secondaries?.length) continue;
         const by = shownBy(move[2]);
         if (!by || by.pinned) continue;
+        const set = base.sets[by.s][by.i];
         for (const ability of by.abilities) {
-          if (ability !== base.sets[by.s][by.i].ability && validator.dex.abilities.get(ability).onModifyMove) {
+          if (ability !== set.ability && validator.dex.abilities.get(ability).onModifyMove) {
             others.push(replace(base.sets, by, { ability }));
           }
         }
+        if (reaction && by.items.length) for (const item of validator.dex.items.all()) {
+          if (item.onModifyMove && item.name !== set.item) others.push(replace(base.sets, by, { item: item.name }));
+        }
       }
-      return trySecondaries(base, others, got[2]);
+      return trySecondaries(base, others, target);
     };
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
