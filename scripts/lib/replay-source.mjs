@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { blockedCopy, delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { EXIT_NAME, revealedLeaving, BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -264,6 +264,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...clausesThen(dex, rules, lines),
     ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
+    ...(revealedLeaving(lines, date) ? [toID(EXIT_NAME)] : []),
     ...(keptName(lines, date) && lines.some(line => line.startsWith('|poke|') &&
       shownAbilities(dex, parseDetails(line.split('|')[3]).species).includes('Illusion')) ? [toID(BENCHED_NAME)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
