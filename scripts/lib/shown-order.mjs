@@ -114,7 +114,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
         const certain = moves.size === 4 ? [...moves].every(id => dex.moves.get(id).priority >= first.priority) :
           stopped && slowest(species) >= first.priority;
         if (certain) before(turn.before[first.side], start);
-        else if (moves.size < 4) interrupted.push([turn.before[first.side], start, first.priority, true]);
+        else if (stopped && moves.size < 4) interrupted.push([turn.before[first.side], start, first.priority, true]);
       }
       if (kind === 'cant') turn.off = true;
       else {
