@@ -10198,13 +10198,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || (active.chloroblastRecoil && id === 'recoil'))) {
       return runChange(T, 'cost', () => actions.applyRecoilDamage(0, active, T.pokemon), `${active.name}'s cost to ${named(T)}`);
     }
-    // Wish heals the number its maker's `onStart` stored, half the maker's max
-    // HP, tagged per candidate (`STORED`): a fixed amount when nothing hidden
-    // moves it; when the maker is the healed Pokemon itself, the amount its
-    // own max HP stored, exact for each candidate; and otherwise one amount
-    // per HP Stat Point the maker could have, which the healed Pokemon's
-    // display narrows both ways. A number with no tag is read as half the
-    // maker's max HP at each of its Stat Points.
+    // Only the stored value probed per candidate links the maker's
+    // maximum to this heal. An amount computed on receipt can coincide
+    // with it on the replay witness even when the maker is irrelevant.
     const W = id === 'wish' && kind === 'heal' && wisher ? byPokemon.get(wisher.pokemon) : null;
     if (W && wisher.unresolved) return band(dir, what);
     const tag = W ? wisher.stored : null;
@@ -10220,18 +10216,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return statAmountChange(T, kind, new Map(hps.map(v => [v, tag.at(v)])), { rec: W, dim: 'hp' }, ctx, `Wish from ${named(W)} on ${named(T)}`);
     }
     if (W) note(what, 'the heal its maker stored was not asked per candidate, so it was not read off that');
-    if (id === 'wish' && kind === 'heal' && wisher && wisher.pokemon !== T.pokemon) {
-      if (!W) return band(dir, what);
-      lendHp(T, W);
-      if (W.kn.known) return amountChange(T, kind, () => [raw], ctx, what);
-      const hps = [...new Set([...(W.chain ? W.chain.keys() : W.knKeys)].map(k => KEY_HP[k]))];
-      const amounts = new Map(hps.map(v => [v, maxHp(W, v) / 2]));
-      if (amounts.get(investments(W.pokemon.set).hp) !== raw) {
-        note(what, 'its maker\'s max HP at its own Stat Points did not give the amount healed, so it was not used');
-        return band(dir, what);
-      }
-      return statAmountChange(T, kind, amounts, { rec: W, dim: 'hp' }, ctx, `Wish from ${named(W)} on ${named(T)}`);
-    }
+    if (id === 'wish' && kind === 'heal' && wisher && W !== T) return band(dir, what);
 
     // Drain is a share of the damage one hit dealt: exact when the Pokemon
     // that took it directly is shown exactly, and otherwise one of the amounts
