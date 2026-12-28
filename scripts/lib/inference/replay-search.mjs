@@ -489,7 +489,7 @@ function* priorDraws({ dice, pins }, turn) {
 // Revisit nearby faces of earlier hits on this recipient, including
 // hits before a switch. The raw log and draw shape only order trials:
 // another draw of the same size need not be a damage roll.
-function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
+function* earlierHitPins({ dice, pins, rawLog }, turn, who, returning) {
   if (!dice || !pins || !rawLog || !who) return;
   let left = 4;
   const seen = new Set();
@@ -503,7 +503,10 @@ function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
     const name = rawLog[pos].split('|')[2];
     if (identSide(name) !== identSide(who) || identName(name) !== identName(who)) continue;
     seen.add(pos);
-    for (const face of [value + 1, value - 1]) {
+    // Adjacent faces may have dealt exactly the same damage. A heal
+    // after re-entry can be the first line to distinguish a farther roll.
+    const distance = returning && left === 4 ? ROLLS - 1 : 1;
+    for (let d = 1; d <= distance; d++) for (const face of [value + d, value - d]) {
       if (face < 0 || face >= ROLLS) continue;
       yield { ...pins, turns: { ...pins.turns, [i]: mark }, subs: { ...pins.subs, [i]: face } };
     }
@@ -2642,12 +2645,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     }
     const announcement = command => !!command?.startsWith('-') && !HP_FIELD[command];
-    const earlierHit = order === 'repair' && best.score[2] >= -2 && best.score[2] < 0;
+    const returning = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] &&
+      turns[diff.turn].slice(0, diff.index).some(line => line.startsWith('|switch|' + want[2] + '|'));
+    const earlierHit = (returning || order === 'repair') && best.score[2] >= -2 && best.score[2] < 0;
     if (options.maxTrials == null && diff.turn > 1 && (earlierHit || announcement(want[1]) !== announcement(got[1]))) {
-      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn);
+      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2], returning) : priorDraws(best.built, diff.turn);
       for (const pins of guesses) {
         if (done()) break;
-        const trial = await test(best.sets, { built: { ...best.built, pins } }, 'prior');
+        const trial = await test(best.sets, { built: { ...best.built, pins } }, returning ? 'rolls' : 'prior');
         if (trial && better(trial.score, best.score)) {
           best = trial;
           continue search;
