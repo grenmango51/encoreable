@@ -4015,7 +4015,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const patch = heldSpread(model, set, 'spe', speed, natures, training, unread(slot, diff));
         const { plus } = dex.natures.get(set.nature);
         const same = natures.filter(name => dex.natures.get(name).plus === plus).slice(0, 4);
-        for (const edit of [patch, ...same.map(nature => ({ nature }))]) {
+        // The taste can require lowering the very stat our guess
+        // raised. Try the other bonuses when none can preserve it.
+        const choices = same.length || patch ? same : natures.slice(0, 4);
+        for (const edit of [patch, ...choices.map(nature => ({ nature }))]) {
           if (!edit) continue;
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
