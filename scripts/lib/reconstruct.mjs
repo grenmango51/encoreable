@@ -2897,7 +2897,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         };
         if (procced) {
           if (!cur.emitted.length) out.set(cur.roll, none(false));
-          else if (!slice.includes(cur.emitted[0])) {
+          // An ability can print the same change after the attack.
+          // Its own announcement distinguishes it from the secondary.
+          else if (!slice.includes(cur.emitted[0]) || hasBoost(cur.emitted) && !hasBoost(slice)) {
             const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, false);
             if (entry) out.set(cur.roll, entry);
           } else if (cur.emitted.every(l => slice.includes(l))) {
@@ -4160,6 +4162,11 @@ const turnPlaySignature = run => JSON.stringify(
   { ...run, rawLog: maskTimestamps(run.rawLog) },
   (_, value) => (value instanceof Map ? [...value] : value),
 );
+
+export function verifyTrial(result, expected, why) {
+  const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
+  if (signature(result) !== signature(expected)) throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${why}`);
+}
 
 /** A run up to turn `t`, from that turn's snapshot when one fits. */
 const runTo = async (common, subs, t, steer = null) => {
@@ -7391,10 +7398,7 @@ export async function reconstruct(options) {
     if ((options.trialPlan || options.snapshotHint >= 1) && options.stopAtMismatch &&
       globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES && Date.now() < (options.deadline ?? Infinity)) {
       const expected = await reconstructAll({ ...options, snapshotHint: null, trialPlan: null });
-      const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
-      if (signature(result) !== signature(expected)) {
-        throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${options.snapshotHint ? `turn ${options.snapshotHint} snapshot` : 'shared turn plan'}`);
-      }
+      verifyTrial(result, expected, options.snapshotHint ? `turn ${options.snapshotHint} snapshot` : 'shared turn plan');
       count('trial probe snapshots verified');
     }
     return result;
