@@ -1277,7 +1277,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     if (at?.changes) for (; at; at = at.from) if (at.die) rolls.set(at.die, at.face);
     return rolls;
   };
-  // A retry just for a pair needs both HP histories to fit at once.
+  // A retry for linked hits needs every HP history to fit at once.
   // An unchanged set of rolls can work at a new maximum.
   if (under?.jointRolls) {
     const rolls = follow([...groups.keys()], new Map(), 3000);
