@@ -6215,7 +6215,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           let played = await otherDice(first);
           // The item that fitted the hits can also have changed the order
           // of two entrants' effects before either chose a move.
-          if (!played.built.report.complete && arriving(difference(played))) {
+          if (!played.built.report.complete && (arriving(difference(played)) || closing(difference(played)))) {
             played = (await fitOrder(model, { trial: played, moved: [] }))?.trial || played;
           }
           if (better(played.score, next.score)) next = played;
