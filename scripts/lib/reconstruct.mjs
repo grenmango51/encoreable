@@ -2897,7 +2897,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         };
         if (procced) {
           if (!cur.emitted.length) out.set(cur.roll, none(false));
-          else if (!slice.includes(cur.emitted[0])) {
+          // An ability can print the same change after the attack.
+          // Its own announcement distinguishes it from the secondary.
+          else if (!slice.includes(cur.emitted[0]) || hasBoost(cur.emitted) && !hasBoost(slice)) {
             const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, false);
             if (entry) out.set(cur.roll, entry);
           } else if (cur.emitted.every(l => slice.includes(l))) {
