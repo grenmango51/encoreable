@@ -35,26 +35,36 @@ export function rosterIndexOf(pokemon) {
   return idx >= 0 ? idx : pokemon.side.pokemon.indexOf(pokemon);
 }
 
-export function effectMatchesLooked(dex, field, val, looked) {
+const eventsByEffect = new WeakMap();
+
+// Look at the effect and its condition. Share only the immutable names,
+// never a verdict about the events a particular replay asked for.
+function eventNames(effect) {
+  let names = eventsByEffect.get(effect);
+  if (!names) {
+    names = [];
+    for (const part of [effect, effect.condition]) {
+      if (!part) continue;
+      for (const key of Object.keys(part)) {
+        if (key.startsWith('on') && key.length > 2) names.push(key.slice(2));
+      }
+    }
+    if (Object.isFrozen(effect) && Object.isFrozen(effect.condition)) eventsByEffect.set(effect, names);
+  }
+  return names;
+}
+
+export function effectMatchesLooked(dex, field, val, looked, { direct = false } = {}) {
   if (!looked || !looked.size) return false;
   if (!val) return true;
   const eff = field === 'item' ? dex.items.get(val) : dex.abilities.get(val);
   if (!eff?.exists) return false;
-  const id = eff.id;
-  if (looked.has(`#${field}:${id}`) || looked.has(`#${field}:*`)) return true;
-  // Groundedness reads items and abilities in ways no handler name shows:
-  // every one is then run, never set aside unasked.
-  if (looked.has('#grounded')) return true;
-  const checkObj = (obj) => {
-    if (!obj) return false;
-    for (const k of Object.keys(obj)) {
-      if (!k.startsWith('on') || k.length <= 2) continue;
-      const ev = k.slice(2);
-      if (looked.has(ev)) return true;
-    }
-    return false;
-  };
-  return checkObj(eff) || checkObj(eff.condition);
+  if (looked.has(`#${field}:${eff.id}`)) return true;
+  // A wildcard or groundedness read still demands a trial. Neither
+  // singles out a particular item for higher priority.
+  if (!direct && (looked.has(`#${field}:*`) || looked.has('#grounded'))) return true;
+  for (const name of eventNames(eff)) if (looked.has(name)) return true;
+  return false;
 }
 
 // The event a handler's name stands for, cut from each name once.
