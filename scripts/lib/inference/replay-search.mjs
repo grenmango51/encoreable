@@ -4660,9 +4660,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (want[1] !== got[1] || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
       const { from, of } = tagsOf(diff.expected);
       const gained = want[1] === '-heal';
-      if (!gained && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
+      // Recoil takes a share of the HP left after earlier drains.
+      // Refit those hits without a guessed healing item on the fallen target.
+      const fallen = from === 'Recoil' && felled(diff, turns);
+      if (!gained && !fallen && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
           validator.dex.abilities.get(from.slice(9)).onSourceTryHeal)) return false;
-      const slot = shownBy(want[2]), donor = of && shownBy(of);
+      const slot = !fallen && shownBy(want[2]), donor = (fallen || of) && shownBy(fallen || of);
       // A heal from another stat can be cut at full HP. Scale the stat
       // by what Showdown offered before the cut, not the two percentages.
       if (slot && (!gained || !want[4] && !got[4])) {
@@ -4679,7 +4682,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           } finally { model.destroy(); }
         }
       }
-      if (!gained) return false;
+      if (!gained && !fallen) return false;
       // A fixed recipient leaves the donor's maximum to explain the
       // return hit. Try the paired edit first in that case. Otherwise
       // a refit on the recipient can spare the wider search.
@@ -5086,29 +5089,40 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const evs = invest(rest, stat, Math.max(rest[stat], Math.round(training.cap * part / 4)), training.budget, now);
               const patch = { nature, evs }, next = { ...this.set, ...patch, ivs: { ...this.set.ivs } };
               probe.storedStats = b.spreadModify(this.species.baseStats, next);
-              const lowered = new Set();
+              const lowered = new Map();
               let rival = ask();
               while (training.evs && rival !== stat && !lowered.has(rival)) {
-                lowered.add(rival);
+                lowered.set(rival, evs[rival]);
                 next.ivs[rival] = training.ivsOf(set, rival)[0];
                 evs[rival] = 0;
                 probe.storedStats[rival] = b.statModify(this.species.baseStats, next, rival);
                 rival = ask();
               }
               if (rival !== stat) continue;
-              // Keep as much of each IV as the comparison permits.
-              // The next hit can still depend on that defence.
-              for (const s of lowered) {
+              // Keep as much of each IV and investment as the
+              // comparison permits. Earlier hits can depend on both.
+              let changed = 0;
+              for (const [s, spent] of lowered) {
                 for (const iv of training.ivsOf(set, s).toReversed()) {
                   if (iv > this.set.ivs[s]) continue;
                   next.ivs[s] = iv;
                   probe.storedStats[s] = b.statModify(this.species.baseStats, next, s);
                   if (ask() === stat) break;
                 }
+                if (next.ivs[s] !== this.set.ivs[s]) changed++;
+                let low = 0, high = spent;
+                while (low < high) {
+                  evs[s] = Math.ceil((low + high) / 2);
+                  probe.storedStats[s] = b.statModify(this.species.baseStats, next, s);
+                  if (ask() === stat) low = evs[s];
+                  else high = evs[s] - 1;
+                }
+                evs[s] = low;
+                probe.storedStats[s] = b.statModify(this.species.baseStats, next, s);
               }
-              if (lowered.size) patch.ivs = next.ivs;
+              if (changed) patch.ivs = next.ivs;
               const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap +
-                Number(nature !== set.nature) + 2 * lowered.size;
+                Number(nature !== set.nature) + 2 * changed;
               patches.set(JSON.stringify(patch), { patch, cost });
             }
           }
@@ -5150,11 +5164,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await placed(step);
           if (further()) return [];
         }
-        // Raising Speed can overtake a rival that acted first.
-        // Try its Speed abilities as well as items and refit the hit.
-        const rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
-        if (!rival || rival.pinned) continue;
+        // Raising Speed can overtake a rival that acted first. Drop
+        // a guessed Speed item even if the rival's set is known.
+        if (stat !== 'spe' || raced >= 2 || paceOf(trial, slot) !== 'early') continue;
         raced++;
+        if (slot.items.length && dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe &&
+            await tryChange(slot, { item: '' }, trial)) return [];
+        const rival = mover(d.expected, d);
+        if (!rival || rival.pinned) continue;
         const model = new Battle({ formatid });
         try { if (await tryRival(model, { ...step, rival })) return []; }
         finally { model.destroy(); }
