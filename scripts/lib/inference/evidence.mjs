@@ -12936,7 +12936,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       budget.skipped = true;
       return false;
     };
-    const table = (previous, id, hasEvent) => (_, inputs, ask) => {
+    const addAmounts = (rows, value, all) => {
+      if (!rows.has(value)) rows.set(value, new Set(all));
+      else for (const n of all) rows.get(value).add(n);
+    };
+    const table = (previous, support, hasEvent) => (_, inputs, ask) => {
       if (fixedDamage) {
         if (inputs.length) throw UNRESOLVED_DRY;
         return new Map([[null, ask([])]]);
@@ -12954,10 +12958,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // This assignment can add nothing to the stat or item.
           // Never spend a later hit's budget on ability alone. An
           // unasked Damage event leaves this ability possible too.
-          const outcomes = byAbility?.get(id);
-          if (!outcomes || covered(outcomes)) continue;
+          if (!support || covered(support.get(value))) continue;
           if (hasEvent || !abilityRows) {
-            byAbility.set(id, null);
+            support.set(value, new Set(previous.get(value)));
             continue;
           }
           abilityRows--;
@@ -12971,7 +12974,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const row = ask([value], verifying ? undefined : enough);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
-        if (extra) for (const n of row) byAbility.get(id).add(n);
+        if (extra) addAmounts(support, value, row);
         else rows.set(value, row);
       }
       return rows;
@@ -12993,8 +12996,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Map());
       const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
       const id = byAbility && assign[ability][1];
-      if (byAbility && !verifying && !byAbility.has(id)) byAbility.set(id, new Set());
-      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, id, hasEvent), reader, standing);
+      if (byAbility && !verifying && !byAbility.has(id)) byAbility.set(id, new Map());
+      const support = !verifying && byAbility?.get(id);
+      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, support, hasEvent), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
@@ -13005,27 +13009,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
-          const kept = aggregate.get(value);
-          if (covered(previous.get(value))) continue;
-          if (item !== null) {
-            const recorded = previous.get(value);
-            if (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...recorded) :
-              [...all].some(n => !recorded.has(n))) throw new Error('VERIFY_HIDDEN changed a held item damage answer');
+          // Check each projection separately. A witness for the item
+          // need not cover this ability, even at the same stat.
+          const covers = row => row && (covered(row) || (knockout
+            ? Math.min(enough, Math.max(...all)) <= Math.max(...row)
+            : [...all].every(n => row.has(n))));
+          if (byAbility && !covers((byAbility.get(id) || byAbility.get('')).get(value))) {
+            throw new Error('VERIFY_HIDDEN changed an ability damage answer');
           }
-          // A knockout only asks whether some amount reaches the
-          // displayed HP. Verify that predicate with complete rows.
-          if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
-            [...all].some(n => !kept.has(n)))) {
+          if (item !== null && !covers(previous.get(value))) {
+            throw new Error('VERIFY_HIDDEN changed a held item damage answer');
+          }
+          if (!covers(aggregate.get(value))) {
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
-          const outcomes = byAbility?.get(id);
-          if (outcomes) for (const n of all) outcomes.add(n);
-          if (item !== null) {
-            const values = amounts.get(item);
-            if (!values.has(value)) values.set(value, new Set(all));
-            else for (const n of all) values.get(value).add(n);
-          }
+          if (support) addAmounts(support, value, all);
+          if (item !== null) addAmounts(amounts.get(item), value, all);
           if (!aggregate.has(value)) aggregate.set(value, all);
           else for (const n of all) aggregate.get(value).add(n);
         }
@@ -13080,23 +13080,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (fixedDamage) return reader.fixedDamage(hit, aggregate.get(null));
-    // The full projection has now identified every loss the two bars
-    // can mean. Keep any ability reaching one, including any overkill
-    // at a faint. Missing assignments leave the whole reading open.
-    const onLoss = byAbility && (losses => {
-      if (!losses.size) return;
-      const minimum = knockout && Math.min(...losses.keys());
-      const fits = new Map();
-      for (const [id, outcomes] of byAbility) {
-        fits.set(id, !outcomes || [...outcomes].some(n => knockout ? n >= minimum : losses.has(n)));
-      }
-      keepAbilities(participant, prep.slots[ability].ids, fits);
-    });
     const separate = budget.skipped || budget === forStanding || hit.modifiedMove;
+    const held = amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null;
+    const original = byAbility?.size > 1 ? { amounts: byAbility, slot: prep.slots[ability] } : null;
     return reader.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, separate, onLoss);
+    }, held, separate, original);
   }
 
   // Keep the original amount as well as every returned amount across
