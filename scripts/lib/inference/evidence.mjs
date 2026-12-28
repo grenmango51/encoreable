@@ -12814,6 +12814,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
   }
 
+  // Only the active slots were replayed. A query of an unshown
+  // bench slot must not be answered from the rebuilt team.
+  const asksBench = looked => liveSlots(true).some(slot => !slot.rec.pokemon.isActive &&
+    looked.has(slot.rec.pokemon) && slot.ids.some(id => bearing(slot, id, looked)));
+
   // When neither stat is known, keep one union of the two axes and HP.
   // Read every live ability combination, including preparations that
   // change the move. A different axis or a Damage handler leaves the
@@ -12846,7 +12851,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const ids of choices) {
           const assign = prep.slots.map((slot, i) => [slot, ids[i]]);
           const { out, looked } = recording(() => replay(assign, collect, choices.length));
-          if (!out || assign.some(([slot, id]) => bearing(slot, id, looked, true) === 2)) return false;
+          if (!out || asksBench(looked) || assign.some(([slot, id]) => bearing(slot, id, looked, true) === 2)) return false;
         }
         count('EV prepared stat pairs');
         return true;
@@ -13035,7 +13040,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
     };
-    const choices = hiddenAlternatives(null, prep.slots, ask, mode);
+    const alternatives = () => hiddenAlternatives(null, prep.slots, ask, mode);
+    const checked = hit.modifiedMove && recording(alternatives);
+    if (checked && asksBench(checked.looked)) return;
+    const choices = checked ? checked.out : alternatives();
     if (choices === false || !aggregate.size) return;
     if (seen) {
       // Check even the individual alternatives the lookup recorder
