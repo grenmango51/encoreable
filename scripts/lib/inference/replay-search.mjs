@@ -5953,6 +5953,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
         if (await tryPair(slot, maxima)) return true;
+        // A small recoil can need both the lowest attack and a
+        // different HP maximum. The IV can still move at zero EVs.
+        const attack = shared.hit.reads[0];
+        if (attack?.slot === slot && slot === last.slot && !set.evs[attack.stat]) {
+          const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
+          const free = unread(slot, difference(start));
+          const low = [{}, ...maxima.slice(0, 3)].map(patch =>
+            heldEnd(model, { ...set, ...patch }, attack.stat, false, natures, training, free));
+          if (await tryPair(slot, low)) return true;
+        }
       }
       // A repeated hit can show the right damage but share one HP
       // too much. Keep the two maxima and try a nearby stat on that hit.
