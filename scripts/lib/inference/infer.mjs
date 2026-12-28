@@ -390,6 +390,10 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
   if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
   const dex = Dex.forFormat(formatid);
   const patched = linesForForced(baseSets, known, lines, formatid, forcedAts);
+  const masks = new Set(forcedAts.map(at => {
+    const who = lines[at].split('|')[2];
+    return `${identSide(who)}: ${identName(who)}`;
+  }));
   const { itemClause } = formatItems(formatid);
   return baseSets.map((team, s) => {
     if (known?.[s] || !team.some(x => x?.boxes)) return team;
@@ -401,7 +405,10 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
       const orig = team[i];
       if (pinned && `p${s + 1}:${i}` === pinned && orig && !orig.boxes) return orig;
       if (!orig) return rSet;
-      const patch = {};
+      // A teammate shown only as a disguise has no entrance left
+      // in the rewritten log. Its appearance still belongs to it.
+      const patch = orig.species === rSet.species && masks.has(`p${s + 1}: ${orig.name}`)
+        ? { name: orig.name, shiny: orig.shiny } : {};
       if (rSet.boxes?.ability === 'assumed' && orig.ability) {
         if (shownAbilities(dex, rSet.species).some(a => toID(a) === toID(orig.ability))) patch.ability = orig.ability;
       }
@@ -517,6 +524,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       return;
     }
     const doubts = { stays: open.filter(stay => !stay.proved && !forced.includes(stay.at)).map(stay => ({ ...stay, line: lines[stay.at], slot: lines[stay.at].split('|')[2].slice(0, 3) })), asked: new Map() };
+    if (from) doubts.previous = from.trial;
     const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts },
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
     if (trial) readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });

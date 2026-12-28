@@ -20,6 +20,16 @@ export default function ({ played }) {
     assert.deepEqual(inTodaysLines(delayed), game);
     assert.deepEqual(inTodaysLines(game), game);
   }
+  // The other ability resumed immediately, before the second switch.
+  const rain = old([
+    [mon('Weezing', 'Neutralizing Gas'), mon('Garchomp', 'Rough Skin'), mon('Porygon2', 'Trace'), mon('Corviknight', 'Pressure')],
+    [mon('Pelipper', 'Drizzle'), mon('Metagross', 'Clear Body')],
+  ], [['switch 4, switch 3', 'move 1, move 1']]);
+  const copy = rain.findIndex(l => l.includes('|[from] ability: Trace|'));
+  assert(copy > 0 && rain[copy - 1].startsWith('|-weather|') && rain[copy + 1].startsWith('|switch|'), rain.slice(-17).join('\n'));
+  assert.deepEqual(inTodaysLines(rain.toSpliced(copy, 2, rain[copy + 1], rain[copy])), rain);
+  assert.deepEqual(inTodaysLines(rain), rain);
+
   // A copy made possible by the arrival stays after it.
   const arrived = old([
     [mon('Garchomp', 'Rough Skin'), mon('Weezing', 'Neutralizing Gas'), mon('Porygon2', 'Trace')],

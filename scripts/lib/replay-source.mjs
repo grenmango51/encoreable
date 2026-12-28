@@ -26,8 +26,8 @@ import { createRequire } from 'module';
 import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { blockedCopy, delayedEnergy, inTodaysLines } from './older-logs.mjs';
+import { SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -114,10 +114,13 @@ function tightened(dex, lines) {
  * items Showdown asks its source for when it sets how long it lasts, each by the line
  * that tells of the start. With them what made a trap stronger.
  */
-function lengthened(dex, lines) {
+function lengthened(dex, lines, unfinished) {
   const since = new Map(), items = tightened(dex, lines);
-  let turn = 0, start;
-  const source = { hasItem: id => { items.set(start.at, id); return false; }, hasAbility: () => false };
+  let turn = 0;
+  const ask = ({ at, effect }, pool) => {
+    const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
+    effect.durationCallback.call({}, source, source, null);
+  };
   for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
     if (kind === '-swapsideconditions') {
@@ -140,11 +143,18 @@ function lengthened(dex, lines) {
       else since.delete(key);
       continue;
     }
-    start = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key);
+    const active = kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key;
+    const start = since.get(active);
     // It ends in the last of its turns, and is still up at the end of any earlier one.
     const ended = kind !== '-weather' || name === 'none';
+    if (ended) since.delete(active);
     if (!start?.effect.durationCallback || turn - start.turn + (ended ? 0 : 1) < start.effect.duration) continue;
-    start.effect.durationCallback.call({}, source, source, null);
+    ask(start, items);
+  }
+  // With no end line before the recording stops, a missing announcement
+  // can suggest a longer duration. Keep the item a guess.
+  if (unfinished) for (const start of since.values()) {
+    if (start.effect.durationCallback && turn - start.turn >= start.effect.duration) ask(start, unfinished);
   }
   return items;
 }
@@ -252,6 +262,8 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
     ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
+    ...(delayWasSilent(lines, date) ? [toID(SILENT_DELAY)] : []),
+    ...(chargeWasSilent(lines, date) ? [toID(SILENT_CHARGE)] : []),
     ...(guardWasSilent(lines, date) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines, server, id) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
@@ -1823,7 +1835,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
 
-  const lasting = lengthened(dex, unmasked);
+  const unfinished = expandedFormat(formatid) && new Map();
+  const lasting = lengthened(dex, unmasked, unfinished);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
     const kind = p[1];
@@ -1833,6 +1846,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     const oKey = keyOf(identOf(tags.of));
     // Only what its user held then lets a screen, a weather or a terrain last that long.
     if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
+    else if (unfinished && unfinished.has(idx)) nameItem({ ...holding(oKey || lastMover), uncertain: true }, unfinished.get(idx));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
@@ -1972,7 +1986,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
     if (kind === 'cant' && p[4] && !from) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
-      else addMove(movesetOf(sKey), p[4]);
+      else addMove(movesetOf(sKey), p[4], false, lines[idx]);
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
       // move, and the simulator says it does so only when that foe knows it.
       const side = slotOf(p[2])?.slice(0, 2);
@@ -2061,7 +2075,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       else if (gain) receiveItem(gain);
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
-    if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
+    if (kind === '-activate' && /^item: /.test(p[3] || '')) {
+      // A stolen or flung Berry can announce its activation on the
+      // eater without ever occupying the eater's item slot.
+      const item = p[3].slice(6);
+      if (eating.get(sKey) === toID(item)) eating.delete(sKey);
+      else if (tags.consumed === undefined || !thrownAt(idx, p[2], item)) nameItem(itemOf(sKey), item);
+    }
     if (kind === '-activate' && p[3] === 'move: Poltergeist') nameItem(holding(sKey), p[4]);
     if (kind === '-block' && /^item: /.test(p[3] || '')) nameItem(holding(sKey), p[3].slice(6));
     // An effect credited to an item: with `[of]` naming another Pokemon, that
@@ -2092,7 +2112,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         nameAbility(abilityOf(sKey), 'Trace');
         if (oKey) nameAbility(abilityOf(oKey), p[3]);
         abilities.set(sKey, oKey ? abilityOf(oKey) : { origin: null });
-      } else if (!from) nameAbility(abilityOf(sKey), p[3]);
+      } else if (!from) {
+        const copy = blockedCopy(unmasked, idx);
+        nameAbility(abilityOf(copy ? keyOf(identOf(copy.holder)) : sKey), p[3]);
+      }
     }
     // `-activate|X|Skill Swap|A|B|[of] Y`: X had B and Y had A, and they swap;
     // between allies both are left blank. Wandering Spirit swaps the same way.
