@@ -34,12 +34,18 @@ function otherFormeMoves(dex, formatid, speciesid) {
 export function replayMovePool(dex, formatid, speciesid, { historical = true } = {}) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
-  // Of what a regional evolution learned before it evolved, this leaves out all but the egg
-  // moves. National Dex lets it have the rest as well: ask the validator.
-  const line = rules.has('natdexmod') ? dex.species.getFullLearnset(speciesid) : [];
-  if (line.some(({ species }) => species.evoRegion)) {
-    const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid), learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
-    for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+  if (rules.has('natdexmod')) {
+    const line = dex.species.getFullLearnset(speciesid);
+    // A regional evolution's pool omits pre-evolution moves other
+    // than egg moves. A pool expanded beyond the listed learnsets
+    // (Sketch) includes only today's moves. Ask about older ones too.
+    const expanded = [...pool].some(move => !line.some(({ learnset }) => Object.hasOwn(learnset, move)));
+    if (expanded || line.some(({ species }) => species.evoRegion)) {
+      const learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
+      if (expanded) for (const move of dex.moves.all()) if (move.isNonstandard === 'Past') learned.add(move.id);
+      const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid);
+      for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+    }
   }
   // The Champions National Dex learnability hook also consults the
   // main generation. Its historical sources need not be present in
@@ -540,6 +546,15 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
         });
         return candidate;
       }
+    }
+    // The validator checks fixed event IVs but does not supply them.
+    // Retry a rejected guess with the whole table, even on an unseen lead.
+    if (!set.ivs) for (const { ivs } of validator.getEventOnlyData(species)?.eventData || []) {
+      if (!ivs) continue;
+      const event = { ...set, ivs: TeamValidator.fillStats(ivs, 31) };
+      Object.defineProperty(event, 'boxes', { value: boxes });
+      const candidate = guess(event, true, keepGender);
+      if (candidate) return candidate;
     }
     // A wildcard is still a wildcard if the base forme is banned.
     // Ask the same validator about its siblings without claiming that
