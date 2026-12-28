@@ -1011,8 +1011,9 @@ function atEndpoint(maximum, first, second, paths, prior) {
       prior.axes[1 - left].space !== second.space)) return prior;
   let width = 0;
   const products = [];
-  for (const [j, pairs] of paths.entries()) {
+  for (const [j, byHP] of paths.entries()) {
     const groups = new Map();
+    const pairs = [...byHP.values()].flatMap(choices => [...choices]);
     for (let i = 0; i < first.space.values.length; i++) {
       const bit = storedBit(i);
       let mask = 0n;
@@ -1107,14 +1108,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       if (pairs) {
         const here = pairs[maximum.values.indexOf(maxhp)].get(hp);
         if (!here || ![...here].some(([a, b]) => (a & storedBit(partner.own)) && (b & storedBit(axis.own)))) pairs = null;
-        else {
-          const paths = pairs.map(byHP => {
-            const rows = new Map();
-            for (const states of byHP.values()) for (const [a, b] of states) rows.set(a, (rows.get(a) || 0n) | b);
-            return rows;
-          });
-          rec.endpoints = atEndpoint(maximum, partner, axis, paths, rec.endpoints);
-        }
+        else rec.endpoints = atEndpoint(maximum, partner, axis, pairs, rec.endpoints);
       }
       remember();
       if (axis) {
