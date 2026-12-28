@@ -593,6 +593,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
     }
+    let intact;
     for (const line of lines) {
       const { last, turn, index, back } = line, shared = back || !line.hit && line.shared;
       const hit = shared?.hit || line.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
@@ -610,9 +611,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const [was, is] = [wholes(last, max), wholes(line, max)];
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
           }, amounts } }) });
+        if (!dealt) {
+          const { exact } = found.at(-1);
+          if (exact && hit.maker?.initial === hit.behind) intact = { line, exact, change };
+          continue;
+        }
         // It is a share of the same roll the hit had, so whatever that one was, the
         // two lines say how many times the one maximum is the other.
-        if (!dealt) continue;
         const [had, left] = [dealt.last, dealt].map(x => x && behind(x));
         if (had && left && had[1] > left[0]) {
           found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
@@ -766,6 +771,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1 });
       if (hit.maker && shown[1] === 'activate') {
+        // The roll must leave the Substitute up at the maker's new
+        // maximum and give the visible share. Only on the first hit
+        // is the amount left just the size at that maximum.
+        if (intact?.line.cover === hit && hit.maker.who === who && hit.maker.max === hit.max) {
+          const { line, exact, change } = intact, size = shareStep(hit.max, hit.behind);
+          const row = found.at(-1);
+          row.exact = { room: max => [1, size(max) - 1], amounts: amountsOf(hit) };
+          exact.of = row.key;
+          exact.amounts = amountsOf(hit, x => [change(x)].flat().map(Math.abs));
+          line.intact = { slot: row.target, max: hit.max, body: hit.target.species.name, size, change };
+        }
         // If this hit broke it too soon, make room by shrinking the
         // earlier hits on the same Substitute in proportion as well.
         const group = sustained.get(hit.maker) || [];
@@ -1392,6 +1408,10 @@ export function rollsFor(model, { lines, jointRolls }, dice, sets, before, train
     if (line.gains) return [null, () => line.gains.amountAt(now(line.gains.read))];
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
+    if (line.intact && all && shared.hit.die) {
+      const limit = line.intact.size(max(line.intact));
+      return [shared.hit.die, face => at(face).filter(x => x < limit).flatMap(line.intact.change)];
+    }
     if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => at(face).flatMap(x => part(x))] : undefined;
     // With both sets chosen the donor has a single maximum. The broad range
     // in the stay allowed every donor and can give the wrong earlier rolls.

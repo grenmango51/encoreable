@@ -5906,8 +5906,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const solveCover = async (model, read, start, reach) => {
       const last = read.lines.at(-1), giver = last?.remainder?.maker;
       // Recoil or drain on an intact Substitute can require the hit
-      // the user just took to leave a different exact HP.
-      const live = last?.cover && last.cover.amount < last.cover.behind && last.last?.hit;
+      // the user just took to leave a different exact HP. With no
+      // incoming hit, refit the hit on the fresh Substitute itself.
+      const live = last?.cover && last.cover.amount < last.cover.behind &&
+        (last.last?.hit || last.intact && last.cover);
       if (giver ? !last.slot || !giver.slot : !training.evs || !live && !fittedCovers.has(last?.slot)) return;
       const own = read.lines.filter(line => line.who === last.who);
       if (giver && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
@@ -5921,7 +5923,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Preserve the maxima while changing the hit. After a joint
       // fit try even lower attack values through the legal IVs.
       if (!giver) {
-        const hit = own.findLast(line => line.hit)?.hit;
+        const hit = live || own.findLast(line => line.hit)?.hit;
         for (const [i, read] of (hit?.reads || []).entries()) {
           if (!read?.slot || read.slot.pinned) continue;
           const { slot, stat } = read, set = start.sets[slot.s][slot.i];
