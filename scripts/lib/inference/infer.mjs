@@ -5668,6 +5668,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // interaction might narrow its spread further.
           const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
           const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
+          const started = groups.length;
           let union = task.union;
           while (groups.length) {
             const { item, pool } = groups.shift();
@@ -5698,12 +5699,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty || !read.focusKn) continue targets;
             if (spreadsLeft(read.focusKn) >= before) {
               // A large product of hidden callbacks can leave a hit
-              // unread. Try both halves after the other holders have
-              // had their first pass. The entire cover must still fit.
+              // unread. If even after splitting the remaining work has
+              // halved, try to finish it now. Otherwise let the other
+              // holders go first. Only the entire cover can narrow.
               if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
-                agenda.push({ ...task, union });
+                task.union = union;
+                if (groups.length * 2 <= started) agenda.unshift(task);
+                else agenda.push(task);
               }
               continue targets;
             }
