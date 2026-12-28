@@ -14,7 +14,7 @@ import { STAT_IDS } from './knowledge.mjs';
 import { count } from './census.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream } = require('pokemon-showdown');
+const { Battle, BattleStream, toID } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 /** A copy of a move to ask one more question with: it can use up a list of its own when it is asked (Beat Up's allies). */
@@ -399,8 +399,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     }
     // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
     for (const hit of hits) {
-      const used = !hit.reads.length && hits.findLast(x => x.turn < hit.turn && x.waits && x.amount === hit.amount);
-      if (used) Object.assign(hit, { reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
+      const used = !hit.reads.length && hit.used?.flags?.futuremove && hits.findLast(x =>
+        x.turn < hit.turn && x.waits && x.source === hit.source && x.amount === hit.amount);
+      if (used) Object.assign(hit, { computed: { turn: used.turn, at: used.at, target: owners.get(used.target) },
+        reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
     }
     for (const hit of hits) {
       const who = `${hit.target.side.id} ${hit.target.name}`;
@@ -620,7 +622,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           takes: exact ? line.shown : own ? [is[0] - 1e-6, is[1] + 1e-6] : [was[0] - is[1] - 1e-6, is[1] === 0 ? Infinity : was[1] - is[0] + 1e-6] });
         continue;
       }
-      found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, target: owners.get(hit.target), max: hit.max,
+      found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, computed: hit.computed, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
@@ -831,9 +833,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A field effect can sort even its silent recipients. When
       // repairing a visible order, avoid defending such a trial order.
       if (overtaken && entry !== overtaken && !entry.acts[0].choice) {
-        const after = (turns[turn] || []).slice(indexOf(turn, at)).map(line => line.split('|')[2] || '');
-        if (!entry.acts.every(({ effectHolder: mon }) => after.some(who =>
-          mon?.side?.id === identSide(who) && mon.name === identName(who)))) return;
+        // A later residual on the same holder need not belong to
+        // this sort. Match the effect as well as its recipient.
+        const after = (turns[turn] || []).slice(indexOf(turn, at));
+        if (!entry.acts.every(({ effectHolder: mon, effect }) => after.some(line => {
+          const who = line.split('|')[2] || '';
+          return mon?.side?.id === identSide(who) && mon.name === identName(who) &&
+            toID(tagsOf(line).from?.replace(/^(?:ability|item|move): /, '')) === effect?.id;
+        }))) return;
       }
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
       if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, asked: was?.asked || entry === overtaken });
