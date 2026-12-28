@@ -216,7 +216,8 @@ export function curedInOrder(names, lines, side) {
  * they stand in, each as strong as `strengths` says. Rolls spread by 5%, and a whole
  * percentage leaves a small hit much less exact.
  */
-export function beatUpOff(names, strengths, lines, side) {
+export function beatUpOff(names, strengths, lines, side, defence = () => 1) {
+  const changes = new Map();
   const strong = new Map(names.map((name, i) => [name, strengths[i]])), party = names.slice(), unfit = new Set(), left = new Map();
   const critical = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)) < 6 ? 2 : 1.5;
   let use = null, off = 0;
@@ -234,8 +235,14 @@ export function beatUpOff(names, strengths, lines, side) {
     const [, kind, who, what, hp] = line.split('|');
     const [, of, slot, name] = /^(p[1-4])([a-d]?): (.+)$/.exec(who) || [];
     if (use && /^(?:move|switch|drag|turn|upkeep|win)$/.test(kind)) weigh();
+    if (kind === '-clearallboost') changes.clear();
     if (!of) continue;
     const enters = kind === 'switch' || kind === 'drag', now = of === side && slot ? 'abcd'.indexOf(slot) : -1;
+    if (enters || kind === '-clearboost') changes.delete(who);
+    if (what === 'def' && kind === '-setboost') changes.set(who, Number(hp));
+    if (what === 'def' && (kind === '-boost' || kind === '-unboost')) {
+      changes.set(who, (changes.get(who) || 0) + (kind === '-boost' ? Number(hp) : -Number(hp)));
+    }
     if (kind === 'move' && of === side && what === 'Beat Up') {
       use = { target: hp, hits: [], times: 1, able: party.filter(one => one === name || !unfit.has(one)) };
     } else if (use && kind === '-crit' && who === use.target) use.times = critical;
@@ -243,7 +250,10 @@ export function beatUpOff(names, strengths, lines, side) {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
       // A knockout only shows the least the hit did, and says nothing here.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
-        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
+        if (has) {
+          const times = use.times / defence(who, changes.get(who) || 0);
+          use.hits.push({ lost: left.get(who) - share, times, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
+        }
         use.times = 1;
       }
       left.set(who, share);

@@ -1202,11 +1202,12 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
   // And the hits of a Beat Up, each as strong as the one it goes by.
-  const strengths = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
-  if (strengths) {
+  const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  if (hits) {
+    const { strengths, defence } = hits;
     const off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId)];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
   }
@@ -1230,7 +1231,20 @@ function choiceFor(side, plan, state, notes) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
     const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
       const { battle } = side, { basePowerCallback } = battle.dex.moves.get('Beat Up');
-      return side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      // A change of Defence between hits can make a weaker party
+      // member look stronger. Compare them on one scale for ordering.
+      const values = new Map();
+      const defence = (who, stage) => {
+        if (!stage) return 1;
+        const key = `${who}|${stage}`;
+        if (!values.has(key)) {
+          const mon = battle.getSide(identSide(who)).pokemon.find(p => p.name === identName(who));
+          values.set(key, mon ? askedDry(battle, () => mon.calculateStat('def', stage)) / mon.storedStats.def : 1);
+        }
+        return values.get(key);
+      };
+      return { strengths, defence };
     });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
