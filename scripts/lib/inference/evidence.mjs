@@ -13201,17 +13201,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (state.dry || state.ended) return fn.apply(this, args);
       const runFramed = () => framed({ kind: 'handler', effect, holder: effectHolder, args, fn }, () => fn.apply(this, args));
       if (statStart && effectHolder && byPokemon.has(effectHolder)) {
-        const reads = [];
-        const from = battle.log.length;
-        const draws = st.draws;
-        const unwatch = watchStats(reads);
-        let out;
-        try { out = runFramed(); } finally { unwatch(); }
-        if (!state.ended && reads.length && st.draws === draws) {
-          const ord = statStartOrdinal++;
-          independent(() => readStatStart(ord, effect, effectHolder, reads, from, effect.onSwitchIn ? 'SwitchIn' : 'Start'), null);
-        }
-        return out;
+        return observeStatStart(effect, effectHolder, effect.onSwitchIn ? 'SwitchIn' : 'Start', runFramed);
       }
       if (secondaryHp) {
         const [target, source, move] = args;
@@ -13253,24 +13243,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const statStart = eventid === 'Start' && effect?.effectType === 'Ability' && readsStats(fn) && target && byPokemon.has(target);
     return origSingleEvent.call(this, eventid, effect, effectState, target, source, sourceEffect, relayVar, function (...args) {
       if (state.dry || state.ended) return fn.apply(this, args);
-      if (statStart) {
-        const reads = [];
-        const from = battle.log.length;
-        const draws = st.draws;
-        const unwatch = watchStats(reads);
-        let out;
-        try {
-          out = framed({ kind: 'event', effect, holder: target, args, fn }, () => fn.apply(this, args));
-        } finally {
-          unwatch();
-        }
-        if (!state.ended && reads.length && st.draws === draws) {
-          const ord = statStartOrdinal++;
-          independent(() => readStatStart(ord, effect, target, reads, from), null);
-        }
-        return out;
-      }
-      return framed({ kind: 'event', effect, holder: target, args, fn }, () => fn.apply(this, args));
+      const frame = { kind: 'event', effect, holder: target, args, fn };
+      const run = () => fn.apply(this, args);
+      return statStart ? observeStatStart(effect, target, eventid, () => framed(frame, run)) : framed(frame, run);
     });
   };
   const origRunAction = battle.runAction;
@@ -14124,28 +14099,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return battleLines([swapped])[0] === prefix.observedLine ? 1 - real : -1;
   }
 
-  function readCategory(ord, move, copy, user, foe, reads, want) {
-    noTrace('category read');
-    const what = `${named(byPokemon.get(user))}'s ${move.name}`;
-    // ModifyMove sees the chosen target. The line can name the target
-    // *after* redirection, even if the category itself is public.
-    // Keep the category for the actual hit, but do not attribute its
-    // choice to the stats of the Pokemon the scaffold aimed at.
-    if (reads.some(([p]) => p !== user) && battle.findEventHandlers(user, 'RedirectTarget', user).length) {
-      note(what, 'the category read the original target before a possible redirection');
-      return;
-    }
+  // A move category and an announcement on entry can both compare
+  // several stats. The simulator makes the decision. Build the inputs
+  // once per holder, retaining the defence pairs of actual keys.
+  function comparisonInputs(reads, category) {
     const groups = [];
-    for (const [q, s] of reads) {
+    for (const [q, raw] of reads) {
+      const s = category ? raw : roomStat(raw);
       const rec = byPokemon.get(q);
+      if (!category) {
+        if (!rec || couldBeDisguised(q)) return;
+        if (rec.kn.known) continue;
+        if (rec.unpinned) { rec.needsNaturePass = true; return; }
+      }
       const dep = rec && depOf(rec, s);
       if (!dep) {
-        note(what, 'its category read a stat no candidate value says, so it was not read');
+        if (category) note(category, 'its category read a stat no candidate value says, so it was not read');
         return;
       }
       if (!dep.owner && !dep.deps) continue;
       if (dep.deps || dep.owner !== rec || dep.stat !== s || !(FLAT.includes(s) || KEY_DIM[s])) {
-        note(what, 'its category read a stat that does not stand on its own Pokemon\'s Stat Points, so it was not read');
+        if (category) note(category, 'its category read a stat that does not stand on its own Pokemon\'s Stat Points, so it was not read');
         return;
       }
       let g = groups.find(x => x.rec === rec);
@@ -14157,77 +14131,69 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     for (const g of groups) {
       g.flat = g.stats.every(s => FLAT.includes(s));
       if (g.flat ? g.stats.length > 2 : !g.stats.every(s => KEY_DIM[s])) {
-        note(what, 'its category read flat and key stats of one Pokemon together, so it was not read');
+        if (category) note(category, 'its category read flat and key stats of one Pokemon together, so it was not read');
         return;
       }
       g.stats.sort((a, b) => (g.flat ? FLAT.indexOf(a) - FLAT.indexOf(b) : a.localeCompare(b)));
-      const tuples = new Map();
       if (g.flat) {
+        g.tuples = [];
         const lists = g.stats.map(s => aliveOf(g.rec.flat[s]));
+        // An earlier comparison can rule out a pair while both values
+        // still survive. Charge only the remaining pairs to the limit.
+        const tied = lists.length === 2 && g.rec.ties[pairName(...g.stats)];
         for (const x of lists[0]) {
-          if (lists.length === 1) tuples.set(`${x}`, [x]);
-          else for (const y of lists[1]) tuples.set(`${x},${y}`, [x, y]);
+          if (lists.length === 1) g.tuples.push([x]);
+          else for (const y of lists[1]) {
+            if (!tied || tied[x * SPAN + y]) g.tuples.push([x, y]);
+          }
         }
       } else {
+        const tuples = new Map();
         for (const k of g.rec.chain ? g.rec.chain.keys() : g.rec.knKeys) {
           const t = g.stats.map(s => KEY_DIM[s][k]);
           tuples.set(t.join(','), t);
         }
+        g.tuples = [...tuples.values()];
       }
-      g.tuples = [...tuples.values()];
-      g.own = g.stats.map(s => investments(g.rec.pokemon.set)[s]);
       count *= g.tuples.length;
     }
     if (count > CATEGORY_CAP) {
-      note(what, `its category depends on ${count} combinations of Stat Points, more than are run, so it was not read`);
+      if (category) note(category, `its category depends on ${count} combinations of Stat Points, more than are run, so it was not read`);
       return;
     }
-    // 0 Physical, 1 Special, 2 either (a die was thrown), 3 anything else.
-    const pickFor = statPatches => memo(`cat|${ord}|${statPatches.flatMap(p => Object.values(p.stats)).join(',')}`, () => guarded(() => {
-      const undo = patchAll(statPatches);
-      let thrown = false;
-      const chance = battle.randomChance;
-      const random = battle.random;
-      const offChance = override(battle, 'randomChance', function (...a) { thrown = true; return chance.apply(this, a); });
-      const offRandom = override(battle, 'random', function (...a) { thrown = true; return random.apply(this, a); });
-      const c = cloneMove(copy);
-      try {
-        moveSingle.call(battle, 'ModifyMove', c, null, user, foe, c, c);
-      } finally {
-        offRandom();
-        offChance();
-        undo();
-      }
-      return thrown ? 2 : CATEGORIES.includes(c.category) ? CATEGORIES.indexOf(c.category) : 3;
+    return groups;
+  }
+
+  function comparisonPatches(groups, at) {
+    return groups.map(({ rec, stats, tuples }, j) => ({
+      pokemon: rec.pokemon,
+      stats: Object.fromEntries(stats.map((s, i) => {
+        const dep = depOf(rec, s);
+        return [s, at ? dep.at(tuples[at[j]][i]) : ownAt(dep)];
+      })),
     }));
-    const pick = (values) => {
-      let i = 0;
-      return pickFor(groups.map(g => ({
-        pokemon: g.rec.pokemon,
-        stats: Object.fromEntries(g.stats.map(s => [s, depOf(g.rec, s).at(values[i++])])),
-      })));
-    };
-    const own = pickFor(groups.map(g => ({
-      pokemon: g.rec.pokemon,
-      stats: Object.fromEntries(g.stats.map(s => [s, ownAt(depOf(g.rec, s))])),
-    })));
-    if (own !== 2 && own !== CATEGORIES.indexOf(move.category)) {
-      note(what, 'running its category again at its own Stat Points did not pick the one the real run did, so it was not read');
-      return;
-    }
+  }
+
+  // Every participant must have a witness among the other participants.
+  // Wait for the entire product before narrowing any one of them.
+  function projectComparison(groups, said, accepts) {
     const keep = groups.map(g => new Uint8Array(g.tuples.length));
-    const walk = (i, at, values) => {
+    const at = new Array(groups.length);
+    const walk = i => {
       if (i === groups.length) {
-        const code = pick(values);
-        if (code === want || code === 2) at.forEach((t, j) => { keep[j][t] = 1; });
+        if (accepts(comparisonPatches(groups, at))) {
+          for (let j = 0; j < at.length; j++) keep[j][at[j]] = 1;
+        }
         return;
       }
-      for (let t = 0; t < groups[i].tuples.length; t++) walk(i + 1, [...at, t], [...values, ...groups[i].tuples[t]]);
+      for (let t = 0; t < groups[i].tuples.length; t++) {
+        at[i] = t;
+        walk(i + 1);
+      }
     };
-    walk(0, [], []);
+    walk(0);
     sync();
     const turn = battle.turn;
-    const said = `${what} was ${CATEGORIES[want]}`;
     for (const [j, g] of groups.entries()) {
       const { rec } = g;
       const kept = g.tuples.filter((_, t) => keep[j][t]);
@@ -14257,7 +14223,72 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
-  function readStatStart(ord, effect, holder, reads, from, eventName = 'Start') {
+  // A draw lets either category through and leaves an announcement
+  // unresolved. In both cases undo the stat patches even if a hook fails.
+  function compareUnder(statPatches, uncertain, run) {
+    return guarded(() => {
+      const undo = patchAll(statPatches);
+      let thrown = false;
+      const chance = battle.randomChance;
+      const random = battle.random;
+      const offChance = override(battle, 'randomChance', function (...a) { thrown = true; return chance.apply(this, a); });
+      const offRandom = override(battle, 'random', function (...a) { thrown = true; return random.apply(this, a); });
+      try {
+        const result = run();
+        return thrown ? uncertain : result;
+      } finally {
+        offRandom();
+        offChance();
+        undo();
+      }
+    });
+  }
+
+  function readCategory(ord, move, copy, user, foe, reads, want) {
+    noTrace('category read');
+    const what = `${named(byPokemon.get(user))}'s ${move.name}`;
+    // ModifyMove sees the chosen target. The line can name the target
+    // *after* redirection, even if the category itself is public.
+    // Keep the category for the actual hit, but do not attribute its
+    // choice to the stats of the Pokemon the scaffold aimed at.
+    if (reads.some(([p]) => p !== user) && battle.findEventHandlers(user, 'RedirectTarget', user).length) {
+      note(what, 'the category read the original target before a possible redirection');
+      return;
+    }
+    const groups = comparisonInputs(reads, what);
+    if (!groups) return;
+    // 0 Physical, 1 Special, 2 either (a die was thrown), 3 anything else.
+    const pickFor = statPatches => memo(`cat|${ord}|${statPatches.flatMap(p => Object.values(p.stats)).join(',')}`, () => compareUnder(statPatches, 2, () => {
+      const c = cloneMove(copy);
+      moveSingle.call(battle, 'ModifyMove', c, null, user, foe, c, c);
+      return CATEGORIES.includes(c.category) ? CATEGORIES.indexOf(c.category) : 3;
+    }));
+    const own = pickFor(comparisonPatches(groups));
+    if (own !== 2 && own !== CATEGORIES.indexOf(move.category)) {
+      note(what, 'running its category again at its own Stat Points did not pick the one the real run did, so it was not read');
+      return;
+    }
+    projectComparison(groups, `${what} was ${CATEGORIES[want]}`, patches => {
+      const code = pickFor(patches);
+      return code === want || code === 2;
+    });
+  }
+
+  function observeStatStart(effect, holder, eventName, run) {
+    const reads = [];
+    const from = battle.log.length;
+    const draws = st.draws;
+    const unwatch = watchStats(reads);
+    let out;
+    try { out = run(); } finally { unwatch(); }
+    if (!state.ended && reads.length && st.draws === draws) {
+      const ord = statStartOrdinal++;
+      independent(() => readStatStart(ord, effect, holder, reads, from, eventName), null);
+    }
+    return out;
+  }
+
+  function readStatStart(ord, effect, holder, reads, from, eventName) {
     const holderRec = byPokemon.get(holder);
     if (!holderRec || couldBeDisguised(holder)) return;
     if (effect?.effectType === 'Ability' && liveSlots().some(s => s.rec === holderRec && s.kind === 'ability')) return;
@@ -14281,112 +14312,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (!wantSig) return;
     const what = `${named(byPokemon.get(holder))}'s ${effect.name}`;
-    const groups = [];
-    for (const [q, rawStat] of reads) {
-      const s = roomStat(rawStat);
-      const rec = byPokemon.get(q);
-      if (!rec || couldBeDisguised(q)) return;
-      if (rec.kn.known) continue;
-      if (rec.unpinned) { rec.needsNaturePass = true; return; }
-      const dep = depOf(rec, s);
-      if (!dep) return;
-      if (!dep.owner && !dep.deps) continue;
-      if (dep.deps || dep.owner !== rec || dep.stat !== s || !(FLAT.includes(s) || KEY_DIM[s])) return;
-      let g = groups.find(x => x.rec === rec);
-      if (!g) groups.push(g = { rec, stats: [] });
-      if (!g.stats.includes(s)) g.stats.push(s);
-    }
-    if (!groups.length) return;
-    let count = 1;
-    for (const g of groups) {
-      g.flat = g.stats.every(s => FLAT.includes(s));
-      if (g.flat ? g.stats.length > 2 : !g.stats.every(s => KEY_DIM[s])) return;
-      g.stats.sort((a, b) => (g.flat ? FLAT.indexOf(a) - FLAT.indexOf(b) : a.localeCompare(b)));
-      const tuples = new Map();
-      if (g.flat) {
-        const lists = g.stats.map(s => aliveOf(g.rec.flat[s]));
-        for (const x of lists[0]) {
-          if (lists.length === 1) tuples.set(`${x}`, [x]);
-          else for (const y of lists[1]) tuples.set(`${x},${y}`, [x, y]);
-        }
-      } else {
-        for (const k of g.rec.chain ? g.rec.chain.keys() : g.rec.knKeys) {
-          const t = g.stats.map(s => KEY_DIM[s][k]);
-          tuples.set(t.join(','), t);
-        }
-      }
-      g.tuples = [...tuples.values()];
-      count *= g.tuples.length;
-    }
-    if (count > CATEGORY_CAP) return;
+    const groups = comparisonInputs(reads);
+    if (!groups) return;
     const realSig = realLines.join('\n');
-    const sigFor = statPatches => memo(`sstart|${ord}|${statPatches.map(p => `${byPokemon.get(p.pokemon)?.id}:${Object.entries(p.stats).map(([k, v]) => `${k}=${v}`).join(',')}`).join(';')}${passKey}`, () => guarded(() => {
-      const undo = patchAll(statPatches);
-      let thrown = false;
-      const chance = battle.randomChance;
-      const random = battle.random;
-      const offChance = override(battle, 'randomChance', function (...a) { thrown = true; return chance.apply(this, a); });
-      const offRandom = override(battle, 'random', function (...a) { thrown = true; return random.apply(this, a); });
+    const sigFor = statPatches => memo(`sstart|${ord}|${statPatches.map(p => `${byPokemon.get(p.pokemon)?.id}:${Object.entries(p.stats).map(([k, v]) => `${k}=${v}`).join(',')}`).join(';')}${passKey}`, () => compareUnder(statPatches, null, () => {
       const at = battle.log.length;
-      try {
-        origSingleEvent.call(battle, eventName, effect, { ...holder.abilityState }, holder);
-        return thrown ? null : battleLines(shownLines(battle.log.slice(at))).join('\n');
-      } finally {
-        offRandom();
-        offChance();
-        undo();
-      }
+      origSingleEvent.call(battle, eventName, effect, { ...holder.abilityState }, holder);
+      return battleLines(shownLines(battle.log.slice(at))).join('\n');
     }));
-    const own = sigFor(groups.map(g => ({
-      pokemon: g.rec.pokemon,
-      stats: Object.fromEntries(g.stats.map(s => [s, ownAt(depOf(g.rec, s))])),
-    })));
+    const own = sigFor(comparisonPatches(groups));
     if (own === null || own !== realSig) return;
     noTrace('switch comparison');
-    const keep = groups.map(g => new Uint8Array(g.tuples.length));
-    const walk = (i, at, values) => {
-      if (i === groups.length) {
-        let vi = 0;
-        const sig = sigFor(groups.map(g => ({
-          pokemon: g.rec.pokemon,
-          stats: Object.fromEntries(g.stats.map(s => [s, depOf(g.rec, s).at(values[vi++])])),
-        })));
-        if (sig === null || (atCut ? sig.split('\n')[0] === wantSig : sig === wantSig)) at.forEach((t, j) => { keep[j][t] = 1; });
-        return;
-      }
-      for (let t = 0; t < groups[i].tuples.length; t++) walk(i + 1, [...at, t], [...values, ...groups[i].tuples[t]]);
-    };
-    walk(0, [], []);
-    sync();
-    const turn = battle.turn;
-    const said = `${what} chose ${wantSig}`;
-    for (const [j, g] of groups.entries()) {
-      const { rec } = g;
-      const kept = g.tuples.filter((_, t) => keep[j][t]);
-      if (!g.flat) {
-        for (const p of rec.pending.splice(0)) apply(rec, p, null);
-        if (!rec.chain) initChain(rec);
-        const ok = new Uint8Array(SPAN * SPAN);
-        for (const t of kept) ok[t.reduce((x, v) => x * SPAN + v, 0)] = 1;
-        apply(rec, { same: true, gate: true, allowGrid: { dims: g.stats, ok }, turn, what: said }, null);
-        continue;
-      }
-      const before = record ? measure(rec) : null;
-      if (g.stats.length === 1) {
-        const ok = new Uint8Array(SPAN);
-        for (const [v] of kept) ok[v] = 1;
-        narrowVia({ rec, stat: g.stats[0] }, ok);
-      } else {
-        const name = pairName(g.stats[0], g.stats[1]);
-        const m = new Uint8Array(SPAN * SPAN);
-        for (const [x, y] of kept) m[x * SPAN + y] = 1;
-        const had = rec.ties[name];
-        if (had) for (let i = 0; i < had.length; i++) had[i] &= m[i];
-        else rec.ties[name] = m;
-      }
-      const cut = record ? cutOf(rec, before) : null;
-      if (cut) events.push({ turn, what: said, cuts: [cut] });
-    }
+    projectComparison(groups, `${what} chose ${wantSig}`, patches => {
+      const sig = sigFor(patches);
+      return sig === null || (atCut ? sig.split('\n')[0] === wantSig : sig === wantSig);
+    });
     if (atCut) state.ended = true;
   }
 
