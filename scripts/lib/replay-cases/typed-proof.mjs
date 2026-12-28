@@ -34,6 +34,30 @@ export default async ({ played }) => {
   assert(Math.abs(fraction - kn.ivClasses.length / 64) < 1e-10);
   assert.equal(evSummary(kn).spreads, evSummary(broad).spreads);
 
+  // A neutral hit has the same compatible IVs when it is critical,
+  // when a Substitute absorbs it and when the Substitute breaks.
+  let neutral;
+  for (const [first, frail, seed, line] of [
+    ['Substitute', false, 1, '|-activate|p2a: Swampert|Substitute|[damage]'],
+    ['Substitute', true, 1, '|-end|p2a: Swampert|Substitute'],
+    ['Curse', true, 5, '|-crit|p2a: Swampert'],
+  ]) {
+    const hit = played('gen3ou', [
+      [{ species: 'Zapdos', ability: 'Pressure', moves: ['Agility', 'Hidden Power Ice'], nature: frail ? 'Modest' : 'Serious', evs: { spa: 252 } }],
+      [{ species: 'Swampert', ability: 'Torrent', moves: [first, 'Surf'],
+        ...(frail && { evs: { def: 252 }, nature: 'Naughty', ivs: { spd: 0 } }) }],
+    ], ['move 1', 'move 1'], [['move 2', 'move 2']], 2, '1,2,3,' + seed);
+    assert.equal(hit.observed[hit.observed.findIndex(l => l.includes('|Hidden Power|')) + 1], line);
+    const reading = await inferSpreads({ ...hit, known: [false, true] });
+    assert(reading.complete);
+    const kept = reading.knowledge.get('p1:0'), classes = kept.ivClasses;
+    const user = hit.sets[0][0];
+    assert(acceptsEVs(kept, user.evs, user.nature, user.ivs));
+    assert(classes?.length && classes.every(n => !kn.ivClasses.includes(n)));
+    neutral ??= classes;
+    assert.deepEqual(classes, neutral);
+  }
+
   // A changed target type can reverse the answer entirely.
   const changed = played('gen3ou', [
     [{ species: 'Zapdos', ability: 'Pressure', moves: ['Agility', 'Hidden Power Fire'] }],

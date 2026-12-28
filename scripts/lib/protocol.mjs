@@ -537,10 +537,10 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
   const close = (slot, end) => {
     const stay = stays.get(slot);
     stays.delete(slot);
-    if (!stay || stay.spoiled || !stay.proved && !stay.as) return;
+    if (!stay || stay.spoiled || !stay.proved && !stay.as && !stay.item) return;
     // With several users, try one whose trial set covers the whole stay.
     // This is a choice for playback only. No preview sheet settles it.
-    const actor = single || users.find(user => (!stay.as || user.name === stay.as) &&
+    const actor = single || users.find(user => (!stay.as || user.name === stay.as) && (!stay.item || user.item === stay.item) &&
       stay.moves.every(move => user.moves.has(move)));
     if (!actor) return;
     rename(out, stay, slot, actor.name, end);
@@ -574,6 +574,12 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
     const stay = stays.get(slot);
     if (!stay || name !== stay.name) continue;
     if (kind === 'faint') { close(slot, i + 1); continue; }
+    // A trial item can name a different actor even on a silent stay.
+    // Preview sheets do not carry trial items.
+    if (!single && !stay.as && kind === '-item' && parts.length === 4) {
+      const item = idOf(parts[3]);
+      if (byName.get(name).item !== item && users.some(user => user.item === item)) stay.item = item;
+    }
     if (kind === '-transform' || (kind === '-activate' && /^move: (Mimic|Sketch)$/.test(parts[3] || ''))) stay.spoiled = true;
     // A refused action can still name the chosen move. With multiple
     // disguisers use it to pick a trial actor only. A refusal after

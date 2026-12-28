@@ -364,7 +364,7 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
             })) {
           for (const move of replayMovePool(dex, formatid, dex.species.get(m.species).id)) moves.add(move);
         }
-        return { name, moves, maxhp: 0, illusion: setsIllusion(dex, m.ability) };
+        return { name, moves, item: toID(m.item), maxhp: 0, illusion: setsIllusion(dex, m.ability) };
       }),
     };
   }
@@ -400,14 +400,11 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
   if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
   const dex = Dex.forFormat(formatid);
   const patched = linesForForced(baseSets, known, lines, formatid, forcedAts);
-  const masks = new Set(forcedAts.map(at => {
-    const who = lines[at].split('|')[2];
-    return `${identSide(who)}: ${identName(who)}`;
-  }));
+  const masks = forcedAts.map(at => lines[at]);
   const { itemClause } = formatItems(formatid);
   return baseSets.map((team, s) => {
     if (known?.[s] || !team.some(x => x?.boxes)) return team;
-    const rebuilt = setsFromLog(patched, `p${s + 1}`, formatid, { standIn: true, channel }).sets;
+    const rebuilt = setsFromLog(patched, `p${s + 1}`, formatid, { standIn: true, channel, masks }).sets;
     const readItems = new Set(itemClause
       ? rebuilt.filter(r => r.boxes?.item === 'read' && r.item).map(r => toID(r.item))
       : []);
@@ -415,10 +412,7 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
       const orig = team[i];
       if (pinned && `p${s + 1}:${i}` === pinned && orig && !orig.boxes) return orig;
       if (!orig) return rSet;
-      // A teammate shown only as a disguise has no entrance left
-      // in the rewritten log. Its appearance still belongs to it.
-      const patch = orig.species === rSet.species && masks.has(`p${s + 1}: ${orig.name}`)
-        ? { name: orig.name, shiny: orig.shiny } : {};
+      const patch = {};
       if (rSet.boxes?.ability === 'assumed' && orig.ability) {
         if (shownAbilities(dex, rSet.species).some(a => toID(a) === toID(orig.ability))) patch.ability = orig.ability;
       }

@@ -600,14 +600,20 @@ function evCount(kn, { profiles, masks, link }) {
     const spans = [...groups.values()];
     const labels = spans.map((_, i) => storedBit(i));
     const natures = mask => spans.reduce((all, span, i) => (mask & span ? all | labels[i] : all), 0n);
+    // Spend the row with the most distinct masks last. As soon as
+    // that row is spent only the remaining profiles matter, so add
+    // the window directly to their shared count. Materializing one
+    // vector per HP and defence combination can cost tens of
+    // thousands of identical continuations.
+    const order = [...byHP].sort((a, b) => new Set(masks[a]).size - new Set(masks[b]).size);
     for (let first = 0, end; first <= kn.cap; first = end) {
       const mask = masks.hp[first], ways = empty();
       for (end = first; end <= kn.cap && masks.hp[end] === mask; end++) ways[end] = 1;
       if (!mask) continue;
       let states = new Map([[mask, ways]]);
-      for (const s of byHP) states = spend(states, masks[s]);
+      for (const [i, stat] of order.entries()) states = spend(states, masks[stat], i === order.length - 1 ? natures : null);
       for (const [left, more] of states) {
-        const key = natures(left), sum = counts.get(key);
+        const key = order.length ? left : natures(left), sum = counts.get(key);
         if (sum) for (let cost = 0; cost <= kn.budget; cost++) sum[cost] += more[cost];
         else counts.set(key, more);
       }
@@ -887,8 +893,12 @@ function readTypes({ battle, view, byIdent, events }) {
     const user = named(who), foe = named(target);
     if (!user || user.kn.known || !foe || user === foe) continue;
     const next = view[i + 1]?.line;
-    const effect = next === '|-supereffective|' + target ? 1 : next === '|-resisted|' + target ? -1 :
-      next?.startsWith('|-damage|' + target + '|') && !next.includes('|[from]') ? 0 : null;
+    // Gen 3 announces effectiveness before the critical hit or
+    // Substitute result, even if the target loses no HP itself.
+    const hit = next?.startsWith('|-damage|' + target + '|') && !next.includes('|[from]') ||
+      next === '|-crit|' + target || next === `|-activate|${target}|Substitute|[damage]` ||
+      next === `|-end|${target}|Substitute`;
+    const effect = next === '|-supereffective|' + target ? 1 : next === '|-resisted|' + target ? -1 : hit ? 0 : null;
     if (effect === null) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
@@ -1076,23 +1086,29 @@ function breaksHealth(line, rec, byIdent) {
   return !actor || actor === rec;
 }
 
-// Work from two printed displays of the same Pokémon. Stop at
-// changes that can replace the holder or its maximum.
-function healthChange({ battle, view, hpLine, byIdent }, rec, start = battle.log.length, faint = false) {
+// Stop at changes that can replace the holder or its maximum.
+function priorHealth({ view, hpLine, byIdent }, rec, i) {
+  for (let j = i - 1; j >= 0; j--) {
+    const e = view[j];
+    if (breaksHealth(e.line, rec, byIdent)) return;
+    const before = hpLine(e.line);
+    if (before?.side !== rec.side || before.name !== rec.name) continue;
+    if (before.token.includes('/')) return { before, previous: e.at };
+    return;
+  }
+}
+
+// Work from two printed displays of the same Pokémon.
+function healthChange(context, rec, start = context.battle.log.length, faint = false) {
+  const { view, hpLine } = context;
   const i = view.findIndex(e => e.at >= start);
   if (i < 1) return;
   const { line, at } = view[i];
   const after = hpLine(line);
   if (!after || !['-heal', '-damage'].includes(after.kind) || after.side !== rec.side || after.name !== rec.name ||
       !after.token.includes('/') && !(faint && after.token === '0')) return;
-  for (let j = i - 1; j >= 0; j--) {
-    const e = view[j];
-    if (breaksHealth(e.line, rec, byIdent)) return;
-    const before = hpLine(e.line);
-    if (before?.side !== rec.side || before.name !== rec.name) continue;
-    if (before.token.includes('/')) return { line, at, before, previous: e.at, after, tags: tagsOf(line) };
-    return;
-  }
+  const prior = priorHealth(context, rec, i);
+  if (prior) return { line, at, ...prior, after, tags: tagsOf(line) };
 }
 
 // A hit with no roll and no unknown stat read can still constrain
@@ -1635,7 +1651,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   // under the full-product accounting. Use the rows saved so far.
   let reserved = remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, ask, held, afterSkippedBatch) => {
+  return (hit, inputs, ask, held, afterSkippedBatch, onLoss) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1812,58 +1828,10 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
         // Only a completed projection and a damage line inside this
         // simulator call can exclude a class. Test the same losses as
         // the stat projection, including every compatible HP maximum.
-        const { amounts, slot } = held;
-        const [{ rec, stat, space, own }] = axes;
-        // A hit on the hidden holder also ties its item to every
-        // maximum that can display this loss. The rolls in a Damage
-        // event are already a union across all starting HP values.
-        const maximaByLoss = new Map(), hpMasks = rec === target && maxHP ? new Map() : null;
-        const min = faint && Math.min(...starts);
-        const atMaximum = new Map();
-        const masks = new Map();
-        for (const [item, rows] of amounts) {
-          let mask = 0n, hp = 0n;
-          const byStat = hpMasks && space.values.map(() => 0n);
-          for (const [i, value] of space.values.entries()) {
-            if (!space.allowed[i]) continue;
-            for (const n of rows.get(value)) {
-              if (faint ? n < min : !losses.has(n)) continue;
-              mask |= storedBit(i);
-              if (!hpMasks) break;
-              if (!maximaByLoss.has(n)) {
-                const fits = faint ? starts.filter(h => h <= n).flatMap(h => losses.get(h)) : losses.get(n);
-                maximaByLoss.set(n, fits.reduce((m, j) => m | storedBit(j), 0n));
-              }
-              hp |= maximaByLoss.get(n);
-              byStat[i] |= maximaByLoss.get(n);
-            }
-          }
-          masks.set(item, mask);
-          hpMasks?.set(item, hp);
-          if (byStat) atMaximum.set(item, byStat);
-        }
-        // Which items are inert can differ between moves, so expand
-        // their common row before intersecting with an earlier one.
-        const keep = (space, stat, own, masks, conditional) => {
-          const prior = heldStats.get(space), earlier = prior?.possible;
-          const links = conditional ? new Map() : prior?.links;
-          const possible = new Map();
-          for (const id of slot.ids) {
-            const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
-            possible.set(id, fits);
-            if (conditional) {
-              const next = atMaximum.get(id) || atMaximum.get('');
-              const old = prior?.links?.get(id);
-              links.set(id, !old ? next : !next ? old : next.map((m, j) => m & old[j]));
-            }
-          }
-          if ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own)) {
-            heldStats.set(space, { rec, stat, own, possible, links });
-          }
-        };
-        keep(space, stat, own, masks, hpMasks);
-        if (hpMasks) keep(maxHP, 'hp', maxima.indexOf(hit.target.maxhp), hpMasks);
+        keepDamageItems(heldStats, axes[0], held, losses, starts,
+          axes[0].rec === target && maxHP, maxima.indexOf(hit.target.maxhp));
       }
+      if (onLoss) onLoss(losses);
       // A hit recovered by skipping an earlier batch must not displace
       // the shared reader's independent link to the HP history.
       if (!afterSkippedBatch) context.covered?.add(start);
@@ -1874,6 +1842,62 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
       });
     };
   };
+}
+
+// The live and shared readers express compatible losses in the same
+// coordinates: a simulator amount and all maximum indices that fit it.
+function keepDamageItems(heldStats, { rec, stat, space, own }, { amounts, slot }, losses, starts, maxHP, ownHP) {
+  // A hit on the hidden holder also ties its item to every
+  // maximum that can display this loss. The rolls in a Damage
+  // event are already a union across all starting HP values.
+  const maximaByLoss = new Map(), hpMasks = maxHP ? new Map() : null;
+  const min = starts && Math.min(...starts);
+  const atMaximum = new Map();
+  const masks = new Map();
+  for (const [item, rows] of amounts) {
+    let mask = 0n, hp = 0n;
+    const byStat = hpMasks && space.values.map(() => 0n);
+    for (const [i, value] of space.values.entries()) {
+      if (space.allowed && !space.allowed[i]) continue;
+      for (const n of rows.get(value) || []) {
+        if (starts ? n < min : !losses.has(n)) continue;
+        mask |= storedBit(i);
+        if (!hpMasks) break;
+        if (!maximaByLoss.has(n)) {
+          const fits = starts ? starts.filter(h => h <= n).flatMap(h => losses.get(h)) : losses.get(n);
+          maximaByLoss.set(n, fits.reduce((m, j) => m | storedBit(j), 0n));
+        }
+        hp |= maximaByLoss.get(n);
+        byStat[i] |= maximaByLoss.get(n);
+      }
+    }
+    masks.set(item, mask);
+    hpMasks?.set(item, hp);
+    if (byStat) atMaximum.set(item, byStat);
+  }
+  // Which items are inert can differ between moves, so expand
+  // their common row before intersecting with an earlier one.
+  const keep = (space, stat, own, masks, conditional) => {
+    const prior = heldStats.get(space), earlier = prior?.possible;
+    const links = conditional ? new Map() : prior?.links;
+    const possible = new Map();
+    for (const id of slot.ids) {
+      const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
+      possible.set(id, fits);
+      if (conditional) {
+        const next = atMaximum.get(id) || atMaximum.get('');
+        const old = prior?.links?.get(id);
+        links.set(id, !old ? next : !next ? old : next.map((m, j) => m & old[j]));
+      }
+    }
+    if (own >= 0 && ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own))) {
+      heldStats.set(space, { rec, stat, own, possible, links });
+      return true;
+    }
+  };
+  const kept = keep(space, stat, own, masks, hpMasks);
+  if (hpMasks) keep(maxHP, 'hp', ownHP, hpMasks);
+  return kept;
 }
 
 // A held item can fit each stat in isolation but require two
@@ -2339,6 +2363,19 @@ function readTraining(context) {
         return Number(d.before.token.split('/')[0]) - Number(d.after.token.split('/')[0]);
       }
     },
+    attackerHP(rec) {
+      const p = rec.pokemon;
+      if (tainted() || p.transformed || p.species !== rec.startSpecies || p.baseMaxhp !== p.maxhp) return;
+      const i = context.view.findIndex(e => e.at >= battle.log.length);
+      const prior = priorHealth(context, rec, i);
+      if (!prior) return;
+      const starts = [];
+      for (const maxhp of spaceOf(rec, 'hp').values) {
+        const values = displaysFor(rec, maxhp).get(prior.before.token);
+        for (const hp of values || []) starts.push({ hp, maxhp });
+      }
+      if (starts.some(s => s.hp === p.hp && s.maxhp === p.maxhp)) return starts;
+    },
     damageStarts(target, knockout) {
       const d = healthChange(context, target, battle.log.length, knockout);
       // A raw roll can be lethal even when a Damage handler saves
@@ -2441,6 +2478,7 @@ function readTraining(context) {
       readTypes(context);
     },
     result: () => ({ checks, events, refused, hiddenTaint: tainted(),
+      refusedAbilities: recs.filter(rec => rec.refusedAbilities).map(rec => [rec.id, rec.refusedAbilities]),
       held: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
     }),
   };
@@ -2458,41 +2496,35 @@ function possibleTeraTypes(validator, set) {
 // The shared pass can resolve another attack after orders and other
 // hits have been read. Retain the same starting item across both passes.
 // Keep this work private until the entire pass has cleared its taint check.
-function heldAttacks(answer, knowledge, equipment) {
+function heldDamage(answer, knowledge, equipment) {
   const holders = new Map();
-  function record(battle, { owner, stat, forme }, { slot, amounts, before }, [lo, hi]) {
+  function record(battle, { owner, stat, forme }, held, observed, attack) {
     const { id, pokemon } = owner;
-    if (owner !== slot.rec || pokemon.transformed || forme !== pokemon.species ||
+    if (owner !== held.slot.rec || pokemon.transformed || forme !== pokemon.species ||
         forme !== battle.dex.species.get(pokemon.set.species)) return;
     if (!holders.has(id)) {
-      const axes = new Map(answer.held.filter(a => a.id === id).map(a => [a.stat, a]));
       const rec = { id, name: owner.name, kn: knowledge.get(id), pokemon: { set: pokemon.set } };
+      const axes = new Map(answer.held.filter(a => a.id === id).map(a => [a.space, a]));
       holders.set(id, { rec, axes });
     }
-    const { rec, axes } = holders.get(id);
-    const prior = axes.get(stat);
-    const space = prior?.space || inputSpace(battle, { pokemon, kn: rec.kn }, stat);
-    if (space.species !== forme) return;
-    const masks = new Map();
-    for (const [item, rows] of amounts) {
-      let mask = 0n;
-      for (const [i, value] of space.values.entries()) {
-        for (const n of rows.get(value) || []) {
-          const left = Math.max(0, before - n);
-          if (left >= lo && left <= hi) { mask |= storedBit(i); break; }
-        }
-      }
-      masks.set(item, mask);
-    }
-    const possible = new Map();
-    for (const item of slot.ids) {
-      possible.set(item, (masks.get(item) ?? masks.get('') ?? -1n) & (prior?.possible.get(item) ?? -1n));
-    }
+    const holder = holders.get(id), { rec, axes } = holder;
+    const spaceFor = key => [...axes.keys()].find(space => axes.get(space).stat === key)
+      || inputSpace(battle, { pokemon, kn: rec.kn }, key);
+    const space = spaceFor(stat), maxHP = !attack && spaceFor('hp');
+    if (space.species !== forme || (maxHP && maxHP.species !== forme)) return;
     const own = space.values.indexOf(owner.ownStat(stat, forme));
-    if (own >= 0 && ((possible.get(toID(pokemon.set.item)) ?? 0n) & storedBit(own))) {
-      axes.set(stat, { ...prior, space, stat, own, possible });
-      holders.get(id).changed = true;
+    const ownHP = maxHP && maxHP.values.indexOf(owner.ownStat('hp'));
+    // A public percentage may fit several starts and maxima. Keep
+    // all maxima that allowed this amount from any surviving start.
+    const losses = new Map();
+    for (const [amount, maxima] of observed) {
+      if (attack) losses.set(amount, []);
+      else {
+        const indices = maxHP.values.flatMap((m, j) => maxima.has(m) ? [j] : []);
+        if (indices.length) losses.set(amount, indices);
+      }
     }
+    if (keepDamageItems(axes, { rec, stat, space, own }, held, losses, null, maxHP, ownHP)) holder.changed = true;
   }
   function finish(id, before) {
     const holder = holders.get(id);
@@ -2502,9 +2534,9 @@ function heldAttacks(answer, knowledge, equipment) {
     for (const { possible } of axes.values()) {
       for (const [item, mask] of possible) if (!mask) omitted.add(item);
     }
-    const reading = itemReading(rec, [...axes.values()], omitted);
+    const reading = itemReading(rec, Array.from(axes, ([space, axis]) => ({ ...axis, space })), omitted);
     if (reading) intersectEVs(rec.kn, reading);
-    for (const axis of axes.values()) projectHeld(rec, axis.space, axis, omitted, before);
+    for (const [space, axis] of axes) projectHeld(rec, space, axis, omitted, before);
     const items = choices.items.filter(item => !omitted.has(toID(item)));
     if (items.some(item => toID(item) === toID(rec.pokemon.set.item))) choices.items = items;
     return true;
@@ -2654,16 +2686,24 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           const items = choices.items.filter(item => !excluded.has(toID(item)));
           if (items.length) choices.items = items;
         }
-        const attacks = possible.size ? null : heldAttacks(answer, knowledge, equipment);
+        const damage = possible.size ? null : heldDamage(answer, knowledge, equipment);
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
-          holdAttack: attacks?.record, natures: dex.natures.all().map(n => n.name) });
+          holdDamage: damage?.record, natures: dex.natures.all().map(n => n.name) });
+        const excludeAbilities = (id, refused) => {
+          const choices = equipment.get(id);
+          choices.abilities = choices.abilities.filter(a => !refused.has(toID(a)));
+        };
+        if (!possible.size) for (const [id, refused] of answer.refusedAbilities) excludeAbilities(id, refused);
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);
           if (kn.known || !rec.seen || (!rec.natureSupport && rec.keys.length === EV_INPUTS)) continue;
           const before = lastSummary(kn, summaries);
           // Count the intersection once. The item and HP projections
           // below both come from the same completed rows.
-          const held = !extra.hiddenTaint && attacks?.finish(rec.id, before);
+          const held = !extra.hiddenTaint && damage?.finish(rec.id, before);
+          if (!extra.hiddenTaint && !possible.size && rec.refusedAbilities) {
+            excludeAbilities(rec.id, rec.refusedAbilities);
+          }
           intersectHits(kn, rec);
           const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before, summaries);
           if (change.after < change.before) events.push({ turn: extra.reach,
@@ -2679,8 +2719,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
     summaries.clear();
-    // Discard the item reading that used those same stat rows.
-    for (const [id, choices] of equipment) choices.items = survivingItems.get(id);
+    // Discard the equipment readings that used those same stat rows.
+    for (const [id, choices] of equipment) {
+      choices.items = survivingItems.get(id);
+      choices.abilities = survivingAbilities.get(id);
+    }
     for (const { kn } of units) {
       delete kn.initialStats;
       delete kn.link;

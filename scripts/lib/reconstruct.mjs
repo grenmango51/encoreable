@@ -600,12 +600,14 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
     if (!packed) continue;
     const battle = new Battle({ formatid, p1: { name: 'p1', team: packed }, p2: { name: 'p2', team: packed } });
     const items = Object.values(battle.dex.data.Items);
+    const multiple = battle.sides[0].pokemon.filter(p => p.ability === 'illusion').length > 1;
     out[`p${s + 1}`] = {
       exact: channel === -1 || channel === s + 1,
       leads: battle.sides[0].active.length,
       members: battle.sides[0].pokemon.map(p => ({
         name: p.name,
         moves: new Set(p.baseMoves),
+        ...(multiple && { item: p.item }),
         ability: toID(p.set.ability),
         megas: new Set([
           battle.actions.canMegaEvo(p),
@@ -2060,12 +2062,12 @@ export function rememberEmptyHandlers(battle, verify) {
  */
 function drawsOf(trace, seg) {
   const rows = [];
-  for (const { i, from, to, value, mark, at, chance, chanceNum, noop } of trace || []) {
+  for (const { i, from, to, value, mark, at, chance, chanceNum, noop, preparing } of trace || []) {
     if (mark !== seg || from < 0) continue;
     const lo = to < 0 ? 0 : from;
     const hi = (to < 0 ? from : to) - 1;
     if (hi <= lo) continue;
-    rows.push({ i, lo, hi, value, at, chance: !!chance, chanceNum: chanceNum ?? null, noop: !!noop });
+    rows.push({ i, lo, hi, value, at, preparing, chance: !!chance, chanceNum: chanceNum ?? null, noop: !!noop });
   }
   return rows;
 }
@@ -2895,7 +2897,9 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         };
         if (procced) {
           if (!cur.emitted.length) out.set(cur.roll, none(false));
-          else if (!slice.includes(cur.emitted[0])) {
+          // An ability can print the same change after the attack.
+          // Its own announcement distinguishes it from the secondary.
+          else if (!slice.includes(cur.emitted[0]) || hasBoost(cur.emitted) && !hasBoost(slice)) {
             const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, false);
             if (entry) out.set(cur.roll, entry);
           } else if (cur.emitted.every(l => slice.includes(l))) {
@@ -3653,6 +3657,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   trace.push = row => push.call(trace, {
     ...row, at: battle.log.length,
     shuffle: !!battle.__rng?.shuffle,
+    preparing: battle.event?.id === 'ModifyMove',
     // An effect can reveal a random interval or a sample several turns
     // later. Its id only orders probes, never decides a die.
     effect: row.chance ? undefined : battle.effect?.id,
@@ -4158,6 +4163,11 @@ const turnPlaySignature = run => JSON.stringify(
   (_, value) => (value instanceof Map ? [...value] : value),
 );
 
+export function verifyTrial(result, expected, why) {
+  const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
+  if (signature(result) !== signature(expected)) throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${why}`);
+}
+
 /** A run up to turn `t`, from that turn's snapshot when one fits. */
 const runTo = async (common, subs, t, steer = null) => {
   const from = snapshotFor(common, subs, t);
@@ -4498,12 +4508,22 @@ export function opensMoveAct(text) {
 /** Whether a line says what an item or an ability did. */
 const announces = text => /^\|-(?:item|enditem|ability)\|/.test(text) || /^(?:item|ability): /.test(tagsOf(text).from);
 
-/** Keep the line of another play of turn `t` that names who acted first there, or what one of them holds: no roll changes that. */
+// A hit can roll both a secondary and a reaction from the other Pokémon.
+// Prefer the announcement they hid, even if a later probe rolls the reaction again.
+const afterHit = line => /^\|-(?:status|start|unboost|boost)\|/.test(line);
+function hidesAnnouncement(line, other) {
+  if (!afterHit(line)) return false;
+  const { from, of } = tagsOf(line);
+  return !from || (of && from.startsWith('ability: ') && !afterHit(other));
+}
+
+/** Keep a clue to order or equipment from another play of the same turn. */
 function nameBehind(common, t, probe) {
   const [d] = probe.badTurn === t ? probe.diffs : [];
   const expected = d?.expected || '', actual = d?.actual || '', { behind } = common;
   if (d && !(behind?.turn === t && behind.index > d.index) && (announces(actual) ? !announces(expected) :
     opensMoveAct(expected) && opensMoveAct(actual) && expected.split('|')[2] !== actual.split('|')[2])) {
+    if (behind?.turn === t && behind.index === d.index && announces(behind.actual) && hidesAnnouncement(actual, behind.actual)) return;
     common.behind = { turn: t, index: d.index, actual };
   }
 }
@@ -4906,7 +4926,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     const diff = run.diffs[0], blamed = all.find(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length);
     // What a die after that one mends is a line further down (the next target of a spread move).
     if (diff && (common.directed === true ? !rawFixes.length && blamed && sameButHp(diff.expected, diff.actual) :
-      common.directed && !rawFixes.some(d => !blamed || d.i < blamed.i) && beyondDice(diff, Boolean(blamed)))) {
+      common.directed && !rawFixes.some(d => !blamed || d.i < blamed.i) && beyondDice(diff, Boolean(blamed)) &&
+      // The damage roll can be right for a different power selected
+      // while preparing the move. Try that draw before changing stats.
+      !(blamed && all.some(d => d.preparing && d.i < blamed.i && subs[d.i] === undefined && reach(d))))) {
       count('HP stops handed back after checking the roll');
       cut = 'probes';
       break;
@@ -5087,7 +5110,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           // steer again from this probe and try the two pins together.
           // Two strikes can also need both pins changed: the first
           // has to leave a different exact HP for the next roll.
-          if ((draw.i === previous || common.state0.openSheet && wrong(draw) && draw.chance) && probes + 2 <= budget
+          // A new power can need a new damage roll in the same trial.
+          const prepared = draw.preparing && first?.expected?.startsWith('|-damage|') && sameButHp(first.expected, rec.diffs[0]?.actual);
+          if ((prepared || draw.i === previous || common.state0.openSheet && wrong(draw) && draw.chance) && probes + 2 <= budget
             && rec.score[0] === score[0] && rec.diffs[0]?.actual !== diff?.actual) {
             const next = { ...subs, [draw.i]: v };
             const flipped = await runTo(common, next, t, t);
@@ -5210,7 +5235,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       const beforeAt = new Map(all.map(d => [d.i, d.at]));
       const chances = all.filter(d => isDecision(d) && subs[d.i] === undefined);
       const comboSlot = `${commits.length}|${score[0]}`;
-      const considerCombo = (entries, probeScore) => {
+      const considerCombo = (entries, probe) => {
+        const probeScore = scoreOf(probe, t);
+        if (probeScore[0] === score[0] && afterHit(run.diffs[0]?.actual)) nameBehind(common, t, probe);
         if (probeScore[0] > score[0]) {
           for (const [i, v, sh] of entries) commit(i, v, sh);
           committed = true;
@@ -5295,7 +5322,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
               if (probes >= budget) { cut = 'probes'; break pairs; }
               const probe = await ask.get({ ...subs, [a.i]: va, [b.i]: vb });
               probes++;
-              if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)]], scoreOf(probe, t))) break pairs;
+              if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)]], probe)) break pairs;
               collectUncovered(a, va, rec, reachFlip, b, vb, probe);
             }
           }
@@ -5308,7 +5335,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
                 if (probes >= budget) { cut = 'probes'; break brought; }
                 const probe = await ask.get({ ...subs, [a.i]: va, [b.i]: vb });
                 probes++;
-                if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)]], scoreOf(probe, t))) break brought;
+                if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)]], probe)) break brought;
                 collectUncovered(a, va, rec, reachFlip, b, vb, probe);
               }
             }
@@ -5331,7 +5358,7 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
               if (probes >= budget) { cut = 'probes'; break triples; }
               const probe = await ask.get({ ...subs, [a.i]: va, [b.i]: vb, [c.i]: vc });
               probes++;
-              if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)], [c.i, vc, shapeOf(c)]], scoreOf(probe, t))) break triples;
+              if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)], [c.i, vc, shapeOf(c)]], probe)) break triples;
             }
           }
           ask.cancel();
@@ -7259,7 +7286,7 @@ async function reconstructOnce({
 
   const [last] = run.diffs, { behind } = common;
   if (last && behind?.turn === last.turn && behind.index === last.index && (announces(behind.actual) ?
-    /^\|-(?:status|start|unboost|boost)\|/.test(last.actual) && !tagsOf(last.actual).from : !opensMoveAct(last.actual || ''))) last.behind = behind.actual;
+    hidesAnnouncement(last.actual, behind.actual) : !opensMoveAct(last.actual || ''))) last.behind = behind.actual;
   if (last?.index >= 0 && LEAVES.test(last.actual || '')) {
     const lines = onChannel(run.rawLog, channel), entry = switchAfter(lines, lines.indexOf(last.actual, lines.lastIndexOf(`|turn|${last.turn}`)));
     if (entry) last.entry = entry;
@@ -7371,10 +7398,7 @@ export async function reconstruct(options) {
     if ((options.trialPlan || options.snapshotHint >= 1) && options.stopAtMismatch &&
       globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES && Date.now() < (options.deadline ?? Infinity)) {
       const expected = await reconstructAll({ ...options, snapshotHint: null, trialPlan: null });
-      const signature = r => turnPlaySignature({ ...r, log: maskTimestamps(r.log) });
-      if (signature(result) !== signature(expected)) {
-        throw new ProbeVerificationError(`VERIFY_PROBES changed trial with ${options.snapshotHint ? `turn ${options.snapshotHint} snapshot` : 'shared turn plan'}`);
-      }
+      verifyTrial(result, expected, options.snapshotHint ? `turn ${options.snapshotHint} snapshot` : 'shared turn plan');
       count('trial probe snapshots verified');
     }
     return result;

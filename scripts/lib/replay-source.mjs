@@ -32,7 +32,7 @@ import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, Dex, Teams, toID } = require('pokemon-showdown');
+const { Battle, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
 
 /** Pull the protocol log out of a saved replay page. */
 function logFromReplayHtml(html) {
@@ -283,8 +283,19 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   if (lifted.length) formatid += `@@@${lifted.join()}`;
   for (const side of ['p1', 'p2']) {
     for (;;) {
-      let conflict, boxes = [];
-      try { ({ boxes } = setsFromLog(lines, side, formatid, { standIn: true })); } catch (e) { conflict = e.conflict; }
+      let conflict, boxes = [], sets = [];
+      try { ({ boxes, sets } = setsFromLog(lines, side, formatid, { standIn: true })); } catch (e) { conflict = e.conflict; }
+      // Before 5e2fb9b0a a shown move could go with either hidden
+      // ability. A successful guess with one can still lose the other.
+      if (date < Date.UTC(2025, 7, 11, 20, 11) && rules.has('accuracytrapclause') && !formatid.includes('!accuracytrapclause')) {
+        const validator = TeamValidator.get(formatid);
+        const clause = dex.formats.get('accuracytrapclause').onValidateSet;
+        if (sets.some(set => set.boxes.ability === 'assumed' && set.boxes.shownMoves?.length &&
+          shownAbilities(dex, set.species).some(ability => clause.call(validator,
+            { ...set, ability, moves: set.boxes.shownMoves }, validator.format, {}, {})?.length))) {
+          conflict = { rule: '!accuracytrapclause' };
+        }
+      }
       // One chosen under a possible Illusion is refused to neither of the two that can have chosen it.
       const chosen = boxes.flatMap(box => box.assumedMoves || []).map(move => `move:${toID(move)}`).find(id => rules.isBanned(id) && !formatid.includes(`+${id}`));
       const rule = chosen ? `+${chosen}` : conflict && (conflict.rule || (conflict.move ? `+move:${toID(conflict.move)}` : `+pokemon:${toID(conflict.species)}`));
@@ -1492,7 +1503,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
  * take another slot.
  * Item gains trace back to the same starting slots in every view.
  */
-export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
+export function setsFromLog(lines, side, formatid, { standIn = false, masks = [] } = {}) {
   const dex = Dex.forFormat(formatid);
   const mons = [];
   const member = details => ({
@@ -1533,9 +1544,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const tagsOf = line => Object.fromEntries(line.split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
 
-  // Names as the log shows them - a Pokemon Illusion was disguised as is still
-  // printed under its own name - and everything else as it really happened.
-  for (const line of lines) {
+  // A trial can reassign an entrance to the Illusion user. Its original
+  // switch still shows the teammate's name, shininess and possibly a forme
+  // hidden in preview. Use it only here, before choosing legal sets.
+  for (const line of masks.length ? lines.concat(masks) : lines) {
     const p = line.split('|');
     if (!['switch', 'drag', 'replace'].includes(p[1])) continue;
     const who = identOf(p[2]);
@@ -1635,41 +1647,42 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   // contact from a later one while the same effects were in force.
   const touched = new Map(), unhurt = new Map();
   const steadyItems = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line));
-  const traceBarb = lines.some(l => l.includes('|[from] item: Sticky Barb'));
+  const traceBarb = lines.some(l => l.includes('|[from] item: Sticky Barb') ||
+    l.startsWith('|-enditem|') && l.split('|')[3] === 'Sticky Barb');
   const steady = traceBarb && steadyItems && !lines.some(l => l.startsWith('|-endability|') || l.includes('Neutralizing Gas'));
-  const barbedBy = (key) => {
+  const barbedBy = (key, removed = false) => {
     const own = holding(key), previous = own && unhurt.get(key);
     const since = previous && previous.ability === abilityOf(key) && previous.at;
-    let givers = [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x);
+    let givers = [...touched.get(key) || []].filter(([, { at }]) => at > (since || 0)).map(([token]) => token);
     // One that is known to hold the Barb gave it, whoever else was touched.
-    const known = givers.filter(x => monOf(holding(x).origin)?.item === 'Sticky Barb');
+    const known = givers.filter(x => monOf(x.origin)?.item === 'Sticky Barb');
     if (known.length === 1) givers = known;
     // It holds one from here on, until it ends another turn unhurt.
     unhurt.delete(key);
     if (own && givers.length) {
       // On first contact either Pokemon could have brought it. A later
       // loss by the recipient cannot resolve its origin either.
-      if (!since) {
+      if (removed || !since) {
         own.uncertain = true;
         nameItem(own, 'Sticky Barb');
-        for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('');
-        givers.push(key);
+        for (const giver of givers) monOf(giver.origin)?.assumedItems.add('');
+        givers.push(own);
       }
       nameItem(own, '');
     }
-    if (givers.length !== 1) {
+    const [barb] = givers;
+    const donor = touched.get(key)?.get(barb)?.giver;
+    if (removed || givers.length !== 1 || holding(donor) !== barb) {
       // A later exchange can show that a possible donor has nothing
       // now. It could have brought the item that passed without a line.
-      for (const giver of givers) {
-        const token = holding(giver);
+      for (const token of givers) {
         token.maybeSpent = true;
         monOf(token.origin)?.assumedItems.add('Sticky Barb');
       }
-      return givers.length > 1;
+      return givers.length > 0;
     }
-    const barb = holding(givers[0]);
     nameItem(barb, 'Sticky Barb');
-    changeHolding(givers[0], null);
+    changeHolding(donor, null);
     changeHolding(key, barb);
     return true;
   };
@@ -1898,7 +1911,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
-  const standing = new Map(), barbed = new Set();
+  const standing = new Map(), barbed = new Set(), leftField = pools && new Set();
 
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
@@ -1920,7 +1933,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       ateOwn.clear();
       lastMove = null;
     }
-    if (['switch', 'drag', 'replace'].includes(kind) && sKey) standing.set(p[2].slice(0, 3), sKey);
+    if (['switch', 'drag', 'replace'].includes(kind) && sKey) {
+      const slot = p[2].slice(0, 3);
+      if (leftField && kind !== 'replace') leftField.add(monOf(standing.get(slot)));
+      standing.set(slot, sKey);
+    }
     if (['switch', 'drag', 'replace', '-transform'].includes(kind)) chosen.delete(sKey);
     if (kind === '-damage' && from === 'item: Sticky Barb') barbed.add(sKey);
     if (steady && kind === 'upkeep') {
@@ -2136,7 +2153,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         // Used up, knocked off, flung, or eaten by a Bug Bite or Pluck, whose
         // user then eats a Berry it did not bring.
         if (tags.eat !== undefined && !from) ateOwn.add(sKey);
-        nameItem(itemOf(sKey), p[3]);
+        if (p[3] !== 'Sticky Barb' || !barbedBy(sKey, true)) nameItem(itemOf(sKey), p[3]);
         loseItem(sKey);
         if (from === 'stealeat' && oKey) eating.set(oKey, toID(p[3]));
       }
@@ -2149,7 +2166,18 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         if (!holding(sKey)) changeHolding(sKey, { origin: null });
         nameItem(holding(sKey), p[3]);
       } else if (gain) receiveItem(gain);
-      else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
+      else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) {
+        const token = holding(sKey), shown = monOf(sKey);
+        // Several possible disguisers leave the entry item open. Try it
+        // first on a teammate who has not already entered without it.
+        if (leftField && shown && !from && token?.origin === sKey && lines[idx] === line && dex.items.get(p[3]).onStart) {
+          token.uncertain = true;
+          for (const candidate of new Set([shown, ...disguisers])) {
+            if (leftField.has(candidate)) candidate.assumedItems.add('');
+            candidate.assumedItems.add(p[3]);
+          }
+        } else nameItem(token, p[3]);
+      }
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) {
       // A stolen or flung Berry can announce its activation on the
@@ -2165,7 +2193,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
     if (traceBarb && kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
       if (!touched.has(lastMover)) touched.set(lastMover, new Map());
-      touched.get(lastMover).set(sKey, idx);
+      // A switch can hide the transfer until after a swap, a removal,
+      // or another contact. Follow the item at the time of this hit.
+      const offered = holding(sKey);
+      for (const token of offered ? [offered] : touched.get(sKey)?.keys() || []) {
+        touched.get(lastMover).set(token, { giver: sKey, at: idx });
+        if (!holding(lastMover)) token.maybeSpent = true;
+      }
     }
     if (kind === '-damage' && /^[A-Z]/.test(from) && unread(sKey)) for (const item of sparedBy(from)) unread(sKey).barredItems.add(item.name);
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {

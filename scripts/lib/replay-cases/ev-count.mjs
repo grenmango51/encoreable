@@ -41,17 +41,23 @@ export default async () => {
   const defences = [['1', '2'], ['2', '1'], ['3', '3']];
   small.conditional.atk = names.map((name, i) => ({ natures: [name], pairs: attacks[i] }));
   small.axes = [{ stat: 'def', groups: names.map((name, i) => ({ natures: [name], support: defences[i] })) }];
-  for (let budget = 0; budget <= 6; budget++) {
-    let sets = 0, spreads = 0;
-    for (let n = 0; n < 64; n++) {
-      const [hp, atk, def, ...rest] = stats.map((_, i) => (n >> i) & 1);
-      if (hp + atk + def + rest.reduce((a, b) => a + b) > budget) continue;
-      const ways = names.filter((_, i) => attacks[i][atk] && (Number(defences[i][hp]) & (1 << def))).length;
-      sets += ways;
-      if (ways) spreads++;
+  // The two defences must still share a maximum when the counter
+  // projects away the last HP-dependent row.
+  for (const special of [null, [['1', '3'], ['2', '1'], ['3', '2']]]) {
+    if (special) small.axes.push({ stat: 'spd', groups: names.map((name, i) => ({ natures: [name], support: special[i] })) });
+    for (let budget = 0; budget <= 6; budget++) {
+      let sets = 0, spreads = 0;
+      for (let n = 0; n < 64; n++) {
+        const [hp, atk, def, spa, spd, spe] = stats.map((_, i) => (n >> i) & 1);
+        if (hp + atk + def + spa + spd + spe > budget) continue;
+        const ways = names.filter((_, i) => attacks[i][atk] && (Number(defences[i][hp]) & (1 << def)) &&
+          (!special || (Number(special[i][hp]) & (1 << spd)))).length;
+        sets += ways;
+        if (ways) spreads++;
+      }
+      small.budget = budget;
+      assert.equal(evSets(small), sets);
+      assert.equal(evSummary(small).spreads, spreads);
     }
-    small.budget = budget;
-    assert.equal(evSets(small), sets);
-    assert.equal(evSummary(small).spreads, spreads);
   }
 };
