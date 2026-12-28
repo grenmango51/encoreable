@@ -5751,13 +5751,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species);
           const held = slot.variants.find(({ j, name }) => name === set.moves[j]) ||
             slot.variants.find(({ j, name }) => j >= 0 && toID(set.moves[j]) === dex.moves.get(name).id);
-          if (!held || !hits.some(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id)) continue;
-          // Where some spreads fit them all, the type is not what is wrong.
-          if (paired && !hits.some(hit => hit.raises?.slot === slot && hit.turn === difference(start).turn && moveOf(hit) === dex.moves.get(held.name).id)) continue;
+          if (!held) continue;
+          const dealt = hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id);
+          if (!dealt.length || paired && !dealt.some(hit => hit.turn === difference(start).turn)) continue;
           if (!(most ??= await amiss(start))) return;
           const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set(held.name === set.moves[held.j] ? [goesBy(dex.moves.get(held.name))] : []);
           // Another ability of one it hit can go by the type as well (Thick Fat).
-          const struck = [...new Set(hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id).map(hit => hit.target))].filter(x => x && !x.pinned);
+          const struck = [...new Set(dealt.map(hit => hit.target))].filter(x => x && !x.pinned);
           const answers = typed(slot, start).flatMap(patch => {
             const move = dex.moves.get(patch.moves[held.j]), by = goesBy(move), sets = replace(start.sets, slot, patch);
             return [{ by, sets }, ...struck.flatMap(other => {
@@ -5783,7 +5783,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
     const solvePaired = async (start) => {
       if (!Number.isFinite(start.score[2])) return;
-      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [], limit = 12;
+      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [], edges = [], limit = 12;
       for (const [i, line] of lines.entries()) {
         const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
           slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
@@ -5812,6 +5812,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
             return all;
           });
+          // Equal transfers need not fit the same earlier hit. Also try the
+          // widest gap in maxima when the recipient still gets too little.
+          const recipient = each.find(own => own[0].slot.side === identSide(who[0]) && own[0].slot.name === identName(who[0]));
+          if (recipient && who[1] && by.side === identSide(who[1]) && by.name === identName(who[1]) && training.evs &&
+              parseFloat(diff.expected.split('|')[3]) > parseFloat(diff.actual?.split('|')[3]) && !by.pinned && !by.max) {
+            const low = recipient.reduce((a, b) => a.max <= b.max ? a : b);
+            const set = start.sets[by.s][by.i];
+            // Keep the defenses that matched the preceding hit. A guessed
+            // move may still be needed to reproduce a stopped action's order.
+            const high = { evs: invest(set.evs, 'hp', training.cap, training.budget, 'spe'),
+              ivs: { hp: training.ivCap }, hpType: undefined };
+            const moves = withoutFillers(set);
+            if (moves && !pack(replace(start.sets, by, high)[by.s], by.s)) high.moves = moves;
+            edges.push({ patches: [[by, high], ...low.patch ? [[low.slot, low.patch]] : []] });
+          }
           // Only what it gives counts of the one it is taken from: the nearest maximum with each amount.
           const gifts = new Map(), key = `${by.side} ${by.name}`;
           for (const one of theirs) {
@@ -5837,9 +5852,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (least >= now.wrong) continue;
           for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
         }
-        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, limit)) {
+        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, limit).concat(edges)) {
           if (done()) return;
-          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
+          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...('hpType' in patch ? patch : alone(model, start, slot, patch)), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;
