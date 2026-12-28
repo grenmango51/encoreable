@@ -974,6 +974,13 @@ function hosted(lines) {
     // What the weather or the terrain itself set off came right after it, as it does today.
     let roused = false, onArrival = true;
     for (let i = at; i < end; i++) {
+      // A holder already on the field uses its energy on Update,
+      // after the entrants' items. End the switch group before it.
+      const waiting = energy.exec(out[i])?.[1];
+      if (waiting && !entered.has(waiting)) {
+        end = i;
+        break;
+      }
       const held = HELD_BACK.find(([, first]) => entered.has(first.exec(out[i])?.[1])), [rank, first, rest] = held && !(roused && held[3]) ? held : [0];
       const guest = out[i].split('|')[2], who = first?.exec(out[i])[1];
       const hurt = first && HAS_HP.test(out[i]) && out.slice(i + 1, end).some(line => HAS_HP.test(line) && line.split('|')[2] === guest);
