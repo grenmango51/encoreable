@@ -6863,6 +6863,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               forPrepared.reserve(sizes.reduce((a, b) => a * b, 1) - 1);
             }
           }
+          const power = types?.get('onBasePower');
+          if (power?.listener && !power.has(null)) forPrepared.listener?.();
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
@@ -12762,7 +12764,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const forStanding = preparationBudget();
   // A large ability/item product can now fit after discarding inert
   // items. It must not displace a later, cheaper attacker's reading.
-  const forTyped = preparationBudget();
+  const forTyped = preparationBudget(), forListener = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -12901,7 +12903,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const reserve = !ev && target.kn.known && (size => {
       if (!canFit(size)) budget = forTyped;
     });
-    const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null, moveStreak: prep.moveStreak ?? 5, canFit, reserve };
+    // A table that needs the other listener to be checked used to
+    // exhaust this allowance before touching any item rows. Preserve
+    // it for later hits that needed only the move type.
+    const listener = () => { if (budget === forTyped) budget = forListener; };
+    const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null,
+      moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener };
     const ask = assign => {
       replay(assign, true, 1);
       if (mode.source) for (const [slot, id] of assign) {
