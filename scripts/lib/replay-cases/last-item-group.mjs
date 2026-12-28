@@ -14,16 +14,17 @@ export default async ({ played, bench, spare }) => {
   ], 1);
   // The final group completes on the pass that crosses the limit.
   // All groups must have contributed before using the narrower reading.
-  const read = async eventDeadline => {
+  const read = async (limit = Infinity) => {
     const { sets } = setsFromLog(singlesGame.observed, 'p2', singlesGame.formatid, { standIn: true, channel: 1 });
+    const start = readingEvents();
     const result = await inferSpreads({ ...singlesGame, sets: [singlesGame.sets[0], sets],
-      known: [true, false], battleDate: '2026-12-20', eventDeadline });
+      known: [true, false], battleDate: '2026-12-20', eventDeadline: start + limit });
     assert(result.complete);
     assert(result.census.counts['closed grouped item reads narrowed'] > 0);
-    return result.pokemon.find(p => p.id === 'p2:0').spreads;
+    return { events: readingEvents() - start, spreads: result.pokemon.find(p => p.id === 'p2:0').spreads };
   };
-  const start = readingEvents();
-  const all = await read(Infinity);
-  const spent = readingEvents() - start;
-  assert.equal(await read(readingEvents() + spent - 1), all);
+  const full = await read();
+  const limited = await read(full.events - 1);
+  assert(limited.events >= full.events - 1);
+  assert.equal(limited.spreads, full.spreads);
 };
