@@ -899,7 +899,10 @@ function readTypes({ battle, view, byIdent, events }) {
       next === '|-crit|' + target || next === `|-activate|${target}|Substitute|[damage]` ||
       next === `|-end|${target}|Substitute`;
     const effect = next === '|-supereffective|' + target ? 1 : next === '|-resisted|' + target ? -1 : hit ? 0 : null;
-    if (effect === null) continue;
+    // A bare immunity is Showdown's runImmunity result here. TryHit
+    // callbacks that print an immunity name the ability on that line.
+    const immune = next === '|-immune|' + target;
+    if (effect === null && !immune) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
       // The type input is the parity of each IV. Ask Showdown for
@@ -907,8 +910,24 @@ function readTypes({ battle, view, byIdent, events }) {
       const ivs = statsWith((s, j) => n >> j & 1);
       return { n, type: dex.getHiddenPower(ivs).type };
     });
-    const rows = all.filter(({ type }) => (move.ignoreImmunity || dex.getImmunity(type, types)) &&
-      Math.sign(dex.getEffectiveness(type, types)) === effect);
+    let rows;
+    if (immune) {
+      // The target may have acquired an ability. Keep the union over
+      // all Gen 3 abilities, asking Showdown once per distinct type.
+      const probe = Object.create(foe.pokemon), possible = new Map();
+      const abilities = dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
+      for (const { type } of all) if (!possible.has(type)) {
+        const attack = { ...move, type };
+        possible.set(type, abilities.some(ability => {
+          probe.ability = ability.id;
+          return !probe.runImmunity(attack);
+        }));
+      }
+      rows = all.filter(row => possible.get(row.type));
+    } else {
+      rows = all.filter(({ type }) => (move.ignoreImmunity || dex.getImmunity(type, types)) &&
+        Math.sign(dex.getEffectiveness(type, types)) === effect);
+    }
     possibilities.set(user, { rows, turn, name });
   }
   for (const [rec, { rows, turn, name }] of possibilities) {
