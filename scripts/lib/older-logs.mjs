@@ -71,7 +71,12 @@ function prepared(lines) {
   const out = [];
   for (const line of lines) {
     const user = !line.includes('|[from]') && /^\|(?:move|cant)\|([^|]*)\|(?:move: [^|]*\|)?Chilly Reception(?:\||$)/.exec(line)?.[1];
-    if (user) out.splice(beforeMoving(out, out.length, user), 0, `|-prepare|${user}|Chilly Reception|[premajor]`);
+    if (user) {
+      const at = beforeMoving(out, out.length, user);
+      // The same thaw can come from the preceding hit or this action.
+      if (out[at] === `|-curestatus|${user}|frz|[msg]`) out[at] += '|[unplaced]';
+      out.splice(at, 0, `|-prepare|${user}|Chilly Reception|[premajor]`);
+    }
     out.push(line);
   }
   return out;
@@ -192,8 +197,8 @@ function replaced(lines) {
     const entered = line => line?.startsWith(`|switch|${copier}|`) || line?.startsWith(`|drag|${copier}|`);
     if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 7)) || !out.slice(0, first - 1).some(entered)) continue;
     const end = from(out, i + 1, line => {
-      if (!line.startsWith(`|-damage|${copier}|`)) return false;
-      const cause = line.split('|[from] ')[1];
+      if (!HAS_HP.test(line) || line.split('|')[2] !== copier) return false;
+      const cause = line.split('|[from] ')[1]?.replace(/^move: /, '');
       return cause && Dex.conditions.get(cause).onSwitchIn;
     });
     if (end > i + 1) out.splice(first, 0, ...out.splice(i + 1, end - i - 1));
@@ -349,6 +354,14 @@ function waited(lines) {
       if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
       else held.push({ after: waiting.indexOf(use), item, holder, told });
       continue;
+    }
+    if (held.length && lines[i].startsWith('|replace|')) {
+      const shown = lines[i].split('|')[2];
+      for (const use of held) {
+        if (use.holder.slice(0, 3) !== shown.slice(0, 3)) continue;
+        use.told = use.told.map(line => line.replace(`|${use.holder}|`, () => `|${shown}|`));
+        use.holder = shown;
+      }
     }
     if (held.length && over(lines[i])) {
       const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
@@ -1012,8 +1025,19 @@ function freed(lines) {
   return out;
 }
 
-// Another server leaves out what a Pokemon without HP is, or tells its status instead.
-const fallen = lines => lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
+function fallen(lines) {
+  // A Destiny Bond used to announce itself even when the attacker
+  // had already fainted. In singles both combatants are accounted for.
+  if (lines.includes('|gen|9') && lines.includes('|gametype|singles')) {
+    for (let i = 2; i < lines.length; i++) {
+      if (!lines[i].endsWith('|move: Destiny Bond') || !lines[i - 2].startsWith('|faint|')) continue;
+      const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
+      if (holder && lines[i] === `|-activate|${holder}|move: Destiny Bond`) lines = lines.toSpliced(i--, 1);
+    }
+  }
+  // Another server leaves out what a Pokemon without HP is, or tells its status instead.
+  return lines.map(line => line.replace(/^(\|-damage\|[^|]*\|0)(?: (?:psn|tox|brn|par|slp|frz))?(?=\||$)/, '$1 fnt'));
+}
 
 // Until 30 December 2022 nothing told of what a Glaive Rush leaves its user open to: it
 // follows what the move did to its target.
@@ -1053,7 +1077,7 @@ const danced = lines => lines.map((line, i) => dancedAlong(lines, i));
 // Until 24 November 2026 a move that only traps failed on a Ghost, without a word of whom it was
 // meant for. Today it says that the Ghost is immune. One in disguise does not look like a Ghost:
 // it is one where neither a Substitute nor an earlier hold explains that the move failed.
-const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|\[still\]$/;
+const ONLY_TRAPS = /^\|move\|([^|]*)\|(?:Block|Mean Look|Spider Web)\|\|(?:\[from\][^|]+\|)?\[still\]$/;
 // The old type chart also stopped a hit from adding the volatile at
 // all. A direct hit that adds it without checking trapping immunity
 // now announces it even though the recipient can still switch.
@@ -1089,7 +1113,8 @@ function unheld(lines) {
     if (kind === 'move' && trappingHits.has(what) && !line.includes('|[spread]')) {
       const foe = field.get(to.slice(0, 3));
       if (!foe || foe.who !== to || foe.held || foe.behind || canTrap(foe)) continue;
-      const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l));
+      const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l) ||
+        l.startsWith(`|-enditem|${to}|`));
       const trap = `|-activate|${to}|trapped`;
       if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
           !lines[hit + 1]?.startsWith('|replace|')) {
@@ -1100,7 +1125,7 @@ function unheld(lines) {
     const user = ONLY_TRAPS.exec(line)?.[1], foes = user ? [...field].filter(([at]) => at[1] !== user[1]).map(([, foe]) => foe) : [];
     if (foes.length !== 1 || lines[i + 1] !== `|-fail|${user}`) continue;
     if ((foes[0].held || foes[0].behind) && canTrap(foes[0])) continue;
-    out[i] = line.replace('||[still]', () => `|${foes[0].who}`);
+    out[i] = line.replace('||', () => `|${foes[0].who}|`).slice(0, -'|[still]'.length);
     out[i + 1] = `|-immune|${foes[0].who}`;
   }
   return after.size ? out.flatMap((l, i) => after.has(i) ? [l, after.get(i)] : [l]) : out;
