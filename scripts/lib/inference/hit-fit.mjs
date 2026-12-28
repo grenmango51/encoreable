@@ -1238,10 +1238,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   };
   // A retry just for a pair needs both HP histories to fit at once.
   // An unchanged set of rolls can work at a new maximum.
-  if (under?.pair) {
+  if (under?.jointRolls) {
     const rolls = follow([...groups.keys()], new Map(), 3000);
     if (!rolls) return null;
-    return pinsFor(rolls);
+    return pinsFor([...rolls]);
   }
   // One that no rolls suit under these spreads says nothing about its own.
   const none = new Map(), alone = new Map([...new Set(groups.values())].flatMap(all => {
@@ -1296,8 +1296,8 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
 }
 
 function pinsFor(rolls) {
-  return { subs: Object.fromEntries([...rolls].map(([die, face]) => [die.i, face])),
-    turns: Object.fromEntries([...rolls].map(([die]) => [die.i, die.mark])) };
+  return { subs: Object.fromEntries(rolls.map(([die, face]) => [die.i, face])),
+    turns: Object.fromEntries(rolls.map(([die]) => [die.i, die.mark])) };
 }
 
 /**
@@ -1305,7 +1305,7 @@ function pinsFor(rolls) {
  * trial did with `before`: its hits at the stats and the maxima of those sets, each
  * Pokemon followed from line to line. Undefined where no rolls do.
  */
-export function rollsFor(model, { lines, pair }, dice, sets, before, training) {
+export function rollsFor(model, { lines, jointRolls }, dice, sets, before, training) {
   const { species } = model.dex, changed = slot => slot && sets[slot.s][slot.i] !== before[slot.s][slot.i], stats = new Map();
   const ivs = set => Object.fromEntries(STAT_IDS.map(s => [s, (training.settled?.(set) ?? set).ivs?.[s] ?? training.ivCap]));
   const now = read => {
@@ -1357,7 +1357,7 @@ export function rollsFor(model, { lines, pair }, dice, sets, before, training) {
     if (line.transfer) return [null, () => line.transfer(max(line.gift))];
     return step ? [null, () => stay.steps[step - 1](max(line))] : undefined;
   };
-  return fittingRolls(lines, dice, new Set(), { max, change, pair });
+  return fittingRolls(lines, dice, new Set(), { max, change, jointRolls });
 }
 
 // The same numbers every time.

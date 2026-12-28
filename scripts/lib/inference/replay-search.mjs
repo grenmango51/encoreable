@@ -5740,7 +5740,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const testFit = (model, read, trial, sets, retry) => {
       const { pins, dice } = trial.built;
       const rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
-      if (!rolls) return read.pair ? null : test(sets, best, retry);
+      if (!rolls) return read.jointRolls ? null : test(sets, best, retry);
       const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
       return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
     };
@@ -5856,14 +5856,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     };
     // A series of recoils or drains can need another maximum even
-    // when each hit fits. Keep the two rolls together before changing
+    // when each hit fits. Keep one roll for both HP changes before changing
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
       if (!training.evs || !shared?.dealt?.slot || !last.slot) return;
       const pair = [last, shared.dealt];
-      const lines = read.lines.filter(line => pair.some(x => x.slot === line.slot));
-      if (!lines.some(line => line.shared && line.shared !== shared && line.shared.dealt.slot === shared.dealt.slot && line.slot === last.slot)) return;
+      const lines = read.lines.filter(line => line.slot === last.slot || line.slot === shared.dealt.slot);
+      if (!lines.some(line => line.slot === last.slot && line.shared !== shared &&
+        line.shared?.dealt?.slot === shared.dealt.slot)) return;
       for (const { slot, who } of pair) {
         if (slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
@@ -5873,7 +5874,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = { ...set, ...patch };
           if (missed(hpAt(model, species, changed, changed.evs.hp))) continue;
           const sets = replace(start.sets, slot, patch);
-          const trial = await testFit(model, { lines, pair: true }, start, sets, 'rolls');
+          const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
           if (trial && reach(trial) || done()) return true;
           if (trial && ++trials >= 3) break;
         }
