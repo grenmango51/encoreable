@@ -83,7 +83,7 @@ export function* publishedAbilities(log) {
   let turn = 0;
   for (const line of Array.isArray(log) ? log : log.split('\n')) {
     if (line.startsWith('|turn|')) turn = Number(line.slice(6));
-    if (line.startsWith('|-ability|') && UNTOLD.test(line)) yield { turn, line };
+    if (line.startsWith('|-ability|') && line.endsWith('|Pressure|[silent]')) yield { turn, line };
   }
 }
 

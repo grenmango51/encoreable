@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { inTodaysLines, oldDamageTurn } from '../older-logs.mjs';
 import { battleLines } from '../protocol.mjs';
+import { verifiedReplay } from '../reconstruct.mjs';
 
 export default ({ played, readOff }) => {
   for (const fainted of [true, false]) {
@@ -15,6 +16,7 @@ export default ({ played, readOff }) => {
     const old = lines.toSpliced(at + 1, fainted ? 2 : 0, '|-ability|p2a: Kingambit|Supreme Overlord');
     const observed = inTodaysLines(old);
     assert.deepEqual(battleLines(observed), battleLines(lines));
+    assert(verifiedReplay(observed, lines).match);
     assert.equal(oldDamageTurn(observed), fainted ? 1 : Infinity);
     assert.equal(oldDamageTurn(game.observed), Infinity);
     const king = readOff({ ...game, observed })[1][1];
