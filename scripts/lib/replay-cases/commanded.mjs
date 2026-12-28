@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { inTodaysLines } from '../older-logs.mjs';
 
-export default async ({ played, bench }) => {
+export default async ({ played, bench, spare }) => {
   const evs = { hp: 32, def: 32 };
   const { observed } = played('gen9championsvgc2026regmd', [
     [{ species: 'Dondozo', ability: 'Unaware', evs, moves: ['Order Up'] },
@@ -63,4 +63,28 @@ export default async ({ played, bench }) => {
     ? [l + '|[spread] p2a', miss, '|-miss|p1a: Dondozo|p2b: Tatsugiri'] : [l]);
   assert.equal(twoMisses.length, mirror.length + 2);
   assert.deepEqual(inTodaysLines(twoMisses), twoMisses);
+
+  // With no hit and only the named target left, keep its protection
+  // or its actual miss. Only a miss puts a tag on today's move.
+  for (const [choice, seed, tag] of [['move 1', '1,2,3,4', ''], ['move 2 +2', '3,2,3,4', '|[miss]']]) {
+    const one = played('gen9championsvgc2026regmd', [
+      [{ ...pair[0], moves: ['Protect', 'Order Up'] }, pair[1], ...bench],
+      [{ species: 'Garchomp', ability: 'Rough Skin', evs, moves: ['Rock Slide'] },
+        { species: 'Primarina', ability: 'Torrent', evs, moves: ['Protect'] }, ...bench],
+    ], ['team 1234', 'team 1234'], [[choice + ', pass', 'move 1, move 1']], 0, seed)
+      .observed.map(l => l.startsWith('|t:|') ? '|t:|1796348867' : l);
+    const move = '|move|p2a: Garchomp|Rock Slide|p1a: Dondozo';
+    const i = one.indexOf(move + tag);
+    assert(i > 0, one.filter(l => l.includes('Rock Slide')).join());
+    const earlier = one.toSpliced(i, 1, move + '|[spread] ', '|-miss|p2a: Garchomp|p1b: Tatsugiri');
+    assert.deepEqual(inTodaysLines(earlier), one);
+  }
+
+  // The simulator still announces misses on a field-wide effect.
+  const field = played('gen9championsvgc2026regmd', [
+    pair, [{ species: 'Primarina', ability: 'Torrent', evs, moves: ['Perish Song'] }, ...bench, spare],
+  ], ['team 1234', 'team 1234'], [['move 1, pass', 'move 1, move 1']], 0)
+    .observed.map(l => l.startsWith('|t:|') ? '|t:|1796348867' : l);
+  assert(field.includes('|-miss|p2a: Primarina|p1b: Tatsugiri'));
+  assert.deepEqual(inTodaysLines(field), field);
 };

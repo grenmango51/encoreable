@@ -616,49 +616,68 @@ function gen3(lines) {
   return out;
 }
 
+// Before 7aa073fb2 a spread move could also print a miss on the
+// commanding partner. Showdown decides whether the move is spread
+// before checking protection and immunity. The tag lists only the
+// hits, so count the other printed recipients too.
+function withoutCommandingMiss(lines, i, partners) {
+  const move = lines[i - 1];
+  const [, , who, what, extra] = lines[i].split('|');
+  if (extra !== undefined || !move?.startsWith(`|move|${who}|`)) return;
+  const [single, tag] = move.split('|[spread] ');
+  const commanding = new Set(partners.values());
+  if (tag === undefined || !commanding.has(what)) return;
+  const slots = new Set(tag.split(',').filter(slot => /^p[12][ab]$/.test(slot)));
+  for (let j = i + 1; j < lines.length; j++) {
+    const [, event, target, effect] = lines[j].split('|');
+    let recipient;
+    if (event === '-miss' && target === who) recipient = effect;
+    else if (event === '-immune' || (event === '-activate' && effect?.startsWith('move: '))) recipient = target;
+    if (!/^p[12][ab]: /.test(recipient)) break;
+    slots.add(recipient.slice(0, 3));
+  }
+  slots.delete(who.slice(0, 3));
+  for (const by of commanding) if (by) slots.delete(by.slice(0, 3));
+  if (slots.size >= 2) return move;
+
+  // With just one recipient, a hit could have done different damage.
+  // An empty tag and an explicit block or miss prove no hit landed.
+  const target = single.split('|')[4];
+  if (tag || slots.size !== 1 || !slots.has(target?.slice(0, 3))) return;
+  if (lines[i + 1] === `|-miss|${who}|${target}`) return single + '|[miss]';
+  if (lines[i + 1]?.startsWith(`|-activate|${target}|move: `)) return single;
+}
+
 // Before 239efba02, Champions still reported the attempt to raise a
 // stat after the commanding partner fainted. Only a printed zero can
 // disappear without changing what happened in the battle.
-// Before 7aa073fb2, a spread move could also print a miss on the
-// commanding partner. Showdown decides whether the move is spread
-// before checking protection and immunity. The tag lists only the
-// hits, so count the other printed recipients too. With fewer than
-// two, removing a target can change damage. Keep the tag unchanged.
 function commanded(lines) {
   if (!lines.some(line => line.includes('|ability: Commander|')) ||
       !lines.some(line => line.startsWith('|tier|[Gen 9 Champions]')) ||
       !playedBefore(lines, Date.UTC(2026, 11, 5, 6, 45, 41))) return lines;
   const printedZero = playedBefore(lines, Date.UTC(2026, 11, 3, 5, 0, 41));
   const partners = new Map();
+  const out = [];
   let user;
-  return lines.filter((line, i) => {
+  for (const [i, line] of lines.entries()) {
     const [, kind, who, what, of] = line.split('|');
     if (kind === '-activate' && what === 'ability: Commander' && of?.startsWith('[of] ')) partners.set(of.slice(5), who);
-    if (kind === 'faint') for (const [out, by] of partners) if (by === who) partners.set(out, null);
+    if (kind === 'faint') for (const [ally, by] of partners) if (by === who) partners.set(ally, null);
     if (kind === 'switch' || kind === 'drag' || kind === 'faint') partners.delete(who);
-    if (kind === '-miss' && what && of === undefined && lines[i - 1]?.startsWith(`|move|${who}|`)) {
-      const tag = lines[i - 1].split('|[spread] ')[1];
-      const commanding = new Set(partners.values());
-      if (tag !== undefined && commanding.has(what)) {
-        const slots = new Set(tag.split(',').filter(slot => /^p[12][ab]$/.test(slot)));
-        for (let j = i + 1; j < lines.length; j++) {
-          const [, event, target, effect] = lines[j].split('|');
-          let recipient;
-          if (event === '-miss' && target === who) recipient = effect;
-          else if (event === '-immune' || (event === '-activate' && effect?.startsWith('move: '))) recipient = target;
-          if (!/^p[12][ab]: /.test(recipient)) break;
-          slots.add(recipient.slice(0, 3));
-        }
-        slots.delete(who.slice(0, 3));
-        for (const by of commanding) if (by) slots.delete(by.slice(0, 3));
-        if (slots.size >= 2) return false;
+    if (kind === '-miss') {
+      const replacement = withoutCommandingMiss(lines, i, partners);
+      if (replacement) {
+        out[out.length - 1] = replacement;
+        continue;
       }
     }
     if (NEXT_ACTION.test(line) && kind !== 'faint') {
       user = printedZero && kind === 'move' && what === 'Order Up' && partners.get(who) === null ? who : null;
     }
-    return !(user && who === user && kind === '-boost' && /\|(?:atk|def|spe)\|0$/.test(line));
-  });
+    if (user && who === user && kind === '-boost' && /\|(?:atk|def|spe)\|0$/.test(line)) continue;
+    out.push(line);
+  }
+  return out;
 }
 
 // The team preview of the Champions formats shows who is shiny, since 18 April 2026.
