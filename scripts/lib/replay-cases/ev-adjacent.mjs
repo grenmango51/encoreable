@@ -57,4 +57,23 @@ export default async ({ played }) => {
   const interrupted = { def: 36, spd: 208 };
   assert(acceptsEVs(kn, interrupted, 'Calm', {}));
   assert(!acceptsEVs(linked, interrupted, 'Calm', {}));
+
+  // The same exact HP paths have to go through the heals as well.
+  const healed = hp => played('gen3ou', [
+    [{ species: 'Salamence', ability: 'Intimidate', evs: { spa: 252, spe: 252 },
+      nature: 'Timid', moves: ['Earthquake', 'Flamethrower'] }],
+    [{ species: 'Snorlax', ability: 'Immunity', item: 'Leftovers', evs: { hp, spd: 252 },
+      nature: 'Calm', moves: ['Amnesia'] }],
+  ], ['move 1', 'move 1'], [['move 2', 'move 1'], ['move 1', 'move 1']], 1, '1,2,3,2');
+  const recovered = healed(252);
+  const reading = await inferSpreads({ ...recovered, known: [true, false] });
+  assert(reading.complete);
+  const after = reading.knowledge.get('p2:0');
+  for (const hp of [252, 248, 244]) {
+    const witness = healed(hp);
+    assert(verifiedReplay(recovered.observed, witness.observed).match);
+    assert(acceptsEVs(after, witness.sets[1][0].evs, 'Calm', {}));
+  }
+  // Five paths reach the second heal but none reaches the third.
+  assert(!acceptsEVs(after, { def: 56, spd: 232 }, 'Calm', {}));
 };
