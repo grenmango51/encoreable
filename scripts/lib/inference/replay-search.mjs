@@ -5814,7 +5814,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
-    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]], keepNature) => {
+    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]], keepNature, maxima) => {
       const fixed = slot => slot === keepNature || Boolean(options.sets[slot.s][slot.i].nature);
       const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
@@ -5936,7 +5936,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
-            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed, health,
+            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed, health, maxima,
               // After the ordinary fit held power fixed, let the chain
               // change it with the IVs. Replay then measures the new hit.
               refitPower: chaining && Boolean(resume), near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && [...paces.values()], chains: [...chains.values()], splits: read.splits, seed });
@@ -6855,7 +6855,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = await test(replace(best.sets, slot, patch), best);
           if (trial && better(trial.score, next.score)) next = trial;
           if (!further() && trial && trial.score[0] < diff.turn && readable(trial)) {
-            await solveHits(trial, [[false, true], [false, false]]);
+            await solveHits(trial, [[true, true], [true, false]], null, new Map([[slot, patch.evs.hp]]));
           }
           if (further()) break experiments;
         }
