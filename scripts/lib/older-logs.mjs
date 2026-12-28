@@ -90,12 +90,29 @@ const SWAP_HINT = '|-hint|Skill Swap does not announce the abilities of the PokÃ
 const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|Supreme Overlord\|/;
 const TOLD_AGAIN = /^\|-ability\|.*\|\[from\] ability: (Mummy|Lingering Aroma|Wandering Spirit)(?:\||$)/;
 function announced(lines) {
+  let failedAt;
   // Before 6513f4b18 an ability absorbing a hit asked about just
   // its type, missing an immunity bypass that let the move through.
   const typeOnly = playedBefore(lines, Date.UTC(2025, 4, 31, 7, 28, 46));
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
+    // Before d12b9c1e9 an already trapped user got just the zero
+    // boosts. Today the refused volatile also prints a failure.
+    if (line.startsWith('|move|') && user === target && lines[i + 1]?.startsWith(`|-boost|${user}|`) &&
+        lines[i + 1].endsWith('|0') && playedBefore(lines, Date.UTC(2026, 9, 16, 19, 30, 44))) {
+      const action = Dex.moves.get(move);
+      if (action.target === 'self' && action.boosts && action.volatileStatus && action.onTry && action.condition?.onStart) {
+        const stats = Object.keys(action.boosts);
+        if (stats.every((s, j) => lines[i + 1 + j] === `|-boost|${user}|${s}|0`) &&
+            lines.slice(0, i).findLast(l => l === `|-activate|${user}|trapped` ||
+              /^\|(?:switch|drag)\|/.test(l) && l.split('|')[2] === user) === `|-activate|${user}|trapped`) {
+          failedAt = i + stats.length;
+          return [`|move|${user}|${move}||[still]`];
+        }
+      }
+    }
+    if (i === failedAt) return [line, `|-fail|${user}`];
     if (line === '|-message|Sleep Clause Mod activated.' && !lines[i + 1]?.startsWith('|-hint|Sleep Clause Mod ')) {
       return [line, "|-hint|Sleep Clause Mod prevents players from putting more than one of their opponent's Pokemon to sleep at a time"];
     }
