@@ -5661,9 +5661,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // A verified prefix can suffice for a single holder. Stop
           // after its last active turn in the rebuild, even if a later
           // interaction might narrow its spread further.
-          const last = refBase.moveInfoByPid.get(pid)?.lastTurn;
-          const beforeTurn = last == null ? Infinity : last + 1;
-          let union;
+          const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
+          const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
+          let union = task.union;
           while (groups.length) {
             const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
@@ -5680,6 +5680,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               hidden = prunedHiddenOf(candSets, pid, true);
               if (abilities) hidden[pid] = { abilities };
             }
+            if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
@@ -5691,13 +5692,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty || !read.focusKn) continue targets;
             if (spreadsLeft(read.focusKn) >= before) {
               // A large product of hidden callbacks can leave a hit
-              // unread. Finish a partial cover first. If nothing has
-              // narrowed yet, let the other holders try before splitting.
+              // unread. Try both halves after the other holders have
+              // had their first pass. The entire cover must still fit.
               if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
-                if (union) continue;
-                agenda.push(task);
+                agenda.push({ ...task, union });
               }
               continue targets;
             }
