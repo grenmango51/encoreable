@@ -2601,7 +2601,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     if (carried && better(carried.score, best.score)) best = carried;
   }
   const redrawn = new Set(), walked = new Set(), solved = new Set();
-  const fitted = new Set();
+  const fitted = new Set(), fittedCovers = new Set();
   const chaining = order === 'chain';
   let explored = null;
   // Whether what stopped a trial says which way its stats have to go.
@@ -5509,9 +5509,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // of the earlier hits at each pair before paying for the replay.
     const solveCover = async (model, read, start, reach) => {
       const last = read.lines.at(-1), giver = last?.remainder?.maker;
-      if (!last?.slot) return;
+      if (!last?.slot || (giver ? !giver.slot : !training.evs || !fittedCovers.has(last.slot))) return;
       const own = read.lines.filter(line => line.who === last.who);
-      if (!own.some(line => line !== last && line.remainder && (!giver || line.remainder.maker.slot === giver.slot))) return;
+      if (giver && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
       const history = { lines: coveredHistory(own, last.who) };
       const both = { lines: coveredHistory(read.lines, last.who) };
       const trySpread = async sets => {
@@ -5519,15 +5519,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = await testFit(model, both, start, sets);
         return Boolean(trial && reach(trial) || done());
       };
-      // A later hit, or the recovery that follows it, may need
-      // different stats but the same two maxima. Try the attack
+      // Only after the joint fit has moved us forward, preserve
+      // its maxima through a later hit or recovery. Try the attack
       // below its uninvested value too, through the legal IVs.
-      if (!giver && training.evs) {
+      if (!giver) {
         const hit = own.findLast(line => line.hit)?.hit;
         for (const [i, read] of (hit?.reads || []).entries()) {
           if (!read?.slot || read.slot.pinned) continue;
           const { slot, stat } = read, set = start.sets[slot.s][slot.i];
-          const patches = i ? Array.from({ length: 17 }, (_, n) => Math.round(n * training.cap / 16))
+          const patches = i ? Array.from({ length: 17 }, (_, n) => Math.min(n * 16, training.cap))
             .sort((a, b) => Math.abs(a - set.evs[stat]) - Math.abs(b - set.evs[stat]))
             .map(value => ({ evs: invest(set.evs, stat, value, training.budget, undefined, 'hp') })) :
             training.ivsOf(set, stat, true).map(iv => ({ evs: { ...set.evs, [stat]: 0 }, ivs: { [stat]: iv } }));
@@ -5538,8 +5538,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (result === false && ++tried >= 4) break;
           }
         }
+        return;
       }
-      if (!giver?.slot) return;
       const possible = ({ slot, who }) => {
         if (slot.pinned || slot.max) return [{}];
         const set = start.sets[slot.s][slot.i], missed = read.missedHP(who);
@@ -5567,7 +5567,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         for (const choice of choices) {
           const result = await trySpread(choice);
-          if (result) return true;
+          if (result) {
+            fittedCovers.add(last.slot);
+            return true;
+          }
           if (result === false && ++tried >= 12) return;
         }
       }
