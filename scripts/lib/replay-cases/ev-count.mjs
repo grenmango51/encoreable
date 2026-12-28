@@ -29,4 +29,29 @@ export default async () => {
     assert.equal(evSets({ ...kn, budget }), count);
     assert.deepEqual(evSummary({ ...kn, budget, axes }), evSummary({ ...kn, budget }));
   }
+
+  // The first two natures have different HP and defence choices,
+  // then exactly the same investments left despite different IVs.
+  // The third loses an Attack investment. Compare each budget with
+  // explicit enumeration of both sets and distinct EV vectors.
+  const small = evKnowledge({ cap: 1, ivCap: 31, budget: 0 });
+  for (const stat of stats) small.pairs[stat] = [1, 2];
+  const names = ['Hardy', 'Modest', 'Calm'];
+  const attacks = [[1, 2], [4, 8], [0, 4]];
+  const defences = [['1', '2'], ['2', '1'], ['3', '3']];
+  small.conditional.atk = names.map((name, i) => ({ natures: [name], pairs: attacks[i] }));
+  small.axes = [{ stat: 'def', groups: names.map((name, i) => ({ natures: [name], support: defences[i] })) }];
+  for (let budget = 0; budget <= 6; budget++) {
+    let sets = 0, spreads = 0;
+    for (let n = 0; n < 64; n++) {
+      const [hp, atk, def, ...rest] = stats.map((_, i) => (n >> i) & 1);
+      if (hp + atk + def + rest.reduce((a, b) => a + b) > budget) continue;
+      const ways = names.filter((_, i) => attacks[i][atk] && (Number(defences[i][hp]) & (1 << def))).length;
+      sets += ways;
+      if (ways) spreads++;
+    }
+    small.budget = budget;
+    assert.equal(evSets(small), sets);
+    assert.equal(evSummary(small).spreads, spreads);
+  }
 };

@@ -1507,6 +1507,25 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   }
   const hiddenRoster = !mons.length && expandedFormat(formatid) &&
     !dex.formats.getRuleTable(dex.formats.get(formatid)).has('teampreview');
+  // Without a preview a name normally identifies the returning teammate.
+  // After a faint in a generation without revival the same printed name
+  // belongs to a new slot. Keep separate keys while reading its evidence.
+  const printed = new Map();
+  if (hiddenRoster && dex.gen < 9) {
+    const fainted = new Set(), current = new Map();
+    lines = lines.map(line => {
+      const [, kind, who] = line.split('|');
+      if (who?.startsWith(side + 'a: ')) {
+        if (kind === 'faint') fainted.add(who);
+        if ((kind === 'switch' || kind === 'drag') && fainted.delete(who)) {
+          const key = 'Replacement after faint ' + printed.size;
+          printed.set(key, identOf(who).name);
+          current.set(who, side + 'a: ' + key);
+        }
+      }
+      return current.size ? line.replace(/p[12]a: [^|]+/g, id => current.get(id) || id) : line;
+    });
+  }
   const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
   const byName = new Map();
   const canHave = (mon, ability) => shownAbilities(dex, mon.species)
@@ -2285,7 +2304,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       : `${extraMoves.join(', ')} seen under a possible Illusion`);
     if (standIns.length) notes.push(`${standIns.join(', ')}, which it never used, for moves it never showed`);
     const set = {
-      name,
+      name: printed.get(name) || name,
       species: species.name,
       item: mon.item ?? assumedItem ?? '',
       ability,
@@ -2307,7 +2326,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     });
     if (mon.choices) Object.defineProperty(set, 'choices', { value: mon.choices });
     sets.push(set);
-    assumed.push({ name, notes });
+    assumed.push({ name: set.name, notes });
   }
   if (standIn && expandedFormat(formatid)) {
     const date = battleDateOf(lines);
