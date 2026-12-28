@@ -27,7 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { BENCHED_NAME, keptName, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -249,6 +249,8 @@ export function formatWhenPlayed(formatid, lines, id = '') {
     ...clausesThen(dex, rules, lines),
     ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
+    ...(keptName(lines, date) && lines.some(line => line.startsWith('|poke|') &&
+      shownAbilities(dex, parseDetails(line.split('|')[3]).species).includes('Illusion')) ? [toID(BENCHED_NAME)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
     ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
