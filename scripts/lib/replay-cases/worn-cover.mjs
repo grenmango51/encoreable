@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { fittingRolls, readHits } from '../inference/hit-fit.mjs';
+import { battleLines } from '../protocol.mjs';
+import { reconstruct, splitTurns } from '../reconstruct.mjs';
+
+const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
+
+export default async ({ played }) => {
+  // The first drain prints the same HP on two spreads. The second
+  // takes the rest of the Substitute and distinguishes the two.
+  const play = (hp, own, spa, seed = '1,2,3,2', prior) => played('gen9ou', [
+    [{ species: 'Zamazenta', ability: 'Dauntless Shield', moves: ['Substitute', 'Iron Defense'], evs: { hp, spe: 252 } }],
+    [{ species: 'Tropius', gender: 'F', ability: 'Harvest', moves: ['Substitute', 'Giga Drain', 'Body Slam'], evs: { hp: own, spa, spe: 4 } }],
+  ], ['team 1', 'team 1'], [['move 1', 'move 1'], ...prior.map(m => ['move 2', 'move ' + m]), ['move 2', 'move 2']], 0, seed);
+  const read = async (hp, own, spa, seed, prior = [2]) => {
+    const game = play(hp, own, spa, seed, prior);
+    const slots = game.sets.map(([set], s) => ({ s, i: 0, side: 'p' + (s + 1), name: set.species }));
+    const turns = splitTurns(battleLines(game.observed)), turn = 2 + prior.length;
+    const index = turns[turn].findIndex(x => x.includes('[from] drain'));
+    const { hits, lines } = await readHits({ built: game }, slots, turns, 0,
+      { turn, index, expected: turns[turn][index], actual: turns[turn][index] });
+    const heal = x => x.turn === turn && x.index === index;
+    return { game, slots, turns, turn, hit: hits.find(heal), healed: lines.find(heal)?.by };
+  };
+  const a = await read(60, 0, 0), b = await read(188, 60, 40);
+  assert.deepEqual(a.turns.slice(0, 3), b.turns.slice(0, 3));
+  assert.notDeepEqual(a.turns[3], b.turns[3]);
+  const ratio = b.hit.given.value / a.hit.given.value;
+  assert(!a.hit.exact.amounts(ratio).flat().includes(b.healed));
+  assert(a.hit.exact.amounts(ratio, [], 1, b.hit.max).flat().includes(b.healed));
+
+  const refit = async (before, after) => {
+    const { turn, slots, turns } = after;
+    assert.deepEqual(before.turns.slice(0, turn), turns.slice(0, turn));
+    assert.notDeepEqual(before.turns[turn], turns[turn]);
+    const packedTeams = before.game.sets.map(team => Teams.pack(team));
+    const built = await reconstruct({ ...before.game, packedTeams });
+    assert(built.report.complete);
+    const { lines } = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
+    const rolls = fittingRolls(lines, built.dice);
+    assert(rolls);
+    assert.deepEqual(fittingRolls(lines, built.dice), rolls);
+    assert(Object.values(rolls.turns).every(t => t >= 2 && t < turn));
+    const pins = { ...built.pins, turns: { ...built.pins.turns, ...rolls.turns }, subs: { ...built.pins.subs, ...rolls.subs } };
+    const again = await reconstruct({ ...after.game, packedTeams, pins,
+      fixedReadings: true, stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 0 });
+    assert(again.report.complete);
+    assert.deepEqual(again.pins.subs, pins.subs);
+  };
+  // The earlier roll was hidden behind the same displayed heal.
+  await refit(await read(148, 172, 0, '1,2,3,6'), await read(148, 172, 0, '1,2,3,3'));
+  // Neither of two earlier hits showed any HP at all.
+  await refit(await read(148, 172, 100, '1,2,3,4', [3, 3]), await read(148, 172, 100, '16,2,3,4', [3, 3]));
+};
