@@ -6528,7 +6528,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
         const slot = actors[0], set = best.sets[slot.s][slot.i];
         const item = pacingItems(slot, set).get('quickclaw');
-        if (item && await tryChange(slot, { item })) break experiments;
+        if (item) {
+          const trial = await test(replace(best.sets, slot, { item }), best);
+          if (trial && better(trial.score, next.score)) { next = trial; break experiments; }
+          // Changing the item can alter an earlier hit by a point
+          // visible only at the subsequent transfer.
+          if (trial && Number.isFinite(trial.score[2]) && !slot.max) {
+            const d = difference(trial);
+            const by = drained(turns[d.turn][d.index - 1], d.expected);
+            if (by && slot.side === identSide(by) && slot.name === identName(by)) {
+              for (const patch of nearbyHp(formatid, trial.sets[slot.s][slot.i], training, 32)) {
+                if (await tryChange(slot, patch, trial)) break experiments;
+              }
+            }
+          }
+        }
       }
       // A Pokemon that left in disguise can first show its name off
       // the field, as a target or when the party is cured. Try it on
