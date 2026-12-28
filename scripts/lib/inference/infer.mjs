@@ -5697,12 +5697,17 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty || !read.focusKn) continue targets;
             if (spreadsLeft(read.focusKn) >= before) {
               // A large product of hidden callbacks can leave a hit
-              // unread. Try both halves after the other holders have
-              // had their first pass. The entire cover must still fit.
+              // unread. Give a partly read, short prefix one split
+              // before yielding to the other holders. No part of the
+              // cover counts until every group has an answer.
               if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
-                agenda.push({ ...task, union });
+                if (union && beforeTurn < Infinity && !task.split) {
+                  task.split = true;
+                  continue;
+                }
+                agenda.push({ ...task, union, split: true });
               }
               continue targets;
             }
