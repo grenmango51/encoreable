@@ -18,16 +18,23 @@ async function measure(game, steps) {
   const model = new Battle({ formatid }), training = trainingFor(formatid);
   for (const [set] of sets) set.level = 100;
   let calls = 0;
+  const rows = new Set(), shared = new Set();
   for (const { exact } of hits) if (exact?.amounts) {
     const amounts = exact.amounts;
-    exact.amounts = (...args) => { calls++; return amounts(...args); };
+    exact.amounts = (...args) => {
+      calls++;
+      const row = amounts(...args);
+      rows.add(row);
+      if (exact.of) shared.add(row);
+      return row;
+    };
   }
   clearCensus();
   try {
     fitHits(model, hits, sets, { training, fixed: () => false, health: true, chains, steps });
   } finally { model.destroy(); }
   const { counts } = takeCensus();
-  return { counts, calls };
+  return { counts, calls, rows: rows.size, shared: shared.size };
 }
 
 export default async ({ played }) => {
@@ -49,6 +56,7 @@ export default async ({ played }) => {
     [{ species: 'Celebi', ability: 'Natural Cure', moves: ['Giga Drain'], evs: { hp: 252 } }],
     [{ species: 'Snorlax', ability: 'Immunity', moves: ['Body Slam'] }],
   ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']], 0);
-  const { calls } = await measure(paired, 512);
+  const { calls, rows, shared } = await measure(paired, 512);
+  assert(shared > 0 && rows < calls / 2, `${rows} distinct rows for ${calls} queries, ${shared} shared`);
   assert(calls > 0 && calls < 3500, `${calls} damage tables for the linked hits`);
 };
