@@ -2763,10 +2763,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const keptAway = async (slot, trial) => {
       const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       const d = difference(trial), actors = actorsOf(d);
-      // An ability explaining the later effectiveness can bring
-      // out an earlier survival effect. Try a smaller hit with
-      // the new ability before giving it up.
-      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:activate|ability|enditem)\|/.test(d.actual) &&
+      // An ability explaining the later effectiveness can change an
+      // earlier hit or bring out a survival effect. Refit that hit.
+      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:damage|activate|ability|enditem)\|/.test(d.actual) &&
           [diff.expected, diff.actual].some(l => /^\|-(?:resisted|supereffective|immune)\|/.test(l))) {
         await solveHits(trial);
         if (further()) return true;
@@ -2884,6 +2883,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (trial && better(trial.score, next.score)) next = trial;
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
+        if (!other && patch.ability && await keptAway(slot, trial)) return true;
         retreats.push({ slot, trial });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
