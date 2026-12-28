@@ -11903,7 +11903,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     change.turn = battle.turn;
     change.logAt = battle.log.length;
-    changeOrdinal++;
+    change.ordinal = changeOrdinal++;
     rec.pending.push(change);
   }
 
@@ -13947,7 +13947,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }, null)) || band('down', hit.what);
     change.turn = battle.turn;
     change.logAt = battle.log.length;
-    changeOrdinal++;
+    change.ordinal = changeOrdinal++;
     rec.pending.push(change);
     observe(want, want.token, next ? next.at : battle.log.length, true, surv);
     state.ended = true;
@@ -13966,7 +13966,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (v === undefined) { v = MAXHP_CHECK_RE.test(String(fn)); MAXHP_HANDLERS.set(fn, v); }
     return v;
   };
-  function runThresholdGate(tag, target, name, hasOrig, needStep, runDry, runReal, source = null) {
+  function runThresholdGate(tag, target, name, hasOrig, runDry, runReal, source = null) {
     const rec = target && typeof target === 'object' ? byPokemon.get(target) : null;
     if (!rec || rec.exact || !rec.moved || rec.thresholdMarks?.[tag] === rec.moved) return runReal();
     if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return runReal();
@@ -13974,8 +13974,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (state.ended || awaited || critAwait || !rec.chain) return runReal();
     if (liveSlots().some(slot => slot.rec === rec && slot.kind === 'ability')) return runReal();
     for (const c of rec.pending.splice(0)) apply(rec, c, null);
-    const steps = hasOrig ? rec.history.slice(rec.actionStep ?? 0).filter(e => !e.change.same) : null;
-    if (needStep && !steps.length) return runReal();
+    // A hit can enter history only when its display is read, in the next
+    // action. Ask about the HP that entered this action, never that hit's.
+    const action = hasOrig && frames.findLast(frame => frame.kind === 'action');
+    const steps = hasOrig ? rec.history.filter(e => !e.change.same && e.change.ordinal >= action?.firstChange) : null;
+    if (hasOrig && !steps.length) return runReal();
     (rec.thresholdMarks ||= {})[tag] = rec.moved;
     const logAt = battle.log.length;
     const thrKeyPrefix = `thr|${logAt}|${tag}|${name}|${rec.id}|`;
@@ -14387,7 +14390,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const [target, source, move] = args;
         if (target === effectHolder && source && source !== effectHolder && effectHolder.hp && move?.totalDamage
           && !move.smartTarget && (move.multihit || effectHolder.attackedBy?.at(-1)?.damage > 0)) {
-          return runThresholdGate('AfterMoveSecondary', effectHolder, effect.name, true, true, (_M, orig, cur) => {
+          return runThresholdGate('AfterMoveSecondary', effectHolder, effect.name, true, (_M, orig, cur) => {
             const dealt = Math.max(0, orig - cur);
             const atk = effectHolder.attackedBy?.at(-1);
             const prevDmg = atk ? atk.damage : undefined;
@@ -14403,7 +14406,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
       if (residualHp && args[0] === effectHolder) {
-        return runThresholdGate('Residual', effectHolder, effect.name, false, false, () => {
+        return runThresholdGate('Residual', effectHolder, effect.name, false, () => {
           battle.singleEvent('Residual', effect, effectHolder.abilityState, effectHolder);
         }, runFramed);
       }
@@ -14431,14 +14434,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origRunAction = battle.runAction;
   battle.runAction = function (action) {
     if (state.dry || state.ended) return origRunAction.call(this, action);
-    const steps = recs.map(r => r.actionStep);
-    for (const r of recs) r.actionStep = r.history.length;
-    try {
-      return framed({ kind: 'action', effect: null, holder: action.pokemon || null, args: [action], fn: origRunAction },
-        () => origRunAction.call(this, action));
-    } finally {
-      recs.forEach((r, i) => { r.actionStep = steps[i]; });
-    }
+    return framed({ kind: 'action', firstChange: changeOrdinal, effect: null, holder: action.pokemon || null,
+      args: [action], fn: origRunAction }, () => origRunAction.call(this, action));
   };
 
   // A move's HP cost - Substitute's quarter, Belly Drum's half - goes through
@@ -14656,7 +14653,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   battle.runEvent = function (eventid, target, source, sourceEffect, originalHp, ...rest) {
     const ability = eventid === 'EmergencyExit' && !state.dry && !state.ended && target && typeof target === 'object' ? target.getAbility() : null;
     if (!ability?.onEmergencyExit) return origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest);
-    return runThresholdGate('EmergencyExit', target, ability.name, true, false, (_M, orig) => {
+    return runThresholdGate('EmergencyExit', target, ability.name, true, (_M, orig) => {
       origExit.call(battle, 'EmergencyExit', target, source, sourceEffect, orig, ...rest);
     }, () => origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest), source);
   };
