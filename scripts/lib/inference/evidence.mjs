@@ -7794,13 +7794,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let base;
       let targetHp = false;
       let sourceHp = false;
+      // Trying positive HP on a user already queued to faint before
+      // getDamage puts its ability back among the active handlers.
+      const queued = p => p.faintQueued && hpBefore.get(p) === 0;
       try {
         base = runShape([]);
         trackingReads = false;
         // HP matters to Water Spout, Multiscale, Brine, pinch abilities, and max
         // HP to a one-hit knockout. Ask rather than list: the row either moves
         // with them or it does not.
-        const probe = (p) => [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
+        const probe = p => queued(p) ? [] : [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
           Math.floor(p.maxhp / 2), Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
         const changes = p => {
           let moved = false;
@@ -7858,7 +7861,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || others.find(x => FLAT.includes(x.stat))
         || others[0] || null;
       const extraVars = others.filter(x => x !== offVar);
+      // If the maximum still matters, the live HP histories cannot
+      // pair its alternatives with a queued faint's fixed zero.
       const supportedShape = shaped && !moved.size && dims.length <= 1 && others.length <= 3
+        && !(sourceHp && queued(source) || targetHp && queued(target))
         && (!offVar || FLAT.includes(offVar.stat) || offVar.owner !== T.id);
       const def = dims[0]?.stat || roomStat(wantDef);
       const off = offVar ? offVar.stat : null;
