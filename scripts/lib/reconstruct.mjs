@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, heldHit, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -41,6 +41,8 @@ import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { delayedOrder } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
+
+export { heldHit };
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -129,33 +131,61 @@ export function splitTurns(lines) {
   return segments;
 }
 
-// Only a release inserted for an older log can trade places with
-// the preceding heal. Both lines still have to match in full.
-function placeReleases(want, got) {
+// An inserted release can trade places with a heal, and an inserted
+// preparation with a thaw. Both lines still have to match in full.
+function placeInsertions(want, got) {
   let placed = want;
   for (let i = 1; i < want.length; i++) {
-    if (!want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]')) continue;
+    const release = want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]');
+    if (!release && !want[i].endsWith('|frz|[msg]|[unplaced]')) continue;
     if (placed === want) placed = want.slice();
     const end = want[i].slice(0, -'|[unplaced]'.length);
     placed[i] = end;
-    if (got[i - 1] === end && want[i - 1].startsWith('|-heal|')) {
+    const before = want[i - 1];
+    if (got[i - 1] === end && (release ? before.startsWith('|-heal|') : before.endsWith('|[premajor]'))) {
       placed[i - 1] = end;
-      placed[i] = want[i - 1];
+      placed[i] = before;
     }
   }
   return placed;
+}
+
+// A failed release can append [still] to an earlier turn's move,
+// clearing its target after that turn's update went out. Recover the
+// published line only where the log or the move itself names the target.
+function publishedMoves(lines) {
+  let last = -1, later = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('|turn|')) later = true;
+    if (line.startsWith('|move|') || line.startsWith('|-anim|')) {
+      last = i;
+      later = false;
+    }
+    if (!later || last < 0 || !line.startsWith('|-end|') || lines[i + 2] !== line + '|[silent]') continue;
+    const [, who, name] = /^\|-end\|([^|]+)\|move: ([^|]+)$/.exec(line) || [];
+    if (!who || lines[i + 1] !== `|-fail|${who}`) continue;
+    const condition = Dex.moves.get(name).condition;
+    if (!condition?.onLockMove || !condition.onBeforeMove) continue;
+    const [, user, move, tag] = /^\|move\|([^|]+)\|([^|]+)\|(\|\[(?:miss|still)\])?\|\[still\]$/.exec(lines[last]) || [];
+    if (!user) continue;
+    if (tag === '|[miss]' && lines[last + 1] === `|-miss|${user}|${who}`) lines[last] = `|move|${user}|${move}|${who}${tag}`;
+    else if (tag === '|[still]' && lines[last + 1] === `|-fail|${user}`) lines[last] = lines[last].slice(0, -tag.length);
+    else if (!tag && Dex.moves.get(move).target === 'self' && !lines[last + 1].startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
+  }
+  return lines;
 }
 
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
 export function verifiedReplay(observed, replayed, details = false) {
   function hard(log) {
-    const lines = battleLines(log);
+    const lines = publishedMoves(battleLines(log));
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
   const lines = hard(observed), got = hard(replayed);
-  const want = placeReleases(delayedOrder(observed, lines)?.(got) ?? lines, got);
+  const want = placeInsertions(delayedOrder(observed, lines)?.(got) ?? lines, got);
   let i = 0, opening = 0, start = 0;
   while (i < want.length && got[i] === want[i]) {
     const m = /^\|turn\|(\d+)$/.exec(want[i++]);
@@ -421,6 +451,7 @@ function recoverChargeTargets(plans) {
           const match = plans[j].actions[side][current];
           if (match?.moveid === action.moveid && match.target) {
             action.target = match.target;
+            if (match.redirected) action.redirected = true;
             action.recovered = true;
             action.landsOn = j;
             break;
@@ -548,7 +579,7 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
       leads: battle.sides[0].active.length,
       members: battle.sides[0].pokemon.map(p => ({
         name: p.name,
-        moves: new Set(p.set.moves.map(toID)),
+        moves: new Set(p.baseMoves),
         ability: toID(p.set.ability),
         megas: new Set([
           battle.actions.canMegaEvo(p),
@@ -572,10 +603,9 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
 export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
-  const users = (sheet?.members || []).filter(m => m.illusion);
-  if (users.length !== 1) return true;
+  const hidden = new Set((sheet?.members || []).filter(m => m.illusion).map(m => m.name));
+  if (!hidden.size) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
-  const zoroarkName = users[0].name;
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
@@ -587,7 +617,7 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
     const kind = uParts[1];
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
-    if (kind === '-terastallize' && m[3] === zoroarkName) return true;
+    if (kind === '-terastallize' && hidden.has(m[3])) return true;
     const pos = 'abcd'.indexOf(m[2]);
     const realName = m[3];
     if (kind === 'faint') {
@@ -611,8 +641,8 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       if (from < leads || fainted.has(realName)) return false;
       [slots[pos], slots[from]] = [slots[from], slots[pos]];
     }
-    if (realName === zoroarkName) {
-      let disguisedAs = zoroarkName;
+    if (hidden.has(realName)) {
+      let disguisedAs = realName;
       for (let j = slots.length - 1; j > pos; j--) {
         if (!fainted.has(slots[j])) {
           disguisedAs = slots[j];
@@ -770,7 +800,7 @@ function sideConsistent(rawLines, seenLines, side, sheet, size, forcedOnSide) {
       entered.add(name);
     }
   }
-  if (users.length === 1 && new Set(sheet.members.map(m => m.name)).size === sheet.members.length) {
+  if (users.length && new Set(sheet.members.map(m => m.name)).size === sheet.members.length) {
     const leads = Math.min(sheet.leads || 2, size);
     const front = rev.slice(0, leads);
     const known = rev.slice(leads);
@@ -929,12 +959,40 @@ function analyseIllusion(lines, sheets) {
   };
 }
 
+// When several users copy the same teammate, the moves alone can
+// leave an entrance under its apparent name. Try another owner if
+// no party order reproduces the disguises. Only playback uses this.
+function trialDisguises(lines, sheets, side) {
+  const sheet = sheets[side];
+  const users = sheet.members.filter(m => m.illusion);
+  if (users.length === 1) return analyseIllusionSide(lines, sheets, side).autoForced.map(at => [at]);
+  const own = { [side]: sheet };
+  const seen = unmaskIllusion(lines, own);
+  const copies = seen.disguises[side];
+  const size = teamSizes(lines)[side];
+  const fits = reading => sideConsistent(lines, reading, side, sheet, size, []);
+  if (!copies.length || fits(seen.lines)) return [];
+  let tried = 0;
+  for (const [at, line] of lines.entries()) {
+    if (line !== seen.lines[at] || !/^\|(switch|drag)\|/.test(line)) continue;
+    const id = line.split('|')[2];
+    if (identSide(id) !== side || !copies.includes(identName(id))) continue;
+    for (const user of users) {
+      if (++tried > 16) return [];
+      const guess = [[at, user.name]];
+      const reading = unmaskIllusion(lines, own, new Map(guess)).lines;
+      if (reading[at] !== line && fits(reading)) return guess;
+    }
+  }
+  return [];
+}
+
 // A trial often changes only an investment or the opposing team. Enumerating
 // the possible disguises reads just the public lines and one side's sheet.
 // Save the forced entrances alone, before applying this trial's choices.
 function unmaskWithSheet(lines, sheets, forced, trialPlan) {
   if (!sheets) return unmaskIllusion(lines, null, forced);
-  const fullForced = new Set(forced);
+  const fullForced = new Map(Array.from(forced || [], at => [at]));
   let prior = trialPlan?.disguises;
   if (trialPlan && (!prior || prior.lines.length !== lines.length || !prior.lines.every((l, i) => lines[i] === l))) {
     prior = trialPlan.disguises = { lines, entries: new Map() };
@@ -947,17 +1005,17 @@ function unmaskWithSheet(lines, sheets, forced, trialPlan) {
     if (ats) {
       count('trial disguise analyses reused');
       if (globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES &&
-          ats.join() !== analyseIllusionSide(lines, sheets, side).autoForced.join()) {
+          JSON.stringify(ats) !== JSON.stringify(trialDisguises(lines, sheets, side))) {
         throw new ProbeVerificationError(`VERIFY_PROBES changed forced entrances for ${side}`);
       }
     } else {
-      ats = analyseIllusionSide(lines, sheets, side).autoForced;
+      ats = trialDisguises(lines, sheets, side);
       if (prior) {
         if (prior.entries.size >= 16) prior.entries.delete(prior.entries.keys().next().value);
         prior.entries.set(key, ats);
       }
     }
-    for (const at of ats) fullForced.add(at);
+    for (const [at, as] of ats) fullForced.set(at, as);
   }
   return unmaskIllusion(lines, sheets, fullForced);
 }
@@ -1202,11 +1260,12 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
   // And the hits of a Beat Up, each as strong as the one it goes by.
-  const strengths = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
-  if (strengths) {
+  const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  if (hits) {
+    const { strengths, defence } = hits;
     const off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId)];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
   }
@@ -1230,7 +1289,20 @@ function choiceFor(side, plan, state, notes) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
     const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
       const { battle } = side, { basePowerCallback } = battle.dex.moves.get('Beat Up');
-      return side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      // A change of Defence between hits can make a weaker party
+      // member look stronger. Compare them on one scale for ordering.
+      const values = new Map();
+      const defence = (who, stage) => {
+        if (!stage) return 1;
+        const key = `${who}|${stage}`;
+        if (!values.has(key)) {
+          const mon = battle.getSide(identSide(who)).pokemon.find(p => p.name === identName(who));
+          values.set(key, mon ? askedDry(battle, () => mon.calculateStat('def', stage)) / mon.storedStats.def : 1);
+        }
+        return values.get(key);
+      };
+      return { strengths, defence };
     });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
@@ -1416,6 +1488,10 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const offered = action.zMove ? slot.canZMove || [] : slot.moves;
+    // A hidden disable can force Struggle without rejecting the
+    // request. Its missing action may first show up on the partner.
+    const actor = side.active[i];
+    if (actor?.moveSlots.some(m => m.id === action.moveid && m.disabled === 'hidden')) (state.disabled ||= []).push(actor);
     const matches = [];
     for (const [j, m] of offered.entries()) {
       if (!m) continue;
@@ -1522,17 +1598,6 @@ export function hpRank(token, exact) {
   const pct = Number(m[1]);
   const upper = (pct === 20 && m[3] === 'y') || (pct === 50 && m[3] === 'g');
   return { rank: 1 + 2 * pct + (upper ? 1 : 0), max: null };
-}
-
-/**
- * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
- * line shows what held the Pokemon and the next one leaves it there.
- */
-export function heldHit(lines, index) {
-  const [, kind, who, , tag] = String(lines[index]).split('|');
-  if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
-  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
-  if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
 }
 
 /** Item and volatile state, captured so a dry run can hand it back untouched. */
@@ -2127,7 +2192,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
   if (!known) wantHard = delayedTurns.get(seen)?.(gotHard) ?? wantHard;
-  if (looseTurns.has(seen)) wantHard = placeReleases(wantHard, gotHard);
+  if (looseTurns.has(seen)) wantHard = placeInsertions(wantHard, gotHard);
   if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
@@ -2383,11 +2448,13 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   }
 
   // The observed lines belonging to the hit that just dealt damage, stopping
-  // before the next strike of a multi-hit move.
-  const NEXT_HIT = new Set(['-anim', '-supereffective', '-resisted', '-crit', '-hitcount']);
+  // before the next strike of a multi-hit move. A replace can reveal
+  // the recipient before the same hit announces a contact effect.
+  const NEXT_HIT = new Set([...ACTION_START, '-anim', '-supereffective', '-resisted', '-crit', '-hitcount']);
+  NEXT_HIT.delete('replace');
   const hitSlice = (now) => {
     let end = now.from;
-    while (end < now.end) {
+    while (end < now.wantHard.length) {
       const parts = now.wantHard[end].split('|');
       if (NEXT_HIT.has(parts[1]) || (parts[1] === '-damage' && parts.length === 4)) break;
       end++;
@@ -2441,7 +2508,14 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (!st.dry) {
       if (chances && !draws.length) chances.push({ i: st.draws, n, d });
       else if (aiming) aiming.push({ i: st.draws, n, d, target: battle.activeTarget });
-      else if (at.k === turn && fracRolls && battle.event?.id === 'FractionalPriority') {
+      else if (counting?.accuracy?.i === st.draws && counting.accuracy.n === n && d === 100) {
+        const { i } = counting.accuracy;
+        const result = origChance.call(this, n, d);
+        const entry = chanceEntry({ i, n, d }, counting.accuracy.hit);
+        if (entry) out.set(i, { ...entry, accuracy: true, shifts: entry.wrong });
+        if (result !== counting.accuracy.hit) diverged = true;
+        return result;
+      } else if (at.k === turn && fracRolls && battle.event?.id === 'FractionalPriority') {
         fracRolls.push({ i: st.draws, n, d, eff: battle.effect, holder: battle.effectState?.target });
       } else if (at.k === turn && hitRolls && battle.event?.id === 'DamagingHit' && battle.effect?.effectType === 'Ability') {
         const holder = battle.effectState?.target;
@@ -2485,6 +2559,15 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   const origRunEvent = battle.runEvent;
   battle.runEvent = function (eventid, target, source, sourceEffect, relayVar, onEffect, fastExit) {
     if (at.k === turn && !st.dry) {
+      // A repeated accuracy check inside the hit loop can stop the
+      // move without a miss line. The recorded count also tells us
+      // when the next check has to stop it.
+      if (eventid === 'Accuracy' && counting?.move === sourceEffect && sourceEffect?.multiaccuracy &&
+          sourceEffect.hit > 1 && counting.want !== null && sourceEffect.hit <= counting.want + 1 && !diverged) {
+        const n = origRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
+        counting.accuracy = { i: st.draws, n, hit: sourceEffect.hit <= counting.want };
+        return n;
+      }
       if (eventid === 'ModifySecondaries' && secondaryScope && !secondaryScope.inHit) {
         const list = origRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
         if (Array.isArray(list)) {
@@ -2666,6 +2749,13 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const current = own ? own.hi - own.value : faceOf(i);
     if (current === undefined) return real;
     const fits = bracket(source, target, move, clone, items, seen, current, real, thrown, null, own);
+    if (fits && counting?.move === move) {
+      // The previous strike can have several exact HP results that
+      // all print alike. Change the pair on the last hit only, when
+      // no later strike can depend on the HP left by this one.
+      if (counting.last?.target === target && move.hit === counting.want) fits.previous = counting.last.i;
+      counting.last = { i, target };
+    }
     if (fits) out.set(i, fits);
     return real;
   };
@@ -2921,7 +3011,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[1] === '-hitcount' && targetNames.has(parts[2])) want = Number(parts[3]);
     }
     const singleDie = Array.isArray(move.multihit) && !pokemon.hasItem('loadeddice');
-    counting = { i: singleDie ? null : false, faces: null, off: 0, want };
+    counting = { i: singleDie ? null : false, faces: null, off: 0, want, move };
     let count;
     try {
       return origHitLoop.call(this, targets, pokemon, move);
@@ -3924,6 +4014,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
         ...(state.refused?.length ? { refused: state.refused, accepted: state.accepted, locked: state.locked } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
+    if (diff && state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
     if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
     if (reading && diff) {
       const other = firstDivergence(wantHard, pastHp(wantHard, gotHard));
@@ -4855,8 +4946,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       }
     }
 
+    const previous = blamed && run.steer.get(blamed.i).previous;
+    if (previous !== undefined) order = [...order.filter(d => d.i === previous), ...order.filter(d => d.i !== previous)];
     single: for (const draw of order) {
-      if (subs[draw.i] !== undefined || !reach(draw)) continue;
+      if ((subs[draw.i] !== undefined && draw.i !== previous) || !reach(draw)) continue;
       const same = v => run.steer?.get(draw.i)?.groups.get(v) || [v];
 
       let best = score;
@@ -4935,7 +5028,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           // target's HP. Removing just the first leaves the second at the
           // same offset. Its die was beyond the original divergence, so
           // steer again from this probe and try the two pins together.
-          if (common.state0.openSheet && wrong(draw) && draw.chance && probes + 2 <= budget
+          // Two strikes can also need both pins changed: the first
+          // has to leave a different exact HP for the next roll.
+          if ((draw.i === previous || common.state0.openSheet && wrong(draw) && draw.chance) && probes + 2 <= budget
             && rec.score[0] === score[0] && rec.diffs[0]?.actual !== diff?.actual) {
             const next = { ...subs, [draw.i]: v };
             const flipped = await runTo(common, next, t, t);
@@ -5587,7 +5682,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
     count('trial turn plans reused');
     return prior;
   }
-  const lines = observed.filter(l => typeof l === 'string');
+  const lines = publishedMoves(observed.filter(l => typeof l === 'string'));
   const fullSegments = splitTurns(lines);
   if (fullSegments.length < 2) throw new Error('observed log has no complete turn');
 

@@ -26,8 +26,8 @@ import { createRequire } from 'module';
 import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { delayedEnergy, inTodaysLines } from './older-logs.mjs';
-import { DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
+import { blockedCopy, delayedEnergy, inTodaysLines } from './older-logs.mjs';
+import { SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
@@ -114,10 +114,13 @@ function tightened(dex, lines) {
  * items Showdown asks its source for when it sets how long it lasts, each by the line
  * that tells of the start. With them what made a trap stronger.
  */
-function lengthened(dex, lines) {
+function lengthened(dex, lines, unfinished) {
   const since = new Map(), items = tightened(dex, lines);
-  let turn = 0, start;
-  const source = { hasItem: id => { items.set(start.at, id); return false; }, hasAbility: () => false };
+  let turn = 0;
+  const ask = ({ at, effect }, pool) => {
+    const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
+    effect.durationCallback.call({}, source, source, null);
+  };
   for (const [at, line] of lines.entries()) {
     const [, kind, first = '', second = ''] = line.split('|');
     if (kind === '-swapsideconditions') {
@@ -140,11 +143,18 @@ function lengthened(dex, lines) {
       else since.delete(key);
       continue;
     }
-    start = since.get(kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key);
+    const active = kind === '-weather' ? [...since.keys()].find(old => old.startsWith(place)) : key;
+    const start = since.get(active);
     // It ends in the last of its turns, and is still up at the end of any earlier one.
     const ended = kind !== '-weather' || name === 'none';
+    if (ended) since.delete(active);
     if (!start?.effect.durationCallback || turn - start.turn + (ended ? 0 : 1) < start.effect.duration) continue;
-    start.effect.durationCallback.call({}, source, source, null);
+    ask(start, items);
+  }
+  // With no end line before the recording stops, a missing announcement
+  // can suggest a longer duration. Keep the item a guess.
+  if (unfinished) for (const start of since.values()) {
+    if (start.effect.durationCallback && turn - start.turn >= start.effect.duration) ask(start, unfinished);
   }
   return items;
 }
@@ -246,12 +256,19 @@ export function formatWhenPlayed(formatid, lines, id = '') {
   const server = /^(?:(\w+)-)?gen\d/.exec(id)?.[1] || '';
   const date = Date.parse(battleDateOf(lines));
   const lifted = [
+    // From ce76114c1 until dd4f69c16 even ordinary games printed the
+    // disguise's level. Showdown still offers that display as a rule.
+    ...(levels.size > 1 && date >= Date.UTC(2025, 0, 25, 20, 6, 40) && date < Date.UTC(2025, 0, 30, 16, 26, 55) &&
+      !rules.has('illusionlevelmod') && lines.some(line => line.startsWith('|poke|') &&
+        Object.values(dex.species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Illusion')) ? ['illusionlevelmod'] : []),
     ...clausesThen(dex, rules, lines),
     ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
     ...(delayedEnergy(lines) ? [toID(DELAYED_ENERGY)] : []),
     ...(secondImmunity(lines, date) ? [toID(SECOND_IMMUNITY)] : []),
     ...(earlierHint(lines, date) ? [toID(EARLY_HINT)] : []),
+    ...(delayWasSilent(lines, date) ? [toID(SILENT_DELAY)] : []),
+    ...(chargeWasSilent(lines, date) ? [toID(SILENT_CHARGE)] : []),
     ...(guardWasSilent(lines, date) ? [toID(SILENT_GUARD)] : []),
     ...(sharedFirst(dex, lines, server, id) ? [toID(SHARE_FIRST)] : []),
     ...[...new Set(lengthened(dex, lines).values())].filter(id => rules.isBanned(`item:${id}`)).map(id => `+item:${id}`),
@@ -1584,20 +1601,40 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (mon && mon.item === null) mon.item = resolved;
   };
   // Whom each Pokemon has touched since it was left with nothing: a Sticky Barb went over
-  // to it then without a line. One that ended a turn unhurt by any did not hold one then, so
-  // the one that hurts it later came to it since, and it had brought nothing.
+  // to it then without a line. An unhurt turn only separates an earlier
+  // contact from a later one while the same effects were in force.
   const touched = new Map(), unhurt = new Map();
+  const steadyItems = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line));
+  const traceBarb = lines.some(l => l.includes('|[from] item: Sticky Barb'));
+  const steady = traceBarb && steadyItems && !lines.some(l => l.startsWith('|-endability|') || l.includes('Neutralizing Gas'));
   const barbedBy = (key) => {
-    const own = holding(key), since = own && unhurt.get(key);
-    let givers = !own || since ? [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x) : [];
+    const own = holding(key), previous = own && unhurt.get(key);
+    const since = previous && previous.ability === abilityOf(key) && previous.at;
+    let givers = [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x);
     // One that is known to hold the Barb gave it, whoever else was touched.
     const known = givers.filter(x => monOf(holding(x).origin)?.item === 'Sticky Barb');
     if (known.length === 1) givers = known;
     // It holds one from here on, until it ends another turn unhurt.
     unhurt.delete(key);
-    if (own && givers.length) nameItem(own, '');
+    if (own && givers.length) {
+      // On first contact either Pokemon could have brought it. A later
+      // loss by the recipient cannot resolve its origin either.
+      if (!since) {
+        own.uncertain = true;
+        nameItem(own, 'Sticky Barb');
+        for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('');
+        givers.push(key);
+      }
+      nameItem(own, '');
+    }
     if (givers.length !== 1) {
-      for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('Sticky Barb');
+      // A later exchange can show that a possible donor has nothing
+      // now. It could have brought the item that passed without a line.
+      for (const giver of givers) {
+        const token = holding(giver);
+        token.maybeSpent = true;
+        monOf(token.origin)?.assumedItems.add('Sticky Barb');
+      }
       return givers.length > 1;
     }
     const barb = holding(givers[0]);
@@ -1608,7 +1645,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   };
   // An Assault Vest leaves its holder no status move, and a Choice item only one move for as long
   // as it stays in. So what a Pokemon chose with the item it brought says which ones that is not.
-  const binding = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line)) ?
+  const binding = steadyItems ?
     dex.items.all().filter(item => item.isChoice || item.onDisableMove) : [];
   const refuses = (item, move) => {
     let no = false;
@@ -1778,6 +1815,19 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (ms.acquired?.has(move.id)) return;
     const mon = monOf(ms.origin);
     const others = pools && mon && disguisers.filter(other => other !== mon && pools.get(other).has(move.id));
+    // If the displayed species lacks one of the moves, try the whole
+    // stay on a possible disguiser before filling its slots with guesses
+    // from earlier stays. The moves remain optional on every candidate.
+    if (others?.length) {
+      (ms.offered ||= new Set()).add(move.name);
+      const pool = ms.pool ||= replayMovePool(dex, formatid, dex.species.get(mon.species).id);
+      if (pool?.size && !pool.has(move.id)) ms.borrowed = true;
+      if (ms.borrowed) for (const other of others) {
+        if ([...ms.offered].every(m => pools.get(other).has(toID(m)))) {
+          other.assumedMoves = [...ms.offered, ...other.assumedMoves.filter(m => !ms.offered.has(m))];
+        }
+      }
+    }
     if (ms.ambiguous || assumed || others?.length) {
       for (const candidate of [mon, monOf(ms.ambiguous), ...others || []]) {
         if (candidate && !candidate.moves.includes(move.name) && !candidate.assumedMoves.includes(move.name)) {
@@ -1823,7 +1873,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
 
-  const lasting = lengthened(dex, unmasked);
+  const unfinished = expandedFormat(formatid) && new Map();
+  const lasting = lengthened(dex, unmasked, unfinished);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
     const kind = p[1];
@@ -1833,6 +1884,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     const oKey = keyOf(identOf(tags.of));
     // Only what its user held then lets a screen, a weather or a terrain last that long.
     if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
+    else if (unfinished && unfinished.has(idx)) nameItem({ ...holding(oKey || lastMover), uncertain: true }, unfinished.get(idx));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
     if (['move', 'switch', 'drag', 'turn', 'upkeep'].includes(kind)) {
       ateOwn.clear();
@@ -1841,8 +1893,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     if (['switch', 'drag', 'replace'].includes(kind) && sKey) standing.set(p[2].slice(0, 3), sKey);
     if (['switch', 'drag', 'replace', '-transform'].includes(kind)) chosen.delete(sKey);
     if (kind === '-damage' && from === 'item: Sticky Barb') barbed.add(sKey);
-    if (kind === 'upkeep') {
-      for (const key of standing.values()) if (!barbed.has(key)) unhurt.set(key, idx);
+    if (steady && kind === 'upkeep') {
+      for (const key of standing.values()) if (!barbed.has(key)) unhurt.set(key, { at: idx, ability: abilityOf(key) });
       barbed.clear();
     }
 
@@ -1964,15 +2016,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         const own = [...options].filter(move => callerNeedsOwnMove(dex, formatid, from.slice(6), move));
         if (own.length) mon.calledOne = own;
       } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
-        // A move called from the user's own slots (as by Sleep Talk).
-        addMove(movesetOf(sKey), p[3]);
+        // A move called from the user's own slots can also show that
+        // a ban on that move came after the replay.
+        addMove(movesetOf(sKey), p[3], false, lines[idx]);
       }
     }
     // `|cant|X|ability: A|Move|[of] Y` - Armor Tail, Queenly Majesty, Dazzling,
     // Damp: X's ability stopped Y's move, which Y's own move line already named.
     if (kind === 'cant' && p[4] && !from) {
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
-      else addMove(movesetOf(sKey), p[4]);
+      else addMove(movesetOf(sKey), p[4], false, lines[idx]);
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
       // move, and the simulator says it does so only when that foe knows it.
       const side = slotOf(p[2])?.slice(0, 2);
@@ -2057,17 +2110,27 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     }
     if (idx !== receivedAt && (kind === '-item' || kind === '-activate')) {
       const gain = gainOf(p, tags);
-      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) nameItem(holding(sKey), p[3]);
-      else if (gain) receiveItem(gain);
+      if (kind === '-item' && sKey && /^move: (Trick|Switcheroo)$/.test(from)) {
+        // A silent transfer before the exchange can leave no origin to
+        // follow. The announced receipt still fills this slot.
+        if (!holding(sKey)) changeHolding(sKey, { origin: null });
+        nameItem(holding(sKey), p[3]);
+      } else if (gain) receiveItem(gain);
       else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
     }
-    if (kind === '-activate' && /^item: /.test(p[3] || '')) nameItem(itemOf(sKey), p[3].slice(6));
+    if (kind === '-activate' && /^item: /.test(p[3] || '')) {
+      // A stolen or flung Berry can announce its activation on the
+      // eater without ever occupying the eater's item slot.
+      const item = p[3].slice(6);
+      if (eating.get(sKey) === toID(item)) eating.delete(sKey);
+      else if (tags.consumed === undefined || !thrownAt(idx, p[2], item)) nameItem(itemOf(sKey), item);
+    }
     if (kind === '-activate' && p[3] === 'move: Poltergeist') nameItem(holding(sKey), p[4]);
     if (kind === '-block' && /^item: /.test(p[3] || '')) nameItem(holding(sKey), p[3].slice(6));
     // An effect credited to an item: with `[of]` naming another Pokemon, that
     // one holds it - Rocky Helmet, Destiny Knot, a flung Berry - except where
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
-    if (kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
+    if (traceBarb && kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
       if (!touched.has(lastMover)) touched.set(lastMover, new Map());
       touched.get(lastMover).set(sKey, idx);
     }
@@ -2092,7 +2155,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         nameAbility(abilityOf(sKey), 'Trace');
         if (oKey) nameAbility(abilityOf(oKey), p[3]);
         abilities.set(sKey, oKey ? abilityOf(oKey) : { origin: null });
-      } else if (!from) nameAbility(abilityOf(sKey), p[3]);
+      } else if (!from) {
+        const copy = blockedCopy(unmasked, idx);
+        nameAbility(abilityOf(copy ? keyOf(identOf(copy.holder)) : sKey), p[3]);
+      }
     }
     // `-activate|X|Skill Swap|A|B|[of] Y`: X had B and Y had A, and they swap;
     // between allies both are left blank. Wandering Spirit swaps the same way.

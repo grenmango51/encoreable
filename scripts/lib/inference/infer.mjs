@@ -352,7 +352,7 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
       exact: false,
       members: team.map(m => ({
         name: m.name || m.species,
-        moves: new Set((m.moves || []).map(toID)),
+        moves: new Set((m.moves || []).map(move => dex.moves.get(move).id)),
         maxhp: 0,
         illusion: setsIllusion(dex, m.ability),
       })),
@@ -390,6 +390,10 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
   if (!forcedAts?.length || !baseSets.some((team, s) => !known?.[s] && team.some(x => x?.boxes))) return baseSets;
   const dex = Dex.forFormat(formatid);
   const patched = linesForForced(baseSets, known, lines, formatid, forcedAts);
+  const masks = new Set(forcedAts.map(at => {
+    const who = lines[at].split('|')[2];
+    return `${identSide(who)}: ${identName(who)}`;
+  }));
   const { itemClause } = formatItems(formatid);
   return baseSets.map((team, s) => {
     if (known?.[s] || !team.some(x => x?.boxes)) return team;
@@ -401,7 +405,10 @@ function setsForForced(baseSets, known, lines, formatid, forcedAts, pinned, chan
       const orig = team[i];
       if (pinned && `p${s + 1}:${i}` === pinned && orig && !orig.boxes) return orig;
       if (!orig) return rSet;
-      const patch = {};
+      // A teammate shown only as a disguise has no entrance left
+      // in the rewritten log. Its appearance still belongs to it.
+      const patch = orig.species === rSet.species && masks.has(`p${s + 1}: ${orig.name}`)
+        ? { name: orig.name, shiny: orig.shiny } : {};
       if (rSet.boxes?.ability === 'assumed' && orig.ability) {
         if (shownAbilities(dex, rSet.species).some(a => toID(a) === toID(orig.ability))) patch.ability = orig.ability;
       }
@@ -500,14 +507,19 @@ export async function searchReadings(options, propose = null, { priorityPools = 
   const { formatid, sets, known, channel, pin, onProgress = () => {}, deadline = Infinity } = options;
   const lines = options.observed.filter(l => typeof l === 'string');
   const open = disguisedStays(options, lines);
-  if (!open.length) return searchReplay(options, propose, { priorityPools });
+  // The single-user sheet leaves a side with several possible disguisers
+  // open. Use the trial's own move sets to choose whom to edit, as playback does.
+  const multiple = sets.some(team => team.filter(set => toID(set.ability) === 'illusion').length > 1);
+  const byMoves = multiple || open.some(stay => stay.proved);
+  const reading = forced => byMoves || forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
+  if (!open.length) return searchReplay(multiple ? { ...options, unmasked: reading([]) } : options, propose, { priorityPools });
   const readings = [];
   const tried = new Set();
   const read = async (forced, from) => {
     tried.add(String(forced));
     if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
     // What happened to one that only the Illusion user explains tells of that one's stats, read or not.
-    const unmasked = forced.length || open.some(stay => stay.proved) ? linesForForced(sets, known, lines, formatid, forced) : null;
+    const unmasked = reading(forced);
     let teams;
     try {
       teams = setsForForced(sets, known, lines, formatid, forced, pin?.id, channel);
@@ -517,6 +529,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       return;
     }
     const doubts = { stays: open.filter(stay => !stay.proved && !forced.includes(stay.at)).map(stay => ({ ...stay, line: lines[stay.at], slot: lines[stay.at].split('|')[2].slice(0, 3) })), asked: new Map() };
+    if (from) doubts.previous = from.trial;
     const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts },
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
     if (trial) readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });
