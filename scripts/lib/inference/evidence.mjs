@@ -5184,8 +5184,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // An equipment pass asks for the stat support of its holder, or of
   // every holder when the whole team is being settled.
   const projectNature = natureHits?.project;
-  const natureFocus = typeof natureHits === 'string' ? natureHits
-    : typeof projectNature === 'string' ? projectNature : null;
+  // In doubles the class can also bear on a partner's hits. Read
+  // those rows too, even when only the holder keeps the projection.
+  const natureFocus = typeof natureHits === 'string' ? natureHits :
+    battle.gameType === 'singles' && typeof projectNature === 'string' ? projectNature : null;
   function damageDep(rec, stat) {
     const dep = depOf(rec, stat);
     if (dep || !natureHits || rec.unmapped.has(stat) || (!FLAT.includes(stat) && !KEY_DIM[stat])) return dep;
@@ -6349,9 +6351,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     live: p => liveSlots().some(slot => slot.rec.pokemon === p),
     // The speeds `compute` gives under each, as the highest and the lowest at
     // each Stat Point (`hi`, `lo`), beside the rebuild's own: null where one
-    // gives none, or bears on it in a way a dry run cannot ask. `under` is what
-    // to read there where that is not `read` itself.
-    speeds(read, compute, under = read) {
+    // gives none, or bears on it in a way a dry run cannot ask.
+    speeds(read, compute) {
       const snap = snapshot(battle);
       const runSnap = (assign, fn, wrapGuarded = false) => {
         if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
@@ -6376,13 +6377,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!state.dry) state.watchReal('a dry run');
         }
       };
-      const alts = hiddenAlternatives(() => under(), liveSlots(), (assign, r) => runSnap(assign, r, false));
+      const alts = hiddenAlternatives(read, liveSlots(), (assign, r) => runSnap(assign, r, false));
       hiddenSafe++;
       try {
         const base = runSnap(null, () => compute(read), true);
         if (alts === null || !base) return base;
         if (alts === false) return null;
-        const each = alts.map(alt => runSnap(alt, () => compute(under), true));
+        const each = alts.map(alt => runSnap(alt, () => compute(read), true));
         if (each.some(r => !r || r.owner !== base.owner || !!r.tables !== !!base.tables)) return null;
         const fold = (pick) => {
           const table = Float64Array.from(base.table, (_, v) => pick(each.map(r => r.table[v])));
@@ -8708,6 +8709,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // every amount. With no handler (including the move's own), only the
     // amount is passed through the event. Reuse Showdown's answer for
     // that amount from this hit, after checking the new HP too.
+    // A prepared branch installs one equipment assignment around
+    // this whole hit. Check the handlers at each HP under it too.
     const simple = rowRun && !ctx.watchEvent && (!hiddenSlots.length || !!ctx.preparedNoEvent) && !hit.alts && n !== null;
     let shared = null;
     if (simple && ctx.effect && ctx.effect.onDamage === undefined && byPokemon.has(ctx.source)) {
@@ -8743,8 +8746,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return value;
   }
 
-  function damageEventShared(hit, ctx, T, M, h, x, granted, alt = null) {
-    const run = track => guarded(() => {
+  function runDamage(ctx, T, M, h, x, granted, track = null) {
+    return guarded(() => {
       const undo = patchAll([{ pokemon: T.pokemon, maxhp: M, hp: h }]);
       const from = battle.log.length;
       try {
@@ -8760,6 +8763,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         undo();
       }
     });
+  }
+
+  function damageEventShared(hit, ctx, T, M, h, x, granted, alt = null) {
+    const run = track => runDamage(ctx, T, M, h, x, granted, track);
     const read = track => alt === null ? run(track) : withHidden(hit.alts[alt], () => run(track));
     return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`, () => {
       const track = ctx.eventInputs;
@@ -9045,6 +9052,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
   }
 
+  const PREPARED_LIMIT = 8;
+  function preparedDamage(assignments, run) {
+    // A prepared assignment can introduce a chance absent from
+    // the replay's dice. Ask the simulator about both outcomes of
+    // a single yes/no question. Decline any other draws.
+    let asked = false, answer = false;
+    const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
+    const undo = override(battle.prng, 'randomChance', () => {
+      // Keep both answers inside the same preparation budget. A
+      // wider group can still be read after splitting its items.
+      if (asked || 2 * assignments > PREPARED_LIMIT) throw UNRESOLVED_DRY;
+      asked = true;
+      return answer;
+    });
+    try {
+      const first = run();
+      if (!asked) return [first];
+      asked = false;
+      answer = true;
+      count('prepared Damage events read with both chance outcomes');
+      return [first, run()];
+    } finally {
+      undo();
+      noDice();
+    }
+  }
+
   let statRoom = 350_000;
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
@@ -9065,12 +9099,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const key = `${M}|${h}|${x}`;
           if (!events.has(key)) {
             if (events.size >= 8192) throw UNRESOLVED_DRY;
-            const noDice = override(battle.prng, 'random', () => { throw UNRESOLVED_DRY; });
-            try {
-              events.set(key, [damageEventShared(prepared, altCtx, T, M, h, x, false)]);
-            } finally {
-              noDice();
-            }
+            events.set(key, memo(`prepdmgev|${prepared.ord}|${key}`,
+              () => preparedDamage(assignments, () => runDamage(altCtx, T, M, h, x, false))));
           }
           return events.get(key);
         };
@@ -9128,7 +9158,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const start = freshVolatile(slot, id, mode);
             if (start?.event) replay(assign, false, 1, { ...start, repeats: 0 });
           }
-        }, mode), 8);
+        }, mode), PREPARED_LIMIT);
       if (alternatives === false) return null;
       const runPreparedStat = () => {
         if (!ev || !original.S?.kn.known || T.kn.known || !statRoom || natureHits.covered?.has(ctx.startAt)) return null;
@@ -9145,7 +9175,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           count('EV pooled preparation events', cost);
         }
       };
-      if (alternatives?.length > 8) {
+      if (alternatives?.length > PREPARED_LIMIT) {
         return alternatives.length <= 32 ? runPreparedStat() : null;
       }
       const assignments = alternatives || [[]];
