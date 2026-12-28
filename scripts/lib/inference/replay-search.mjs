@@ -5109,7 +5109,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const [, kind, who, name] = actual.split('|');
       const tags = tagsOf(actual);
       const effect = kind === '-activate' ? name : tags.from;
-      const ability = kind === '-ability' ? name : /^ability: (.+)$/.exec(effect)?.[1];
+      // A copy names the acquired ability first. The copier's own
+      // ability is the one to retry if the announcement is absent.
+      const ability = /^ability: (.+)$/.exec(effect)?.[1] || (kind === '-ability' && name);
       const item = ['-item', '-enditem'].includes(kind) ? name : /^item: (.+)$/.exec(effect)?.[1];
       // A field effect that ended too early, or lasted too long: the item that
       // makes it last is on whoever set it, who may have left since. It can
