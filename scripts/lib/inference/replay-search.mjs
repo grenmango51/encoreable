@@ -5767,7 +5767,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const name of names) {
         // One whose set is known has no slot here.
         const on = target => id => (target ? id === `${target.s}:${target.i}` : !slots.some(x => id === `${x.s}:${x.i}`));
-        const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(name) ?? 1);
+        // A delayed hit can read an item or ability before it lands,
+        // even against a different target. Use that simulator call.
+        const by = own.map(hit => {
+          const { turn, at, target } = field !== 'moves' && hit.computed || hit;
+          return times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(name) ?? 1;
+        });
         const key = by.map(x => x.toFixed(3)).join();
         if (alike.has(key)) alike.get(key).names.push(name);
         else if (by.some(x => x !== 1) && by.every(x => x > 0)) {
@@ -5776,6 +5781,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
     };
+    const partOf = (read, slot) => read.hits.filter(hit => hit.at !== undefined &&
+      (hit.raises?.slot === slot || (hit.computed || hit).target === slot));
     const hitQuestions = new WeakMap();
     const offerItems = async (gear, start, slot, own) => {
       if (!hitQuestions.has(start)) hitQuestions.set(start, await itemQuestions(start, difference(start).turn));
@@ -5929,7 +5936,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (read.reversed && paced && !health && !round) {
               for (const { slot } of [read.reversed[1].fast, read.reversed[1].slow]) {
                 if (!slot || slot.pinned || !slot.items.length) continue;
-                const own = read.hits.filter(hit => hit.at !== undefined && (hit.raises?.slot === slot || hit.target === slot));
+                const own = partOf(read, slot);
                 if (!own.length) continue;
                 const gear = new Map();
                 await offerItems(gear, trial, slot, own);
@@ -6187,7 +6194,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (played && !further() && better(played.score, start.score) && readable(played)) await solveHits(played);
           return;
         }
-        const found = [], partOf = slot => read.hits.filter(hit => hit.at !== undefined && (hit.raises?.slot === slot || hit.target === slot));
+        const found = [];
         if (maxima.size) {
           const { sets, off } = fit(read.hits, undefined, maxima);
           if (!off) found.push(sets);
@@ -6201,7 +6208,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // one are one question.
         const gear = new Map();
         for (const slot of found.length ? [] : slots) {
-          const own = slot.pinned || !slot.items.length ? [] : partOf(slot);
+          const own = slot.pinned || !slot.items.length ? [] : partOf(read, slot);
           if (own.length) await offerItems(gear, start, slot, own);
         }
         // A shared amount can fix several maxima together. The
@@ -6229,7 +6236,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const slot of found.length ? [] : slots) {
           const { dex } = validator, set = start.sets[slot.s][slot.i], guessed = set.boxes?.standIns || [], shown = set.moves.filter(m => !guessed.includes(m));
           const nameOf = hit => turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3];
-          const own = slot.pinned ? [] : partOf(slot).filter(hit => hit.raises?.slot === slot && dex.moves.get(nameOf(hit)).isZ);
+          const own = slot.pinned ? [] : partOf(read, slot).filter(hit => hit.raises?.slot === slot && dex.moves.get(nameOf(hit)).isZ);
           const base = own.length && poweredChoice(start, slot, dex);
           if (!base?.zMove?.basePower) continue;
           const others = [...new Set(zMoveOptions(formatid, set.species, nameOf(own[0])).map(({ move }) => move))].map(name => dex.moves.get(name))
