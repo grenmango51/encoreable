@@ -2645,7 +2645,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const carried = await test(kept, { ...prior, built: { ...prior.built, forced: options.forced } }, 'redraw');
     if (carried && better(carried.score, best.score)) best = carried;
   }
-  const redrawn = new Set(), walked = new Set(), solved = new Set();
+  const redrawn = new Map(), walked = new Set(), solved = new Set();
   const fitted = new Set(), fittedCovers = new Set();
   const chaining = order === 'chain';
   let explored = null;
@@ -2685,9 +2685,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const extraDraw = guided && want[1]?.startsWith('-') && got[1]?.startsWith('-') &&
       !HP_FIELD[want[1]] && !HP_FIELD[got[1]] && !sameEffect;
     if ((extraDraw || diff.turn > 1 && (redrawHP || sameEffect)) && !redrawn.has(position)) {
-      redrawn.add(position);
       const replayed = await test(best.sets, best, 'redraw');
-      if (better(replayed.score, best.score)) {
+      const improved = better(replayed.score, best.score);
+      redrawn.set(position, improved);
+      if (improved) {
         best = replayed;
         continue;
       }
@@ -2809,6 +2810,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       let trial = await test(sets, base);
       if (patch.item !== undefined && !patch.ability && !other) trial = await sparedByAbility(trial, base);
+      // A replacement item can put an earlier HP line back at a
+      // mismatch we already solved by redrawing. Give the changed
+      // team the same opportunity before changing its investments.
+      if (trial && patch.item !== undefined && base === best && !other && Number.isFinite(trial.score[2]) &&
+          trial.score[0] < diff.turn && redrawn.get(trial.score.slice(0, 2).join('|')) && !done()) {
+        const replayed = await test(trial.sets, trial, 'redraw');
+        if (replayed && better(replayed.score, trial.score)) trial = replayed;
+      }
       if (tiedOrders && trial && !done() && trial.score[0] < base.score[0]) {
         const pins = rejoinPins(base.built, trial.built);
         if (pins) {
