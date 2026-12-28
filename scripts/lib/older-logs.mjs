@@ -662,7 +662,9 @@ function givenFirst(lines) {
   for (const [i, line] of lines.entries()) {
     // Between allies it names neither ability.
     const [, user, one, two, target] = /^\|-activate\|([^|]*)\|move: Skill Swap\|([^|]*)\|([^|]*)\|\[of\] ([^|]*)$/.exec(line) || [];
-    if (!user) continue;
+    // A reaction to the first ability (for example a stat drop)
+    // is not a second start, even if it announces the other ability.
+    if (!user || two && !Dex.abilities.get(two).onStart) continue;
     // An Eject Pack waits for both of them, and so does a White Herb.
     let end = from(lines, i + 1, l => l.startsWith('|-') && !OVER.test(l) && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(l));
     const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[end])?.[1];
