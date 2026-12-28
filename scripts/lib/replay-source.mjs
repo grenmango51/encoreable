@@ -26,7 +26,7 @@ import { createRequire } from 'module';
 import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
-import { blockedCopy, delayedEnergy, inTodaysLines } from './older-logs.mjs';
+import { blockedCopy, delayedEnergy, delayedTarget, inTodaysLines } from './older-logs.mjs';
 import { EXIT_NAME, revealedLeaving, BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
 import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
@@ -116,7 +116,7 @@ function tightened(dex, lines) {
  */
 function lengthened(dex, lines, unfinished) {
   const since = new Map(), items = tightened(dex, lines);
-  let turn = 0;
+  let turn = 0, residual = false;
   const ask = ({ at, effect }, pool) => {
     const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
     effect.durationCallback.call({}, source, source, null);
@@ -128,8 +128,10 @@ function lengthened(dex, lines, unfinished) {
       for (const [key] of sides) since.delete(key);
       for (const [key, from] of sides) since.set((key[1] === '1' ? 'p2' : 'p1') + key.slice(2), from);
     }
-    // One that comes up after the end of a turn first counts down in the next.
-    if (kind === 'upkeep') turn++;
+    // By the time a delayed attack lands, Showdown has collected the
+    // residual handlers. An effect it starts first counts down next turn.
+    if (kind === 'upkeep') { turn++; residual = false; }
+    else if (kind === '-end' && delayedTarget(line, dex)) residual = true;
     if (!/^-(?:weather|(?:side|field)(?:start|end))$/.test(kind)) continue;
     const place = kind.startsWith('-side') ? first.slice(0, 2) : kind.slice(1, 6);
     const name = kind.startsWith('-side') ? second : first, key = `${place} ${toID(name.replace(/^move: /, ''))}`;
@@ -139,7 +141,7 @@ function lengthened(dex, lines, unfinished) {
       // One that an ability brought could stay for good.
       const by = dex.abilities.get(/\|\[from\] ability: ([^|]+)/.exec(line)?.[1] || ''), state = { duration: effect?.duration };
       if (kind === '-weather' && by.exists) effect.onFieldStart?.call({ gen: dex.gen, effectState: state, add() {} }, null, null, by);
-      if (state.duration) since.set(key, { at, turn, effect });
+      if (state.duration) since.set(key, { at, turn: turn + Number(residual), effect });
       else since.delete(key);
       continue;
     }

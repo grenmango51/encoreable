@@ -5661,12 +5661,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { items, statefulItems, abilities } = scout[pid];
           return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
-        targets: while (agenda.length) {
+        const split = pool => [0, 1].map(parity => ({ pool: pool.filter((_, n) => n % 2 === parity) }));
+        const refine = [];
+        targets: while (agenda.length || refine.length) {
           // A holder can enter and leave without taking or dealing a
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const [task] = agenda.splice(Math.max(0, hit), 1);
+          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift();
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
@@ -5677,6 +5679,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
           const started = groups.length;
           let union = task.union;
+          const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true };
           while (groups.length) {
             const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
@@ -5704,30 +5707,40 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             // under a fixed item supplies no spreads to the union.
             if (read.empty && !pool) continue;
             if (read.empty || !read.focusKn) continue targets;
-            if (spreadsLeft(read.focusKn) >= before) {
+            const left = spreadsLeft(read.focusKn);
+            if (left >= before) {
               // A large product of hidden callbacks can leave a hit
               // unread. If even after splitting the remaining work has
               // halved, try to finish it now. Otherwise let the other
               // holders go first. Only the entire cover can narrow.
               if (pool?.length > 1) {
                 count('closed item groups split');
-                groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
+                groups.unshift(...split(pool));
                 task.union = union;
-                if (groups.length * 2 <= started) agenda.unshift(task);
+                if (task.retry) refine.unshift(task);
+                else if (groups.length * 2 <= started) agenda.unshift(task);
                 else agenda.push(task);
               }
               continue targets;
             }
-            if (!union) union = read.focusKn;
+            if (!union) union = cloneOneKn(read.focusKn);
             else uniteKnowledge(union, read.focusKn);
+            // A group that kept most spreads can hide a stronger cut
+            // the rest agree on. For a second complete cover keep the
+            // sharper answers and split the broad groups.
+            if (task.retry) continue;
+            if (pool?.length > 1 && left * 2 >= before) next.groups.push(...split(pool));
+            else if (!next.union) next.union = read.focusKn;
+            else uniteKnowledge(next.union, read.focusKn);
           }
           if (!union) continue;
           tighten(union);
-          const bound = clampTo(union, base);
-          if (spreadsLeft(bound) >= before) continue;
+          const bound = clampTo(union, base), remaining = spreadsLeft(bound);
+          if (remaining >= before) continue;
           prunedBaseKn.set(pid, bound);
           for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
           count('closed grouped item reads narrowed');
+          if (remaining * 2 >= before && next.groups.length && next.union) refine.push(next);
         }
         count('closed grouped item reads events', eventsNow() - groupEvents);
       }
