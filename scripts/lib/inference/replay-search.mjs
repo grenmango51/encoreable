@@ -6283,7 +6283,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const dealt = hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id);
           if (!dealt.length || paired && !dealt.some(hit => hit.turn === difference(start).turn)) continue;
           if (!(most ??= await amiss(start))) return;
-          const goesBy = ({ category, type }) => `${category} ${types.includes(type)}`, tested = new Set(held.name === set.moves[held.j] ? [goesBy(dex.moves.get(held.name))] : []);
+          // A single effectiveness message covers distinct multipliers.
+          // Keep the readings of every previous target in the comparison.
+          const effect = type => dealt.map(hit => hit.body && dex.getEffectiveness(type, dex.species.get(hit.body).types)).join();
+          const goesBy = ({ category, type }) => `${category} ${types.includes(type)} ${effect(type)}`;
+          const before = dex.moves.get(held.name), tested = new Set(held.name === set.moves[held.j] ? [goesBy(before)] : []);
           // Another ability of one it hit can go by the type as well (Thick Fat).
           const struck = [...new Set(dealt.map(hit => hit.target))].filter(x => x && !x.pinned);
           const answers = typed(slot, start).flatMap(patch => {
@@ -6301,7 +6305,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const trial = await test(sets, start, 'redraw');
             if (!trial) continue;
             if (better(trial.score, next.score)) next = trial;
-            if (!further() && readable(trial) && await amiss(trial) < most) await solveHits(trial, paired ? [[false, true], [false, false]] : undefined);
+            if (!further() && readable(trial)) {
+              const passes = paired ? [[false, true], [false, false]] : undefined;
+              // A weaker type can leave room for the item another hit needed.
+              const move = dex.moves.get(sets[slot.s][slot.i].moves[held.j]);
+              if (move.category === before.category && effect(move.type) !== effect(before.type)) await solveHolding(trial, passes);
+              if (!further() && await amiss(trial) < most) await solveHits(trial, passes);
+            }
             if (further()) return;
           }
         }
