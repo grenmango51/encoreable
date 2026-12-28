@@ -2410,7 +2410,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
-    const key = packedTeams.join('\n');
+    // A full retry can have found that an earlier entrance was a
+    // disguise. Keep that reading with the dice while editing the team.
+    const forced = retry === 'full' ? options.forced : base?.built.forced ?? options.forced;
+    const key = [...forced || [], ...packedTeams].join('\n');
     if (!retry && tried.has(key)) return;
     tried.add(key);
     // Across search orders the same teams can start from different dice
@@ -2432,7 +2435,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const previous = cache?.get(base);
     const wide = unshown(base);
     const built = previous ?? await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced: options.forced,
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
         maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
@@ -2513,7 +2516,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     if (drawn !== trial) return drawn;
     if (remember && !built.report.complete && !better(rank, base.score) && misses.size < 2400) {
       const { inputLog, pins, report: { diffs } } = built;
-      misses.set(key, { pinsKey: base.pinsKey, built: { inputLog, pins, report: { diffs } }, score: rank });
+      misses.set(key, { pinsKey: base.pinsKey, built: { inputLog, pins, forced: built.forced, report: { diffs } }, score: rank });
     }
     return trial;
   };
@@ -2591,7 +2594,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         ...slot.abilities.includes(was.ability) && { ability: was.ability },
         ...slot.items.includes(was.item) && { item: was.item } });
     }
-    const carried = await test(kept, prior, 'redraw');
+    // The guesses cross readings, but the prior disguise would undo the
+    // very change of identity this search is testing.
+    const carried = await test(kept, { ...prior, built: { ...prior.built, forced: options.forced } }, 'redraw');
     if (carried && better(carried.score, best.score)) best = carried;
   }
   const redrawn = new Set(), walked = new Set(), solved = new Set();
