@@ -100,7 +100,7 @@ const EV_BUDGET = 1_000_000;
 const inputOf = set => Object.fromEntries(STAT_IDS.map(s =>
   [s, (set.ivs?.[s] ?? 31) + Math.floor((set.evs?.[s] ?? 0) / 4)]));
 let evReader;
-export async function evEvidence({ knowledge, natures, covered, holdAttack, ...options }) {
+export async function evEvidence({ knowledge, natures, covered, holdDamage, ...options }) {
   const size = EV_INPUTS;
   if (!evReader) {
     const hp = Uint8Array.from({ length: size }, (_, i) => i);
@@ -133,7 +133,7 @@ export async function evEvidence({ knowledge, natures, covered, holdAttack, ...o
   }
   const start = eventsNow();
   const result = await evReader.evidencePass({ ...options, knowledge: inputs, cache: new Map(), simCache: new Map(),
-    record: false, natureHits: { project: true, covered, holdAttack, until: start + EV_BUDGET } });
+    record: false, natureHits: { project: true, covered, holdDamage, until: start + EV_BUDGET } });
   count('EV shared reader events', eventsNow() - start);
   return result;
 }
@@ -11956,6 +11956,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     change.turn = battle.turn;
     change.logAt = battle.log.length;
+    change.hpBefore = info.before;
     change.ordinal = changeOrdinal++;
     rec.pending.push(change);
   }
@@ -11975,19 +11976,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
   function readNatureAxis(rec, { dep, attack, support, held }, token) {
-    const byHp = new Map();
+    const byHp = new Map(), losses = held && new Map();
     for (const [g, row] of support) {
       const hp = Math.floor(g / (SPAN * HP_BITS));
       const range = allowed(rec, maxHp(rec, hp), token, false);
       if (!range) continue;
-      if (held) natureHits.holdAttack?.(battle, dep, held, range);
       const key = attack ? 0 : hp;
       if (!byHp.has(key)) byHp.set(key, new Set());
       const stats = byHp.get(key);
-      for (const [left, values] of row) {
-        if (left >= range[0] && left <= range[1]) for (const value of values) stats.add(value);
+      for (const [left, values, amount] of row) {
+        if (left < range[0] || left > range[1]) continue;
+        for (const value of values) stats.add(value);
+        if (losses) {
+          if (!losses.has(amount)) losses.set(amount, new Set());
+          losses.get(amount).add(maxHp(rec, hp));
+        }
       }
     }
+    if (losses?.size) natureHits.holdDamage(battle, dep, held, losses, attack);
     const masks = dep.owner.natureSupport ||= new Map();
     for (const nature of dep.owner.kn.natures.keys()) {
       if (!masks.has(nature)) masks.set(nature, {});
@@ -12684,12 +12690,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!byAmount.size || byAmount.size * groups.size > 131072) return;
       const support = new Map();
       for (const [g, [, , h]] of groups) {
-        support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats]));
+        support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats, amount]));
       }
       count('EV prepared stat unions');
-      // Retain the holder only for the one exact start. A capped
-      // batch or unobserved display never reaches the item projection.
-      const held = items && attack && groups.size === 1 ? { ...items, before: ctx.before } : null;
+      // Read item support only after comparing every possible start
+      // with the observed display. A partial batch never reaches it.
+      const held = items && (!attack || groups.size === 1) ? items : null;
       return { ...band('down', hit.what), natureAxis: { dep, attack, support, held } };
     };
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
@@ -12733,7 +12739,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Every prepared branch already contains the possible losses.
     // Keep their union by initial item and stat, across all other
     // gear and starting states. The empty id covers inert choices.
-    const holder = ((training && !training.proposing) || (ev && target.kn.known && natureHits.holdAttack)) &&
+    const holder = ((training && !training.proposing) || (ev && natureHits.holdDamage)) &&
       !fixedDamage && !changedItems.has(participant.pokemon)
       ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
     const amounts = new Map();
@@ -14039,7 +14045,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (v === undefined) { v = MAXHP_CHECK_RE.test(String(fn)); MAXHP_HANDLERS.set(fn, v); }
     return v;
   };
-  function runThresholdGate(tag, target, name, hasOrig, runDry, runReal, source = null) {
+  function runThresholdGate(tag, target, name, hasOrig, runDry, runReal, source = null, originalHp) {
     const rec = target && typeof target === 'object' ? byPokemon.get(target) : null;
     if (!rec || rec.exact || !rec.moved || rec.thresholdMarks?.[tag] === rec.moved) return runReal();
     if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return runReal();
@@ -14052,6 +14058,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const action = hasOrig && frames.findLast(frame => frame.kind === 'action');
     const steps = hasOrig ? rec.history.filter(e => !e.change.same && e.change.ordinal >= action?.firstChange) : null;
     if (hasOrig && !steps.length) return runReal();
+    // The simulator can snapshot HP after a contact penalty or supply
+    // a damage total for a move that only set HP. Neither establishes
+    // the link to the HP that entered this action.
+    if (tag === 'EmergencyExit' && (steps[0].change.hpBefore !== originalHp ||
+      source && source !== target && !steps[0].change.hitsOn)) return runReal();
     (rec.thresholdMarks ||= {})[tag] = rec.moved;
     const logAt = battle.log.length;
     const thrKeyPrefix = `thr|${logAt}|${tag}|${name}|${rec.id}|`;
@@ -14728,7 +14739,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!ability?.onEmergencyExit) return origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest);
     return runThresholdGate('EmergencyExit', target, ability.name, true, (_M, orig) => {
       origExit.call(battle, 'EmergencyExit', target, source, sourceEffect, orig, ...rest);
-    }, () => origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest), source);
+    }, () => origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest), source, originalHp);
   };
   const runEventBefore = battle.runEvent;
   battle.runEvent = function (eventid, target, ...rest) {

@@ -1030,7 +1030,7 @@ export async function statHints(trial, slots, channel, d) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    const received = want[1] === '-enditem' ? [...owners].filter(([mon]) => mon.item === toID(want[3])).map(([, slot]) => slot) : [];
+    const received = ['-enditem', '-item'].includes(want[1]) ? [...owners].filter(([mon]) => mon.item === toID(want[3])).map(([, slot]) => slot) : [];
     return { hints, readings, amounts, equipment, questions, speedReads, unavailable, received };
   } finally { stream.destroy(); await drain; }
 }
@@ -3735,7 +3735,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 // the stats it opens again. So does one that undoes an earlier hit.
                 const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
                   missedHit(edited, difference(edited), turns, slots)?.more === !hit.more;
-                const undid = better(trial.score, edited.score) && readable(edited);
+                const undid = better(trial.score, edited.score) &&
+                  (readable(edited) || arriving(difference(edited)));
                 if ((past || undid || better(edited.score, trial.score)) && await keep({ trial: edited,
                   moved: [...moved.filter(m => !m.startsWith(`${id}:`) || !/[+-]/.test(m)), `${id}:item`] }, made)) return true;
               }
@@ -6105,7 +6106,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           offer(gear, slot, 'moves', by.keys(), own, own.map(({ turn, at, target }) => ({ turn, at, target: target && `${target.s}:${target.i}`, weights: by })));
         }
         const refit = async first => {
-          const played = await otherDice(first);
+          let played = await otherDice(first);
+          // The item that fitted the hits can also have changed the order
+          // of two entrants' effects before either chose a move.
+          if (!played.built.report.complete && arriving(difference(played))) {
+            played = (await fitOrder(model, { trial: played, moved: [] }))?.trial || played;
+          }
           if (better(played.score, next.score)) next = played;
           if (further()) return played;
           if (readable(played)) return solveHits(played);
@@ -6449,9 +6455,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (moves && moves.includes(got[4]) && moves.indexOf(want[4]) > 0 &&
             await tryChange(slot, { moves: [want[4], ...moves.filter(m => m !== want[4])] })) break experiments;
       }
-      // If the item the log removed has already changed hands, try
-      // filling a guessed empty slot where the simulator left it.
-      if (want[1] === '-enditem' && got[1] !== '-enditem' && tagsOf(diff.expected).of) {
+      // A silent transfer can leave an item unavailable for a later
+      // removal or exchange. Try filling the guessed empty slot where
+      // the simulator left the missing item.
+      if (want[1] === '-enditem' && got[1] !== '-enditem' && tagsOf(diff.expected).of ||
+          want[1] === '-item' && got[1] === '-enditem' && want[2] === got[2] && got.includes('[silent]')) {
         for (const slot of (await inspectStats(best)).received) {
           const set = best.sets[slot.s][slot.i];
           if (slot.pinned || !slot.items.length || set.item) continue;
