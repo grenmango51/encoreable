@@ -5666,6 +5666,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           let union = task.union;
           while (groups.length) {
             const { item, pool } = groups.shift();
+            console.error('TRY',pid,bestSets[s][i].species,item??pool.length,groups.length, !!union,until-readingEvents(),beforeTurn,best.hitPartners?.get(pid));
             if (!withinGroups()) break targets;
             let inputLog = best.built.inputLog;
             let hidden;
@@ -5688,6 +5689,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
             // under a fixed item supplies no spreads to the union.
+            console.error('RESULT',pid,read.empty,read.focusKn&&spreadsLeft(read.focusKn)/before,until-readingEvents());
             if (read.empty && !pool) continue;
             if (read.empty || !read.focusKn) continue targets;
             if (spreadsLeft(read.focusKn) >= before) {
