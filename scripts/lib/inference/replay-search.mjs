@@ -5934,18 +5934,37 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const lines = read.lines.filter(line => line.slot === last.slot || line.slot === shared.dealt.slot);
       if (!lines.some(line => line.slot === last.slot && line.shared !== shared &&
         line.shared?.dealt?.slot === shared.dealt.slot)) return;
+      const tryPair = async (slot, patch) => {
+        const sets = replace(start.sets, slot, patch);
+        const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
+        if (trial && reach(trial) || done()) return true;
+        if (trial) return false;
+      };
       for (const { slot, who } of pair) {
         if (slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        let trials = 0;
-        for (const patch of nearbyHp(formatid, set, training, 12)) {
+        let trials = 0, fits = 0;
+        for (const patch of nearbyHp(formatid, set, training, Infinity)) {
           const changed = { ...set, ...patch };
           if (missed(hpAt(model, species, changed, changed.evs.hp))) continue;
-          const sets = replace(start.sets, slot, patch);
-          const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
-          if (trial && reach(trial) || done()) return true;
-          if (trial && ++trials >= 3) break;
+          const result = await tryPair(slot, patch);
+          if (result) return true;
+          if (result === false && ++trials >= 3 || ++fits >= 12) break;
+        }
+      }
+      // A repeated hit can show the right damage but share one HP
+      // too much. Keep the two maxima and try a nearby stat on that hit.
+      for (const read of shared.hit.reads) {
+        if (!read?.slot || read.slot.pinned) continue;
+        const { slot, stat, value } = read, set = start.sets[slot.s][slot.i];
+        let trials = 0;
+        for (const delta of [-1, 1, -4, 4, -8, 8, -16, 16]) {
+          const patch = heldSpread(model, set, stat, value + delta, [set.nature], training);
+          if (!patch) continue;
+          const result = await tryPair(slot, patch);
+          if (result) return true;
+          if (result === false && ++trials >= 3) break;
         }
       }
     };
