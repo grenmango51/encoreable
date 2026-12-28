@@ -2051,7 +2051,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   // another is no legal set, so the lowest one to ask for is not always zero.
   const allowed = new Map();
   const ivsOf = (set, stat, all = false) => {
-    const key = JSON.stringify([set.species, set.moves, stat, { ...set.ivs, [stat]: undefined }]);
+    const key = JSON.stringify([set.species, set.ability, set.moves, stat, { ...set.ivs, [stat]: undefined }]);
     if (!allowed.has(key)) {
       const legal = legalIvs(current, set, stat, training.ivCap);
       // Through Gen 5 the second bit of each IV makes the power of a Hidden Power, so prefer it at full power.
@@ -2769,8 +2769,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) return true;
       }
       const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
-      if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
+      if (!better(best.score, trial.score) || !from || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
+      // The discarded ability may also have hidden the recoil of a
+      // guessed item. Keep the new ability while refitting that hit.
+      if (from.startsWith('item: ')) return want[1] === '-damage' && solveWithout(trial, slot, 'ability');
+      if (from.startsWith('ability: ')) return false;
       // Where the guesses hold none that keeps it away, those the simulator asked for.
       const id = `${slot.side}:${slot.i}`, known = new Set(slot.items);
       for (const item of known) if (await tryChange(slot, { item }, trial)) return true;
@@ -7283,10 +7287,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!missedBy && !held) return false;
         const pair = reads.readings(missedBy ? missedBy.target : shownBy(want[2])).filter(r => r.calculation);
         if (pair.length === 2 && pair[0].slot !== pair[1].slot) {
-          const [a, b] = pair.map(({ slot, stat, raises }) => ({ slot,
+          const [a, b] = pair.map(({ slot, stat, raises }) => ({ slot, stat,
             patch: extremes(slot, best.sets[slot.s][slot.i], stat, validator.dex,
               options.sets[slot.s][slot.i].nature, training)[raises === Boolean(missedBy?.more) ? 0 : 1] }));
-          return a.patch && b.patch && tryChange(a.slot, a.patch, best, b);
+          if (!a.patch || !b.patch) return false;
+          if (await tryChange(a.slot, a.patch, best, b)) return true;
+          // An event ability can force a high IV. Another ability may
+          // change nothing on its own but allow the lower stat we need.
+          const [{ slot, stat, patch }, other] = pair[0].raises === Boolean(missedBy?.more) ? [b, a] : [a, b];
+          const set = best.sets[slot.s][slot.i];
+          if (!training.ivsOf(set, stat, true)[0]) return false;
+          for (const ability of slot.abilities) {
+            const iv = training.ivsOf({ ...set, ability }, stat)[0];
+            if (iv >= patch.ivs[stat]) continue;
+            if (await tryChange(slot, { ...patch, ability, ivs: { ...patch.ivs, [stat]: iv } }, best, other)) return true;
+          }
         }
       };
       // A later heal from a move may need the current spreads. Try a single
