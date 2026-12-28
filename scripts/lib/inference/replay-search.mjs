@@ -3528,7 +3528,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!reads(/\.moveSlots\b/)) return reads(/\.happiness\b/) ? [{ happiness: 255 - happiness }] : [];
       const guessed = boxes?.standIns || [], own = moves.filter(m => !guessed.includes(m));
       // Where the guess has none, the move itself fails, a line before that tells its type.
-      const told = turns[diff.turn]?.[diff.index + (diff.expected === line)];
+      // A powered status move prints its own boosts before the type.
+      let at = diff.index + (diff.expected === line);
+      while (turns[diff.turn]?.[at]?.endsWith('|[zeffect]')) at++;
+      const told = turns[diff.turn]?.[at];
       const type = told && /^\|-start\|[^|]*\|typechange\|([^|]+)/.exec(told)?.[1];
       const others = type && own.length < 4 ? [...replayMovePool(dex, formatid, dex.species.get(species).id)].map(id => dex.moves.get(id))
         .filter(m => m.type === type && !moves.includes(m.name)).slice(0, 3).map(m => ({ moves: [m.name, ...own, ...guessed.filter(g => moves.includes(g)).slice(0, 3 - own.length)] })) : [];
