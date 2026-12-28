@@ -5648,12 +5648,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { items, statefulItems, abilities } = scout[pid];
           return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
-        targets: while (agenda.length) {
+        const refine = [];
+        targets: while (agenda.length || refine.length) {
           // A holder can enter and leave without taking or dealing a
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const [task] = agenda.splice(Math.max(0, hit), 1);
+          const [task] = agenda.length ? agenda.splice(Math.max(0, hit), 1) : [refine.shift()];
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
@@ -5664,6 +5665,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
           const started = groups.length;
           let union = task.union;
+          const pieces = task.pieces ??= [];
           while (groups.length) {
             const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
@@ -5700,11 +5702,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
                 count('closed item groups split');
                 groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
                 task.union = union;
-                if (groups.length * 2 <= started) agenda.unshift(task);
+                if (task.retry) refine.unshift(task);
+                else if (groups.length * 2 <= started) agenda.unshift(task);
                 else agenda.push(task);
               }
               continue targets;
             }
+            if (!task.retry) pieces.push({ pool, knowledge: cloneOneKn(read.focusKn) });
             if (!union) union = read.focusKn;
             else uniteKnowledge(union, read.focusKn);
           }
@@ -5715,6 +5719,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           prunedBaseKn.set(pid, bound);
           for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
           count('closed grouped item reads narrowed');
+          // One barely informative group can hide a stronger cut the
+          // others agree on. Split only the weakest groups after all the
+          // first covers. A second union must still cover every item.
+          if (task.retry || spreadsLeft(bound) * 2 < before) continue;
+          const next = [];
+          let kept;
+          for (const { pool, knowledge } of pieces) {
+            if (pool?.length > 1 && spreadsLeft(knowledge) >= spreadsLeft(bound)) {
+              next.push({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
+            } else if (!kept) kept = knowledge;
+            else uniteKnowledge(kept, knowledge);
+          }
+          if (next.length && kept) refine.push({ s, i, pid, abilities, groups: next, union: kept, retry: true });
         }
         count('closed grouped item reads events', eventsNow() - groupEvents);
       }
