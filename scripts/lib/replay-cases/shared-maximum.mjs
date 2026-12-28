@@ -54,7 +54,16 @@ export default async () => {
     [mask(0, 'spe', s => s >= 60), mask(1, 'spe', s => s < 60), mask(1, 'def', d => d < 20)],
     [mask(0, 'def', d => d < 20), mask(1, 'def', d => d >= 20), mask(1, 'spe', s => s >= 60)],
   ]) intersectEVs(split, { pairs: {}, conditional: {}, axes });
-  const vectors = new Set();
+  // An item partition and an IV parity proof can be handed in
+  // separately after a pin. Count their intersection in either order.
+  const parity = { pairs: {}, conditional: {}, axes: [],
+    ivClasses: Array.from({ length: 64 }, (_, n) => n).filter(n => (n & 1) === (n >> 2 & 1)) };
+  const joinedParity = structuredClone(split);
+  intersectEVs(joinedParity, parity);
+  const pinned = { ...evKnowledge(one), ivClasses: parity.ivClasses };
+  intersectEVs(pinned, split);
+  const vectors = new Set(), parityVectors = new Set();
+  let paritySets = 0;
   let sets = 0, joined = 0, same = 0, spreads = 0;
   for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
     const prior = same;
@@ -75,6 +84,13 @@ export default async () => {
       assert.equal(acceptsEVs(linked, evs, nature, actual), fits);
       assert.equal(acceptsEVs(reverse, evs, nature, actual), fits);
       assert.equal(acceptsEVs(split, evs, nature, actual), fits);
+      const both = fits && h % 2 === d % 2;
+      assert.equal(acceptsEVs(joinedParity, evs, nature, actual), both);
+      assert.equal(acceptsEVs(pinned, evs, nature, actual), both);
+      if (both) {
+        parityVectors.add(JSON.stringify(evs));
+        paritySets++;
+      }
       if (fits) {
         vectors.add(JSON.stringify(evs));
         joined++;
@@ -87,6 +103,11 @@ export default async () => {
   assert.equal(evSets(linked), joined);
   assert.equal(evSets(reverse), joined);
   assert.equal(evSets(split), joined);
+  assert(paritySets > 0 && paritySets < joined);
+  for (const kn of [joinedParity, pinned]) {
+    assert.equal(evSets(kn), paritySets);
+    assert.equal(evSummary(kn).spreads, parityVectors.size);
+  }
   assert.deepEqual(evSummary(split), evSummary(linked));
   assert.deepEqual(evSummary(reverse), evSummary(linked));
   assert.equal(evSummary(linked).spreads, vectors.size);
@@ -117,7 +138,7 @@ export default async () => {
 
   // HP and Defence IVs must agree in parity as well as sharing one
   // maximum across the hits. Compare to the direct enumeration above.
-  one.ivClasses = Array.from({ length: 64 }, (_, n) => n).filter(n => (n & 1) === (n >> 2 & 1));
+  one.ivClasses = parity.ivClasses;
   assert(same > 0 && same < sets);
   assert.equal(evSets(one), same);
   assert.equal(evSummary(one).spreads, spreads);
