@@ -13,10 +13,12 @@ export default async ({ played }) => {
     [{ species: 'Zamazenta', ability: 'Dauntless Shield', moves: ['Substitute', 'Iron Defense'], evs: { hp, spe: 252 } }],
     [{ species: 'Tropius', gender: 'F', ability: 'Harvest', moves: ['Substitute', 'Giga Drain', 'Body Slam'], evs: { hp: own, spa, spe: 4 } }],
   ], ['team 1', 'team 1'], [['move 1', 'move 1'], ...prior.map(m => ['move 2', 'move ' + m]), ['move 2', 'move 2']], 0, seed);
+  const history = (game, turn) => ({
+    game, turn, turns: splitTurns(battleLines(game.observed)),
+    slots: game.sets.map(([set], s) => ({ s, i: 0, side: 'p' + (s + 1), name: set.species })),
+  });
   const read = async (hp, own, spa, seed, prior = [2]) => {
-    const game = play(hp, own, spa, seed, prior);
-    const slots = game.sets.map(([set], s) => ({ s, i: 0, side: 'p' + (s + 1), name: set.species }));
-    const turns = splitTurns(battleLines(game.observed)), turn = 2 + prior.length;
+    const { game, slots, turns, turn } = history(play(hp, own, spa, seed, prior), 2 + prior.length);
     const index = turns[turn].findIndex(x => x.includes('[from] drain'));
     const { hits, lines } = await readHits({ built: game }, slots, turns, 0,
       { turn, index, expected: turns[turn][index], actual: turns[turn][index] });
@@ -30,7 +32,7 @@ export default async ({ played }) => {
   assert(!a.hit.exact.amounts(ratio).flat().includes(b.healed));
   assert(a.hit.exact.amounts(ratio, [], 1, b.hit.max).flat().includes(b.healed));
 
-  const refit = async (before, after) => {
+  const refit = async (before, after, rolledBefore = true) => {
     const { turn, slots, turns } = after;
     assert.deepEqual(before.turns.slice(0, turn), turns.slice(0, turn));
     assert.notDeepEqual(before.turns[turn], turns[turn]);
@@ -41,13 +43,25 @@ export default async ({ played }) => {
     const rolls = fittingRolls(lines, built.dice);
     assert(rolls);
     assert.deepEqual(fittingRolls(lines, built.dice), rolls);
-    assert(Object.values(rolls.turns).every(t => t >= 2 && t < turn));
+    assert(Object.values(rolls.turns).every(t => t >= 2 && (rolledBefore ? t < turn : t === turn)));
     const pins = { ...built.pins, turns: { ...built.pins.turns, ...rolls.turns }, subs: { ...built.pins.subs, ...rolls.subs } };
     const again = await reconstruct({ ...after.game, packedTeams, pins,
       fixedReadings: true, stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 0 });
     assert(again.report.complete);
     assert.deepEqual(again.pins.subs, pins.subs);
   };
+  // The first drain changes the user's display before the cover
+  // breaks. No earlier hit or other HP display can supply this roll.
+  await refit(await read(148, 172, 0, '1,2,3,1', []), await read(148, 172, 0, '1,2,3,4', []), false);
+  // The same hidden roll can be visible only through recoil.
+  const recoil = seed => {
+    const game = played('gen3ou', [
+      [{ species: 'Skarmory', gender: 'M', ability: 'Keen Eye', nature: 'Impish', moves: ['Substitute', 'Spikes'], evs: { hp: 252, def: 252 } }],
+      [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp: 4, atk: 252 } }],
+    ], ['move 1', 'move 2'], [['move 2', 'move 1']], 0, seed);
+    return history(game, 2);
+  };
+  await refit(recoil('1,2,3,1'), recoil('1,2,3,7'), false);
   // The earlier roll was hidden behind the same displayed heal.
   await refit(await read(148, 172, 0, '1,2,3,6'), await read(148, 172, 0, '1,2,3,3'));
   // Neither of two earlier hits showed any HP at all.

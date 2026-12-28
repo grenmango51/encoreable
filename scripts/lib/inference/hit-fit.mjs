@@ -1023,6 +1023,14 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, proje
   };
 }
 
+// A hit that leaves the Substitute up still has a roll. Its only
+// visible consequence can be the HP lost or gained by the attacker.
+function sharedCover(line) {
+  const shared = { hit: line.cover, sign: Math.sign(line.by) };
+  const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
+  return { ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) };
+}
+
 // The simulator logs no HP for a Substitute. Give its hits a separate
 // history just for fitting rolls. A heal on the way uses the same die,
 // and the last heal uses what was left, as on a knockout.
@@ -1045,9 +1053,7 @@ function withCover(lines, end = lines.at(-1)) {
       const left = { ...base, last, now: 0 };
       out.push(left, { ...line, left, ofRest: { sharesOf } });
     } else if (line.cover?.maker === who) {
-      const shared = { hit: line.cover, sign: Math.sign(line.by) };
-      const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
-      out.push({ ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) });
+      out.push(sharedCover(line));
     } else out.push(line);
   }
   return out;
@@ -1068,16 +1074,23 @@ export function coveredHistory(lines, who) {
  * all, or where no rolls do. `under` says what the same hits do at other spreads.
  */
 export function fittingRolls(lines, dice, refused = new Set(), under = null) {
-  if (!under && lines.at(-1)?.remainder) lines = withCover(lines);
-  const used = new Set(), faces = new Map();
-  for (const { hit } of lines) {
+  const last = lines.at(-1), live = last?.cover && last.cover.amount < last.cover.behind;
+  if (live) lines = lines.with(-1, sharedCover(last));
+  else if (!under && last?.remainder) lines = withCover(lines);
+  // Long replays try many spreads against the same history. Look up
+  // only the rolls at this hit, keeping the draw order for repeated hits.
+  const draws = Map.groupBy((dice || []).filter(d => !d.chance && d.from === ROLLS && d.to === -1), d => d.at);
+  const used = new Set(), faces = new Map(), struckBy = new Map();
+  for (const line of lines) {
+    if (line.hit && !struckBy.has(line.hit)) struckBy.set(line.hit, line.who);
+    const hit = live && line === lines.at(-1) ? line.cover : line.hit;
     if (hit?.rolledAt == null) continue;
-    hit.die = dice?.find(d => !used.has(d) && d.at === hit.rolledAt && !d.chance && d.from === ROLLS && d.to === -1 &&
+    hit.die = draws.get(hit.rolledAt)?.find(d => !used.has(d) &&
       (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02));
     if (!hit.die) continue;
     used.add(hit.die);
     faces.set(hit.die, hit.die.value);
-    const times = simplest(hit.amount / hit.rolled, (hit.amount + 1) / hit.rolled), [amounts] = hit.raw && amountsOf(hit)?.(1) ? [amountsOf(hit)(1)] : [];
+    const times = simplest(hit.amount / hit.rolled, (hit.amount + 1) / hit.rolled), amounts = hit.raw && amountsOf(hit)?.(1);
     const exact = amounts?.[hit.die.value] === hit.amount && amounts;
     hit.onFace = face => face === hit.die.value ? hit.amount : exact ? exact[face] : Math.floor(Math.floor(hit.base * (100 - face) / 100) * times + 1e-6);
   }
@@ -1249,7 +1262,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   // roll has to suit both.
   const tied = new Map(), both = new Map();
   for (const { hit, back, shared: share, who } of lines) {
-    const shared = back || !hit && share, die = shared?.hit?.die, struck = die && lines.find(x => x.hit === shared.hit)?.who;
+    const shared = back || !hit && share, die = shared?.hit?.die, struck = die && struckBy.get(shared.hit);
     if (struck && struck !== who && [struck, who].every(x => alone.has(groups.get(x)))) tied.set(die, [struck, who]);
   }
   // Those with the most of them are followed together, as long as few enough HP go together.
