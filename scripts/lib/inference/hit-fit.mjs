@@ -572,22 +572,30 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (fit.length) halves[sign] = fit;
     }
     for (const line of lines) {
-      const { last, turn, index, back } = line, shared = back || !line.hit && line.shared, hit = shared?.hit || line.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
+      // A hit on an intact Substitute still has a visible share.
+      // Its roll must leave the Substitute up and print the recoil
+      // or drain, even though no line shows the target's HP.
+      const live = line === lines.at(-1) && line.cover && line.cover.amount < line.cover.behind;
+      const { last, turn, index, back } = line, shared = back || !line.hit && line.shared || live && sharedCover(line).shared;
+      const hit = shared?.hit || line.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
       if (!was || !is) continue;
       const [raises, against] = hit.reads;
       if (shared) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = partOf(line, hit, shared.sign > 0), full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
-        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit, x => [step(x)].flat().map(Math.abs));
+        const change = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign));
+        const step = line.part = live ? amount => amount < hit.behind ? change(amount) : [] : change;
+        const amounts = hit.raw && hit.roll && amountsOf(hit, x => [step(x)].flat().map(Math.abs));
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
-          ...(amounts && is[1] > 0 && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
+          ...(amounts && is[1] > 0 && { exact: { of: dealt && `${dealt.turn}|${dealt.index}`, room: max => {
             const [was, is] = [wholes(last, max), wholes(line, max)];
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
           }, amounts } }) });
         // It is a share of the same roll the hit had, so whatever that one was, the
         // two lines say how many times the one maximum is the other.
-        const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
+        if (!dealt) continue;
+        const [had, left] = [dealt.last, dealt].map(x => x && behind(x));
         if (had && left && had[1] > left[0]) {
           found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
             given: { slot: owners.get(hit.target), value: hit.max }, top: (had[1] - left[0]) * hit.max * shared.part,
@@ -1026,9 +1034,9 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, proje
 // A hit that leaves the Substitute up still has a roll. Its only
 // visible consequence can be the HP lost or gained by the attacker.
 function sharedCover(line) {
-  const shared = { hit: line.cover, sign: Math.sign(line.by) };
+  const shared = { hit: line.cover, sign: Math.sign(line.by), part: Math.abs(line.by) / line.cover.amount };
   const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
-  return { ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) };
+  return { ...line, shared, part: line.part || raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) };
 }
 
 // The simulator logs no HP for a Substitute. Give its hits a separate
