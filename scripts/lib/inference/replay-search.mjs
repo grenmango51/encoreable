@@ -4302,6 +4302,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
           const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
           if (further()) return made;
+          // A guessed late move can put the flinch after a knockout.
+          // Refit Speed for the moves actually shown with this item.
+          const moves = held && !target.pinned && got[1] === 'move' && got[2] !== want[2] && withoutFillers(held);
+          if (moves && !done()) {
+            const trimmed = await test(replace(trial.sets, target, { moves }), trial);
+            if (trimmed && better(trimmed.score, next.score)) next = trimmed;
+            if (trimmed && !further()) await placed({ trial: trimmed, moved: own.moved });
+            if (further()) return made;
+          }
           if (step) made.push(step);
         }
       }
