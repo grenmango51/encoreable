@@ -5813,7 +5813,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Recoil or drain on an intact Substitute can require the hit
       // the user just took to leave a different exact HP.
       const live = last?.cover && last.cover.amount < last.cover.behind && last.last?.hit;
-      if (!last?.slot || (giver ? !giver.slot : !training.evs || !live && !fittedCovers.has(last.slot))) return;
+      if (giver ? !last.slot || !giver.slot : !training.evs || !live && !fittedCovers.has(last?.slot)) return;
       const own = read.lines.filter(line => line.who === last.who);
       if (giver && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
       const history = { lines: coveredHistory(own, last.who) };
@@ -5823,9 +5823,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = await testFit(model, both, start, sets);
         return Boolean(trial && reach(trial) || done());
       };
-      // Only after the joint fit has moved us forward, preserve
-      // its maxima through a later hit or recovery. Try the attack
-      // below its uninvested value too, through the legal IVs.
+      // Preserve the maxima while changing the hit. After a joint
+      // fit try even lower attack values through the legal IVs.
       if (!giver) {
         const hit = own.findLast(line => line.hit)?.hit;
         for (const [i, read] of (hit?.reads || []).entries()) {

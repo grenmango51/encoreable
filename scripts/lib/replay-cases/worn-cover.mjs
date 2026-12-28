@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { clearCensus, takeCensus } from '../inference/census.mjs';
 import { fittingRolls, readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, splitTurns } from '../reconstruct.mjs';
 
 const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
-export default async ({ played }) => {
+export default async ({ played, searchReplay }) => {
   // The first drain prints the same HP on two spreads. The second
   // takes the rest of the Substitute and distinguishes the two.
   const play = (hp, own, spa, seed = '1,2,3,2', prior) => played('gen9ou', [
@@ -62,6 +63,21 @@ export default async ({ played }) => {
     return history(game, 2);
   };
   await refit(recoil('1,2,3,1'), recoil('1,2,3,7'), false);
+  // The first hit leaves the same 80% in both trials. The known
+  // attacker's recoil distinguishes the exact HP after the first hit.
+  const strike = played('gen3ou', [
+    [{ species: 'Skarmory', gender: 'M', ability: 'Keen Eye', nature: 'Impish', moves: ['Substitute', 'Drill Peck'], evs: { hp: 252, atk: 32, def: 220 } }],
+    [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp: 252, atk: 252 } }],
+  ], ['move 1', 'move 2'], [...Array.from({ length: 14 }, () => ['move 1', 'move 2']), ['move 2', 'move 1']], 0, '1,2,3,1');
+  for (const set of strike.sets.flat()) set.level = 100;
+  Object.assign(strike.sets[0][0].evs, { atk: 0, def: 252 });
+  clearCensus();
+  const start = await searchReplay({ ...strike, known: [false, true] }, null, { opening: 1 });
+  assert(start.built.report.diffs[0].expected.includes('[from] Recoil'));
+  const { built, work } = await start.more(() => true);
+  assert(built.report.complete && work.rebuilds <= 3, JSON.stringify(built.report.diffs[0]));
+  assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
+
   // The earlier roll was hidden behind the same displayed heal.
   await refit(await read(148, 172, 0, '1,2,3,6'), await read(148, 172, 0, '1,2,3,3'));
   // Neither of two earlier hits showed any HP at all.
