@@ -12878,13 +12878,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // items. It must not displace a later, cheaper attacker's reading.
   const forTyped = preparationBudget(), forListener = preparationBudget();
   const forMiss = preparationBudget(), forHealth = preparationBudget();
-  const forModifiedMove = preparationBudget();
+  const forModifiedMove = preparationBudget(), forFirstHit = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
     const fixedDamage = !!hit.move.damage;
     if (fixedDamage && target.kn.known) return;
-    let budget = hit.modifiedMove ? forModifiedMove :
+    let budget = hit.modifiedMove ? (hit.move.multihit ? forFirstHit : forModifiedMove) :
       knockout ? forKnockout : fixedDamage ? forFixed : target.kn.known ? forAttacker : forDefender;
     const participant = target.kn.known ? byPokemon.get(hit.source) : target;
     if (!participant || participant.kn.known || (target.kn.known && !target.exact)) return;
@@ -13175,9 +13175,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const fixedDamage = !face && !draws.length && !!move.damage && !!reader.fixedDamage;
     const knockout = !collect && !reader.outgoing && target.hp <= real;
     if ((!face && !fixedDamage) || (knockout && reader.proposing) || hit.blockedBySub || source === target ||
-        move.isZ || move.isMax || (move.multihit && !reader.outgoing) || move.noFaint ||
+        move.isZ || move.isMax || move.noFaint ||
         (move.spreadHit && !reader.repeatHit) ||
         move.damageCallback || (move.damage && !fixedDamage) || move.ohko || move.onDamage) return;
+    // At the first impact no earlier hit can have changed either
+    // participant. Require the simulator to repeat the preparation
+    // under every assignment and stop before the second impact.
+    if (move.multihit && !reader.outgoing) {
+      if (!training || reader.proposing || fixedDamage || source.transformed || move.hit !== 1 ||
+          !Number.isInteger(move.multihit) || move.multihit !== battle.dex.moves.get(move.id).multihit ||
+          move.onModifyMove || move.onModifyType || !prepLooked?.start ||
+          prepLooked.hits !== 1 || prepLooked.spreads !== 1) return;
+      if (!collect) return storedAlternatives({ ...hit, modifiedMove: true }, knockout);
+    }
     // A changed type, category or power cannot be taken from the rebuilt
     // move. Rewind through the simulator's callbacks under every hidden
     // assignment. A power callback may take the known user's own inputs,
