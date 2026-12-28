@@ -439,14 +439,6 @@ function gen3(lines) {
     if (out[i].startsWith('|turn|')) { turn++; began = i; }
     const delayed = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(out[i]);
     if (delayed && Dex.forGen(3).moves.get(delayed[2]).flags?.futuremove) {
-      // A replacement request can publish the last move before the
-      // simulator appends the delayed attack's miss to it.
-      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed[1]) {
-        const last = out.findLastIndex((line, j) => j < i && j > began && /^\|(?:move|-anim)\|/.test(line));
-        if (last >= 0 && !out[last].includes('|[miss]') && out.slice(last + 1, i).some(line => line.startsWith('|switch|'))) {
-          out[last] += '|[miss]';
-        }
-      }
       const hit = from(out, i + 1, line => /^\|-(?:supereffective|resisted|crit)\|/.test(line)), fell = /^\|-damage\|([^|]*)\|0 fnt$/.exec(out[hit])?.[1];
       if (sooner && fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
         out.splice(hit + 1, 2, out[hit + 2], out[hit + 1]);
@@ -1274,6 +1266,23 @@ function thrown(lines) {
   });
 }
 
+// A replacement request can publish the last move before the
+// simulator appends the delayed attack's miss to it.
+function missedAfterSwitch(lines) {
+  let out = lines;
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].startsWith('|-miss|')) continue;
+    const [, target, move] = /^\|-end\|([^|]+)\|move: ([^|]+)$/.exec(lines[i - 1]) || [];
+    if (!target || lines[i].split('|')[3] !== target || !Dex.moves.get(move).flags.futuremove) continue;
+    const last = lines.findLastIndex((line, j) => j < i && /^\|(?:turn|move|-anim)\|/.test(line));
+    if (last < 0 || lines[last].startsWith('|turn|') || out[last].includes('|[miss]') ||
+        !lines.slice(last + 1, i).some(line => line.startsWith('|switch|'))) continue;
+    if (out === lines) out = lines.slice();
+    out[last] += '|[miss]';
+  }
+  return out;
+}
+
 // Until 14 March 2024 an Upper Hand asked whether it met anything only after its target's
 // immunity: against one that had come in or moved already it fails before that now.
 const ASKED_LATE = Date.UTC(2024, 2, 15);
@@ -1310,5 +1319,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

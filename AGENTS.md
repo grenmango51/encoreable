@@ -33,7 +33,7 @@ of voluntary switches, read by the two leaving the field. It follows the clauses
 the silent lines that only some versions print and that tell nothing new (`UNTOLD`). `inTodaysLines` in
 `scripts/lib/older-logs.mjs` does what needs the lines around one: it puts back what an effect announces today, and
 brings what older versions printed at another time (an ability change, a stat item, the cost of Steel Beam, much of Gen 3)
-to the place it has today. In Gen 3 a replacement request can publish the last move before
+to the place it has today. A replacement request can publish the last move before
 a delayed miss annotates it. The reader restores that tag and the search can revisit the
 draw across the switch. A silent release restored to an older Gen 3 log
 can trade places with a heal when Showdown prints both. In older Gen 9 singles
