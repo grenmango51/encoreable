@@ -29,6 +29,7 @@ export function evKnowledge(training, known = false) {
 }
 
 export function intersectEVs(kn, other) {
+  if (other.ivClasses) kn.ivClasses = kn.ivClasses ? kn.ivClasses.filter(n => other.ivClasses.includes(n)) : other.ivClasses;
   if (other.axes) kn.axes = [...(kn.axes || []), ...other.axes];
   // A fresh pin can add a different link. Keep the existing link if
   // the two questions concern different stats or different inputs.
@@ -149,7 +150,32 @@ function profilesOf(kn) {
       }
     }
   }
-  return result;
+  if (!kn.ivClasses) return result;
+  // Within one nature and maximum the type can still couple IVs.
+  // Merge two disjoint classes differing in just one coordinate.
+  // Every assignment has a single profile, so evSets can add them.
+  let classes = kn.ivClasses.map(n => STAT_IDS.map((_, j) => n >> j & 1));
+  for (const [j] of STAT_IDS.entries()) {
+    const groups = new Map();
+    for (const row of classes) {
+      const both = row.with(j, 2), key = both.join();
+      groups.set(key, groups.has(key) ? both : row);
+    }
+    classes = [...groups.values()];
+  }
+  const parities = new Map();
+  const select = (row, value) => {
+    if (value === 2) return row;
+    if (!parities.has(row)) parities.set(row, []);
+    return parities.get(row)[value] ||= Uint32Array.from({ length: kn.cap + 1 },
+      (_, i) => (row?.[i] ?? allIVs) & (value ? 0xaaaaaaaa : 0x55555555));
+  };
+  return result.flatMap(p => classes.flatMap(group => {
+    const row = statsWith((s, j) => select(p.row[s], group[j]));
+    const min = statsWith(s => row[s]?.findIndex(Boolean) ?? 0);
+    const cost = STAT_IDS.reduce((sum, s) => sum + (min[s] < 0 ? Infinity : min[s]), 0);
+    return cost <= kn.budget ? [{ names: p.names, row, min, cost }] : [];
+  }));
 }
 
 // A link keeps the HP maximum and one other stored stat together.
@@ -284,6 +310,13 @@ function acceptsSet(kn, evs, nature, ivs) {
 
 export function acceptsEVs(kn, evs, nature = null, ivs = null) {
   if (!evs || STAT_IDS.reduce((sum, s) => sum + (evs[s] ?? 0), 0) > kn.budget) return false;
+  // A complete set belongs to exactly one class. Test it directly
+  // before asking the existing tables about the exact IVs.
+  if (ivs && kn.ivClasses) {
+    const n = STAT_IDS.reduce((n, s, j) => n | (((ivs[s] ?? kn.ivCap) & 1) << j), 0);
+    if (!kn.ivClasses.includes(n)) return false;
+    kn = { ...kn, ivClasses: null, axes: kn.axes?.length ? kn.axes : null };
+  }
   const exact = nature && ivs && kn.axes?.length ? acceptsSet(kn, evs, nature, ivs) : undefined;
   if (exact !== undefined && !globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS) return exact;
   const answer = profilesOf(kn).some(({ names, row }) => {
@@ -329,7 +362,7 @@ export function evSeeds(kn, evs, preferred, ivs) {
 
 // For each value, the bit set names the profiles that can still afford
 // it when the other five stats take their least expensive allowed EVs.
-function evDomains(kn) {
+function evDomains(kn, counting = false) {
   const profiles = profilesOf(kn);
   const masks = statsWith(() => kn.axes ? Array(kn.cap + 1).fill(0n) : new Uint32Array(kn.cap + 1));
   // A profile per HP input makes thousands of them. Mark those in words, and
@@ -337,15 +370,22 @@ function evDomains(kn) {
   const words = Math.ceil(profiles.length / 32);
   const marks = kn.axes && statsWith(() => new Uint32Array((kn.cap + 1) * words));
   const ivs = statsWith(() => 0);
+  // Spending already checks the total budget. With IV classes, cutting
+  // every row at the room its other five minima leave makes thousands
+  // of distinct masks for identical rows. Apply that cut to the
+  // marginal values only. A complete affordable vector meets it anyway.
+  const affordable = counting && kn.ivClasses && statsWith(() => new Uint8Array(kn.cap + 1));
   const link = !kn.axes && kn.link && linkedDomains(kn, profiles, masks, ivs);
   for (const [i, { row, min, cost }] of profiles.entries()) {
     for (const s of link?.other || STAT_IDS) {
       const last = Math.min(kn.cap, kn.budget - cost + min[s]), mine = row[s];
       const into = marks ? marks[s] : masks[s], width = marks ? words : 1, at = marks ? i >> 5 : 0;
-      for (let ev = min[s]; ev <= last; ev++) {
+      for (let ev = min[s]; ev <= (affordable ? kn.cap : last); ev++) {
         const kept = mine ? mine[ev] : allIVs;
         if (!kept) continue;
         into[ev * width + at] |= 1 << i;
+        if (ev > last) continue;
+        if (affordable) affordable[s][ev] = 1;
         ivs[s] |= kept;
       }
     }
@@ -354,7 +394,7 @@ function evDomains(kn) {
     const row = Array.from(marks[s].subarray(ev * words, (ev + 1) * words), n => n.toString(16).padStart(8, '0'));
     masks[s][ev] = BigInt('0x' + row.reverse().join(''));
   }
-  const values = statsWith(s => sequence(kn.cap + 1).filter(v => masks[s][v]));
+  const values = statsWith(s => sequence(kn.cap + 1).filter(v => affordable ? affordable[s][v] : masks[s][v]));
   return { profiles, masks, ivs, values, link };
 }
 
@@ -453,13 +493,14 @@ function evCount(kn, { profiles, masks, link }) {
   const empty = () => new Float64Array(kn.budget + 1);
   // Every EV of a stat added to each state. Consecutive investments
   // that leave a state the same profiles add one sliding window.
-  const spend = (counts, row, reduce) => {
+  const spend = (counts, row, reduce, last = false) => {
     const next = new Map(), classes = [];
     for (let ev = 0; ev <= kn.cap; ev++) if (!ev || row[ev] !== row[ev - 1]) classes.push(ev);
     for (const [before, ways] of counts) {
+      const compatible = j => last ? !!(before & row[j]) : before & row[j];
       for (let i = 0; i < classes.length;) {
-        const first = classes[i], after = before & row[first];
-        do i++; while (i < classes.length && (before & row[classes[i]]) === after);
+        const first = classes[i], after = compatible(first);
+        do i++; while (i < classes.length && compatible(classes[i]) === after);
         if (!after) continue;
         const end = classes[i] ?? kn.cap + 1;
         const key = reduce ? reduce(after) : after;
@@ -486,11 +527,15 @@ function evCount(kn, { profiles, masks, link }) {
       }
     }
     for (const s of link.other) counts = spend(counts, masks[s]);
-  } else if (!kn.axes) {
+  } else if (!kn.axes || kn.ivClasses) {
     const start = empty();
     start[0] = 1;
-    counts.set(bit(profiles.length) - 1, start);
-    for (const s of STAT_IDS) counts = spend(counts, masks[s]);
+    counts.set(kn.axes ? storedBit(profiles.length) - 1n : bit(profiles.length) - 1, start);
+    // Spend the most discriminating row last. With no stats left
+    // to check, any nonempty mask is equivalent to any other.
+    const order = STAT_IDS.map(s => ({ row: masks[s], size: kn.ivClasses && new Set(masks[s]).size }));
+    if (kn.ivClasses) order.sort((a, b) => a.size - b.size);
+    for (const [i, { row }] of order.entries()) counts = spend(counts, row, null, i === order.length - 1);
   } else {
     // Fix the HP investment and spend on every stat whose hits depend
     // on that maximum. Then only the nature and non-HP links matter.
@@ -567,13 +612,20 @@ function evCount(kn, { profiles, masks, link }) {
 export function evSets(kn) {
   const { cap, ivCap, budget } = kn, full = { ways: new Float64Array(cap + 1).fill(ivCap + 1) };
   const kept = new Map([[undefined, full]]);
+  const byCounts = kn.ivClasses && new Map();
   const waysOf = row => {
     if (!kept.has(row)) {
-      kept.set(row, { ways: Float64Array.from({ length: cap + 1 }, (_, ev) => {
+      const ways = Float64Array.from({ length: cap + 1 }, (_, ev) => {
         let left = 0;
         for (let mask = row[ev]; mask; mask = (mask & (mask - 1)) >>> 0) left++;
         return left;
-      }) });
+      });
+      // Disjoint parity masks can leave identical numbers of IVs at
+      // every EV. Count that product once across the classes.
+      const key = byCounts && String.fromCharCode(...ways);
+      const entry = byCounts?.get(key) || { ways };
+      byCounts?.set(key, entry);
+      kept.set(row, entry);
     }
     return kept.get(row);
   };
@@ -607,7 +659,7 @@ export function evSets(kn) {
 }
 
 export function evSummary(kn) {
-  const domains = evDomains(kn);
+  const domains = evDomains(kn, true);
   const ivs = statsWith(s => bounds(sequence(kn.ivCap + 1).filter(iv => domains.ivs[s] & bit(iv))));
   const natures = [...new Set(domains.profiles.filter(p => p.cost <= kn.budget).flatMap(p => p.names).filter(Boolean))];
   return {
@@ -731,6 +783,51 @@ export function healthDisplays(mon, exact, max) {
     }
     return displays;
   } finally { Object.assign(mon, saved); }
+}
+
+// In Gen 3 the validator requires the IV-derived type. The attack's
+// printed effectiveness can constrain it even when its power, category,
+// item and the damage roll are all unknown. Read only direct hits on
+// unchanged types and keep every type with the same Dex answer.
+function readTypes({ battle, view, byIdent, events }) {
+  const { dex } = battle;
+  if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') ||
+    view.some(({ line }) => /^\|(?:-transform|detailschange|-formechange|replace)\||\|-start\|[^|]*\|type(?:add|change)\b/.test(line))) return;
+  const possibilities = new Map();
+  let turn = 0;
+  for (const [i, { line }] of view.entries()) {
+    const [, kind, who, name, target, from] = line.split('|');
+    if (kind === 'turn') turn = Number(who);
+    // A volatile can waive a natural immunity even at the same types.
+    if (kind === '-start' && dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity) return;
+    if (kind !== 'move' || from || !target) continue;
+    const move = dex.moves.get(name);
+    if (!/\.hpType\b/.test(String(move.onModifyMove))) continue;
+    const named = id => byIdent.get(`${identSide(id)}:${identName(id)}`);
+    const user = named(who), foe = named(target);
+    if (!user || user.kn.known || !foe || user === foe) continue;
+    const next = view[i + 1]?.line;
+    const effect = next === '|-supereffective|' + target ? 1 : next === '|-resisted|' + target ? -1 :
+      next?.startsWith('|-damage|' + target + '|') && !next.includes('|[from]') ? 0 : null;
+    if (effect === null) continue;
+    const { types } = foe.startSpecies;
+    const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
+      // The type input is the parity of each IV. Ask Showdown for
+      // the type of each class, including every way to get one type.
+      const ivs = statsWith((s, j) => n >> j & 1);
+      return { n, type: dex.getHiddenPower(ivs).type };
+    });
+    const rows = all.filter(({ type }) => (move.ignoreImmunity || dex.getImmunity(type, types)) &&
+      Math.sign(dex.getEffectiveness(type, types)) === effect);
+    possibilities.set(user, { rows, turn, name });
+  }
+  for (const [rec, { rows, turn, name }] of possibilities) {
+    if (!rows.length || rows.length === 1 << STAT_IDS.length) continue;
+    const { kn } = rec, before = evSummary(kn);
+    kn.ivClasses = rows.map(r => r.n);
+    kn.axes ||= [];
+    events.push({ turn, what: `${rec.name}'s ${name} typing`, cuts: [cut(rec, before)] });
+  }
 }
 
 // A percentage, exact fraction or pixel bar is evidence only when the
@@ -2020,6 +2117,7 @@ function readTraining(context) {
         });
       }
       heldLinks(heldStats, refused, events, battle.turn);
+      readTypes(context);
     },
     result: () => ({ checks, events, refused, hiddenTaint: tainted() }),
   };
@@ -2193,6 +2291,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       delete kn.initialStats;
       delete kn.link;
       delete kn.axes;
+      delete kn.ivClasses;
       Object.assign(kn, evKnowledge(training, kn.known));
     }
   }

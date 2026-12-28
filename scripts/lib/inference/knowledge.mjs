@@ -1263,9 +1263,13 @@ export function spreadCount(keys, dom, ties = {}) {
   let total = 0;
   let spent = 0;
   const oneTied = tied.length === 1 ? ties[tied[0]] : null;
+  const twoTied0 = tied.length === 2 ? ties[tied[0]] : null;
+  const twoTied1 = tied.length === 2 ? ties[tied[1]] : null;
   const oneW0 = oneTied ? words[0][0] : 0;
   const oneW1 = oneTied ? words[0][1] : 0;
-  let prevRoom = -1, prevLo = -1, prevHi = -1, prevGot = null;
+  const twoW00 = twoTied0 ? words[0][0] : 0, twoW01 = twoTied0 ? words[0][1] : 0;
+  const twoW10 = twoTied1 ? words[1][0] : 0, twoW11 = twoTied1 ? words[1][1] : 0;
+  let prevRoom = -1, prevLo = -1, prevHi = -1, prevLo1 = -1, prevHi1 = -1, prevGot = null;
   for (const k of keys) {
     const room = BUDGET - KEY_SUM[k];
     if (room < 0) continue;
@@ -1276,8 +1280,9 @@ export function spreadCount(keys, dom, ties = {}) {
     }
     let got;
     if (oneTied) {
-      const lo = (oneTied[2 * k] & oneW0) >>> 0;
-      const hi = oneTied[2 * k + 1] & oneW1;
+      const idx = k << 1;
+      const lo = (oneTied[idx] & oneW0) >>> 0;
+      const hi = oneTied[idx + 1] & oneW1;
       if (room === prevRoom && lo === prevLo && hi === prevHi && prevGot) {
         got = prevGot;
       } else {
@@ -1295,15 +1300,39 @@ export function spreadCount(keys, dom, ties = {}) {
         }
         prevRoom = room; prevLo = lo; prevHi = hi; prevGot = got;
       }
+    } else if (twoTied0) {
+      const idx = k << 1;
+      const lo0 = (twoTied0[idx] & twoW00) >>> 0;
+      const hi0 = twoTied0[idx + 1] & twoW01;
+      const lo1 = (twoTied1[idx] & twoW10) >>> 0;
+      const hi1 = twoTied1[idx + 1] & twoW11;
+      if (room === prevRoom && lo0 === prevLo && hi0 === prevHi && lo1 === prevLo1 && hi1 === prevHi1 && prevGot) {
+        got = prevGot;
+      } else {
+        const sig = `${room}|${lo0},${hi0}|${lo1},${hi1}`;
+        got = memo.get(sig);
+        if (!got) {
+          const own = sums([wordValues(lo0, hi0), wordValues(lo1, hi1)]);
+          got = [0, 0];
+          for (let x = 0; x < own.length; x++) {
+            if (!own[x] || x > room) continue;
+            got[0] += own[x] * upTo[Math.min(room - x, upTo.length - 1)];
+            if (room - x < flat.length) got[1] += own[x] * flat[room - x];
+          }
+          memo.set(sig, got);
+        }
+        prevRoom = room; prevLo = lo0; prevHi = hi0; prevLo1 = lo1; prevHi1 = hi1; prevGot = got;
+      }
     } else {
+      const idx = k << 1;
       let sig = `${room}`;
       for (let j = 0; j < tied.length; j++) {
         const t = ties[tied[j]];
-        sig += `|${(t[2 * k] & words[j][0]) >>> 0},${t[2 * k + 1] & words[j][1]}`;
+        sig += `|${(t[idx] & words[j][0]) >>> 0},${t[idx + 1] & words[j][1]}`;
       }
       got = memo.get(sig);
       if (!got) {
-        const own = sums(tied.map((s, j) => wordValues((ties[s][2 * k] & words[j][0]) >>> 0, ties[s][2 * k + 1] & words[j][1])));
+        const own = sums(tied.map((s, j) => wordValues((ties[s][idx] & words[j][0]) >>> 0, ties[s][idx + 1] & words[j][1])));
         got = [0, 0];
         for (let x = 0; x < own.length; x++) {
           if (!own[x] || x > room) continue;

@@ -31,7 +31,7 @@ function otherFormeMoves(dex, formatid, speciesid) {
 
 // A mod can host both ladders. In particular Champions species that do
 // not appear in its regional Dex may have an empty default move pool.
-export function replayMovePool(dex, formatid, speciesid) {
+export function replayMovePool(dex, formatid, speciesid, { historical = true } = {}) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
   if (rules.has('natdexmod')) {
@@ -45,6 +45,18 @@ export function replayMovePool(dex, formatid, speciesid) {
       if (expanded) for (const move of dex.moves.all()) if (move.isNonstandard === 'Past') learned.add(move.id);
       const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid);
       for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+    }
+  }
+  // The Champions National Dex learnability hook also consults the
+  // main generation. Its historical sources need not be present in
+  // the mod's own learnset, even for species common to both.
+  if (historical && rules.has('natdexmod') && rules.checkCanLearn) {
+    const past = dex.mod('gen' + dex.gen);
+    const species = dex.species.get(speciesid), validator = TeamValidator.get(formatid);
+    if (past !== dex && past.species.get(speciesid).exists) {
+      for (const id of past.species.getMovePool(speciesid, true)) {
+        if (!pool.has(id) && !rules.checkCanLearn[0].call(validator, dex.moves.get(id), species, validator.allSources(species), {})) pool.add(id);
+      }
     }
   }
   const other = otherFormeMoves(dex, formatid, speciesid);
@@ -372,7 +384,8 @@ function legalFillers(validator, team) {
   const valid = team => !validator.validateTeam(team.map(set => ({
     ...copySet(set), nature: 'Serious', evs: { hp: 1 },
   })))?.length;
-  if (!team.some(m => m.boxes.standIns.length) || valid(team)) return team;
+  const optional = set => set.item && set.boxes.item === 'assumed';
+  if (!team.some(m => m.boxes.standIns.length || optional(m)) || valid(team)) return team;
   const subset = (set, moves) => Object.defineProperty({ ...set, moves }, 'boxes', {
     value: { ...set.boxes, standIns: set.boxes.standIns.filter(m => moves.includes(m)) },
   });
@@ -381,15 +394,27 @@ function legalFillers(validator, team) {
     return subset(set, required.length ? required : set.moves.slice(0, 1));
   });
   if (!valid(result)) {
-    const conflict = rejectedTeam(validator, team);
-    if (conflict) throw refused(validator, conflict);
-    return team;
+    // Two individually legal guesses can break a team clause together.
+    // Try the same revealed moves without optional items, then restore
+    // each item the validator accepts before adding moves back.
+    const guesses = result.filter(optional).map(set => [set, set.item]);
+    for (const [set] of guesses) set.item = '';
+    if (!valid(result)) {
+      const conflict = rejectedTeam(validator, team);
+      if (conflict) throw refused(validator, conflict);
+      return team;
+    }
+    for (const [set, item] of guesses) {
+      set.item = item;
+      if (!valid(result)) set.item = '';
+    }
   }
   for (const [i, set] of team.entries()) {
     for (const move of set.boxes.standIns) {
       const current = result[i];
       if (current.moves.includes(move)) continue;
       result[i] = subset(set, [...current.moves, move]);
+      result[i].item = current.item;
       if (!valid(result)) result[i] = current;
     }
   }
