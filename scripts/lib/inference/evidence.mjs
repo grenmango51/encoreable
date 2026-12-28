@@ -10218,7 +10218,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // whose Damage outcomes fit the known target's HP. Only read
         // original slots on the same attacker as the stored stat.
         const slots = [];
-        const record = ev && natureHits.holdDamage && !natureHits.covered?.has(ctx.startAt);
+        const record = ev && !natureHits.covered?.has(ctx.startAt) && natureHits.holdDamage;
         if (ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
             changes.every(c => c.natureAxis.support.size)) {
           const ability = abilityIndex(original.S, prep);
