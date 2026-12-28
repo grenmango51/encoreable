@@ -6505,6 +6505,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (moves && moves.includes(got[4]) && moves.indexOf(want[4]) > 0 &&
             await tryChange(slot, { moves: [want[4], ...moves.filter(m => m !== want[4])] })) break experiments;
       }
+      // A missing item announcement can follow a hit already matched
+      // without that item. Keep the item while fitting the hit again.
+      const fitItem = async (slot, item) => {
+        const trial = item && !done() && await test(replace(best.sets, slot, { item }), best);
+        if (!trial) return false;
+        if (better(trial.score, next.score)) next = trial;
+        if (!further() && readable(trial)) await solveHits(trial);
+        return further();
+      };
+      const source = tagsOf(String(diff.expected));
+      const named = /^item: (.+)$/.exec(source.from)?.[1];
+      if (named) {
+        const slot = shownBy(source.of || want[2]);
+        if (slot && !slot.pinned && slot.items.includes(named) && best.sets[slot.s][slot.i].item !== named &&
+            await fitItem(slot, named)) break experiments;
+      }
       // A silent transfer can leave an item unavailable for a later
       // removal or exchange. Try filling the guessed empty slot where
       // the simulator left the missing item.
@@ -6515,12 +6531,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (slot.pinned || !slot.items.length || set.item) continue;
           const item = slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
             !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
-          const trial = item && !done() && await test(replace(best.sets, slot, { item }), best);
-          if (!trial) continue;
-          if (better(trial.score, next.score)) next = trial;
-          // Leaving the item in place can also change the hit that removed it.
-          if (!further() && readable(trial)) await solveHits(trial);
-          if (further()) break experiments;
+          if (await fitItem(slot, item)) break experiments;
         }
       }
       // A one-turn priority roll can reverse both moves and residuals.
