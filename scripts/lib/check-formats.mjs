@@ -3050,13 +3050,14 @@ console.log('PASS: two hits on a supplied team keep the earlier stat announcemen
 // An unresolved preparation sets aside that hit, leaving the
 // independent hit in the other direction available.
 if (mine()) {
-  for (const [formatid, species, move, seed, hp, item] of [
-    [adv, 'Alakazam', 'Psychic', 4, 0, 'Focus Band'],
-    [sv, 'Espeon', 'Psychic', 4, 252, 'Assault Vest'],
-    [sv, 'Gardevoir', 'Focus Blast', 6, 252, 'Assault Vest'],
+  for (const [formatid, species, ability, nature, evs, move, seed, hp, item, provenItem, unresolvedHit] of [
+    [adv, 'Alakazam', 'Synchronize', 'Modest', { spa: 120 }, 'Psychic', 4, 0, 'Focus Band', false, false],
+    [sv, 'Espeon', 'Synchronize', 'Modest', { spa: 120 }, 'Psychic', 4, 252, 'Assault Vest', true, false],
+    [sv, 'Gardevoir', 'Synchronize', 'Modest', { spa: 120 }, 'Focus Blast', 6, 252, 'Assault Vest', true, false],
+    [sv, 'Heracross', 'Swarm', 'Adamant', { atk: 120 }, 'Rock Blast', 6, 252, 'Heavy-Duty Boots', false, true],
   ]) {
     const teams = [
-      { species, ability: 'Synchronize', nature: 'Modest', evs: { spa: 120 }, moves: [move] },
+      { species, ability, nature, evs, moves: [move] },
       { species: 'Snorlax', ability: 'Thick Fat', nature: 'Careful', item,
         evs: { hp, spd: 252, atk: 4 }, moves: ['Body Slam'] },
     ].map((set, i) => checkedTeam(formatid, [{ gender: 'M', ...set }], sides[i]));
@@ -3074,12 +3075,12 @@ if (mine()) {
     const real = teams[1][0], recipient = result.pokemon.find(p => p.id === 'p2:0');
     assert(recipient.contains(fullEvs(real.evs), real.nature, real.ivs));
     const choices = result.equipment.get(recipient.id);
-    if (species === 'Espeon') assert.deepEqual(choices.items, [item]);
+    if (provenItem) assert.deepEqual(choices.items, [item]);
     else assert(choices.items.length > 1 && choices.items.some(v => toID(v) === toID(item)));
     assert(choices.abilities.length > 1 && choices.abilities.some(v => toID(v) === toID(real.ability)));
     const hits = result.events.filter(e => e.damage);
-    if (move === 'Focus Blast') {
-      assert.deepEqual(hits.map(e => e.what), ["Snorlax's Body Slam hit Gardevoir"]);
+    if (unresolvedHit) {
+      assert.deepEqual(hits.map(e => e.what), [`Snorlax's Body Slam hit ${species}`]);
     } else {
       assert(hits.some(e => e.what.startsWith(species)));
       assert(recipient.spreads < recipient.from);

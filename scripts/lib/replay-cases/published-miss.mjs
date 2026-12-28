@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { verifiedReplay } from '../reconstruct.mjs';
+
+const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
+
+const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
+
+function published(game, seed, choices) {
+  const updates = [];
+  const battle = new Battle({ formatid: game.formatid, seed,
+    p1: { name: 'A', team: Teams.pack(game.sets[0]) }, p2: { name: 'B', team: Teams.pack(game.sets[1]) },
+    send(type, data) { if (type === 'update') updates.push(...data); },
+  });
+  for (const pair of choices) {
+    battle.makeChoices(...pair);
+    battle.sendUpdates();
+  }
+  battle.destroy();
+  return extractChannelMessages(updates.join('\n'), [0])[0];
+}
+
+export default async ({ played, searchReplay }) => {
+  const seed = '1,2,3,1', choices = [['team 1', 'team 12'], ['move 1', 'move 1'], ['move 1', 'switch 2'], ['move 1', 'move 1']];
+  const game = played('gen9nationaldex', [
+    [{ species: 'Amoonguss', ability: 'Regenerator', moves: ['Bide'] }],
+    [{ species: 'Ampharos', ability: 'Static', moves: ['Zap Cannon'] },
+      { species: 'Ninetales', ability: 'Flash Fire', moves: ['Will-O-Wisp'] }],
+  ], choices[0], choices.slice(1), 0, seed);
+  const updates = published(game, seed, choices), at = game.observed.indexOf('|move|p2a: Ampharos|Zap Cannon||[miss]|[still]');
+  const miss = '|move|p2a: Ampharos|Zap Cannon|p1a: Amoonguss|[miss]';
+  assert(at >= 0 && updates[at] === miss);
+  assert(verifiedReplay(updates, game.observed).match);
+  assert(!verifiedReplay(updates.with(at, miss.replace('Amoonguss', 'Ninetales')), game.observed).match);
+  assert(!verifiedReplay(updates.slice(0, at + 2), game.observed.slice(0, at + 2)).match);
+  const check = async (game, updates) => {
+    for (const observed of [updates, game.observed]) {
+      const { built } = await searchReplay({ ...game, observed, known: [true, true], maxTrials: 3 });
+      assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+    }
+  };
+  await check(game, updates);
+  // The earlier move can have succeeded, or already have its own
+  // [still]. Both its published target and its own failure tag matter.
+  for (const move of ['Amnesia', 'Belly Drum']) {
+    const actions = [['team 1', 'team 1'], ...Array(3).fill(['move 1', 'move 1'])];
+    const g = played('gen9nationaldex', [
+      [{ species: 'Shuckle', ability: 'Sturdy', moves: ['Bide'] }],
+      [{ species: 'Snorlax', ability: 'Immunity', moves: [move] }],
+    ], actions[0], actions.slice(1), 0, seed);
+    const sent = published(g, seed, actions);
+    const i = sent.findIndex((l, n) => n > sent.indexOf('|turn|2') && l.startsWith('|move|'));
+    assert.equal(g.observed[i], sent[i].replace('|p2a: Snorlax|' + move + '|p2a: Snorlax', '|p2a: Snorlax|' + move + '|') + '|[still]');
+    assert(verifiedReplay(sent, g.observed).match);
+    assert(!verifiedReplay(sent.with(i, sent[i] + '|[miss]'), g.observed).match);
+    await check(g, sent);
+  }
+};

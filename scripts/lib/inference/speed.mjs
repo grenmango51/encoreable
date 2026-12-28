@@ -10,7 +10,7 @@
 
 import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
-import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
+import { KEYS, SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: Attract(?:\||$)|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
@@ -174,14 +174,21 @@ export function attachSpeed(battle, {
         ownSpe = read();
         if (ownSpe === real) {
           const byStat = new Map();
+          const byMod = new Map();
           const tables = {};
           for (const n of rec.kn.natures.keys()) {
-            const t = new Float64Array(SPAN);
-            for (let s = 0; s < SPAN; s++) {
-              const st = rec.statFor(n, 'spe', s, forme);
-              let v = byStat.get(st);
-              if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
-              t[s] = v;
+            const nat = battle.dex.natures.get(n);
+            const mod = nat.plus === 'spe' ? 1 : nat.minus === 'spe' ? -1 : 0;
+            let t = byMod.get(mod);
+            if (!t) {
+              t = new Float64Array(SPAN);
+              for (let s = 0; s < SPAN; s++) {
+                const st = rec.statFor(n, 'spe', s, forme);
+                let v = byStat.get(st);
+                if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
+                t[s] = v;
+              }
+              byMod.set(mod, t);
             }
             tables[n] = t;
           }
@@ -1837,7 +1844,7 @@ export function attachSpeed(battle, {
       readNature(rec, SPEED_READ);
       if (rec.kn.natures && !rec.kn.nature) {
         const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
-        intersectKnowledge(cloned, rec.chain ? [...rec.chain.keys()] : rec.knKeys, rec.flat, rec.ties);
+        intersectKnowledge(cloned, rec.chain ? (rec.chain.size === KEYS ? { size: KEYS } : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
         speedMap.set(rec.id, cloned);
       } else {
         speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });

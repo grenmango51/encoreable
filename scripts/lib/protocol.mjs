@@ -71,8 +71,9 @@ const STAT_ID = { Attack: 'atk', Defense: 'def' };
 // Supreme Overlord's until 2026, Flash Fire's in the Champions formats until that
 // winter), and the forme a Pokemon that fainted goes back to (since the summer of 2025).
 // Some versions of Gen 3 also printed Pressure to everyone, and a hint with each Knock Off,
-// and battles of 500 turns had another one about a tie.
-const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|(?:In Gens 3-4, Knock Off only makes|If you want to tie earlier,) /;
+// and battles of 500 turns had another one about a tie. The Illusion Level Mod
+// hint repeats its rule after a reveal. The old display bug had no such hint.
+const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|(?:In Gens 3-4, Knock Off only makes|If you want to tie earlier,|Illusion Level Mod is active,) /;
 
 // Some older public logs contain a private ability announcement.
 // Its absence tells nothing, but a printed one must have happened.
@@ -94,6 +95,7 @@ const OLD_WORDING = [
   [/^(\|-ability\|[^|]*\|[^|]*\|)(?=\[from\] ability: (Trace|Receiver|Power of Alchemy)\|)/, '$1$2|'],
   [/^(\|-activate\|[^|]*\|ability: (?:Mummy|Lingering Aroma)\|)([^|]*)\|\[of\] ([^|]*)$/, '$1$3|[ability] $2'],
   [/^\|-activate\|([^|]*)\|ability: Wandering Spirit\|([^|]*)\|Wandering Spirit\|\[of\] ([^|]*)$/, '|-activate|$3|Skill Swap|Wandering Spirit|$2|[of] $1'],
+  [/^(\|-hint\|If a )Flying (Terastallized Pok[eé]mon uses Roost, it remains Flying-type\.)$/, '$1$2'],
   [/^(\|-hint\|Psychic Terrain doesn't affect )Pokémon immune to Ground\.$/, '$1airborne Pokémon.'],
   [/^(\|-ability\|[^|]*\|Supersweet Syrup)\|boost$/, '$1'],
   [/^(\|-item\|.*\|\[from\] ability: Frisk\|.*)\|\[identify\]$/, '$1'],
@@ -164,25 +166,39 @@ export function dancedAlong(lines, i) {
  */
 export function battleLines(log, { keepPlayerMetadata = false } = {}) {
   const lines = Array.isArray(log) ? log : String(log).split('\n');
-  return headed(lines.filter((line, i) => {
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line || line.charCodeAt(0) !== 124) continue; // '|'
+    const sep = line.indexOf('|', 1);
+    const kind = sep < 0 ? line.slice(1) : line.slice(1, sep);
+    if (kind === 'player') {
+      if (!keepPlayerMetadata) continue;
+    } else if (ROOM_ONLY.has(kind)) {
+      continue;
+    }
     // Older switches could announce a cure after lethal damage. Keep the
     // ability in the source for set reading, skip the cure in the comparison.
-    if (!keepPlayerMetadata && line.startsWith('|-curestatus|')) {
-      const who = line.split('|')[2];
+    if (!keepPlayerMetadata && kind === '-curestatus') {
+      const sep2 = line.indexOf('|', sep + 1);
+      const who = sep2 < 0 ? line.slice(sep + 1) : line.slice(sep + 1, sep2);
       if (lines[i - 1] === `|-damage|${who}|0 fnt` && lines[i + 1] === `|faint|${who}` &&
-          lines[i + 2]?.startsWith('|-hint|Previously chosen switches continue') && line.includes('|[from] ability: ')) return false;
+          lines[i + 2]?.startsWith('|-hint|Previously chosen switches continue') && line.includes('|[from] ability: ')) continue;
     }
-    if (!line.startsWith('|') || RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line) ||
-      !keepPlayerMetadata && UNTOLD.test(line)) return false;
-    const kind = line.split('|')[1];
-    return kind === 'player' ? keepPlayerMetadata : !ROOM_ONLY.has(kind);
-  })).map((line, i, all) => {
-    // the server appends a rating field to |player| that the sim does not
-    if (line.startsWith('|player|')) return line.split('|').slice(0, 5).join('|');
-    if (RULE_ACCENT.test(line)) return line.replace(/é/g, 'e');
-    line = inTodaysWords(dancedAlong(all, i));
-    return !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
-  });
+    if (RNG_MESSAGE.test(line) || FORFEIT_MESSAGE.test(line) || (!keepPlayerMetadata && UNTOLD.test(line))) continue;
+    kept.push(line);
+  }
+  const all = headed(kept);
+  const out = new Array(all.length);
+  for (let i = 0; i < all.length; i++) {
+    let line = all[i];
+    if (line.startsWith('|player|')) { out[i] = line.split('|').slice(0, 5).join('|'); continue; }
+    if (line.startsWith('|rule|')) { out[i] = line.replace(/é/g, 'e'); continue; }
+    if (line.startsWith('|move|') || line.startsWith('|cant|')) line = dancedAlong(all, i);
+    line = inTodaysWords(line);
+    out[i] = !keepPlayerMetadata && line.startsWith('|-hint|') ? line.replace(/é/g, 'e') : line;
+  }
+  return out;
 }
 
 /** Every order of `items`, the given one first. */
@@ -222,17 +238,29 @@ export function curedInOrder(names, lines, side) {
 }
 
 /**
+ * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
+ * line shows what held the Pokemon and the next one leaves it there.
+ */
+export function heldHit(lines, index) {
+  const [, kind, who, , tag] = String(lines[index]).split('|');
+  if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
+  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
+  if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
+}
+
+/**
  * How far the hits of a side's Beat Ups are from what a party that started in this
  * order deals: one by each member that has not fainted and has no status, in the order
  * they stand in, each as strong as `strengths` says. Rolls spread by 5%, and a whole
  * percentage leaves a small hit much less exact.
  */
-export function beatUpOff(names, strengths, lines, side) {
+export function beatUpOff(names, strengths, lines, side, defence = () => 1) {
+  const changes = new Map();
   const strong = new Map(names.map((name, i) => [name, strengths[i]])), party = names.slice(), unfit = new Set(), left = new Map();
   const critical = Number(lines.find(line => line.startsWith('|gen|'))?.slice(5)) < 6 ? 2 : 1.5;
   let use = null, off = 0;
   const weigh = () => {
-    const hits = use?.hits.map((hit, i) => ({ ...hit, by: hit.times * strong.get(use.able[i]) })).filter(hit => hit.by) || [];
+    const hits = use?.hits || [];
     use = null;
     const offOf = hits => {
       const sum = by => hits.reduce((total, hit) => total + by(hit), 0), scale = sum(x => x.lost * x.by) / sum(x => x.by ** 2);
@@ -241,20 +269,30 @@ export function beatUpOff(names, strengths, lines, side) {
     // The one that met full HP can have been weakened alone (Multiscale).
     off += hits[0]?.full ? Math.min(offOf(hits), 4 + offOf(hits.slice(1))) : offOf(hits);
   };
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const [, kind, who, what, hp] = line.split('|');
     const [, of, slot, name] = /^(p[1-4])([a-d]?): (.+)$/.exec(who) || [];
     if (use && /^(?:move|switch|drag|turn|upkeep|win)$/.test(kind)) weigh();
+    if (kind === '-clearallboost') changes.clear();
     if (!of) continue;
     const enters = kind === 'switch' || kind === 'drag', now = of === side && slot ? 'abcd'.indexOf(slot) : -1;
+    if (enters || kind === '-clearboost') changes.delete(who);
+    if (what === 'def' && kind === '-setboost') changes.set(who, Number(hp));
+    if (what === 'def' && (kind === '-boost' || kind === '-unboost')) {
+      changes.set(who, (changes.get(who) || 0) + (kind === '-boost' ? Number(hp) : -Number(hp)));
+    }
     if (kind === 'move' && of === side && what === 'Beat Up') {
       use = { target: hp, hits: [], times: 1, able: party.filter(one => one === name || !unfit.has(one)) };
     } else if (use && kind === '-crit' && who === use.target) use.times = critical;
     else if (enters || kind === '-damage' || kind === '-heal') {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
-      // A knockout only shows the least the hit did, and says nothing here.
+      // A knockout, even one cut to leave 1 HP, only bounds the hit from below.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
-        if (has) use.hits.push({ lost: left.get(who) - share, times: use.times, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
+        const strength = strong.get(use.able.shift());
+        if (has && strength && !heldHit(lines, i - 1)) {
+          const by = use.times * strength / defence(who, changes.get(who) || 0);
+          use.hits.push({ lost: left.get(who) - share, by, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
+        }
         use.times = 1;
       }
       left.set(who, share);
@@ -497,10 +535,11 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
   const close = (slot, end) => {
     const stay = stays.get(slot);
     stays.delete(slot);
-    if (!stay || !stay.proved || stay.spoiled) return;
+    if (!stay || stay.spoiled || !stay.proved && !stay.as) return;
     // With several users, try one whose trial set covers the whole stay.
     // This is a choice for playback only. No preview sheet settles it.
-    const actor = single || users.find(user => stay.moves.every(move => user.moves.has(move)));
+    const actor = single || users.find(user => (!stay.as || user.name === stay.as) &&
+      stay.moves.every(move => user.moves.has(move)));
     if (!actor) return;
     rename(out, stay, slot, actor.name, end);
     if (disguises[side] && !disguises[side].includes(stay.name)) disguises[side].push(stay.name);
@@ -523,6 +562,8 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
       stays.set(slot, {
         at: i, name, spoiled: false,
         moves: single ? null : [],
+        // A playback trial can name which user to try at this entrance.
+        as: !single && forced?.get?.(i),
         proved: single && (forced?.has(i) || sheet.exact && max && !could(shown, max) && could(single, max)),
       });
       continue;
