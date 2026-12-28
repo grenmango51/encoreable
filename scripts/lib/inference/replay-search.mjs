@@ -5068,6 +5068,39 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
     const paceItems = new Set();
+    // An earlier hit may have taken its power from Speed. To change
+    // the other hits without losing that one, try both stats together.
+    let triedPower = false;
+    const solvePower = async (model, read, start, reach) => {
+      triedPower = true;
+      const who = read.lines.at(-1)?.who;
+      const hit = read.lines.findLast(line => line.who === who && line.hit?.pace)?.hit;
+      if (!hit) return;
+      const lines = read.lines.filter(line => line.who === who);
+      if (!lines.some(line => line.hit && !line.hit.pace)) return;
+      for (const [i, mon] of [hit.target, hit.source].entries()) {
+        const slot = hit.pace.get(mon)?.slot;
+        if (!slot || slot.pinned) continue;
+        const set = start.sets[slot.s][slot.i], stat = hit.reads[i ? 0 : 1]?.stat;
+        if (!stat) continue;
+        const speed = hit.pace.get(mon).value;
+        const nearby = speedsOf(model, set, true, training).filter(x => x.value !== speed)
+          .sort((a, b) => Math.abs(a.value - speed) - Math.abs(b.value - speed)).slice(0, 24);
+        const first = i ? [0, training.cap] : nearbyHp(formatid, set, training, 8).map(x => x.evs?.hp).filter(x => x != null);
+        let tried = 0;
+        values: for (const value of first) {
+          const base = invest(set.evs, i ? stat : 'hp', value, training.budget, stat);
+          for (const { v, set: { ivs } } of nearby) {
+            const evs = invest(base, 'spe', v, training.budget, stat, 'hp');
+            const sets = replace(start.sets, slot, { evs, ivs });
+            if (!rollsFor(model, { lines }, start.built.dice, sets, start.sets, training)) continue;
+            const trial = await testFit(model, read, start, sets);
+            if (trial && reach(trial) || done()) return true;
+            if (++tried >= 4) break values;
+          }
+        }
+      }
+    };
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
       const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
@@ -5093,6 +5126,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const rolled = await otherRolls(trial, reach), { d, read } = rolled;
             trial = rolled.trial;
             if (rolled.reached || done()) return top;
+            if (trial === best && !triedPower && Number.isFinite(trial.score[2]) && await solvePower(model, read, trial, reach)) return top;
             // With both orders visible, taking points for Speed can
             // spoil an earlier hit. Refit that one holder with its item
             // while every other spread still plays the matched turns.

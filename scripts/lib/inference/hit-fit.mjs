@@ -328,6 +328,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.getStat = function (stat, ...args) {
           const value = getStat.call(this, stat, ...args);
+          if (stat === 'spe' && current?.used?.basePowerCallback) {
+            (current.pace ??= new Map()).set(this, { slot, stat, value: this.storedStats[stat], speed: value, species: this.species.name });
+          }
           if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
           if (!current && b.event && b.effect?.id) {
             const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
@@ -1159,11 +1162,27 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
     if (!stats.has(key)) stats.set(key, model.statModify(species.get(read.species || set.species).baseStats, { ...set, ivs: ivs(set) }, stat));
     return stats.get(key);
   };
+  // A move can read both Speeds for its power. Ask its callback again
+  // with just those reads. The replay will check the actual modifiers.
+  const power = ({ pace, used, source, target }) => {
+    if (!pace.has(source) || !pace.has(target) || ![source, target].some(mon => changed(pace.get(mon).slot))) return 1;
+    const at = (change) => used.basePowerCallback.call({ debug() {} }, ...[source, target].map(mon => {
+      const read = pace.get(mon);
+      return { getStat(stat) {
+        if (stat !== read.stat) throw new Error('unrecorded power input');
+        return read.speed * (change ? now(read) / read.value : 1);
+      } };
+    }));
+    try {
+      const by = at(true) / at(false);
+      return by > 0 && Number.isFinite(by) ? by : 1;
+    } catch { return 1; }
+  };
   const dealt = new Map(), amounts = hit => {
     if (!dealt.has(hit)) {
       const [raises, against] = hit.reads, of = hit.raw && hit.roll ? amountsOf(hit) : !raises && !against && !hit.roll && (() => [hit.amount]);
-      const at = [raises, against].map(now);
-      dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1), at).map(x => [x].flat()));
+      const at = [raises, against].map(now), scale = hit.pace ? power(hit) : 1;
+      dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1) * scale, at, scale).map(x => [x].flat()));
     }
     return dealt.get(hit);
   };
