@@ -437,6 +437,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // its own maximum.
       const own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
       const before = shares && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit), broken = own?.behind && before?.hit !== own && own;
+      if (broken && last && line.now) line.cover = broken;
       // No line shows a hit on a Substitute, so the one before it is another's.
       const dealt = !broken && before;
       // When both faint only the target may have fainted in the
@@ -461,7 +462,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const { initial, max: given } = broken.maker;
         const size = shareStep(given, initial), spent = initial - broken.behind;
         const by = line.now - last.now, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
-        const previous = spent && hits.some(h => h.maker === broken.maker && h.at < broken.at && h.source === broken.source && h.amount === spent);
+        const earlier = hits.filter(h => h.maker === broken.maker && h.at < broken.at);
+        const previous = spent && earlier.some(h => h.source === broken.source && h.amount === spent);
+        if (part && earlier.length && line.turn === lastTurn && line === lines.at(-1) && shown) {
+          const step = stepOf(broken.behind, Math.abs(line.by), { share: part / of }, true);
+          line.remainder = { earlier, sharesOf: hp => [step(hp)].flat().map(Math.abs) };
+        }
         const left = (max, whole = line.max) => size(max) - (previous ? Math.round(spent * whole / line.max) : spent);
         const share = cut => (max, whole) => Math.max(1, cut(left(max, whole) * part / of));
         const cuts = part ? [Math.ceil, Math.floor, Math.round].map(share).filter(cut => cut(broken.maker.max) === (raised?.value ?? amount ?? -by)) : [];
@@ -965,6 +971,35 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
   };
 }
 
+// The simulator logs no HP for a Substitute. Give its hits a separate
+// history just for fitting rolls. A heal on the way uses the same die,
+// and the last heal uses what was left, as on a knockout.
+function withCover(lines) {
+  const end = lines.at(-1);
+  const { earlier, sharesOf } = end.remainder;
+  const who = end.cover.maker, max = who.initial;
+  let last = { who, max, now: max };
+  const out = [last];
+  let at = 0;
+  for (const line of lines) {
+    while (at < earlier.length && earlier[at].at < line.at) {
+      const hit = earlier[at++];
+      if (hit.behind !== last.now || hit.amount >= hit.behind) return lines;
+      last = { who, max, last, hit, now: hit.behind - hit.amount };
+      out.push(last);
+    }
+    if (line === end) {
+      if (last.now !== line.cover.behind) return lines;
+      const left = { who, max, last, now: 0 };
+      out.push(left, { ...line, left, ofRest: { sharesOf } });
+    } else if (line.cover?.maker === who) {
+      const shared = { hit: line.cover, sign: Math.sign(line.by) };
+      out.push({ ...line, shared });
+    } else out.push(line);
+  }
+  return out;
+}
+
 /**
  * Other rolls for the hits of a trial, by the number of their die: the fewest
  * changes that leave every Pokemon with an HP that prints all its lines. The first
@@ -973,6 +1008,7 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
  * all, or where no rolls do. `under` says what the same hits do at other spreads.
  */
 export function fittingRolls(lines, dice, refused = new Set(), under = null) {
+  if (!under && lines.at(-1)?.remainder) lines = withCover(lines);
   const used = new Set(), faces = new Map();
   for (const { hit } of lines) {
     if (hit?.rolledAt == null) continue;
@@ -983,7 +1019,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     faces.set(hit.die, hit.die.value);
     const times = simplest(hit.amount / hit.rolled, (hit.amount + 1) / hit.rolled), [amounts] = hit.raw && amountsOf(hit)?.(1) ? [amountsOf(hit)(1)] : [];
     const exact = amounts?.[hit.die.value] === hit.amount && amounts;
-    hit.at = face => face === hit.die.value ? hit.amount : exact ? exact[face] : Math.floor(Math.floor(hit.base * (100 - face) / 100) * times + 1e-6);
+    hit.onFace = face => face === hit.die.value ? hit.amount : exact ? exact[face] : Math.floor(Math.floor(hit.base * (100 - face) / 100) * times + 1e-6);
   }
   // Some generations cut a share of a hit down and some round it. The ones played
   // tell which, as far as they came out differently.
@@ -1000,12 +1036,12 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const changeOf = line => {
     const { hit, shared, now, last } = line;
     if (under) return under.change(line);
-    if (line.back?.hit.die) return [line.back.hit.die, face => [line.back.step(line.back.hit.at(face))]];
-    if (hit) return hit.die && [hit.die, face => [-hit.at(face)]];
+    if (line.back?.hit.die) return [line.back.hit.die, face => [line.back.step(line.back.hit.onFace(face))]];
+    if (hit) return hit.die && [hit.die, face => [-hit.onFace(face)]];
     if (!shared?.hit.die) return;
     const { hit: dealt, sign } = shared, [, part] = partOf(line);
     return [dealt.die, face => face === dealt.die.value ? [now - last.now] :
-      [...new Set(line.part ? [line.part(dealt.at(face))].flat() : cut.map(cut => sign * Math.max(1, cut(dealt.at(face) * part + 1e-9))))]];
+      [...new Set(line.part ? [line.part(dealt.onFace(face))].flat() : cut.map(cut => sign * Math.max(1, cut(dealt.onFace(face) * part + 1e-9))))]];
   };
   const fewest = states => [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
   // A shared HP change ties the rolls that led to it on both sides.
