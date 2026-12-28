@@ -573,8 +573,13 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
     if (!stay || name !== stay.name) continue;
     if (kind === 'faint') { close(slot, i + 1); continue; }
     if (kind === '-transform' || (kind === '-activate' && /^move: (Mimic|Sketch)$/.test(parts[3] || ''))) stay.spoiled = true;
-    if (kind === 'move' && !out[i].includes('[from]')) {
-      const move = idOf(parts[3]);
+    // A refused action can still name the chosen move. With multiple
+    // disguisers use it to pick a trial actor only. A refusal after
+    // the user's own move may belong to a called move.
+    const refused = !single && kind === 'cant' && parts[4] && !/^ability: /.test(parts[3]) &&
+      !parts[4].startsWith('[') && !out[i - 1]?.startsWith(`|move|${parts[2]}|`);
+    if ((kind === 'move' || refused) && !out[i].includes('[from]')) {
+      const move = idOf(parts[refused ? 4 : 3]);
       const shown = byName.get(stay.name);
       if (move === 'struggle') continue;
       stay.moves?.push(move);
