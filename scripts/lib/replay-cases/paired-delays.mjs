@@ -47,6 +47,19 @@ export default async ({ played, searchReplay }) => {
   assert(swapped.built.report.complete);
   assert.equal(swapped.built.report.reorderedSlots, 3);
 
+  // The target of one attack has already fainted. Only the hint moves.
+  const failed = played('gen9ou', [[...team(0), { ...safe, moves: ['Ice Spinner'] }], [...team(252), { ...target, level: 1 }]],
+    ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'switch 2'], ['move 1', 'move 1']], 0);
+  const earlier = failed.observed.map(l => l.startsWith('|t:|') ? '|t:|1708267708' : l);
+  const hit = earlier.indexOf('|-immune|p1a: Weavile') - 1;
+  assert(hit > 0 && earlier[hit + 2].startsWith('|-hint|'));
+  earlier.splice(hit, 0, ...earlier.splice(hit + 2, 1));
+  assert(verifiedReplay(earlier, failed.observed).match);
+  assert(!verifiedReplay(earlier.with(hit, '|-hint|Something else.'), failed.observed).match);
+  const missed = await searchReplay({ ...failed, observed: earlier, known: [true, true], maxTrials: 1 });
+  assert(missed.built.report.complete);
+  assert.equal(missed.built.report.reorderedSlots, 3);
+
   // The actor who moved second can be the first to receive a hit.
   const mew = spe => [{ species: 'Mew', ability: 'Synchronize', moves: ['Future Sight', 'Calm Mind', 'Agility'], evs: { hp: 252, spe } }];
   const game = played('gen9nationaldex', [mew(0), mew(80)], ['team 1', 'team 1'],
