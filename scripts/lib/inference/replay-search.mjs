@@ -2769,8 +2769,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) return true;
       }
       const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
-      if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
+      if (!better(best.score, trial.score) || !from || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
+      // The discarded ability may also have hidden the recoil of a
+      // guessed item. Keep the new ability while refitting that hit.
+      if (from.startsWith('item: ')) return want[1] === '-damage' && solveWithout(trial, slot, 'ability');
+      if (from.startsWith('ability: ')) return false;
       // Where the guesses hold none that keeps it away, those the simulator asked for.
       const id = `${slot.side}:${slot.i}`, known = new Set(slot.items);
       for (const item of known) if (await tryChange(slot, { item }, trial)) return true;
@@ -4477,18 +4481,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
     const tryUnspared = async (base = best) => {
       const got = String(difference(base).actual).split('|');
-      const status = want[1] === '-damage' && validator.dex.conditions.get(tagsOf(diff.expected).from || '').effectType === 'Status';
-      const slot = (want[1] === 'cant' ? want[3] === 'flinch' : status || possibleSecondary(want)) &&
+      const slot = (want[1] === 'cant' ? want[3] === 'flinch' : possibleSecondary(want)) &&
         slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const set = slot && base.sets[slot.s][slot.i], { dex } = validator, spares = (item, by = '') => SPARING.some(event => item[`on${by}${event}`]);
       if (!slot || got[1] === want[1] && got[2] === want[2]) return false;
-      // A guessed ability can hide both this status loss and the
-      // recoil of an assumed item earlier. Refit that hit too.
-      if (status) {
-        if (slot.pinned || !dex.abilities.get(set.ability).onDamage) return false;
-        return trySecondaries(base, slot.abilities.filter(a => a !== set.ability)
-          .map(ability => replace(base.sets, slot, { ability })));
-      }
       // Restoring the second entrant's effect can put it before
       // the first. Keep the item change when trying the other order.
       if (!slot.pinned && slot.items.length && set.item && arriving(diff)) {
