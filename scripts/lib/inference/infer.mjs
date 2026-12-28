@@ -352,7 +352,7 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
       exact: false,
       members: team.map(m => ({
         name: m.name || m.species,
-        moves: new Set((m.moves || []).map(toID)),
+        moves: new Set((m.moves || []).map(move => dex.moves.get(move).id)),
         maxhp: 0,
         illusion: setsIllusion(dex, m.ability),
       })),
