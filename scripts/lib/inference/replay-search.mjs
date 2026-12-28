@@ -2318,9 +2318,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     });
   };
   const unhelped = new Map();
+  let best0 = null;
   const test = async (sets, base, retry, prior = base) => {
     const packedTeams = sets.map(pack);
-    if (packedTeams.some(x => !x)) {
+    const dbg = msg => { if (true) { const was = (base?.sets ? base : best0)?.sets; const ch = []; if (was) sets.forEach((t, x) => t.forEach((m, y) => { const o = was[x][y]; for (const k of ['item', 'ability', 'nature', 'moves', 'evs', 'ivs']) if (JSON.stringify(m[k]) !== JSON.stringify(o?.[k])) ch.push(`p${x+1}.${m.species}.${k}=${JSON.stringify(m[k])}`); })); console.log('   test', retry || '', ch.join(' ').slice(0, 300), '=>', msg); } };
+    if (packedTeams.some(x => !x)) { dbg('ILLEGAL');
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
@@ -2339,7 +2341,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return { sets, built: old.built, score: old.score, sampleSeed };
       }
     }
-    const wide = unshown(base);
+    const wide = unshown(base), began = Date.now();
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced: options.forced,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
@@ -2372,6 +2374,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     const rank = score(built, channel);
     const trial = { sets, built, score: rank, sampleSeed };
+    dbg(JSON.stringify(rank) + ' ' + String(built.report.diffs?.[0]?.actual).slice(0, 60) + ` #${built.cost.probes}p ${Date.now() - began}ms`);
+    best0 ||= trial;
     // An edit can move the dice after it. Durations drawn before then come out
     // another length, which says nothing about the edit: draw them again. The
     // search does so itself for a team that gets further than the best one.
