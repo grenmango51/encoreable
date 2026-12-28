@@ -6033,10 +6033,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!HP_FIELD[kind] || !slot || slot.pinned || slot.max) continue;
           // A guessed move can cost the last HP IV even at full investment.
           const set = best.sets[slot.s][slot.i];
-          if (training.evs && set.evs.hp === training.cap && set.ivs?.hp < training.ivCap) {
-            const moves = withoutFillers(set);
-            if (moves && await tryChange(slot, { moves, hpType: undefined, ivs: { hp: training.ivCap } })) break experiments;
-          }
+          const moves = training.evs && withoutFillers(set);
+          if (moves && training.settled(set).ivs?.hp < training.ivCap &&
+              await tryChange(slot, { moves, hpType: undefined, ivs: { hp: training.ivCap } })) break experiments;
           const model = new Battle({ formatid }), likely = likelyHp(model, best, slot);
           model.destroy();
           for (const patch of [...likely, ...nearbyHp(formatid, best.sets[slot.s][slot.i], training)].slice(0, 16)) {
