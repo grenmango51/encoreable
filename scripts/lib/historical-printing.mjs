@@ -54,6 +54,63 @@ Dex.data.Rulesets[toID(ROUNDED_DOWN)] = {
   onBegin() { roundDown(this); },
 };
 
+// From a8cdef75c to d59e57bc5 the delayed attack could miss its
+// slot altogether. When its occupant had already fainted, the only
+// visible difference was this hint. Keep every actual hit.
+export const SILENT_DELAY = 'Silent Delay Mod';
+const FAINTED_TARGET = ' did not hit because the target is fainted.';
+export function delayWasSilent(lines, date) {
+  if (!(date >= Date.UTC(2024, 11, 1, 16, 8) && date < Date.UTC(2024, 11, 17, 4, 8, 3)) ||
+      !lines.includes('|gametype|doubles') || lines.some(l => l.endsWith(FAINTED_TARGET))) return false;
+  const moves = lines.filter(l => l.startsWith('|move|') && Dex.moves.get(l.split('|')[3]).flags?.futuremove);
+  if (moves.length !== 1) return false;
+  const [, , user, , target] = moves[0].split('|');
+  return /^p[12][ab]: /.test(target) && user[2] !== target[2] &&
+    lines.slice(lines.indexOf(moves[0]) + 1).some(l => l.startsWith(`|faint|${target.slice(0, 3)}: `));
+}
+function silentDelay(battle) {
+  const { hint } = battle;
+  battle.hint = function (message, ...args) {
+    if (!message.endsWith(FAINTED_TARGET)) return hint.call(this, message, ...args);
+  };
+}
+Dex.data.Rulesets[toID(SILENT_DELAY)] = {
+  effectType: 'Rule', name: SILENT_DELAY, desc: 'Omits the delayed attack hint for an already fainted target',
+  onBegin() { silentDelay(this); },
+};
+
+// Before efe494857 Showdown announced a redirection on release only.
+// A move that finishes on the first turn can still announce it then.
+export const SILENT_CHARGE = 'Silent Charge Mod';
+function drawn(line) {
+  const name = /^\|-activate\|[^|]*\|ability: (.*)$/.exec(line)?.[1];
+  if (!name) return false;
+  const ability = Dex.abilities.get(name);
+  return Boolean(ability.onAnyRedirectTarget || ability.onFoeRedirectTarget);
+}
+export function chargeWasSilent(lines, date) {
+  if (!(date < Date.UTC(2026, 8, 9, 14, 50, 30))) return false;
+  return lines.some((line, i) => {
+    if (!line.startsWith('|move|') || !/\|\[from\] ?lockedmove/.test(line) || !drawn(lines[i + 1])) return false;
+    const [, , who, move] = line.split('|');
+    const at = lines.lastIndexOf(`|-prepare|${who}|${move}`, i);
+    return at > 0 && lines[at - 1].startsWith(`|move|${who}|${move}|`);
+  });
+}
+function silentCharge(battle) {
+  const { attrLastMove } = battle;
+  battle.attrLastMove = function (...tags) {
+    const at = this.lastMoveLine + 1;
+    if (tags.includes('[still]') && this.activePokemon?.volatiles.twoturnmove &&
+        drawn(this.log[at]) && this.log[at + 1]?.startsWith('|-prepare|')) this.log.splice(at, 1);
+    return attrLastMove.apply(this, tags);
+  };
+}
+Dex.data.Rulesets[toID(SILENT_CHARGE)] = {
+  effectType: 'Rule', name: SILENT_CHARGE, desc: 'Omits a redirection announcement while charging a move',
+  onBegin() { silentCharge(this); },
+};
+
 // Before Showdown a9042fb1a, a status inflicted by contact with a
 // protecting move named its condition as source. Safeguard still stopped
 // it, silently. Only change the printing: an absent line doesn't prove
@@ -97,6 +154,26 @@ function silentFlash(battle) {
 Dex.data.Rulesets[toID(SILENT_FLASH)] = {
   effectType: 'Rule', name: SILENT_FLASH, desc: 'Omits the start announcement of Flash Fire',
   onBegin() { silentFlash(this); },
+};
+
+// From 08562488b until 20923d437 the simulator kept the disguise
+// on the bench until the next entrance. A party cure printed it.
+export const BENCHED_NAME = 'Benched Name Mod';
+export const keptName = (lines, date) => date >= Date.UTC(2026, 1, 3, 23, 9, 4) &&
+  date < Date.UTC(2026, 11, 7, 12, 50, 6) && lines.some(l => /^\|-curestatus\|p[12]: /.test(l));
+
+function benchName(battle) {
+  const { add } = battle;
+  battle.add = function (...parts) {
+    const mon = parts[1];
+    if (parts[0] === '-curestatus' && mon?.m?.benchedName && !mon.isActive && !mon.fainted) parts[1] = mon.m.benchedName;
+    return add.apply(this, parts);
+  };
+}
+Dex.data.Rulesets[toID(BENCHED_NAME)] = {
+  effectType: 'Rule', name: BENCHED_NAME, desc: 'Prints the last disguise of a benched party member when cured',
+  onSwitchOut(mon) { mon.m.benchedName = mon.illusion?.fullname; },
+  onBegin() { benchName(this); },
 };
 
 export const DELAYED_ENERGY = 'Delayed Energy Mod';
@@ -183,10 +260,13 @@ Dex.data.Rulesets[toID(EARLY_HINT)] = {
 
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(BENCHED_NAME))) benchName(battle);
   if (battle.ruleTable.has(toID(SECOND_IMMUNITY))) showSecond(battle);
   if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
+  if (battle.ruleTable.has(toID(SILENT_DELAY))) silentDelay(battle);
+  if (battle.ruleTable.has(toID(SILENT_CHARGE))) silentCharge(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
   if (battle.ruleTable.has(toID(SHARE_FIRST))) shareFirst(battle);

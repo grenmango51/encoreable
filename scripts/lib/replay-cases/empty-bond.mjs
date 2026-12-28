@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+import { inTodaysLines } from '../older-logs.mjs';
+
+export default ({ played }) => {
+  for (const move of ['Misty Explosion', 'Dazzling Gleam']) {
+    const { observed } = played('gen9nationaldex', [
+      [{ species: 'Hatterene', ability: 'Magic Bounce', moves: ['Trick Room', move], item: 'Life Orb', evs: { spa: 252, hp: 252 } }],
+      [{ species: 'Iron Valiant', ability: 'Quark Drive', item: 'Booster Energy',
+        evs: { spe: 252, atk: 252, hp: 4 }, moves: ['Destiny Bond', 'Moonblast'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2']], 0);
+    const bond = '|-activate|p2a: Iron Valiant|move: Destiny Bond';
+    const target = observed.indexOf('|faint|p2a: Iron Valiant');
+    const attacker = observed.indexOf('|faint|p1a: Hatterene');
+    assert(target > 0 && attacker > 0);
+    assert.equal(observed.includes(bond), target < attacker);
+    assert.deepEqual(inTodaysLines(observed), observed);
+    if (attacker < target) assert.deepEqual(inTodaysLines(observed.toSpliced(target + 1, 0, bond)), observed);
+  }
+};

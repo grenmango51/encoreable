@@ -33,14 +33,16 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, heldHit, illusionStays, maskTimestamps, permutations, publishedAbilities, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
 import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
-import { delayedOrder } from './older-logs.mjs';
+import { delayedOrder, delayedTarget } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
+
+export { heldHit };
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -129,39 +131,89 @@ export function splitTurns(lines) {
   return segments;
 }
 
-// Only a release inserted for an older log can trade places with
-// the preceding heal. Both lines still have to match in full.
-function placeReleases(want, got) {
+// An inserted release can trade places with a heal, and an inserted
+// preparation with a thaw. Both lines still have to match in full.
+function placeInsertions(want, got) {
   let placed = want;
   for (let i = 1; i < want.length; i++) {
-    if (!want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]')) continue;
+    const release = want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]');
+    if (!release && !want[i].endsWith('|frz|[msg]|[unplaced]')) continue;
     if (placed === want) placed = want.slice();
     const end = want[i].slice(0, -'|[unplaced]'.length);
     placed[i] = end;
-    if (got[i - 1] === end && want[i - 1].startsWith('|-heal|')) {
+    const before = want[i - 1];
+    if (got[i - 1] === end && (release ? before.startsWith('|-heal|') : before.endsWith('|[premajor]'))) {
       placed[i - 1] = end;
-      placed[i] = want[i - 1];
+      placed[i] = before;
     }
   }
   return placed;
 }
 
+// A player can see only some announcements. Match those in order,
+// skipping additional private lines in the simulator's full channel.
+function abilityDifference(want, full) {
+  const actual = publishedAbilities(full);
+  let skipped;
+  for (const { turn, line } of want) {
+    for (;;) {
+      const event = actual.next().value;
+      if (!event || event.turn > turn) {
+        return skipped?.turn === turn ? skipped : { turn, expected: line, actual: null };
+      }
+      if (event.turn !== turn) continue;
+      if (event.line === line) break;
+      if (skipped?.turn !== turn) skipped = { turn, expected: line, actual: event.line };
+    }
+  }
+}
+
+// A failed release can append [still] to an earlier turn's move,
+// clearing its target after that turn's update went out. Recover the
+// published line only where the log or the move itself names the target.
+function publishedMoves(lines) {
+  let last = -1, later = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('|turn|')) later = true;
+    if (line.startsWith('|move|') || line.startsWith('|-anim|')) {
+      last = i;
+      later = false;
+    }
+    if (!later || last < 0 || !line.startsWith('|-end|') || lines[i + 2] !== line + '|[silent]') continue;
+    const [, who, name] = /^\|-end\|([^|]+)\|move: ([^|]+)$/.exec(line) || [];
+    if (!who || lines[i + 1] !== `|-fail|${who}`) continue;
+    const condition = Dex.moves.get(name).condition;
+    if (!condition?.onLockMove || !condition.onBeforeMove) continue;
+    const [, user, move, tag] = /^\|move\|([^|]+)\|([^|]+)\|(\|\[(?:miss|still)\])?\|\[still\]$/.exec(lines[last]) || [];
+    if (!user) continue;
+    if (tag === '|[miss]' && lines[last + 1] === `|-miss|${user}|${who}`) lines[last] = `|move|${user}|${move}|${who}${tag}`;
+    else if (tag === '|[still]' && lines[last + 1] === `|-fail|${user}`) lines[last] = lines[last].slice(0, -tag.length);
+    else if (!tag && Dex.moves.get(move).target === 'self' && !lines[last + 1].startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
+  }
+  return lines;
+}
+
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
-export function verifiedReplay(observed, replayed, details = false) {
+export function verifiedReplay(observed, replayed, details = false, full = replayed) {
   function hard(log) {
-    const lines = battleLines(log);
+    const lines = publishedMoves(battleLines(log));
     const start = lines.findIndex(line => line.startsWith('|turn|'));
     return lines.filter((line, i) => (start >= 0 && i >= start) || !SOFT_PRETURN.has(line.split('|')[1]));
   }
   const lines = hard(observed), got = hard(replayed);
-  const want = placeReleases(delayedOrder(observed, lines)?.(got) ?? lines, got);
+  const want = placeInsertions(delayedOrder(observed, lines)?.(got) ?? lines, got);
   let i = 0, opening = 0, start = 0;
   while (i < want.length && got[i] === want[i]) {
     const m = /^\|turn\|(\d+)$/.exec(want[i++]);
     if (m) { opening = Number(m[1]); start = i; }
   }
   const match = i === want.length && i === got.length;
+  if (match) {
+    const diff = abilityDifference(publishedAbilities(observed), full);
+    if (diff) return { opening: diff.turn, match: false, ...(details && { diff: { ...diff, index: -1 } }) };
+  }
   return { opening, match, ...(!match && details && { diff: {
     turn: opening, index: i - start, expected: want[i] ?? null, actual: got[i] ?? null,
   } }) };
@@ -421,6 +473,7 @@ function recoverChargeTargets(plans) {
           const match = plans[j].actions[side][current];
           if (match?.moveid === action.moveid && match.target) {
             action.target = match.target;
+            if (match.redirected) action.redirected = true;
             action.recovered = true;
             action.landsOn = j;
             break;
@@ -548,7 +601,7 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
       leads: battle.sides[0].active.length,
       members: battle.sides[0].pokemon.map(p => ({
         name: p.name,
-        moves: new Set(p.set.moves.map(toID)),
+        moves: new Set(p.baseMoves),
         ability: toID(p.set.ability),
         megas: new Set([
           battle.actions.canMegaEvo(p),
@@ -571,23 +624,33 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * Whether `orderNames` (a side's brought Pokemon in team-preview order) produces
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
-export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
-  const users = (sheet?.members || []).filter(m => m.illusion);
-  if (users.length !== 1) return true;
+export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet, forPreview = false) {
+  const hidden = new Set((sheet?.members || []).filter(m => m.illusion).map(m => m.name));
+  if (!hidden.size) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
-  const zoroarkName = users[0].name;
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
-  let initialEntered = 0;
+  let initialEntered = 0, mayBeVisible = false;
   for (let i = 0; i < unmaskedLines.length; i++) {
-    // What it is shown as from here on can go by more than the order they stand in.
-    if (/Neutralizing Gas|Revival Blessing/.test(unmaskedLines[i])) return true;
+    // Keep every reading after suppression. When ordering guesses only,
+    // a later disguise can still say who was last, even if an earlier
+    // entrance in the open told us nothing.
+    if (!forPreview && unmaskedLines[i].includes('Revival Blessing')) return true;
+    if (unmaskedLines[i].includes('Neutralizing Gas')) {
+      if (!forPreview) return true;
+      mayBeVisible = true;
+    }
     const uParts = String(unmaskedLines[i]).split('|');
     const kind = uParts[1];
+    // When ordering the preview guesses, a benched teammate healed
+    // after fainting can supply a disguise on the next entrance.
+    if (forPreview && kind === '-heal' && uParts[2].startsWith(sideId + ': ')) {
+      fainted.delete(uParts[2].slice(sideId.length + 2));
+    }
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
-    if (kind === '-terastallize' && m[3] === zoroarkName) return true;
+    if (kind === '-terastallize' && hidden.has(m[3])) return true;
     const pos = 'abcd'.indexOf(m[2]);
     const realName = m[3];
     if (kind === 'faint') {
@@ -611,8 +674,8 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       if (from < leads || fainted.has(realName)) return false;
       [slots[pos], slots[from]] = [slots[from], slots[pos]];
     }
-    if (realName === zoroarkName) {
-      let disguisedAs = zoroarkName;
+    if (hidden.has(realName)) {
+      let disguisedAs = realName;
       for (let j = slots.length - 1; j > pos; j--) {
         if (!fainted.has(slots[j])) {
           disguisedAs = slots[j];
@@ -622,7 +685,7 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       const rParts = String(rawLines[i] || '').split('|');
       const rMatch = /^(p[1-4])[a-d]: (.+)$/.exec(rParts[2] || '');
       const shownName = rMatch ? rMatch[2] : realName;
-      if (disguisedAs !== shownName) return false;
+      if (disguisedAs !== shownName && !(mayBeVisible && shownName === realName)) return false;
     }
   }
   return true;
@@ -770,7 +833,7 @@ function sideConsistent(rawLines, seenLines, side, sheet, size, forcedOnSide) {
       entered.add(name);
     }
   }
-  if (users.length === 1 && new Set(sheet.members.map(m => m.name)).size === sheet.members.length) {
+  if (users.length && new Set(sheet.members.map(m => m.name)).size === sheet.members.length) {
     const leads = Math.min(sheet.leads || 2, size);
     const front = rev.slice(0, leads);
     const known = rev.slice(leads);
@@ -929,12 +992,40 @@ function analyseIllusion(lines, sheets) {
   };
 }
 
+// When several users copy the same teammate, the moves alone can
+// leave an entrance under its apparent name. Try another owner if
+// no party order reproduces the disguises. Only playback uses this.
+function trialDisguises(lines, sheets, side) {
+  const sheet = sheets[side];
+  const users = sheet.members.filter(m => m.illusion);
+  if (users.length === 1) return analyseIllusionSide(lines, sheets, side).autoForced.map(at => [at]);
+  const own = { [side]: sheet };
+  const seen = unmaskIllusion(lines, own);
+  const copies = seen.disguises[side];
+  const size = teamSizes(lines)[side];
+  const fits = reading => sideConsistent(lines, reading, side, sheet, size, []);
+  if (!copies.length || fits(seen.lines)) return [];
+  let tried = 0;
+  for (const [at, line] of lines.entries()) {
+    if (line !== seen.lines[at] || !/^\|(switch|drag)\|/.test(line)) continue;
+    const id = line.split('|')[2];
+    if (identSide(id) !== side || !copies.includes(identName(id))) continue;
+    for (const user of users) {
+      if (++tried > 16) return [];
+      const guess = [[at, user.name]];
+      const reading = unmaskIllusion(lines, own, new Map(guess)).lines;
+      if (reading[at] !== line && fits(reading)) return guess;
+    }
+  }
+  return [];
+}
+
 // A trial often changes only an investment or the opposing team. Enumerating
 // the possible disguises reads just the public lines and one side's sheet.
 // Save the forced entrances alone, before applying this trial's choices.
 function unmaskWithSheet(lines, sheets, forced, trialPlan) {
   if (!sheets) return unmaskIllusion(lines, null, forced);
-  const fullForced = new Set(forced);
+  const fullForced = new Map(Array.from(forced || [], at => [at]));
   let prior = trialPlan?.disguises;
   if (trialPlan && (!prior || prior.lines.length !== lines.length || !prior.lines.every((l, i) => lines[i] === l))) {
     prior = trialPlan.disguises = { lines, entries: new Map() };
@@ -947,17 +1038,17 @@ function unmaskWithSheet(lines, sheets, forced, trialPlan) {
     if (ats) {
       count('trial disguise analyses reused');
       if (globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES &&
-          ats.join() !== analyseIllusionSide(lines, sheets, side).autoForced.join()) {
+          JSON.stringify(ats) !== JSON.stringify(trialDisguises(lines, sheets, side))) {
         throw new ProbeVerificationError(`VERIFY_PROBES changed forced entrances for ${side}`);
       }
     } else {
-      ats = analyseIllusionSide(lines, sheets, side).autoForced;
+      ats = trialDisguises(lines, sheets, side);
       if (prior) {
         if (prior.entries.size >= 16) prior.entries.delete(prior.entries.keys().next().value);
         prior.entries.set(key, ats);
       }
     }
-    for (const at of ats) fullForced.add(at);
+    for (const [at, as] of ats) fullForced.set(at, as);
   }
   return unmaskIllusion(lines, sheets, fullForced);
 }
@@ -1191,7 +1282,7 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     const rest = [];
     for (const opt of options) {
       const names = [...front, ...opt.back, ...opt.ends].slice(0, state.sizes[sideId]).map(at => bench[at]);
-      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId])) fits.push(opt);
+      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId], true)) fits.push(opt);
       else rest.push(opt);
     }
     options.splice(0, options.length, ...fits, ...rest);
@@ -1202,11 +1293,12 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
   // And the hits of a Beat Up, each as strong as the one it goes by.
-  const strengths = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
-  if (strengths) {
+  const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  if (hits) {
+    const { strengths, defence } = hits;
     const off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId)];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
   }
@@ -1230,7 +1322,20 @@ function choiceFor(side, plan, state, notes) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
     const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
       const { battle } = side, { basePowerCallback } = battle.dex.moves.get('Beat Up');
-      return side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      // A change of Defence between hits can make a weaker party
+      // member look stronger. Compare them on one scale for ordering.
+      const values = new Map();
+      const defence = (who, stage) => {
+        if (!stage) return 1;
+        const key = `${who}|${stage}`;
+        if (!values.has(key)) {
+          const mon = battle.getSide(identSide(who)).pokemon.find(p => p.name === identName(who));
+          values.set(key, mon ? askedDry(battle, () => mon.calculateStat('def', stage)) / mon.storedStats.def : 1);
+        }
+        return values.get(key);
+      };
+      return { strengths, defence };
     });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
@@ -1416,6 +1521,10 @@ function choiceFor(side, plan, state, notes) {
     }
 
     const offered = action.zMove ? slot.canZMove || [] : slot.moves;
+    // A hidden disable can force Struggle without rejecting the
+    // request. Its missing action may first show up on the partner.
+    const actor = side.active[i];
+    if (actor?.moveSlots.some(m => m.id === action.moveid && m.disabled === 'hidden')) (state.disabled ||= []).push(actor);
     const matches = [];
     for (const [j, m] of offered.entries()) {
       if (!m) continue;
@@ -1522,17 +1631,6 @@ export function hpRank(token, exact) {
   const pct = Number(m[1]);
   const upper = (pct === 20 && m[3] === 'y') || (pct === 50 && m[3] === 'g');
   return { rank: 1 + 2 * pct + (upper ? 1 : 0), max: null };
-}
-
-/**
- * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
- * line shows what held the Pokemon and the next one leaves it there.
- */
-export function heldHit(lines, index) {
-  const [, kind, who, , tag] = String(lines[index]).split('|');
-  if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
-  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
-  if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
 }
 
 /** Item and volatile state, captured so a dry run can hand it back untouched. */
@@ -1647,27 +1745,60 @@ export function override(obj, name, fn) {
 // in every mod that keeps the method, except on duration queries. Look them
 // up afresh for every event: calling a handler can change any of them.
 const missesByDex = new WeakMap();
+const LAST_ENTRY = Symbol('emptyHandlerEntry');
+const LAST_COND = Symbol('emptyCondEntry');
 function sameEffects(entry, p, slots) {
   if (entry.species !== p.baseSpecies || entry.status !== p.status ||
       entry.ability !== p.ability || entry.item !== p.item) return false;
-  return sameIds(entry.volatiles, p.volatiles) && sameIds(entry.slots, slots);
+  if (!sameIds(entry.volatiles, p.volatiles)) return false;
+  return slots ? sameIds(entry.slots, slots) : entry.slots.length === 0;
 }
 function sameIds(ids, held) {
+  const n = ids.length;
+  if (n === 0) {
+    for (const _ in held) return false;
+    return true;
+  }
   let i = 0;
-  for (const id in held) if (ids[i++] !== id) return false;
-  return i === ids.length;
+  for (const id in held) {
+    if (i >= n || ids[i++] !== id) return false;
+  }
+  return i === n;
 }
 
 // The names an event is asked under, spelt once: a name put together for
 // every look-up is a new string to be hashed each time.
 const eventNames = new Map();
+const nameToId = new Map();
+let nextNameId = 0;
+function nameIdOf(name) {
+  let id = nameToId.get(name);
+  if (id === undefined) {
+    id = nextNameId++;
+    nameToId.set(name, id);
+  }
+  return id;
+}
+function markEmpty(entry, id) {
+  let buf = entry.empty;
+  if (id >= buf.length) {
+    const next = new Uint8Array(Math.max(buf.length * 2, id + 64));
+    next.set(buf);
+    entry.empty = buf = next;
+  }
+  buf[id] = 1;
+}
 const UNPREFIXED = ['BeforeTurn', 'Update', 'Weather', 'WeatherChange', 'TerrainChange'];
 function namesOf(event) {
   let names = eventNames.get(event);
   if (!names) {
     const [on, ally, any, foe, source] = Object.keys(Object.fromEntries(
       ['', 'Ally', 'Any', 'Foe', 'Source'].map(who => [`on${who}${event}`, 0])));
-    eventNames.set(event, names = { on, ally, any, foe, source, prefixed: !UNPREFIXED.includes(event) });
+    eventNames.set(event, names = {
+      on, ally, any, foe, source,
+      onId: nameIdOf(on), allyId: nameIdOf(ally), anyId: nameIdOf(any), foeId: nameIdOf(foe), sourceId: nameIdOf(source),
+      prefixed: !UNPREFIXED.includes(event),
+    });
   }
   return names;
 }
@@ -1691,7 +1822,6 @@ export function rememberEmptyHandlers(battle, verify) {
   watches.set(battle, watch);
   let memory = missesByDex.get(dex);
   if (!memory) missesByDex.set(dex, memory = { species: new WeakMap(), side: [], field: [] });
-  const last = new WeakMap();
   const remember = (states, entry, most) => {
     if (states.length >= most) states.shift();
     states.push(entry);
@@ -1699,36 +1829,55 @@ export function rememberEmptyHandlers(battle, verify) {
   };
   // What is known of the effects a Pokemon holds now, or null if something
   // other than the simulator answers for them.
+  const protoGetStatus = Pokemon.prototype.getStatus;
+  const protoGetItem = Pokemon.prototype.getItem;
+  const protoGetAbility = Pokemon.prototype.getAbility;
+  const protoAlliesAndSelf = Pokemon.prototype.alliesAndSelf;
+  const protoFoes = Pokemon.prototype.foes;
+  const protoSideAllies = Side.prototype.allies;
+  const protoSideFoes = Side.prototype.foes;
+  const protoSideActiveTeam = Side.prototype.activeTeam;
+  const stdGameType = battle.gameType !== 'multi' && battle.gameType !== 'freeforall';
   const entryOf = p => {
     if (p.battle !== battle ||
-        p.getStatus !== Pokemon.prototype.getStatus || p.getItem !== Pokemon.prototype.getItem ||
-        p.getAbility !== Pokemon.prototype.getAbility) return null;
+        p.getStatus !== protoGetStatus || p.getItem !== protoGetItem ||
+        p.getAbility !== protoGetAbility) return null;
     const slots = p.side.slotConditions[p.position];
-    let entry = last.get(p);
-    if (!entry || !sameEffects(entry, p, slots)) {
+    let entry = p[LAST_ENTRY];
+    if (!entry || entry.dex !== dex || entry.species !== p.baseSpecies || entry.status !== p.status ||
+        entry.ability !== p.ability || entry.item !== p.item || !sameIds(entry.volatiles, p.volatiles) ||
+        !(slots ? sameIds(entry.slots, slots) : entry.slots.length === 0)) {
       let states = memory.species.get(p.baseSpecies);
       if (!states) memory.species.set(p.baseSpecies, states = []);
-      entry = states.find(e => sameEffects(e, p, slots)) || remember(states, {
-        species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
-        volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
-      }, 16);
-      last.set(p, entry);
+      entry = null;
+      for (let i = 0; i < states.length; i++) {
+        if (sameEffects(states[i], p, slots)) { entry = states[i]; break; }
+      }
+      if (!entry) {
+        entry = remember(states, {
+          dex, species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
+          volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [],
+          empty: new Uint8Array(Math.max(256, nextNameId + 64)),
+        }, 16);
+      }
+      p[LAST_ENTRY] = entry;
     }
     return entry;
   };
   const lookup = function (p, name, key) {
     const entry = key || name === 'onSwitchIn' || this !== battle ? null : entryOf(p);
     if (!entry) return find.call(this, p, name, key);
-    if (entry.empty.has(name)) {
+    const id = nameIdOf(name);
+    if (entry.empty[id]) {
       if (verify && find.call(this, p, name, key).length) {
         throw new Error(`Simulator found a handler for a cached miss on ${p.fullname} ${name}`);
       }
-      watch.asked?.(p, name);
+      if (watch.asked) watch.asked(p, name);
       // findEventHandlers appends other listeners to the returned array.
       return [];
     }
     const handlers = find.call(this, p, name, key);
-    if (!handlers.length) entry.empty.add(name);
+    if (!handlers.length) markEmpty(entry, id);
     return handlers;
   };
   // Keep the hooks out of snapshots and state signatures.
@@ -1746,71 +1895,137 @@ export function rememberEmptyHandlers(battle, verify) {
   if (findAll !== own.findEventHandlers || battle.findSideEventHandlers !== own.findSideEventHandlers ||
       battle.findFieldEventHandlers !== own.findFieldEventHandlers ||
       battle.findBattleEventHandlers !== own.findBattleEventHandlers) return watch;
-  const ask = (handlers, p, entry, name) => {
-    if (entry?.empty.has(name)) {
-      watch.asked?.(p, name);
-      watch.skipped?.(p, name);
+  const ask = (handlers, p, entry, name, id, askedFn, skippedFn) => {
+    if (entry && entry.empty[id]) {
+      if (askedFn) askedFn(p, name);
+      if (skippedFn) skippedFn(p, name);
     } else {
-      for (const handler of battle.findPokemonEventHandlers(p, name)) handlers.push(handler);
+      const found = battle.findPokemonEventHandlers(p, name);
+      for (let i = 0; i < found.length; i++) handlers.push(found[i]);
     }
   };
-  const held = new WeakMap();
   const conditionsOf = (holder, states, conditions, weather, terrain) => {
-    const same = e => e.weather === weather && e.terrain === terrain && sameIds(e.ids, conditions);
-    let entry = held.get(holder);
-    if (!entry || !same(entry)) {
-      entry = states.find(same) ||
-        remember(states, { weather, terrain, ids: Object.keys(conditions), empty: new Set() }, 32);
-      held.set(holder, entry);
+    let entry = holder[LAST_COND];
+    if (!entry || entry.dex !== dex || entry.weather !== weather || entry.terrain !== terrain || !sameIds(entry.ids, conditions)) {
+      entry = null;
+      for (let i = 0; i < states.length; i++) {
+        const e = states[i];
+        if (e.weather === weather && e.terrain === terrain && sameIds(e.ids, conditions)) { entry = e; break; }
+      }
+      if (!entry) {
+        entry = remember(states, {
+          dex, weather, terrain, ids: Object.keys(conditions),
+          empty: new Uint8Array(Math.max(256, nextNameId + 64)),
+        }, 32);
+      }
+      holder[LAST_COND] = entry;
     }
     return entry;
   };
-  const askHolder = (handlers, method, holder, entry, name) => {
-    if (entry.empty.has(name)) return;
-    const found = battle[method](holder, name);
-    if (!found.length) entry.empty.add(name);
-    for (const handler of found) handlers.push(handler);
+  const askSide = (handlers, holder, entry, name, id) => {
+    if (entry.empty[id]) return;
+    const found = battle.findSideEventHandlers(holder, name);
+    if (!found.length) markEmpty(entry, id);
+    else for (let i = 0; i < found.length; i++) handlers.push(found[i]);
+  };
+  const askField = (handlers, holder, entry, name, id) => {
+    if (entry.empty[id]) return;
+    const found = battle.findFieldEventHandlers(holder, name);
+    if (!found.length) markEmpty(entry, id);
+    else for (let i = 0; i < found.length; i++) handlers.push(found[i]);
+  };
+  const hasAnyKey = obj => {
+    for (const _ in obj) return true;
+    return false;
+  };
+  const LIVENESS = Symbol.for('encoreable.liveness');
+  const liveness = Side.prototype.allies[LIVENESS];
+  const isAlive = p => {
+    if (!p) return false;
+    if (!liveness) return !!p.hp;
+    liveness(1);
+    try { return !!p.hp; } finally { liveness(-1); }
   };
   const events = function (target, event, source) {
     if (this !== battle || battle.sides.length > 2 || battle.events ||
         Array.isArray(target) || target instanceof Side) return findAll.call(this, target, event, source);
-    const { on, ally, any, foe, source: bySource, prefixed } = namesOf(event);
+    const { on, ally, any, foe, source: bySource, onId, allyId, anyId, foeId, sourceId, prefixed } = namesOf(event);
+    const askedFn = watch.asked;
+    const skippedFn = watch.skipped;
     const handlers = [];
     let side = null;
     if (target instanceof Pokemon && (target.isActive || source?.isActive)) {
       side = target.side;
       const entry = entryOf(target);
-      ask(handlers, target, entry, on);
+      ask(handlers, target, entry, on, onId, askedFn, skippedFn);
       if (prefixed) {
-        // Through the simulator's own methods: an evidence pass tells their
-        // question, who is left standing, from a reading of HP.
-        for (const p of target.alliesAndSelf()) {
-          const its = p === target ? entry : entryOf(p);
-          ask(handlers, p, its, ally);
-          ask(handlers, p, its, any);
-        }
-        for (const p of target.foes()) {
-          const its = entryOf(p);
-          ask(handlers, p, its, foe);
-          ask(handlers, p, its, any);
+        // Through the simulator's own methods when wrapped; on standard 2-side
+        // battles with unwrapped prototype methods, scan active slots directly
+        // while preserving evidence's liveness depth around the hp check.
+        const fast = stdGameType
+          && target.alliesAndSelf === protoAlliesAndSelf
+          && target.foes === protoFoes
+          && side.allies === protoSideAllies
+          && side.foes === protoSideFoes
+          && side.activeTeam === protoSideActiveTeam
+          && side.foe?.allies === protoSideAllies
+          && side.foe?.activeTeam === protoSideActiveTeam;
+        if (fast) {
+          const ownActive = side.active;
+          for (let i = 0; i < ownActive.length; i++) {
+            const p = ownActive[i];
+            if (!isAlive(p)) continue;
+            const its = p === target ? entry : entryOf(p);
+            ask(handlers, p, its, ally, allyId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+          const foeActive = side.foe.active;
+          for (let i = 0; i < foeActive.length; i++) {
+            const p = foeActive[i];
+            if (!isAlive(p)) continue;
+            const its = entryOf(p);
+            ask(handlers, p, its, foe, foeId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+        } else {
+          const allies = target.alliesAndSelf();
+          for (let i = 0; i < allies.length; i++) {
+            const p = allies[i];
+            const its = p === target ? entry : entryOf(p);
+            ask(handlers, p, its, ally, allyId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+          const foes = target.foes();
+          for (let i = 0; i < foes.length; i++) {
+            const p = foes[i];
+            const its = entryOf(p);
+            ask(handlers, p, its, foe, foeId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
         }
       }
     }
-    if (source && prefixed) ask(handlers, source, entryOf(source), bySource);
+    if (source && prefixed) ask(handlers, source, entryOf(source), bySource, sourceId, askedFn, skippedFn);
     if (side) {
-      for (const each of battle.sides) {
+      const sides = battle.sides;
+      for (let i = 0; i < sides.length; i++) {
+        const each = sides[i];
+        if (!hasAnyKey(each.sideConditions)) continue;
         const entry = conditionsOf(each, memory.side, each.sideConditions, '', '');
         if (!entry.ids.length) continue;
-        if (each === side) askHolder(handlers, 'findSideEventHandlers', each, entry, on);
-        else if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, foe);
-        if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, any);
+        if (each === side) askSide(handlers, each, entry, on, onId);
+        else if (prefixed) askSide(handlers, each, entry, foe, foeId);
+        if (prefixed) askSide(handlers, each, entry, any, anyId);
       }
     }
     const { field } = battle;
-    askHolder(handlers, 'findFieldEventHandlers', field,
-      conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on);
+    if (field.weather || field.terrain || hasAnyKey(field.pseudoWeather)) {
+      askField(handlers, field,
+        conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on, onId);
+    }
     if (battle.format[on] !== undefined) {
-      for (const handler of battle.findBattleEventHandlers(on)) handlers.push(handler);
+      const found = battle.findBattleEventHandlers(on);
+      for (let i = 0; i < found.length; i++) handlers.push(found[i]);
     }
     if (verify) {
       const real = findAll.call(this, target, event, source);
@@ -1973,7 +2188,7 @@ const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
 
 // The observed turn stays what it is over every rebuild.
-const observedTurns = new WeakMap(), delayedTurns = new WeakMap(), looseTurns = new WeakSet();
+const abilityTurns = new WeakMap(), observedTurns = new WeakMap(), delayedTurns = new WeakMap(), looseTurns = new WeakSet();
 
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
@@ -1992,7 +2207,9 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
   if (!observedTurns.has(seen)) {
     const lines = hard(seen);
     observedTurns.set(seen, lines);
-    const order = lines.some(l => l.startsWith('|-end|')) && delayedOrder(segments[0], lines);
+    const abilities = [...publishedAbilities(seen)];
+    if (abilities.length) abilityTurns.set(seen, abilities);
+    const order = lines.some(l => l.startsWith('|-end|') || l.includes('|[wisher] ')) && delayedOrder(segments[0], lines);
     if (order) delayedTurns.set(seen, order);
     if (lines.some(l => l.endsWith('|[unplaced]'))) looseTurns.add(seen);
   }
@@ -2010,7 +2227,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     provedUpTo = known.proved === undefined ? exactUpTo : hard(known.lines.slice(0, known.proved)).length;
   }
   if (!known) wantHard = delayedTurns.get(seen)?.(gotHard) ?? wantHard;
-  if (looseTurns.has(seen)) wantHard = placeReleases(wantHard, gotHard);
+  if (looseTurns.has(seen)) wantHard = placeInsertions(wantHard, gotHard);
   if (k >= lenientFrom) gotHard = pastHp(wantHard, gotHard);
   return { wantHard, gotHard, exactUpTo, provedUpTo };
 }
@@ -2266,11 +2483,13 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   }
 
   // The observed lines belonging to the hit that just dealt damage, stopping
-  // before the next strike of a multi-hit move.
-  const NEXT_HIT = new Set(['-anim', '-supereffective', '-resisted', '-crit', '-hitcount']);
+  // before the next strike of a multi-hit move. A replace can reveal
+  // the recipient before the same hit announces a contact effect.
+  const NEXT_HIT = new Set([...ACTION_START, '-anim', '-supereffective', '-resisted', '-crit', '-hitcount']);
+  NEXT_HIT.delete('replace');
   const hitSlice = (now) => {
     let end = now.from;
-    while (end < now.end) {
+    while (end < now.wantHard.length) {
       const parts = now.wantHard[end].split('|');
       if (NEXT_HIT.has(parts[1]) || (parts[1] === '-damage' && parts.length === 4)) break;
       end++;
@@ -2324,7 +2543,14 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     if (!st.dry) {
       if (chances && !draws.length) chances.push({ i: st.draws, n, d });
       else if (aiming) aiming.push({ i: st.draws, n, d, target: battle.activeTarget });
-      else if (at.k === turn && fracRolls && battle.event?.id === 'FractionalPriority') {
+      else if (counting?.accuracy?.i === st.draws && counting.accuracy.n === n && d === 100) {
+        const { i } = counting.accuracy;
+        const result = origChance.call(this, n, d);
+        const entry = chanceEntry({ i, n, d }, counting.accuracy.hit);
+        if (entry) out.set(i, { ...entry, accuracy: true, shifts: entry.wrong });
+        if (result !== counting.accuracy.hit) diverged = true;
+        return result;
+      } else if (at.k === turn && fracRolls && battle.event?.id === 'FractionalPriority') {
         fracRolls.push({ i: st.draws, n, d, eff: battle.effect, holder: battle.effectState?.target });
       } else if (at.k === turn && hitRolls && battle.event?.id === 'DamagingHit' && battle.effect?.effectType === 'Ability') {
         const holder = battle.effectState?.target;
@@ -2368,6 +2594,15 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   const origRunEvent = battle.runEvent;
   battle.runEvent = function (eventid, target, source, sourceEffect, relayVar, onEffect, fastExit) {
     if (at.k === turn && !st.dry) {
+      // A repeated accuracy check inside the hit loop can stop the
+      // move without a miss line. The recorded count also tells us
+      // when the next check has to stop it.
+      if (eventid === 'Accuracy' && counting?.move === sourceEffect && sourceEffect?.multiaccuracy &&
+          sourceEffect.hit > 1 && counting.want !== null && sourceEffect.hit <= counting.want + 1 && !diverged) {
+        const n = origRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
+        counting.accuracy = { i: st.draws, n, hit: sourceEffect.hit <= counting.want };
+        return n;
+      }
       if (eventid === 'ModifySecondaries' && secondaryScope && !secondaryScope.inHit) {
         const list = origRunEvent.call(this, eventid, target, source, sourceEffect, relayVar, onEffect, fastExit);
         if (Array.isArray(list)) {
@@ -2549,6 +2784,13 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     const current = own ? own.hi - own.value : faceOf(i);
     if (current === undefined) return real;
     const fits = bracket(source, target, move, clone, items, seen, current, real, thrown, null, own);
+    if (fits && counting?.move === move) {
+      // The previous strike can have several exact HP results that
+      // all print alike. Change the pair on the last hit only, when
+      // no later strike can depend on the HP left by this one.
+      if (counting.last?.target === target && move.hit === counting.want) fits.previous = counting.last.i;
+      counting.last = { i, target };
+    }
     if (fits) out.set(i, fits);
     return real;
   };
@@ -2752,7 +2994,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     // A wide draw can select a move. Try the face Showdown offered for
     // the very next call in the log, retaining the usual fallback faces.
     if (!st.dry && at.k === turn && frame?.emitted && frame.preMove?.callsMove &&
-        items.length > ROLLS && sampled?.effectType === 'Move' && expandedFormat(battle.format.id) &&
+        items.length > ROLLS && (sampled?.effectType === 'Move' || typeof sampled === 'string') && expandedFormat(battle.format.id) &&
         st.draws === i + 1 && items[faceOf(i)] === sampled) {
       const now = standing();
       const line = now?.wantHard[now.from];
@@ -2761,15 +3003,17 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         const user = battle.activePokemon;
         // A call with the power of a crystal names the Z-Move that the one it calls becomes: a
         // face for each power that this one can have then.
+        // A party pool samples move IDs, while a global pool samples moves.
+        const pool = typeof sampled === 'string' ? items.map(id => battle.dex.moves.get(id)) : items;
         const powered = battle.dex.moves.get(name).isZ && new Map();
-        for (const [index, m] of powered ? items.entries() : []) {
+        for (const [index, m] of powered ? pool.entries() : []) {
           const z = m.category !== 'Status' && this.actions.getActiveZMove(battle.dex.getActiveMove(m), user);
           const key = z.name === name && [z.basePower, z.category, z.priority].join();
           if (key && !powered.has(key)) powered.set(key, index);
         }
-        const reps = powered ? [...powered.values()] : [items.findIndex(m => m.name === name)].filter(index => index >= 0);
+        const reps = powered ? [...powered.values()] : [pool.findIndex(m => m.name === name)].filter(index => index >= 0);
         if (actor === String(user) && reps.length && !reps.some(index => items[index] === sampled)) {
-          frame.called = { i, reps, sampled: sampled.id, user };
+          frame.called = { i, reps, sampled: toID(sampled), user };
         }
       }
     }
@@ -2804,7 +3048,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[1] === '-hitcount' && targetNames.has(parts[2])) want = Number(parts[3]);
     }
     const singleDie = Array.isArray(move.multihit) && !pokemon.hasItem('loadeddice');
-    counting = { i: singleDie ? null : false, faces: null, off: 0, want };
+    counting = { i: singleDie ? null : false, faces: null, off: 0, want, move };
     let count;
     try {
       return origHitLoop.call(this, targets, pokemon, move);
@@ -3799,7 +4043,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // A replay can also stop on a turn whose replacements were never chosen - a
     // forfeit, the timer - and a last turn that printed everything it shows is
     // reproduced, whatever the simulator is still waiting for.
-    const found = firstDivergence(wantHard, gotHard);
+    let found = firstDivergence(wantHard, gotHard);
+    const announced = abilityTurns.get(segments[k]);
+    if (!found && announced) {
+      const wrong = abilityDifference(announced, onChannel(slice, -1));
+      if (wrong) found = { index: wantHard.length, expected: wrong.expected, actual: wrong.actual || '' };
+    }
     const early = found && found.index < gotHard.length ? found : null;
     const finished = !found && !cutEarly && k === segments.length - 1;
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
@@ -3807,6 +4056,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
         ...(state.refused?.length ? { refused: state.refused, accepted: state.accepted, locked: state.locked } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
+    if (diff && state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
     if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
     if (reading && diff) {
       const other = firstDivergence(wantHard, pastHp(wantHard, gotHard));
@@ -3823,6 +4073,10 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       // unless that Pokemon can have nothing else.
       const [real, tried] = [wantHard, gotHard].map(lines => diff.index >= 0 && heldHit(lines, diff.index));
       const certain = held => {
+        // The matching single-turn announcement already identifies the
+        // effect even when only the trial hit triggered its activation.
+        if (diff.actual.startsWith('|-activate|') &&
+            wantHard.slice(0, diff.index).includes(diff.actual.replace('|-activate|', '|-singleturn|'))) return true;
         const bearer = battle.sides.flatMap(side => side.active).find(p => p && held.split('|')[2] === `${p.side.id}${'abc'[p.position]}: ${p.name}`);
         return bearer && (guessed && !guessed.includes(bearer.side.id) ||
           diff.actual.startsWith('|-ability|') && new Set(Object.values(bearer.baseSpecies.abilities)).size === 1);
@@ -4738,8 +4992,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       }
     }
 
+    const previous = blamed && run.steer.get(blamed.i).previous;
+    if (previous !== undefined) order = [...order.filter(d => d.i === previous), ...order.filter(d => d.i !== previous)];
     single: for (const draw of order) {
-      if (subs[draw.i] !== undefined || !reach(draw)) continue;
+      if ((subs[draw.i] !== undefined && draw.i !== previous) || !reach(draw)) continue;
       const same = v => run.steer?.get(draw.i)?.groups.get(v) || [v];
 
       let best = score;
@@ -4818,7 +5074,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           // target's HP. Removing just the first leaves the second at the
           // same offset. Its die was beyond the original divergence, so
           // steer again from this probe and try the two pins together.
-          if (common.state0.openSheet && wrong(draw) && draw.chance && probes + 2 <= budget
+          // Two strikes can also need both pins changed: the first
+          // has to leave a different exact HP for the next roll.
+          if ((draw.i === previous || common.state0.openSheet && wrong(draw) && draw.chance) && probes + 2 <= budget
             && rec.score[0] === score[0] && rec.diffs[0]?.actual !== diff?.actual) {
             const next = { ...subs, [draw.i]: v };
             const flipped = await runTo(common, next, t, t);
@@ -5470,8 +5728,22 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
     count('trial turn plans reused');
     return prior;
   }
-  const lines = observed.filter(l => typeof l === 'string');
+  const lines = publishedMoves(observed.filter(l => typeof l === 'string'));
   const fullSegments = splitTurns(lines);
+  // A delayed miss can annotate the preceding turn's last move.
+  // Compare each turn as it was printed at that request. The miss
+  // itself is still required when the delayed attack lands.
+  if (dex.gen === 3 && lines.some(line => line.startsWith('|-miss|'))) {
+    let last;
+    for (const segment of fullSegments) for (const [i, line] of segment.entries()) {
+      if (/^\|(?:move|-anim)\|/.test(line)) last = { segment, i };
+      if (!last || last.segment === segment || !line.startsWith('|-miss|')) continue;
+      const target = delayedTarget(segment[i - 1]);
+      if (target && target === line.split('|')[3]) {
+        last.segment[last.i] = last.segment[last.i].replace(/\|\[miss\]$/, '');
+      }
+    }
+  }
   if (fullSegments.length < 2) throw new Error('observed log has no complete turn');
 
   // Who was really sent in, and who really acted, is planned from the log with
@@ -5907,10 +6179,17 @@ async function reconstructOnce({
     const changes = { ...subs, [row.i]: candidates(drawsOf([row], row.mark)[0])[0] };
     const probe = await playThrough({ ...common, why: 'the roll for a Quick Claw', subs: changes });
     // Fixing the order can put the right move here but still leave
-    // its [miss] tag for this turn's accuracy draw to settle.
+    // its [miss] tag for this turn's accuracy draw to settle. It can
+    // also put the right holder first with only its HP left to fit.
     const passed = scoreOf(probe, t)[0];
-    if (passed < diff.index || (passed === diff.index &&
-        (sameMoveHead(diff.expected, diff.actual) || !sameMoveHead(diff.expected, probe.diffs[0]?.actual)))) return false;
+    const now = probe.diffs[0]?.actual;
+    // Once the right actor goes first, this turn's status roll can
+    // still decide whether the move begins.
+    const actor = line => /^\|(?:move|cant)\|([^|]+)\|/.exec(line)?.[1];
+    const restored = actor(diff.expected) && actor(diff.expected) !== actor(diff.actual) && actor(diff.expected) === actor(now) &&
+      (diff.expected.startsWith('|cant|') || now.startsWith('|cant|'));
+    if (passed < diff.index || (passed === diff.index && !restored && !sameButHp(diff.expected, now) &&
+        (sameMoveHead(diff.expected, diff.actual) || !sameMoveHead(diff.expected, now)))) return false;
     count('stops passed by the roll for a Quick Claw');
     spent[t] = 0;
     if (subs[row.i] === undefined) forcedDraws++;

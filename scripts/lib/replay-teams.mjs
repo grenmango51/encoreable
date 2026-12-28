@@ -34,12 +34,18 @@ function otherFormeMoves(dex, formatid, speciesid) {
 export function replayMovePool(dex, formatid, speciesid) {
   const rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   const pool = dex.species.getMovePool(speciesid, rules.has('natdexmod'));
-  // Of what a regional evolution learned before it evolved, this leaves out all but the egg
-  // moves. National Dex lets it have the rest as well: ask the validator.
-  const line = rules.has('natdexmod') ? dex.species.getFullLearnset(speciesid) : [];
-  if (line.some(({ species }) => species.evoRegion)) {
-    const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid), learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
-    for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+  if (rules.has('natdexmod')) {
+    const line = dex.species.getFullLearnset(speciesid);
+    // A regional evolution's pool omits pre-evolution moves other
+    // than egg moves. A pool expanded beyond the listed learnsets
+    // (Sketch) includes only today's moves. Ask about older ones too.
+    const expanded = [...pool].some(move => !line.some(({ learnset }) => Object.hasOwn(learnset, move)));
+    if (expanded || line.some(({ species }) => species.evoRegion)) {
+      const learned = new Set(line.flatMap(({ learnset }) => Object.keys(learnset)));
+      if (expanded) for (const move of dex.moves.all()) if (move.isNonstandard === 'Past') learned.add(move.id);
+      const validator = TeamValidator.get(formatid), species = dex.species.get(speciesid);
+      for (const move of learned) if (!pool.has(move) && !validator.checkCanLearn(dex.moves.get(move), species)) pool.add(move);
+    }
   }
   const other = otherFormeMoves(dex, formatid, speciesid);
   return other.length ? new Set([...pool].filter(move => !other.includes(move))) : pool;
@@ -366,7 +372,8 @@ function legalFillers(validator, team) {
   const valid = team => !validator.validateTeam(team.map(set => ({
     ...copySet(set), nature: 'Serious', evs: { hp: 1 },
   })))?.length;
-  if (!team.some(m => m.boxes.standIns.length) || valid(team)) return team;
+  const optional = set => set.item && set.boxes.item === 'assumed';
+  if (!team.some(m => m.boxes.standIns.length || optional(m)) || valid(team)) return team;
   const subset = (set, moves) => Object.defineProperty({ ...set, moves }, 'boxes', {
     value: { ...set.boxes, standIns: set.boxes.standIns.filter(m => moves.includes(m)) },
   });
@@ -375,15 +382,27 @@ function legalFillers(validator, team) {
     return subset(set, required.length ? required : set.moves.slice(0, 1));
   });
   if (!valid(result)) {
-    const conflict = rejectedTeam(validator, team);
-    if (conflict) throw refused(validator, conflict);
-    return team;
+    // Two individually legal guesses can break a team clause together.
+    // Try the same revealed moves without optional items, then restore
+    // each item the validator accepts before adding moves back.
+    const guesses = result.filter(optional).map(set => [set, set.item]);
+    for (const [set] of guesses) set.item = '';
+    if (!valid(result)) {
+      const conflict = rejectedTeam(validator, team);
+      if (conflict) throw refused(validator, conflict);
+      return team;
+    }
+    for (const [set, item] of guesses) {
+      set.item = item;
+      if (!valid(result)) set.item = '';
+    }
   }
   for (const [i, set] of team.entries()) {
     for (const move of set.boxes.standIns) {
       const current = result[i];
       if (current.moves.includes(move)) continue;
       result[i] = subset(set, [...current.moves, move]);
+      result[i].item = current.item;
       if (!valid(result)) result[i] = current;
     }
   }
@@ -524,6 +543,15 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
         });
         return candidate;
       }
+    }
+    // The validator checks fixed event IVs but does not supply them.
+    // Retry a rejected guess with the whole table, even on an unseen lead.
+    if (!set.ivs) for (const { ivs } of validator.getEventOnlyData(species)?.eventData || []) {
+      if (!ivs) continue;
+      const event = { ...set, ivs: TeamValidator.fillStats(ivs, 31) };
+      Object.defineProperty(event, 'boxes', { value: boxes });
+      const candidate = guess(event, true, keepGender);
+      if (candidate) return candidate;
     }
     // A wildcard is still a wildcard if the base forme is banned.
     // Ask the same validator about its siblings without claiming that

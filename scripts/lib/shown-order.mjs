@@ -19,7 +19,7 @@ const STAGES = [2 / 8, 2 / 7, 2 / 6, 2 / 5, 2 / 4, 2 / 3, 1, 3 / 2, 2, 5 / 2, 3,
  * priority a species can choose: one that an Encore made use another move had not chosen it.
  */
 export function outOfOrder(dex, lines, slowest = () => -Infinity) {
-  const mons = new Map(), active = {}, rules = [], turn = { acts: [], before: null, off: false };
+  const mons = new Map(), active = {}, rules = [], interrupted = [], turn = { acts: [], before: null, off: false };
   let weather = '', ended = false, last = null, fallen = {};
   const statOf = (species, level, [iv, ev, nature]) => Math.floor(Math.floor((2 * species.baseStats.spe + iv + ev) * level / 100 + 5) * nature);
   const effectOf = from => (from.startsWith('item: ') ? dex.items.get(from.slice(6)) : from === 'Leech Seed' ? dex.moves.get(from).condition : dex.conditions.get(from));
@@ -34,14 +34,21 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
   const pace = (one, { bare = false } = {}) => {
     if (!one || one.changed) return null;
     const by = bare ? 1 : STAGES[one.stage + 6] * (one.mon.status === 'par' ? 1 / 4 : 1);
-    const quick = Object.values(one.mon.species.abilities).some(a => ({ 'Swift Swim': 'RainDance', Chlorophyll: 'SunnyDay' })[a] === (weather || 'none'));
-    return { mon: one.mon, least: by, most: by * (quick ? 2 : 1) };
+    const abilities = Object.values(one.mon.species.abilities);
+    const quick = abilities.some(a => ({ 'Swift Swim': 'RainDance', Chlorophyll: 'SunnyDay' })[a] === (weather || 'none'));
+    const most = by * (quick ? 2 : 1);
+    // With no alternative ability the same bound applies at both ends,
+    // unless another ability could have suppressed the weather.
+    const certain = quick && !bare && abilities.length === 1 && !Object.values(active).some(x =>
+      x && (x.unknownAbility || Object.values(x.mon.species.abilities).some(a => dex.abilities.get(a).suppressWeather)));
+    return { mon: one.mon, least: certain ? most : by, most };
   };
   const paces = options => ({ p1: pace(active.p1, options), p2: pace(active.p2, options) });
   const before = (a, b, strictly = false) => { if (a && b && a.mon !== b.mon) rules.push([a, b, strictly]); };
   for (const [i, line] of lines.entries()) {
     const [, kind, who = '', what = '', on = ''] = line.split('|'), side = who.slice(0, 2), from = /\|\[from\] ?([^|]*)/.exec(line)?.[1] || '';
     const one = active[side];
+    if (one && (kind === '-transform' || kind === '-endability' || kind === '-ability' && from)) one.unknownAbility = true;
     // What the first of two replacements met as it came in stands before the other one.
     const met = last?.kind === 'switch' && (from === 'Spikes' || kind === '-weather' && from.startsWith('ability: '));
     if (kind === 'turn') {
@@ -70,22 +77,40 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       if (from && from !== 'lockedmove') continue;
       const move = dex.moves.get(what);
       if (move.exists && move.id !== 'struggle') one?.mon.moves.add(move.id);
-      // Pursuit at one that leaves comes before the turn's own order.
-      if (move.id === 'pursuit') turn.off = true;
-      turn.acts.push({ side, priority: move.exists ? move.priority : null });
+      // A switch interception can precede the ordinary actions. When
+      // the foe has already acted, it counted first either way.
+      if (!turn.acts.length && move.condition?.onFoeBeforeSwitchOut) turn.off = true;
+      turn.acts.push({ side, selfdestruct: move.selfdestruct, priority: move.exists ? move.priority : null });
       const [a, b] = turn.acts;
       if (b && turn.encored === b.side && a.priority !== null) b.priority = one && slowest(one.mon.species) >= a.priority ? a.priority : null;
       if (b && !turn.off && turn.acts.length === 2 && a.side !== b.side && a.priority !== null && a.priority === b.priority) before(turn.before?.[a.side], turn.before?.[b.side]);
     } else if (kind === 'cant' || kind === 'faint') {
+      // A status can print before the chosen move on the very same
+      // action. Read its priority from that move, not the whole pool.
+      if (kind === 'cant' && lines[i + 1]?.startsWith(`|move|${who}|`)) continue;
+      // If the first choice was stopped, a later turn can still
+      // complete its moveset and tell us how early it could act.
+      if (kind === 'cant' && !turn.off && !turn.acts.length && turn.encored !== side && one && !one.changed) {
+        const [, next, foe, name] = (lines[i + 1] || '').split('|');
+        const move = next === 'move' && dex.moves.get(name);
+        if (move?.exists && !lines[i + 1].includes('[from]') && foe.slice(0, 2) !== side && turn.before?.[side]?.mon === one.mon) {
+          interrupted.push([turn.before[side], turn.before[foe.slice(0, 2)], move.priority]);
+        }
+      }
       // A choice cut short before it was shown still came after the
       // first move. Ask about the whole move pool if the set is incomplete.
-      const [first] = turn.acts, start = turn.before?.[side];
-      if (first && turn.acts.length === 1 && first.side !== side && !turn.off && turn.encored !== side && first.priority !== null &&
-        start && start.mon === one?.mon && !one.changed && !one.mon.moves.has('mimic')) {
-        const { moves, species } = one.mon;
+      const [first] = turn.acts;
+      // A move that costs its user the rest of its HP can also leave
+      // the other side's choice unprinted.
+      const cost = kind === 'faint' && first?.side === side && first.selfdestruct;
+      const later = cost ? (side === 'p1' ? 'p2' : 'p1') : side;
+      const start = turn.before?.[later], holder = active[later];
+      if (first && turn.acts.length === 1 && first.side !== later && !turn.off && turn.encored !== later && first.priority !== null &&
+        start && start.mon === holder?.mon && !holder.changed && !holder.mon.moves.has('mimic')) {
+        const { moves, species } = holder.mon;
         // With moves still unseen, require a visible interruption:
         // a bare faint need not be the result of the first attack.
-        const stopped = kind === 'cant' || lines[i - 1] === `|-damage|${who}|0 fnt`;
+        const stopped = cost || kind === 'cant' || lines[i - 1] === `|-damage|${who}|0 fnt`;
         const certain = moves.size === 4 ? [...moves].every(id => dex.moves.get(id).priority >= first.priority) :
           stopped && slowest(species) >= first.priority;
         if (certain) before(turn.before[first.side], start);
@@ -127,13 +152,21 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
     }
     // Two lines in a row at the end of a turn, one for each side, that effects of one place
     // wrote. Among those as fast as one another a second number says which comes first.
-    const effect = kind === '-start' ? /^perish\d$/.test(what) && dex.moves.get('Perish Song').condition :
+    // A timed volatile can expire silently in the same residual
+    // order as the other holder's heal. Its suborder still counts.
+    const expiry = kind === '-end' && on === '[silent]' && what.startsWith('move: ') &&
+      lines[i + 2] === '|upkeep' && dex.moves.get(what.slice(6)).condition;
+    const effect = expiry?.duration ? expiry : kind === '-start' ? /^perish\d$/.test(what) && dex.moves.get('Perish Song').condition :
       /^-(?:damage|heal)$/.test(kind) && from && (from === weather ? { onResidualOrder: 'weather' } : effectOf(from));
-    if (effect?.onResidualOrder && !line.includes('[silent]')) {
+    if (effect?.onResidualOrder && (expiry || !line.includes('[silent]'))) {
       const then = effect.onResidualSubOrder || 0;
       if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
     } else if (!met && !/^(?:switch|)$/.test(kind) && !line.includes('[silent]')) last = null;
+  }
+  for (const [first, second, priority] of interrupted) {
+    const { moves } = first.mon;
+    if (moves.size === 4 && !moves.has('mimic') && [...moves].every(id => dex.moves.get(id).priority <= priority)) before(first, second);
   }
   // Every order bounds the two it names by one another. A changed Speed is cut to a whole
   // number at each step, so it can be up to 2 less than what the multipliers say.

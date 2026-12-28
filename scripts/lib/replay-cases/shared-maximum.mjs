@@ -55,8 +55,9 @@ export default async () => {
     [mask(0, 'def', d => d < 20), mask(1, 'def', d => d >= 20), mask(1, 'spe', s => s >= 60)],
   ]) intersectEVs(split, { pairs: {}, conditional: {}, axes });
   const vectors = new Set();
-  let sets = 0, joined = 0;
+  let sets = 0, joined = 0, same = 0, spreads = 0;
   for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
+    const prior = same;
     const evs = { hp, atk, def, spa: 0, spd, spe };
     for (const nature of plain) for (const h of ivs.hp) for (const d of ivs.def) {
       const actual = { hp: h, atk: 31, def: d, spa: 31, spd: 0, spe: 31 };
@@ -69,6 +70,7 @@ export default async () => {
         defence < 15 + Math.floor(speed / 24) * 20;
       assert.equal(acceptsEVs(one, evs, nature, actual), prior);
       sets += prior;
+      if (h % 2 === d % 2) same += prior;
       const fits = prior && (speed >= 60 || defence < 20);
       assert.equal(acceptsEVs(linked, evs, nature, actual), fits);
       assert.equal(acceptsEVs(reverse, evs, nature, actual), fits);
@@ -78,6 +80,7 @@ export default async () => {
         joined++;
       }
     }
+    if (same > prior) spreads++;
   }
   assert(joined > 0 && joined < sets);
   assert.equal(evSets(one), sets);
@@ -110,5 +113,29 @@ export default async () => {
         assert.deepEqual(reach[s], options.filter(v => vectors.has(JSON.stringify({ ...spread, [s]: v }))));
       }
     }
+  }
+
+  // HP and Defence IVs must agree in parity as well as sharing one
+  // maximum across the hits. Compare to the direct enumeration above.
+  one.ivClasses = Array.from({ length: 64 }, (_, n) => n).filter(n => (n & 1) === (n >> 2 & 1));
+  assert(same > 0 && same < sets);
+  assert.equal(evSets(one), same);
+  assert.equal(evSummary(one).spreads, spreads);
+
+  // The counter can defer checking affordability to the budget sum.
+  // Its printed EV and IV ranges must still exclude values too expensive
+  // with the cheapest partners, even where the IV itself is allowed.
+  const tight = { ...one, budget: 120, pairs: { ...one.pairs, spe: [...one.pairs.spe] } };
+  tight.pairs.spe[120] = 1;
+  const summary = evSummary(tight);
+  assert.deepEqual(summary.ivs.spe, { min: 31, max: 31, count: 1 });
+  let count = 0;
+  for (const hp of few.hp) for (const atk of few.atk) for (const def of few.def) for (const spd of few.spd) for (const spe of few.spe) {
+    count += acceptsEVs(tight, { hp, atk, def, spa: 0, spd, spe });
+  }
+  assert(count > 0 && count < spreads);
+  assert.equal(summary.spreads, count);
+  for (const [stat, values] of Object.entries(evValues(tight))) {
+    assert.deepEqual(summary.stats[stat], { min: values[0], max: values.at(-1), count: values.length });
   }
 };
