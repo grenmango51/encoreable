@@ -440,9 +440,9 @@ const LATE_SWITCH = '|-hint|Previously chosen switches continue in Gen 2-4 after
 // charge, a recharge or a Perish Song as well.
 const FAINT_FIRST = Date.UTC(2026, 9, 19);
 const RUNS_ON = /^\|-(?:singleturn\|[^|]*\|(?:move: )?(?:Protect|Endure)|prepare\||start\|[^|]*\|perish)|^\|move\|[^|]*\|(?:Hyper Beam|Blast Burn|Frenzy Plant|Hydro Cannon|Lock-On|Mind Reader|Outrage|Petal Dance|Thrash)\|/;
-export function delayedTarget(line) {
+export function delayedTarget(line, dex = Dex.forGen(3)) {
   const end = /^\|-end\|([^|]*)\|move: ([^|]+)$/.exec(line);
-  return end && Dex.forGen(3).moves.get(end[2]).flags?.futuremove && end[1];
+  return end && dex.moves.get(end[2]).flags?.futuremove && end[1];
 }
 
 const SLOT_ORDER = Date.UTC(2025, 0, 28, 22, 51, 17);
@@ -491,16 +491,7 @@ function gen3(lines) {
   const ownOf = pokemon => line => WEATHER.exec(line)?.[1] === pokemon || turn && line.startsWith(`|-damage|${pokemon}|`) && line.endsWith('|[from] Spikes');
   for (let i = 0; i < out.length; i++) {
     if (out[i].startsWith('|turn|')) { turn++; began = i; }
-    const delayed = delayedTarget(out[i]);
-    if (delayed) {
-      // A turn boundary or replacement request can publish the last move before the
-      // simulator appends the delayed attack's miss to it.
-      if (out[i + 1]?.startsWith('|-miss|') && out[i + 1].split('|')[3] === delayed) {
-        const last = out.findLastIndex((line, j) => j < i && /^\|(?:move|-anim)\|/.test(line));
-        if (last >= 0 && !out[last].includes('|[miss]') && (last < began || out.slice(last + 1, i).some(line => line.startsWith('|switch|')))) {
-          out[last] += '|[miss]';
-        }
-      }
+    if (delayedTarget(out[i])) {
       const hit = from(out, i + 1, line => /^\|-(?:supereffective|resisted|crit)\|/.test(line)), fell = /^\|-damage\|([^|]*)\|0 fnt$/.exec(out[hit])?.[1];
       if (sooner && fell && out[hit + 1] === `|faint|${fell}` && out[hit + 2] === '|upkeep' && !out.slice(began, i).some(line => RUNS_ON.test(line))) {
         out.splice(hit + 1, 2, out[hit + 2], out[hit + 1]);
@@ -684,6 +675,33 @@ function allOut(lines) {
   for (const [i, line] of lines.entries()) {
     const user = /^\|-activate\|([^|]*)\|move: Fickle Beam$/.exec(line)?.[1], at = user && out.findLastIndex((x, k) => k < i && x.startsWith('|move|'));
     if (out[at]?.startsWith(`|move|${user}|Fickle Beam|`) && !out[at].includes('|[anim]')) out[at] += '|[anim] Fickle Beam All Out';
+  }
+  return out;
+}
+
+// From 9 to 14 March 2025, when a residual drain could not heal, Showdown
+// called it a refused move by the one losing HP and erased the last move's
+// target. Restore only a successful move at the sole foe still on the field.
+function blockedDrain(lines) {
+  if (!lines.includes('|gametype|singles') || !playedBefore(lines, Date.UTC(2025, 3, 1))) return lines;
+  const out = [];
+  let at;
+  for (const line of lines) {
+    if (line.startsWith('|move|')) at = out.length;
+    const [, foe, effect] = /^\|cant\|([^|]+)\|move: Heal Block\|([^|]+)$/.exec(line) || [];
+    if (foe && at != null) {
+      const [, , user, name] = out[at].split('|');
+      const move = Dex.moves.get(name), result = out[at + 1];
+      if (user[1] !== foe[1] && move.target === 'normal' && out[at] === `|move|${user}|${name}||[still]` &&
+          out.at(-1).startsWith(`|-damage|${foe}|`) && out.at(-1).endsWith(`|[from] ${effect}|[of] ${user}`) &&
+          (move.status && result === `|-status|${foe}|${move.status}` ||
+           move.flags?.futuremove && result === `|-start|${user}|move: ${name}`)) {
+        out[at] = `|move|${user}|${name}|${foe}`;
+        continue;
+      }
+    }
+    if (!line.startsWith('|move|') && line !== '|' && NEXT_ACTION.test(line)) at = null;
+    out.push(line);
   }
   return out;
 }
@@ -1444,6 +1462,26 @@ function thrown(lines) {
   });
 }
 
+// A replacement request can publish a move before a delayed miss
+// annotates it. In Gen 3 the search also follows the annotation
+// across a turn boundary when no newer move was made.
+function missedAfterSwitch(lines) {
+  const priorTurn = lines.includes('|gen|3');
+  let out = lines;
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].startsWith('|-miss|')) continue;
+    const target = delayedTarget(lines[i - 1], priorTurn ? Dex.forGen(3) : Dex);
+    if (!target || lines[i].split('|')[3] !== target) continue;
+    const last = lines.findLastIndex((line, j) => j < i && /^\|(?:move|-anim)\|/.test(line));
+    if (last < 0 || out[last].includes('|[miss]')) continue;
+    const between = lines.slice(last + 1, i);
+    if (between.some(l => l.startsWith('|turn|')) ? !priorTurn : !between.some(l => l.startsWith('|switch|'))) continue;
+    if (out === lines) out = lines.slice();
+    out[last] += '|[miss]';
+  }
+  return out;
+}
+
 // Until 14 March 2024 an Upper Hand asked whether it met anything only after its target's
 // immunity: against one that had come in or moved already it fails before that now.
 const ASKED_LATE = Date.UTC(2024, 2, 15);
@@ -1462,7 +1500,23 @@ function askedFirst(lines) {
   return out;
 }
 
+// ROM printed a status Z-Move's boosts ahead of the move and tagged
+// both. Keep all the boosts, in order, just after the move as on Showdown.
+function powered(lines) {
+  if (!lines.some(l => l.startsWith('|-zpower|'))) return lines;
+  const out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    if (!line.startsWith('|-zpower|')) continue;
+    const user = line.split('|')[2];
+    const at = from(lines, i + 1, l => l.startsWith(`|-boost|${user}|`) && l.endsWith('|[zeffect]'));
+    if (at === i + 1 || !lines[at]?.startsWith(`|move|${user}|Z-`) || !/\|\[anim\][^|]+\|\[zeffect\]$/.test(lines[at])) continue;
+    out.splice(at, 1);
+    out.splice(i + 1, 0, lines[at].replace(/\|\[zeffect\]$/, ''));
+  }
+  return out;
+}
+
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, refusedHeal, full, syrupOnce, fallen, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, fallenFirst, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
