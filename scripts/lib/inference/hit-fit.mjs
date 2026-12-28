@@ -559,13 +559,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (shared) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = partOf(line, hit, shared.sign > 0), full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
-        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit);
+        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit, x => [step(x)].flat().map(Math.abs));
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
           ...(amounts && is[1] > 0 && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
             const [was, is] = [wholes(last, max), wholes(line, max)];
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
-          }, amounts: (...at) => amounts(...at).map(x => [step(x)].flat().map(Math.abs)) } }) });
+          }, amounts } }) });
         // It is a share of the same roll the hit had, so whatever that one was, the
         // two lines say how many times the one maximum is the other.
         const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
@@ -950,7 +950,7 @@ function becomes(from, to) {
 
 // What each roll of a hit takes at some other times the stats it had, by the same
 // changes that Showdown made to this one.
-function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
+function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, project) {
   const run = (from, to, some) => {
     const all = [];
     let at = from;
@@ -964,10 +964,26 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
   const force = up?.made && run(up.value, up.made.at(-1).made, up.made), guard = down?.made && over && run(down.value, over, down.made);
   const rate = force && power / force(up.value), dealt = guard && ((a, d) => Math.floor(Math.floor(rate * force(a) + 1e-6) / Math.max(1, guard(d))) / 50);
   const known = dealt && dealt(up.value, down.value) === raw && dealt;
+  // Many different pairs of proposed stats reach the same input to
+  // the rolls. The remaining transformations, including a linked
+  // heal or recoil, are fixed for the lifetime of this hit reading.
+  const rows = new Map();
+  const verify = globalThis.process?.env?.ENCOREABLE_VERIFY_FITS;
+  const read = whole => {
+    const row = Array.from({ length: ROLLS }, (_, face) => Math.max(1, then(Math.floor(whole * (100 - face) / 100))));
+    return project ? row.map(project) : row;
+  };
   // `stats` are the two it is asked for, `rest` what else makes more or less of it.
   return !first || !then ? null : (times, stats, rest = 1) => {
     const whole = first(Math.floor(known && stats ? (rest === 1 ? known(...stats) : (known(...stats) * 50 + 0.5) * rest / 50) : (raw * 50 + 0.5) * times / 50));
-    return Array.from({ length: ROLLS }, (_, face) => Math.max(1, then(Math.floor(whole * (100 - face) / 100))));
+    const saved = rows.get(whole);
+    if (saved) {
+      if (verify && JSON.stringify(saved) !== JSON.stringify(read(whole))) throw new Error('VERIFY_FITS changed a roll table');
+      return saved;
+    }
+    const row = read(whole);
+    if (rows.size < 256) rows.set(whole, row);
+    return row;
   };
 }
 
@@ -1527,9 +1543,15 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   // What each roll takes. With another item Showdown cuts other numbers down, so there anything
   // down to what the next roll takes can be what one does.
+  const widened = new WeakMap();
   const dealtAt = ({ exact, at, loose }) => {
     const each = exact.amounts(...at);
-    return loose ? each.map((x, i) => { const top = [x].flat().at(-1), low = [each[i + 1] ?? x].flat()[0]; return Array.from({ length: Math.max(1, top - low + 1) }, (_, k) => Math.min(low, top) + k); }) : each;
+    if (!loose) return each;
+    if (!widened.has(each)) widened.set(each, each.map((x, i) => {
+      const top = [x].flat().at(-1), low = [each[i + 1] ?? x].flat()[0];
+      return Array.from({ length: Math.max(1, top - low + 1) }, (_, k) => Math.min(low, top) + k);
+    }));
+    return widened.get(each);
   };
   // The fit, the forward HP path and the backward walk of a shared
   // roll all ask the same window for its amounts.

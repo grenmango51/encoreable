@@ -2207,7 +2207,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let firstSeed = options.sampleSeed ?? 1;
   // Every order has run out once, so solve the hits before chasing any one.
   let searchedOnce = false;
-  const advance = async function* (orders, openingTrials = 0) {
+  const advance = async function* (orders, openingTrials = 0, restart = null) {
     for (const order of orders) {
       if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
       if (best) {
@@ -2215,8 +2215,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
           chain: 'edits that follow each other through the earlier hits' };
         options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
       }
-      const resume = best?.resume ?? null;
-      const search = { ...options, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
+      const resume = restart ?? best?.resume ?? null;
+      const keepAbilities = restart && start.slots.filter(({ s, i }) => restart.sets[s][i].ability !== best.resume.sets[s][i].ability);
+      const search = { ...options, keepAbilities, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
       const suggest = order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
       for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -2260,6 +2261,10 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   };
   const whole = async function* (first = orders) {
     yield* advance(first);
+    // A later secondary can call for an ability that changes a much
+    // earlier hit. Give that trial a turn at the linked edits, keeping
+    // the longest replay if the earlier damage cannot be fitted again.
+    if (!best.built.report.complete && best.resume.secondary) yield* advance(['chain'], 0, best.resume.secondary);
     if (!priorityPools && options.maxTrials == null) yield* afresh();
     scale *= WIDER;
     for (let pass = 1, turn = -1; pass < MOST_PASSES; pass++) {
@@ -2405,6 +2410,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   };
   const unhelped = new Map();
   const test = async (sets, base, retry, prior = base) => {
+    if (options.keepAbilities?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
@@ -4289,6 +4295,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // An ability change can disturb an earlier hit on another
         // target. Refit it too on a direct retry of the best team.
         if (!trial) continue;
+        if (base === best && training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
+            sets.some((team, s) => team.some((set, i) => set.ability !== best.sets[s][i].ability))) {
+          if (!best.secondary || better(trial.score, best.secondary.score)) best.secondary = trial;
+        }
         if (better(best.score, trial.score)) {
           const d = difference(trial);
           // Restoring the secondary can also expose the attacker's
@@ -4404,7 +4414,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the stats that every line before needs.
     const tryHealers = async () => {
       if (want[1] !== '-heal' || got[1] !== '-heal' || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
-      const slot = shownBy(want[2]);
+      const { from, of } = tagsOf(diff.expected);
+      const slot = shownBy(want[2]), donor = of && shownBy(of);
       // A heal from another stat can be cut at full HP. Scale the stat
       // by what Showdown offered before the cut, not the two percentages.
       if (slot && !want[4] && !got[4]) {
@@ -4421,13 +4432,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           } finally { model.destroy(); }
         }
       }
-      const { from, of } = tagsOf(diff.expected);
-      const donor = from === 'drain' && of ? shownBy(of) : null;
-      // With the recipient fixed, fit the opposite maximum and item together.
-      // With both hidden, try the item alone before chasing other spreads.
-      const chaseDrain = () => order === 'guided' && guessedHeal(donor, best.sets) && chase();
-      if (!slot || slot.pinned) return chaseDrain();
-      for (const item of !slot.items.length ? [] : await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
+      // A fixed recipient leaves the donor's maximum to explain the
+      // return hit. Try the paired edit first in that case. Otherwise
+      // a refit on the recipient can spare the wider search.
+      const linked = order === 'guided' && from === 'drain' && guessedHeal(donor, best.sets);
+      const fixed = !slot || slot.pinned;
+      if (linked && fixed && await chase()) return true;
+      const items = fixed || !slot.items.length ? [] :
+        await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
+      for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
         // Changing the item may undo the hit that gave the heal.
         // Refit that hit before judging the new amount.
@@ -4436,17 +4449,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
       }
-      // If they drained each other, a healing item guessed for either one
-      // can force the wrong HP maxima. Refit the earlier hits without it.
-      for (const holder of [slot, donor]) {
-        if (!guessedHeal(holder, best.sets) || done()) continue;
+      // An item guessed for an earlier heal can belong to either
+      // end of this transfer. Refit the earlier hits without it.
+      for (const holder of new Set([slot, donor])) {
+        if (done() || further()) break;
+        if (!holder || !guessedHeal(holder, best.sets)) continue;
         const bare = await test(replace(best.sets, holder, { item: '' }), best, 'redraw');
+        if (!bare) continue;
         if (better(bare.score, next.score)) next = bare;
         const fitted = !further() && readable(bare) && await solveHits(bare);
         if (fitted && !further()) await solveSwapped(fitted);
-        if (further()) return true;
       }
-      return further() || chaseDrain();
+      if (linked && !fixed && !done() && !further()) await chase();
+      return further();
     };
     // What a Leech Seed gives goes by the maximum of the one it is taken from, whoever gets it. Where
     // that is too much for one of them, another can have got more than its share (Big Root).
