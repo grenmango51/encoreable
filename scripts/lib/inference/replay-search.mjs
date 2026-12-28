@@ -5094,18 +5094,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await placed(step);
           if (further()) return [];
         }
-        // A Speed that is its best stat can put it ahead of one it moved after, which then
-        // had an item for it (Choice Scarf).
+        // Raising Speed can overtake a rival that acted first.
+        // Try its Speed abilities as well as items and refit the hit.
         const d = difference(trial), rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
         if (!rival || rival.pinned) continue;
         raced++;
-        for (const item of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
-          const paced = !done() && await test(replace(trial.sets, rival, { item }), trial);
-          if (!paced) continue;
-          if (better(paced.score, next.score)) next = paced;
-          if (further()) return [];
-          if (readable(paced)) made.push({ trial: paced, moved: [...step.moved, `${rival.side}:${rival.i}:item`] });
-        }
+        const model = new Battle({ formatid });
+        try { if (await tryRival(model, { ...step, rival })) return []; }
+        finally { model.destroy(); }
       }
       // The hits and the order it moved in can need others to change along with it.
       if (!further()) await solveHits();
