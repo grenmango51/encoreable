@@ -5783,7 +5783,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
     const solvePaired = async (start) => {
       if (!Number.isFinite(start.score[2])) return;
-      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [];
+      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [], limit = 12;
       for (const [i, line] of lines.entries()) {
         const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
           slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
@@ -5824,14 +5824,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const read = own.map(x => ({ ...x, wrong: x.wrong(x.max, given) })), least = Math.min(...read.map(x => x.wrong));
               // As they are now, or as near to that as prints the most lines.
               const kept = [read[0], ...read.filter(x => x.wrong === least && x !== read[0]).sort((a, b) => a.off - b.off).slice(0, each.length > 1 ? 6 : Infinity)];
-              return some.flatMap(x => kept.map(y => ({ parts: [...x.parts, y], off: x.off + y.off, wrong: x.wrong + y.wrong })));
+              const joined = some.flatMap(x => kept.map(y => ({ parts: [...x.parts, y], off: x.off + y.off, wrong: x.wrong + y.wrong })));
+              // At a fixed amount every prefix has the same continuations,
+              // adding the same errors and distances. Only the best dozen
+              // can reach the trial list. Keep their original order for ties.
+              if (joined.length <= limit) return joined;
+              const nearest = new Set([...joined].sort((a, b) => a.wrong - b.wrong || a.off - b.off).slice(0, limit));
+              return joined.filter(x => nearest.has(x));
             }, [{ parts: [one], off: one.off, wrong: one.wrong }]);
           });
           const now = all.find(x => x.parts.every(part => !part.patch)) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
           if (least >= now.wrong) continue;
           for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
         }
-        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
+        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, limit)) {
           if (done()) return;
           const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
