@@ -5060,8 +5060,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const top = getBestStat.apply(this, arguments);
           if (b.turn !== diff.turn || top !== now || !unmodified || this.transformed) return top;
           const set = best.sets[slot.s][slot.i], probe = Object.create(this);
+          // Raising the winner can spoil an earlier hit or announcement.
+          // A nature lowering its rival can preserve both.
           const natures = options.sets[slot.s][slot.i].nature ? [set.nature] :
-            [set.nature, ...dex.natures.all().filter(n => n.plus === stat).map(n => n.name)];
+            [set.nature, ...dex.natures.all().filter(n => n.plus === stat || n.minus === now).map(n => n.name)];
           const ask = () => getBestStat.call(probe, unboosted, unmodified);
           for (const nature of natures) for (const part of [0, 1, 2, 3, 4]) {
             for (const rest of [set.evs, { ...set.evs, [now]: 0 }]) {
@@ -5126,10 +5128,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if ((diff.turn === 0 || arriving(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
-        // Giving up Speed can reverse the order of two entrances
-        // before the best stat is announced.
-        if (now === 'spe' && arriving(d)) {
-          await placed(step);
+        // Giving up Speed can reverse an earlier action or entry order.
+        // For an action, try moving the other actor alone.
+        const acted = now === 'spe' && actorsOf(d).includes(slot);
+        if (acted || now === 'spe' && arriving(d)) {
+          await placed(acted ? { ...step, keep: slot } : step);
           if (further()) return [];
         }
         // A Speed that is its best stat can put it ahead of one it moved after, which then
@@ -6148,17 +6151,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
             let played = await testFit(model, read, trial, sets, crossed && 'speeds');
             if (!played) break;
-            // Keep the spread fitting both the hits and the announcement.
-            // Another Speed can restore an earlier order, even a stopped action.
-            if (other?.slot && behind(played)) {
-              const ordered = await inPlace(model, { trial: played, moved: [], keep: other.slot });
-              if (further()) return next;
-              if (ordered && better(ordered.trial.score, played.score)) played = ordered.trial;
-            }
             // The hit before a heal that is off can have been any roll that printed
             // the same.
             played = await otherDice(played);
             if (reach(played)) return top;
+            // Keep the spread fitting both the hits and the announcement.
+            // A different Speed can restore an earlier end-of-turn order.
+            if (other?.slot && closing(difference(played))) {
+              const ordered = await fitOrder(model, { trial: played, moved: [], keep: other.slot });
+              if (ordered && reach(ordered.trial)) return top;
+            }
             if (!furthest || better(played.score, furthest)) [furthest, idle] = [played.score, 0];
             else idle++;
             trial = played;
