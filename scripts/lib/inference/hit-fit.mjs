@@ -1010,6 +1010,14 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, proje
   };
 }
 
+// A hit that leaves the Substitute up still has a roll. Its only
+// visible consequence can be the HP lost or gained by the attacker.
+function sharedCover(line) {
+  const shared = { hit: line.cover, sign: Math.sign(line.by) };
+  const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
+  return { ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) };
+}
+
 // The simulator logs no HP for a Substitute. Give its hits a separate
 // history just for fitting rolls. A heal on the way uses the same die,
 // and the last heal uses what was left, as on a knockout.
@@ -1032,9 +1040,7 @@ function withCover(lines, end = lines.at(-1)) {
       const left = { ...base, last, now: 0 };
       out.push(left, { ...line, left, ofRest: { sharesOf } });
     } else if (line.cover?.maker === who) {
-      const shared = { hit: line.cover, sign: Math.sign(line.by) };
-      const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
-      out.push({ ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) });
+      out.push(sharedCover(line));
     } else out.push(line);
   }
   return out;
@@ -1055,9 +1061,12 @@ export function coveredHistory(lines, who) {
  * all, or where no rolls do. `under` says what the same hits do at other spreads.
  */
 export function fittingRolls(lines, dice, refused = new Set(), under = null) {
-  if (!under && lines.at(-1)?.remainder) lines = withCover(lines);
+  const last = lines.at(-1), live = last?.cover && last.cover.amount < last.cover.behind;
+  if (live) lines = lines.with(-1, sharedCover(last));
+  else if (!under && last?.remainder) lines = withCover(lines);
   const used = new Set(), faces = new Map();
-  for (const { hit } of lines) {
+  for (const line of lines) {
+    const hit = live && line === lines.at(-1) ? line.cover : line.hit;
     if (hit?.rolledAt == null) continue;
     hit.die = dice?.find(d => !used.has(d) && d.at === hit.rolledAt && !d.chance && d.from === ROLLS && d.to === -1 &&
       (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02));
