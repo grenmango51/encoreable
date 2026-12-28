@@ -1899,7 +1899,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
-  const standing = new Map(), barbed = new Set();
+  const standing = new Map(), barbed = new Set(), leftField = pools && new Set();
 
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
@@ -1921,7 +1921,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
       ateOwn.clear();
       lastMove = null;
     }
-    if (['switch', 'drag', 'replace'].includes(kind) && sKey) standing.set(p[2].slice(0, 3), sKey);
+    if (['switch', 'drag', 'replace'].includes(kind) && sKey) {
+      const slot = p[2].slice(0, 3);
+      if (leftField && kind !== 'replace') leftField.add(monOf(standing.get(slot)));
+      standing.set(slot, sKey);
+    }
     if (['switch', 'drag', 'replace', '-transform'].includes(kind)) chosen.delete(sKey);
     if (kind === '-damage' && from === 'item: Sticky Barb') barbed.add(sKey);
     if (steady && kind === 'upkeep') {
@@ -2150,7 +2154,18 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         if (!holding(sKey)) changeHolding(sKey, { origin: null });
         nameItem(holding(sKey), p[3]);
       } else if (gain) receiveItem(gain);
-      else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) nameItem(holding(sKey), p[3]);
+      else if (kind === '-item' && sKey && (from || !gainAfterStart(idx, sKey, p[3]))) {
+        const token = holding(sKey), shown = monOf(sKey);
+        // Several possible disguisers leave the entry item open. Try it
+        // first on a teammate who has not already entered without it.
+        if (leftField && shown && !from && token?.origin === sKey && lines[idx] === line && dex.items.get(p[3]).onStart) {
+          token.uncertain = true;
+          for (const candidate of new Set([shown, ...disguisers])) {
+            if (leftField.has(candidate)) candidate.assumedItems.add('');
+            candidate.assumedItems.add(p[3]);
+          }
+        } else nameItem(token, p[3]);
+      }
     }
     if (kind === '-activate' && /^item: /.test(p[3] || '')) {
       // A stolen or flung Berry can announce its activation on the
