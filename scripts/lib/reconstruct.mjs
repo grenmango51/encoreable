@@ -4447,10 +4447,17 @@ function prober(common, t) {
   const jobs = new Map();
   const keyOf = subs => Object.keys(subs).map(Number).sort((a, b) => a - b).map(i => `${i}=${subs[i]}`).join(' ');
   return {
-    ahead(list) {
-      // A single probe has nothing to overlap. Don't start a second
-      // simulator until this search has work for it.
-      if (list.length < 2 || common.threads < 3) return;
+    ahead(limit, plans) {
+      // A single probe has nothing to overlap. In a serial search
+      // don't copy the whole history of pinned draws for every
+      // candidate a worker might otherwise have taken.
+      if (limit < 2 || common.threads < 3) return;
+      const list = [];
+      for (const plan of plans()) {
+        list.push(plan);
+        if (list.length >= limit) break;
+      }
+      if (list.length < 2) return;
       common.pool ||= probePool(common.threads, common.formatid);
       if (!common.pool) return;
       for (const subs of list) {
@@ -4965,17 +4972,16 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     let order = [...all.filter(wrong), ...all.filter(d => !wrong(d))];
     // One that no face mends waits for those that one does.
     if (common.directed && common.directed !== true) order = [...order.filter(d => rawFixes.includes(d)), ...order.filter(d => !rawFixes.includes(d))];
-    if (common.pool) {
-      const planned = trial ? [trial] : [];
+    if (common.pool) ask.ahead(budget - probes, function* () {
+      if (trial) yield trial;
       for (const draw of order) {
         if (subs[draw.i] !== undefined || !reach(draw)) continue;
         for (const v of candidates(draw, run.steer, wide)) {
           const rec = found.get(`${draw.i}|${v}`);
-          if (!rec || !holds(rec)) planned.push({ ...subs, [draw.i]: v });
+          if (!rec || !holds(rec)) yield { ...subs, [draw.i]: v };
         }
       }
-      ask.ahead(planned.slice(0, budget - probes));
-    }
+    });
 
     if (trial) {
       const probe = await ask.get(trial);
@@ -5301,18 +5307,14 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
       }
 
       if (!cut) {
-        const pairPlan = [];
-        for (const { a, va, same } of flips) {
-          for (const { b, vs } of same) {
-            for (const vb of vs) pairPlan.push({ ...subs, [a.i]: va, [b.i]: vb });
+        function* pairs() {
+          for (const kind of ['same', 'brought']) for (const flip of flips) {
+            for (const { b, vs } of flip[kind]) for (const vb of vs) yield { flip, b, vb };
           }
         }
-        for (const { a, va, brought } of flips) {
-          for (const { b, vs } of brought) {
-            for (const vb of vs) pairPlan.push({ ...subs, [a.i]: va, [b.i]: vb });
-          }
-        }
-        ask.ahead(pairPlan.slice(0, budget - probes));
+        ask.ahead(budget - probes, function* () {
+          for (const { flip: { a, va }, b, vb } of pairs()) yield { ...subs, [a.i]: va, [b.i]: vb };
+        });
 
         const uncovered = [];
         const collectUncovered = (a, va, rec, reachFlip, b, vb, probe) => {
@@ -5326,30 +5328,12 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           }
         };
 
-        pairs: for (const { a, va, rec, reachFlip, same } of flips) {
-          for (const { b, vs } of same) {
-            for (const vb of vs) {
-              if (probes >= budget) { cut = 'probes'; break pairs; }
-              const probe = await ask.get({ ...subs, [a.i]: va, [b.i]: vb });
-              probes++;
-              if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)]], probe)) break pairs;
-              collectUncovered(a, va, rec, reachFlip, b, vb, probe);
-            }
-          }
-        }
-
-        if (!committed && !cut) {
-          brought: for (const { a, va, rec, reachFlip, brought } of flips) {
-            for (const { b, vs } of brought) {
-              for (const vb of vs) {
-                if (probes >= budget) { cut = 'probes'; break brought; }
-                const probe = await ask.get({ ...subs, [a.i]: va, [b.i]: vb });
-                probes++;
-                if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)]], probe)) break brought;
-                collectUncovered(a, va, rec, reachFlip, b, vb, probe);
-              }
-            }
-          }
+        for (const { flip: { a, va, rec, reachFlip }, b, vb } of pairs()) {
+          if (probes >= budget) { cut = 'probes'; break; }
+          const probe = await ask.get({ ...subs, [a.i]: va, [b.i]: vb });
+          probes++;
+          if (considerCombo([[a.i, va, shapeOf(a)], [b.i, vb, shapeOf(b)]], probe)) break;
+          collectUncovered(a, va, rec, reachFlip, b, vb, probe);
         }
         ask.cancel();
 
@@ -5358,11 +5342,11 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
         // two flinches before full paralysis) only brings the third die into
         // reach once both earlier dice are flipped.
         if (!committed && !cut && !comboFallback && uncovered.length) {
-          const triplePlan = [];
-          for (const { a, va, b, vb, c, vcs } of uncovered) {
-            for (const vc of vcs) triplePlan.push({ ...subs, [a.i]: va, [b.i]: vb, [c.i]: vc });
-          }
-          ask.ahead(triplePlan.slice(0, budget - probes));
+          ask.ahead(budget - probes, function* () {
+            for (const { a, va, b, vb, c, vcs } of uncovered) {
+              for (const vc of vcs) yield { ...subs, [a.i]: va, [b.i]: vb, [c.i]: vc };
+            }
+          });
           triples: for (const { a, va, b, vb, c, vcs } of uncovered) {
             for (const vc of vcs) {
               if (probes >= budget) { cut = 'probes'; break triples; }
@@ -5646,7 +5630,9 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
   let probes = 0;
   const draws = drawsOf(run.trace, t);
   const ask = prober(common, t);
-  ask.ahead(draws.flatMap(draw => candidates(draw, run.steer).map(v => ({ ...subs, [draw.i]: v }))).slice(0, budget));
+  ask.ahead(budget, function* () {
+    for (const draw of draws) for (const v of candidates(draw, run.steer)) yield { ...subs, [draw.i]: v };
+  });
   for (const draw of draws) {
     for (const v of candidates(draw, run.steer)) {
       if (probes >= budget || !spend(1)) { common.limits.add('redrawProbes'); break; }
