@@ -208,7 +208,7 @@ function replaced(lines) {
 }
 
 // What Steel Beam and Mind Blown cost their user comes after the knock-outs they made,
-// and the Berries their targets ate. Until the summer of 2026 it came first, with the
+// and the HP-triggered Berries their targets ate. Until the summer of 2026 it came first, with the
 // user's own knock-out or Berry.
 const COST = /^\|-damage\|([^|]*)\|[^|]*\|\[from\] ?(?:steelbeam|mindblown)$/i;
 function paidLast(lines) {
@@ -229,7 +229,10 @@ function paidLast(lines) {
       i = after - 1;
       continue;
     }
-    let end = from(out, own, line => of(line) !== user && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
+    // HP triggers precede payment. Items reacting to the completed
+    // move now go between payment and the user's faint.
+    const after = line => line?.startsWith('|-enditem|') && of(line) !== user && Dex.items.get(line.split('|')[3]).onAfterMoveSecondary;
+    let end = from(out, own, line => of(line) !== user && !after(line) && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
     let fell = from(out, end, (line, at) => of(line) !== user && (
       /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line) ||
       /^\|-end\|[^|]*\|ability: /.test(line) && out[at - 1] === `|faint|${of(line)}`
@@ -240,8 +243,10 @@ function paidLast(lines) {
       fell = from(out, fell, line => /^\|-(?:start|weather|fieldstart)\|.*\|(?:\[from\] )?ability: /.test(line));
     }
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
-    if (end > own) out.splice(i, end - i, ...out.slice(own, end), ...out.slice(i, own));
-    i = Math.max(i, end - 1);
+    const last = out[i + 1] === `|faint|${user}` && after(out[end]) ?
+      from(out, end, line => after(line) || line.startsWith('|-boost|') && line.includes('|[from] item: ')) : end;
+    if (last > own) out.splice(i, last - i, ...out.slice(own, end), out[i], ...out.slice(end, last), ...out.slice(i + 1, own));
+    i = Math.max(i, last - 1);
   }
   return out;
 }
