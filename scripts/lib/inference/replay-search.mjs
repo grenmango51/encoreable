@@ -86,8 +86,7 @@ function searchContext(observed, unmasked) {
   const split = log => splitTurns(log).map((turn, t) => t ? turn : turn.filter(line => !SOFT_PRETURN.has(line.split('|')[1])));
   const lines = battleLines(observed);
   const visible = split(lines);
-  const turns = unmasked ? split(battleLines(unmasked)) : lines.some(line => line.startsWith('|replace|')) ?
-    split(unmaskIllusion(lines).lines) : visible;
+  const turns = unmasked ? split(battleLines(unmasked)) : visible;
   const unlike = trial => {
     let d = trial.built.report.diffs[0];
     const seen = d.expected;
@@ -2054,6 +2053,9 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   // A proposed disguise can give the same displayed name two
   // distinct maxima. Seed each set from its own entrance.
   const maxima = maxHpFromLog(unmasked ?? observed);
+  // Use the same actors to choose a move variant and to repair its
+  // hits. The apparent target can resist what hit its impersonator.
+  if (!unmasked && observed.some(line => line.startsWith('|replace|'))) unmasked = unmaskIllusion(observed).lines;
   const model = new Battle({ formatid });
   const current = TeamValidator.get(formatid);
   // An event or the type of a Hidden Power can fix IVs. An edit that asks for
@@ -2187,7 +2189,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
         .map(x => x.item.name);
     };
-    const variants = moveVariants(dex, set, prior, observed, side);
+    const variants = moveVariants(dex, set, prior, unmasked ?? observed, side);
     slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants,
       working: abilities.filter(ability => !stopsItem(formatid, set, ability)) });
     // A forced move late in a stay may reveal an item needed for
@@ -2763,10 +2765,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const keptAway = async (slot, trial) => {
       const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       const d = difference(trial), actors = actorsOf(d);
-      // An ability explaining the later effectiveness can bring
-      // out an earlier survival effect. Try a smaller hit with
-      // the new ability before giving it up.
-      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:activate|ability|enditem)\|/.test(d.actual) &&
+      // An ability explaining the later effectiveness can change an
+      // earlier hit or bring out a survival effect. Refit that hit.
+      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:damage|activate|ability|enditem)\|/.test(d.actual) &&
           [diff.expected, diff.actual].some(l => /^\|-(?:resisted|supereffective|immune)\|/.test(l))) {
         await solveHits(trial);
         if (further()) return true;
@@ -2884,6 +2885,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (trial && better(trial.score, next.score)) next = trial;
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
+        if (!other && patch.ability && await keptAway(slot, trial)) return true;
         retreats.push({ slot, trial });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
