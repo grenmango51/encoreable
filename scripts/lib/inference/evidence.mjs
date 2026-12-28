@@ -2309,6 +2309,7 @@ function tie(rec, stat, byKey) {
  * in its recoil, its drain, a Foul Play on it or its confusion self-hit - or
  * null. Such a change says which values of that stat go with which key.
  */
+const maxHp = (rec, hp) => rec.hpTable[hp];
 const tiedStat = (rec, change) => (change.table && change.via && change.via.rec === rec && !change.via.dim ? change.via.stat : null);
 
 // Advance the HP history by one displayed change. The live reader
@@ -2316,7 +2317,7 @@ const tiedStat = (rec, change) => (change.table && change.via && change.via.rec 
 // surviving inputs. Both project the very same rows onto keys and
 // source values before applying any resulting cuts to other Pokemon.
 function advanceHP(rec, change, token, survived, {
-  maxHp, allowed, viaAliveOf, sourceMaskOf, ev = false, replay = false, filterTags = null,
+  allowed, viaAliveOf, sourceMaskOf, ev = false, replay = false, filterTags = null,
 }) {
   let next = new Map();
   const supported = change.via ? new Uint8Array(SPAN) : null;
@@ -4552,7 +4553,6 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
     };
   });
   const byId = new Map(recs.map(r => [r.id, r]));
-  const maxHp = (rec, hp) => rec.hpTable[hp];
   let seq = 0;
   let intervalMiss = false;
   const allowed = (rec, M, token, survived) => {
@@ -4592,7 +4592,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
   };
   const applyStep = (rec, change, token, survived, filterTags = null) => {
     const { next, supported, dealt, dealtOk, source } = advanceHP(
-      rec, change, token, survived, { maxHp, allowed, viaAliveOf, sourceMaskOf, replay: true, filterTags });
+      rec, change, token, survived, { allowed, viaAliveOf, sourceMaskOf, replay: true, filterTags });
     if (dealtOk) {
       shrinkDealtOk(change.victim, dealtOk);
       narrowDealt(change.hurt, change.victim, change.victim.dealtOk);
@@ -5572,7 +5572,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       });
     }
   }
-  const maxHp = (rec, hp) => rec.hpTable[hp];
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const { narrowVia, sourceMaskOf } = sourceProjection(byId, initChain);
   const lendHp = (a, b) => {
@@ -11061,7 +11060,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const ex of change.extras || []) touch(byId.get(ex.owner));
     }
     const { next, supported, dealt, dealtOk, source } = advanceHP(
-      rec, change, token, survived, { maxHp, allowed, viaAliveOf, sourceMaskOf, ev });
+      rec, change, token, survived, { allowed, viaAliveOf, sourceMaskOf, ev });
     if (dealtOk) {
       shrinkDealtOk(change.victim, dealtOk);
       narrowDealt(change.hurt, change.victim, change.victim.dealtOk, change);
