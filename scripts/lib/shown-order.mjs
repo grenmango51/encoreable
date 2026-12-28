@@ -167,11 +167,11 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
       // A transfer can fill the other holder before its item gets
-      // to heal. A later turn of the same stay can reveal that item.
+      // to heal. Another turn of the same stay can reveal that item.
       const recipient = /\|\[of\] (p[12]a: [^|]+)$/.exec(line)?.[1];
       if (recipient && kind === '-damage' && lines[i + 1]?.startsWith('|-heal|' + recipient + '|100/100') &&
           lines[i + 1].endsWith('|[silent]') && lines[i - 1]?.startsWith('|-damage|' + recipient + '|')) {
-        for (let j = i + 2; j < lines.length; j++) {
+        for (const step of [-1, 1]) for (let j = i + step; j >= 0 && j < lines.length; j += step) {
           const [, event, target] = lines[j].split('|');
           if (target?.slice(0, 3) !== recipient.slice(0, 3)) continue;
           if (['switch', 'drag', '-item', '-enditem', 'faint'].includes(event)) break;
