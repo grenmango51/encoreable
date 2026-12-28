@@ -3081,6 +3081,9 @@ if (mine()) {
     const hits = result.events.filter(e => e.damage);
     if (unresolvedHit) {
       assert.deepEqual(hits.map(e => e.what), [`Snorlax's Body Slam hit ${species}`]);
+    } else if (species === 'Gardevoir') {
+      assert.deepEqual(hits.map(e => e.what), ["Gardevoir's Focus Blast hit Snorlax", "Snorlax's Body Slam hit Gardevoir"]);
+      assert(!recipient.contains({ ...fullEvs(real.evs), spd: 0 }, real.nature, real.ivs));
     } else {
       assert(hits.some(e => e.what.startsWith(species)));
       assert(recipient.spreads < recipient.from);
