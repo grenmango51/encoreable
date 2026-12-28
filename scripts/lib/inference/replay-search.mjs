@@ -1743,15 +1743,6 @@ function usualMaxima(log) {
   return [...counts].map(([who, maxima]) => [who, [...maxima].reduce((a, b) => (b[1] >= a[1] ? b : a))[0]]);
 }
 
-// What a share of this maximum takes, or the HP a display can hide where it takes the last.
-function lastOf(token, { amount, max }) {
-  const [shown, of] = String(token || '').split('/').map(parseFloat);
-  if (!of) return [amount];
-  const step = of === max ? 0 : of === 48 ? 2 : 1, all = [];
-  for (let hp = Math.max(1, Math.ceil((shown - step) / of * max)); hp <= Math.min(amount, (shown + (of === 48 ? 1 : 0)) / of * max + 1e-9); hp++) all.push(hp);
-  return all.length ? all : [amount];
-}
-
 // How many of the percentages shown for this Pokemon each maximum cannot print:
 // step every HP a display can hide from one line to the next by those shares. An
 // unlabelled hit can be of any size. This only says where to look first: a share
@@ -1792,8 +1783,22 @@ export function unshownBy(formatid, set, shares, slot, turns) {
   let by;
   mon.getItem().onTryHeal?.call({ chainModify: (x) => { by = x; } }, 1, mon, null, battle.dex.conditions.get('leechseed'));
   const got = hp => (by ? battle.modify(hp, by) : hp);
+  // The last transfer is capped by the HP the donor still had.
+  // Ask the same simulator for both displays, including formats
+  // where a public percentage rounds down.
+  const printed = new Map();
+  const displaysAt = max => {
+    if (!printed.has(max)) printed.set(max, healthDisplays(mon, false, max));
+    return printed.get(max);
+  };
+  const lastOf = (token, { amount, max }) => {
+    if (!token) return [amount];
+    const possible = token.endsWith('/' + max) ? [parseInt(token)] : displaysAt(max).get(token);
+    const left = possible?.filter(hp => hp <= amount);
+    return left?.length ? left : [amount];
+  };
   return (max, given) => {
-    const displays = healthDisplays(mon, false, max);
+    const displays = displaysAt(max);
     let hidden, token, wrong = 0;
     for (const [i, line] of shown.entries()) {
       const p = line.split('|'), last = token, held = hidden;
