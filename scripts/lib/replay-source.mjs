@@ -1635,41 +1635,42 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
   // contact from a later one while the same effects were in force.
   const touched = new Map(), unhurt = new Map();
   const steadyItems = !lines.some(line => /Magic Room|Embargo|Klutz|Dynamax/.test(line));
-  const traceBarb = lines.some(l => l.includes('|[from] item: Sticky Barb'));
+  const traceBarb = lines.some(l => l.includes('|[from] item: Sticky Barb') ||
+    l.startsWith('|-enditem|') && l.split('|')[3] === 'Sticky Barb');
   const steady = traceBarb && steadyItems && !lines.some(l => l.startsWith('|-endability|') || l.includes('Neutralizing Gas'));
-  const barbedBy = (key) => {
+  const barbedBy = (key, removed = false) => {
     const own = holding(key), previous = own && unhurt.get(key);
     const since = previous && previous.ability === abilityOf(key) && previous.at;
-    let givers = [...touched.get(key) || []].filter(([x, at]) => holding(x) && at > (since || 0)).map(([x]) => x);
+    let givers = [...touched.get(key) || []].filter(([, { at }]) => at > (since || 0)).map(([token]) => token);
     // One that is known to hold the Barb gave it, whoever else was touched.
-    const known = givers.filter(x => monOf(holding(x).origin)?.item === 'Sticky Barb');
+    const known = givers.filter(x => monOf(x.origin)?.item === 'Sticky Barb');
     if (known.length === 1) givers = known;
     // It holds one from here on, until it ends another turn unhurt.
     unhurt.delete(key);
     if (own && givers.length) {
       // On first contact either Pokemon could have brought it. A later
       // loss by the recipient cannot resolve its origin either.
-      if (!since) {
+      if (removed || !since) {
         own.uncertain = true;
         nameItem(own, 'Sticky Barb');
-        for (const giver of givers) monOf(holding(giver).origin)?.assumedItems.add('');
-        givers.push(key);
+        for (const giver of givers) monOf(giver.origin)?.assumedItems.add('');
+        givers.push(own);
       }
       nameItem(own, '');
     }
-    if (givers.length !== 1) {
+    const [barb] = givers;
+    const donor = touched.get(key)?.get(barb)?.giver;
+    if (removed || givers.length !== 1 || holding(donor) !== barb) {
       // A later exchange can show that a possible donor has nothing
       // now. It could have brought the item that passed without a line.
-      for (const giver of givers) {
-        const token = holding(giver);
+      for (const token of givers) {
         token.maybeSpent = true;
         monOf(token.origin)?.assumedItems.add('Sticky Barb');
       }
-      return givers.length > 1;
+      return givers.length > 0;
     }
-    const barb = holding(givers[0]);
     nameItem(barb, 'Sticky Barb');
-    changeHolding(givers[0], null);
+    changeHolding(donor, null);
     changeHolding(key, barb);
     return true;
   };
@@ -2136,7 +2137,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
         // Used up, knocked off, flung, or eaten by a Bug Bite or Pluck, whose
         // user then eats a Berry it did not bring.
         if (tags.eat !== undefined && !from) ateOwn.add(sKey);
-        nameItem(itemOf(sKey), p[3]);
+        if (p[3] !== 'Sticky Barb' || !barbedBy(sKey, true)) nameItem(itemOf(sKey), p[3]);
         loseItem(sKey);
         if (from === 'stealeat' && oKey) eating.set(oKey, toID(p[3]));
       }
@@ -2165,7 +2166,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false } = {}) {
     // the line is the holder's own heal (Shell Bell, or a Berry it just ate).
     if (traceBarb && kind === '-damage' && !from && sKey && lastMover && lastMover !== sKey && dex.moves.get(lastMove).flags.contact) {
       if (!touched.has(lastMover)) touched.set(lastMover, new Map());
-      touched.get(lastMover).set(sKey, idx);
+      // A switch can hide the transfer until after a swap, a removal,
+      // or another contact. Follow the item at the time of this hit.
+      const offered = holding(sKey);
+      for (const token of offered ? [offered] : touched.get(sKey)?.keys() || []) {
+        touched.get(lastMover).set(token, { giver: sKey, at: idx });
+        if (!holding(lastMover)) token.maybeSpent = true;
+      }
     }
     if (kind === '-damage' && /^[A-Z]/.test(from) && unread(sKey)) for (const item of sparedBy(from)) unread(sKey).barredItems.add(item.name);
     if (/^item: /.test(from) && kind !== '-item' && kind !== '-enditem') {

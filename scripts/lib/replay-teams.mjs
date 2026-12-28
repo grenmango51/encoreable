@@ -429,9 +429,19 @@ function legalFillers(validator, team) {
  * so such a one is a last guess, never an impossible one. */
 export function abilitiesByStatus(formatid, set, abilities, lines, side) {
   if (abilities.length < 2) return abilities;
-  const statuses = unique(lines.map(line => line.split('|')).filter(([, kind, who]) => kind === '-status' &&
-    who.slice(0, 2) === side && who.slice(who.indexOf(': ') + 2) === set.name).map(p => p[3]));
-  if (!statuses.length) return abilities;
+  const statuses = new Set(), hurt = new Set();
+  let current;
+  for (const line of lines) {
+    if (!line.startsWith('|-status|') && !line.startsWith('|-damage|')) continue;
+    const [, kind, who, value, from] = line.split('|');
+    if (who.slice(0, 2) !== side || who.slice(who.indexOf(': ') + 2) !== set.name) continue;
+    if (kind === '-status') {
+      current = value;
+      statuses.add(current);
+    } else if (current && from?.startsWith('[from] ') &&
+        Dex.forFormat(formatid).conditions.get(from.slice(7)).effectType === 'Status') hurt.add(current);
+  }
+  if (!statuses.size) return abilities;
   const takes = (ability, status) => {
     const battle = new Battle({ formatid });
     try {
@@ -439,10 +449,16 @@ export function abilitiesByStatus(formatid, set, abilities, lines, side) {
       for (const player of ['p1', 'p2']) battle.setPlayer(player, { name: player, team });
       const mon = battle.sides[0].pokemon[0];
       mon.isActive = true;
-      return mon.setStatus(status, mon);
+      if (!mon.setStatus(status, mon)) return false;
+      if (!hurt.has(status)) return true;
+      // A status can stick without ever costing HP. Ask its callback
+      // before favoring the ability that spared the trial holder.
+      const before = mon.hp;
+      battle.singleEvent('Residual', mon.getStatus(), mon.statusState, mon);
+      return mon.hp < before;
     } finally { battle.destroy(); }
   };
-  const fit = abilities.filter(ability => statuses.every(status => takes(ability, status)));
+  const fit = abilities.filter(ability => [...statuses].every(status => takes(ability, status)));
   return [...fit, ...abilities.filter(ability => !fit.includes(ability))];
 }
 
