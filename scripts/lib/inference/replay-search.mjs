@@ -4600,6 +4600,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, { item }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
+          // The right actor now goes first but its guessed equipment
+          // can still prevent the flinch that stopped it in the log.
+          if (want[1] === 'cant' && level(trial.score, best.score) &&
+              difference(trial).actual?.startsWith(`|move|${want[2]}|`) && await tryUnspared(trial)) return true;
           const moved = [`${slot.side}:${slot.i}:item`];
           const placed = !further() && await inPlace(model, { trial, moved });
           const contenders = !further() && !placed && actorsOf(difference(trial));
