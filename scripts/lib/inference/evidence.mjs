@@ -5730,7 +5730,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const result = update.apply(this, args);
           if (!state.dry && !state.ended && before !== this.baseMaxhp) {
             noTrace();
-            state.coupled = Math.min(state.coupled, battle.turn);
             // Read the entrance at the old maximum, before the silent
             // heal. With no intervening change, every surviving key
             // starts the new history full. Keep the keys, not the old
@@ -5748,10 +5747,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               rec.history.length = rec.shown.length = 0;
               rec.lastToken = null;
               initChain(rec);
-              return result;
+            } else {
+              state.ended = true;
+              note(`${pokemon.name}'s maximum HP`, 'changed during the battle. Later observations were left out of the Stat Point ranges.');
             }
-            state.ended = true;
-            note(`${pokemon.name}'s maximum HP`, 'changed during the battle. Later observations were left out of the Stat Point ranges.');
+            // This change stops an exact proof but links no two
+            // holders. Other passes can still focus on one group.
+            if (exact || state.ended) state.coupled = Math.min(state.coupled, battle.turn);
           }
           return result;
         });

@@ -18,8 +18,12 @@ export default async ({ played }) => {
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], channel);
     const knowledge = new Map(game.sets.map(([set], s) =>
       ['p' + (s + 1) + ':0', freshKnowledge(set, channel === s + 1, false, dex)]));
-    const pass = await evidencePass({ inputLog: game.inputLog, observed: battleLines(game.observed), channel, knowledge, cache: new Map(), record: true });
+    const read = exact => evidencePass({ inputLog: game.inputLog, observed: battleLines(game.observed), channel,
+      knowledge, cache: new Map(), record: true, exact });
+    const pass = await read(false);
     assert.equal(pass.cutoff, null);
+    assert.equal(pass.coupled, Infinity);
+    assert.equal((await read(true)).coupled, 0);
     assert(pass.events.some(e => e.what.includes('Dragon Claw')));
     for (const r of pass.recs) {
       const kn = knowledge.get(r.id), before = spreadsLeft(kn);
