@@ -5814,7 +5814,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
-    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]], keepNature, maxima) => {
+    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]], keepNature) => {
       const fixed = slot => slot === keepNature || Boolean(options.sets[slot.s][slot.i].nature);
       const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
@@ -5936,7 +5936,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
-            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed, health, maxima,
+            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed, health,
               // After the ordinary fit held power fixed, let the chain
               // change it with the IVs. Replay then measures the new hit.
               refitPower: chaining && Boolean(resume), near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && [...paces.values()], chains: [...chains.values()], splits: read.splits, seed });
@@ -6855,7 +6855,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = await test(replace(best.sets, slot, patch), best);
           if (trial && better(trial.score, next.score)) next = trial;
           if (!further() && trial && trial.score[0] < diff.turn && readable(trial)) {
-            await solveHits(trial, [[true, true], [true, false]], null, new Map([[slot, patch.evs.hp]]));
+            const passes = [[false, true], [false, false]];
+            const fit = await solveHits(trial, passes);
+            if (!further() && !done() && fit.score[0] < diff.turn) {
+              // An earlier transfer onto the maker may now need
+              // a different maximum on the other participant, too.
+              const d = difference(fit);
+              const who = d.expected?.startsWith('|-heal|') && drained(turns[d.turn]?.[d.index - 1], d.expected);
+              const giver = who && shownBy(who);
+              if (giver && !giver.pinned && !giver.max && Number.isFinite(fit.score[2])) {
+                const set = fit.sets[giver.s][giver.i];
+                const high = gainOff(d, turns)?.[0] > 1;
+                const change = extremes(giver, set, 'hp', validator.dex, set.nature, training)[high ? 0 : 1];
+                const both = await test(replace(fit.sets, giver, change), fit, 'redraw');
+                if (both) await solveHits(both, passes);
+              }
+            }
           }
           if (further()) break experiments;
         }
