@@ -4269,6 +4269,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const immune = want[1] === '-immune' && want[2] === got[2] && got[1] === '-damage' &&
         tagsOf(d.expected).from === `ability: ${set.ability}` && set.item;
       if (!activated && !redirected && !immune && (!hurt && (from || !effect) || same)) return false;
+      // The replay shows the same effect on this entrant a little later.
+      // Let the order search place it instead of hiding it with an item.
+      if (arriving(d)) {
+        const later = turns[d.turn].indexOf(d.actual, d.index + 1);
+        if (later >= 0 && turns[d.turn].slice(d.index, later).every(l => l.startsWith('|-'))) return false;
+      }
       // A status already present can cost HP in just the trial. Changing
       // the ability that spares its holder can upset earlier hits on an ally.
       const cause = hurt && validator.dex.conditions.get(from).effectType;
@@ -4398,7 +4404,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!slot.pinned && slot.items.length && set.item && arriving(diff)) {
         const trial = await test(replace(base.sets, slot, { item: '' }), base);
         if (trial && better(trial.score, next.score)) next = trial;
-        if (trial && !further() && arriving(difference(trial))) await tryOrder(trial);
+        // Different effects can also announce the two entrants.
+        if (trial && !further() && arriving(difference(trial)) && !await tryOrder(trial)) {
+          await placed({ trial, moved: [] });
+        }
         if (further()) return true;
       }
       // An ally can silently prevent a status even when it came from
