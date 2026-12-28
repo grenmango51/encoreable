@@ -2741,9 +2741,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const keptAway = async (slot, trial) => {
       const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       const d = difference(trial), actors = actorsOf(d);
-      // Restoring priority can put the move ahead of an earlier
-      // stopped action. The latter may have chosen priority too.
-      if (actors[1] === slot && priority(trial.sets[slot.s][slot.i]) && d.expected.startsWith('|cant|') &&
+      // Restoring priority can put this user ahead of a stopped
+      // action, or make its own earlier flinch appear too soon.
+      if (actors[1] === slot && priority(trial.sets[slot.s][slot.i]) &&
+          [d.expected, d.actual].some(line => line.startsWith('|cant|')) &&
           await tryStopped(trial, [d.expected, d.actual].map(l => l.split('|')), actors)) return true;
       // Giving up a priority ability can explain the effect but put
       // another guessed priority user ahead of this one.
