@@ -10,7 +10,7 @@ import { announcedMove, battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
-import { bodyOf, checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
+import { bodyOf, checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, aliveOf, candidateNatures, closestSpread, defaultSpread, freshKnowledge, fullEvs,
@@ -6503,6 +6503,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
+      // Earlier hits may already fix both spreads. If this move reads
+      // happiness, use Showdown's stronger end and the HP the trial left
+      // to bisect the guesses. Only a replay can accept one.
+      if (want[1] === '-damage' && got[1] === want[1] && got[2] === want[2] && !tagsOf(diff.expected).from) {
+        const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
+        const strong = name && happinessFor(validator.dex, [name]), slot = strong != null && shownBy(who);
+        if (slot && !slot.pinned) {
+          for (let lo = 1, hi = 254; lo <= hi && !done();) {
+            const happiness = (lo + hi) >> 1;
+            const played = await test(replace(best.sets, slot, { happiness }), best);
+            if (!played) break;
+            if (better(played.score, next.score)) next = played;
+            if (further()) break experiments;
+            const d = difference(played), actual = d.actual?.split('|');
+            if (d.turn !== diff.turn || d.index !== diff.index || actual?.[1] !== '-damage' || actual[2] !== want[2]) break;
+            if ((parseInt(actual[3]) < parseInt(want[3])) === (strong === 255)) hi = happiness - 1;
+            else lo = happiness + 1;
+          }
+        }
+      }
       if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
