@@ -261,7 +261,12 @@ function withoutFillers(set) {
   if (moves.length && moves.length < set.moves.length) return moves;
 }
 
-function* alternateBases(set) {
+function poweredChoice({ built }, slot, dex) {
+  const used = built.inputLog?.flatMap(line => line.startsWith(`>${slot.side} `) ? line.slice(4).split(', ') : []).find(part => / zmove$/.test(part));
+  return used && dex.moves.get(used.split(' ')[1]);
+}
+
+function* alternateBases(set, allow = () => true) {
   const { zOptions, standIns } = set.boxes || {};
   if (!zOptions?.length || !standIns?.length) return;
   const bases = zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move);
@@ -273,7 +278,7 @@ function* alternateBases(set) {
   const rest = set.moves.toSpliced(at, 1);
   const first = rest.findIndex(m => bases.includes(m));
   for (const move of bases) {
-    if (!set.moves.includes(move)) yield { moves: rest.toSpliced(first < 0 ? at : Math.min(first, at), 0, move) };
+    if (!set.moves.includes(move) && allow(move)) yield { moves: rest.toSpliced(first < 0 ? at : Math.min(first, at), 0, move) };
   }
 }
 
@@ -4068,9 +4073,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const model = new Battle({ formatid });
       try {
         const { baseStats } = dex.species.get(set.species), value = stat => model.statModify(baseStats, { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
-        const [less, more] = value('atk') > value('spa') ? ['atk', 'spa'] : ['spa', 'atk'], { plus } = dex.natures.get(set.nature);
+        const [less, more] = value('atk') > value('spa') ? ['atk', 'spa'] : ['spa', 'atk'], { plus, minus } = dex.natures.get(set.nature);
         const evs = invest(set.evs, more, Math.max(set.evs[less], set.evs[more]), training.budget, less);
-        const natures = dex.natures.all().filter(n => n.minus === less || !n.plus).sort((a, b) => (b.plus === plus) - (a.plus === plus) || (b.plus === more) - (a.plus === more));
+        // Raising the other attack while keeping the same lowered stat
+        // can preserve an earlier order that a neutral nature loses.
+        const natures = dex.natures.all().filter(n => n.minus === less || !n.plus || n.plus === more && n.minus === minus)
+          .sort((a, b) => (b.plus === plus) - (a.plus === plus) || (b.plus === more) - (a.plus === more));
         for (const nature of natures.slice(0, 3)) {
           const trial = !done() && await test(replace(best.sets, slot, { nature: nature.name, evs: { ...evs, [less]: 0 } }), best);
           if (!trial) continue;
@@ -4269,6 +4277,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const immune = want[1] === '-immune' && want[2] === got[2] && got[1] === '-damage' &&
         tagsOf(d.expected).from === `ability: ${set.ability}` && set.item;
       if (!activated && !redirected && !immune && (!hurt && (from || !effect) || same)) return false;
+      // The replay shows the same effect on this entrant a little later.
+      // Let the order search place it instead of hiding it with an item.
+      if (arriving(d)) {
+        const later = turns[d.turn].indexOf(d.actual, d.index + 1);
+        if (later >= 0 && turns[d.turn].slice(d.index, later).every(l => l.startsWith('|-'))) return false;
+      }
       // A status already present can cost HP in just the trial. Changing
       // the ability that spares its holder can upset earlier hits on an ally.
       const cause = hurt && validator.dex.conditions.get(from).effectType;
@@ -4398,7 +4412,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!slot.pinned && slot.items.length && set.item && arriving(diff)) {
         const trial = await test(replace(base.sets, slot, { item: '' }), base);
         if (trial && better(trial.score, next.score)) next = trial;
-        if (trial && !further() && arriving(difference(trial))) await tryOrder(trial);
+        // Different effects can also announce the two entrants.
+        if (trial && !further() && arriving(difference(trial)) && !await tryOrder(trial)) {
+          await placed({ trial, moved: [] });
+        }
         if (further()) return true;
       }
       // An ally can silently prevent a status even when it came from
@@ -6092,8 +6109,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const { dex } = validator, set = start.sets[slot.s][slot.i], guessed = set.boxes?.standIns || [], shown = set.moves.filter(m => !guessed.includes(m));
           const nameOf = hit => turns[hit.turn].slice(0, hit.index).findLast(line => line.startsWith('|move|'))?.split('|')[3];
           const own = slot.pinned ? [] : partOf(slot).filter(hit => hit.raises?.slot === slot && dex.moves.get(nameOf(hit)).isZ);
-          const used = own.length && start.built.inputLog?.flatMap(line => line.startsWith(`>${slot.side} `) ? line.slice(4).split(', ') : []).find(part => / zmove$/.test(part));
-          const base = used && dex.moves.get(used.split(' ')[1]);
+          const base = own.length && poweredChoice(start, slot, dex);
           if (!base?.zMove?.basePower) continue;
           const others = [...new Set(zMoveOptions(formatid, set.species, nameOf(own[0])).map(({ move }) => move))].map(name => dex.moves.get(name))
             .filter(move => move.id !== base.id && move.category === base.category && move.zMove?.basePower && (set.moves.includes(move.name) || shown.length < 4))
@@ -6789,6 +6805,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!further() && !chaining) await tryPacers(model);
         } finally { model.destroy(); }
         if (further()) break experiments;
+      }
+      // A crystal can give the same move from two different categories.
+      // Let the simulator reread which stats the hit uses before fitting it
+      // together with the other hits, even if the change loses an earlier HP line.
+      if (order === 'chain' && want[1] === '-damage') for (const slot of relevant) {
+        const set = best.sets[slot.s][slot.i];
+        if (slot.pinned || !set.boxes?.zOptions?.length) continue;
+        const base = poweredChoice(best, slot, validator.dex);
+        if (!base) continue;
+        for (const patch of alternateBases(set, name => validator.dex.moves.get(name).category !== base.category)) {
+          if (done()) break experiments;
+          const trial = await test(replace(best.sets, slot, patch), best, 'redraw');
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial)) await solveHits(trial);
+          if (further()) break experiments;
+        }
       }
       // Try the priority of a choice the log never named before changing
       // Speeds and having to refit all the hits those spreads took.

@@ -232,7 +232,10 @@ function paidLast(lines) {
     // HP triggers precede payment. Items reacting to the completed
     // move now go between payment and the user's faint.
     const after = line => line?.startsWith('|-enditem|') && of(line) !== user && Dex.items.get(line.split('|')[3]).onAfterMoveSecondary;
-    let end = from(out, own, line => of(line) !== user && !after(line) && /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line));
+    let end = from(out, own, (line, at) => of(line) !== user && !after(line) && (
+      /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) ||
+      /^\|-(?:un)?boost\|/.test(line) && out[at - 1] === `|-enditem|${of(line)}|${line.split('|[from] item: ')[1]}|[eat]`
+    ));
     let fell = from(out, end, (line, at) => of(line) !== user && (
       /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line) ||
       /^\|-end\|[^|]*\|ability: /.test(line) && out[at - 1] === `|faint|${of(line)}`
@@ -923,10 +926,11 @@ function returned(lines) {
 
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. The switch
-// details followed on 27 December (a9933742e), later on some servers.
+// details followed on 27 December (a9933742e). Some tournament games
+// still lack them through 7 January.
 // A missing type can then also mean someone else in disguise.
 function crowned(lines) {
-  if (!playedBefore(lines, Date.UTC(2023, 0, 1))) return lines;
+  if (!playedBefore(lines, Date.UTC(2023, 0, 8))) return lines;
   const early = playedBefore(lines, Date.UTC(2022, 11, 22));
   const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
   if (!early) {
@@ -937,6 +941,7 @@ function crowned(lines) {
         const species = Dex.species.get(details.split(',')[0]);
         if (!species.exists || Object.values(species.abilities).includes('Illusion')) return lines;
       }
+      if (kind === 'detailschange' && entrants.has(id(who))) entrants.set(id(who), details.split(',')[0]);
       if (!['switch', 'drag'].includes(kind)) continue;
       const name = id(who), mon = details.split(',')[0];
       if (entrants.has(name) && entrants.get(name) !== mon) return lines;
