@@ -5169,7 +5169,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         finally { model.destroy(); }
       }
       // The hits and the order it moved in can need others to change along with it.
-      if (!further()) await solveWithPace();
+      if (!further()) {
+        await solveHits();
+        await solvePaceItems();
+      }
       if (further()) return [];
       return made.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8);
     };
@@ -6615,21 +6618,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       } finally { model.destroy(); }
     };
-    const solveWithPace = async () => {
-      const fitted = await solveHits();
+    const solvePaceItems = async () => {
       for (const [slot, items] of paceItems) for (const item of items) {
-        if (further() || done()) return fitted;
+        if (further() || done()) return true;
         const edited = await test(replace(best.sets, slot, { item }), best);
         if (edited && better(edited.score, next.score)) next = edited;
         if (edited && !further() && readable(edited)) await solveHits(edited);
       }
-      return fitted;
     };
     const solve = async () => {
       if (solved.has(position)) return;
       solved.add(position);
-      const fitted = await solveWithPace();
-      if (done()) return;
+      const fitted = await solveHits();
+      if (await solvePaceItems()) return;
       if (!further()) await tryTurned();
       if (!further()) await solveHealed();
       if (!further()) await solveSwapped(fitted);
