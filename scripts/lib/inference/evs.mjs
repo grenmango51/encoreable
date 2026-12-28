@@ -2069,6 +2069,16 @@ function heldPairs(axes, omitted) {
   return rows;
 }
 
+function projectHeld(rec, space, { own, possible, stat }, omitted, previous) {
+  let support = 0n;
+  for (const [id, fits] of possible) if (!omitted.has(id)) support |= fits;
+  if (!(support & storedBit(own)) || !space.values.some((_, i) =>
+    (!space.allowed || space.allowed[i]) && !(support & storedBit(i)))) return;
+  const before = previous || evSummary(rec.kn);
+  project(rec, stat, space, space.values.map((_, i) => !!(support & storedBit(i))));
+  return before;
+}
+
 // Two observations on one holder can each allow an investment only
 // with different items. Join their completed rows by the initial item,
 // leaving the other equipment free to differ. The fallback links
@@ -2079,20 +2089,21 @@ function heldLinks(heldStats, refused, events, turn, summaries) {
     if (!holders.has(rec)) holders.set(rec, []);
     holders.get(rec).push({ space, stat, possible, links });
   }
-  for (const [rec, axes] of holders) {
-    if (axes.length < 2) continue;
-    const { kn } = rec;
-    axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
-    const omitted = refused.get(rec.id);
-    const reading = commonItem(axes, omitted, rec) || { axes: heldPairs(axes, omitted) };
-    if (!reading.link && !reading.axes.length) continue;
-    const before = lastSummary(kn, summaries);
-    intersectEVs(kn, { ...reading, pairs: {} });
-    const change = cut(rec, before, summaries);
-    if (change.after < change.before) events.push({
-      turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
-    });
-  }
+  for (const [rec, axes] of holders) linkHolder(rec, axes, refused.get(rec.id), events, turn, summaries);
+}
+
+function linkHolder(rec, axes, omitted, events, turn, summaries) {
+  if (axes.length < 2) return;
+  const { kn } = rec;
+  axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
+  const reading = commonItem(axes, omitted, rec) || { axes: heldPairs(axes, omitted) };
+  if (!reading.link && !reading.axes.length) return;
+  const before = lastSummary(kn, summaries);
+  intersectEVs(kn, { ...reading, pairs: {} });
+  const change = cut(rec, before, summaries);
+  if (change.after < change.before) events.push({
+    turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
+  });
 }
 
 /** Called within evidence.mjs's instrumented replay. Unknown or remapped
@@ -2165,7 +2176,7 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
-  const heldStats = new Map(), refused = new Map();
+  const heldStats = new Map(), refused = new Map(), orders = new Map();
   // A private HP trial returns its proposals before the order pass.
   // It never reads a Speed table or projects an order.
   const speed = !context.suggest && attachSpeed(battle, {
@@ -2348,8 +2359,11 @@ function readTraining(context) {
         for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
       }
       speed.apply(rules, refused, (rec, ids, supported) => {
-        if (!refused.has(rec.id)) return; // no damage reading for this holder
+        // An attack the shared reader alone can read may still need
+        // this order. Keep such orders separate until that pass finishes.
+        const table = refused.has(rec.id) ? heldStats : orders;
         const space = spaces.get(rec);
+        if (!space) return;
         const possible = new Map(), prior = heldStats.get(space)?.possible, masks = new Map();
         for (const id of ids) {
           const alive = supported(id);
@@ -2359,15 +2373,14 @@ function readTraining(context) {
         }
         const own = space.values.indexOf(rec.pokemon.storedStats.spe);
         if (own >= 0 && ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own))) {
-          heldStats.set(space, { rec, stat: 'spe', own, possible, links: heldStats.get(space)?.links });
+          table.set(space, { rec, stat: 'spe', own, possible, links: heldStats.get(space)?.links });
         }
       });
-      for (const [space, { rec, stat, own, possible }] of heldStats) {
-        let support = 0n;
-        for (const [id, fits] of possible) if (!refused.get(rec.id).has(id)) support |= fits;
-        if (!space.allowed || !(support & storedBit(own)) || !space.allowed.some((yes, i) => yes && !(support & storedBit(i)))) continue;
-        const before = evSummary(rec.kn);
-        project(rec, stat, space, space.values.map((_, i) => !!(support & storedBit(i))));
+      for (const [space, axis] of heldStats) {
+        const { rec } = axis;
+        if (!space.allowed) continue;
+        const before = projectHeld(rec, space, axis, refused.get(rec.id));
+        if (!before) continue;
         events.push({ turn: battle.turn, what: `${rec.name}'s hits with one held item`, cuts: [cut(rec, before)] });
       }
       links?.finish(context);
@@ -2407,7 +2420,9 @@ function readTraining(context) {
       heldLinks(heldStats, refused, events, battle.turn, context.summaries);
       readTypes(context);
     },
-    result: () => ({ checks, events, refused, hiddenTaint: tainted() }),
+    result: () => ({ checks, events, refused, hiddenTaint: tainted(),
+      held: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
+    }),
   };
 }
 
@@ -2418,6 +2433,66 @@ function possibleTeraTypes(validator, set) {
   const species = dex.species.get(set.species);
   if (species.requiredTeraType && ruleTable.has('obtainablemisc')) return [species.requiredTeraType];
   return dex.types.all().filter(t => t.exists && !t.isNonstandard && !validator.checkTeraType(set, t, {})).map(t => t.name);
+}
+
+// The shared pass can resolve another attack after orders and other
+// hits have been read. Retain the same starting item across both passes.
+// Keep this work private until the entire pass has cleared its taint check.
+function heldAttacks(answer, knowledge, equipment) {
+  const holders = new Map();
+  function record(battle, { owner, stat, forme }, { slot, amounts, before }, [lo, hi]) {
+    const { id, pokemon } = owner;
+    if (owner !== slot.rec || pokemon.transformed || forme !== pokemon.species ||
+        forme !== battle.dex.species.get(pokemon.set.species)) return;
+    if (!holders.has(id)) {
+      const axes = new Map(answer.held.filter(a => a.id === id).map(a => [a.stat, a]));
+      const rec = { id, name: owner.name, kn: knowledge.get(id), pokemon: { set: pokemon.set } };
+      holders.set(id, { rec, axes });
+    }
+    const { rec, axes } = holders.get(id);
+    const prior = axes.get(stat);
+    const space = prior?.space || inputSpace(battle, { pokemon, kn: rec.kn }, stat);
+    if (space.species !== forme) return;
+    const masks = new Map();
+    for (const [item, rows] of amounts) {
+      let mask = 0n;
+      for (const [i, value] of space.values.entries()) {
+        for (const n of rows.get(value) || []) {
+          const left = Math.max(0, before - n);
+          if (left >= lo && left <= hi) { mask |= storedBit(i); break; }
+        }
+      }
+      masks.set(item, mask);
+    }
+    const possible = new Map();
+    for (const item of slot.ids) {
+      possible.set(item, (masks.get(item) ?? masks.get('') ?? -1n) & (prior?.possible.get(item) ?? -1n));
+    }
+    const own = space.values.indexOf(owner.ownStat(stat, forme));
+    if (own >= 0 && ((possible.get(toID(pokemon.set.item)) ?? 0n) & storedBit(own))) {
+      axes.set(stat, { ...prior, space, stat, own, possible });
+      holders.get(id).changed = true;
+    }
+  }
+  function finish(events, turn, summaries) {
+    for (const [id, { rec, axes, changed }] of holders) {
+      if (!changed) continue;
+      const choices = equipment.get(id), omitted = new Set(answer.refused.get(id));
+      for (const { possible } of axes.values()) {
+        for (const [item, mask] of possible) if (!mask) omitted.add(item);
+      }
+      linkHolder(rec, [...axes.values()], omitted, events, turn, summaries);
+      const before = lastSummary(rec.kn, summaries);
+      for (const axis of axes.values()) projectHeld(rec, axis.space, axis, omitted, before);
+      const change = cut(rec, before, summaries);
+      if (change.after < change.before) events.push({
+        turn, what: `${rec.name}'s attacks and orders with one item`, cuts: [change],
+      });
+      const items = choices.items.filter(item => !omitted.has(toID(item)));
+      if (items.some(item => toID(item) === toID(rec.pokemon.set.item))) choices.items = items;
+    }
+  }
+  return { record, finish };
 }
 
 // Project the shared reader's completed observations. Keep the serialized
@@ -2562,8 +2637,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           const items = choices.items.filter(item => !excluded.has(toID(item)));
           if (items.length) choices.items = items;
         }
+        const attacks = possible.size ? null : heldAttacks(answer, knowledge, equipment);
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
-          natures: dex.natures.all().map(n => n.name) });
+          holdAttack: attacks?.record, natures: dex.natures.all().map(n => n.name) });
+        if (attacks && !extra.hiddenTaint) attacks.finish(events, extra.reach, summaries);
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);
           if (kn.known || !rec.seen || (!rec.natureSupport && rec.keys.length === EV_INPUTS)) continue;

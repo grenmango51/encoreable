@@ -100,7 +100,7 @@ const EV_BUDGET = 1_000_000;
 const inputOf = set => Object.fromEntries(STAT_IDS.map(s =>
   [s, (set.ivs?.[s] ?? 31) + Math.floor((set.evs?.[s] ?? 0) / 4)]));
 let evReader;
-export async function evEvidence({ knowledge, natures, covered, ...options }) {
+export async function evEvidence({ knowledge, natures, covered, holdAttack, ...options }) {
   const size = EV_INPUTS;
   if (!evReader) {
     const hp = Uint8Array.from({ length: size }, (_, i) => i);
@@ -133,7 +133,7 @@ export async function evEvidence({ knowledge, natures, covered, ...options }) {
   }
   const start = eventsNow();
   const result = await evReader.evidencePass({ ...options, knowledge: inputs, cache: new Map(), simCache: new Map(),
-    record: false, natureHits: { project: true, covered, until: start + EV_BUDGET } });
+    record: false, natureHits: { project: true, covered, holdAttack, until: start + EV_BUDGET } });
   count('EV shared reader events', eventsNow() - start);
   return result;
 }
@@ -11948,12 +11948,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support }, token) {
+  function readNatureAxis(rec, { dep, attack, support, held }, token) {
     const byHp = new Map();
     for (const [g, row] of support) {
       const hp = Math.floor(g / (SPAN * HP_BITS));
       const range = allowed(rec, maxHp(rec, hp), token, false);
       if (!range) continue;
+      if (held) natureHits.holdAttack?.(battle, dep, held, range);
       const key = attack ? 0 : hp;
       if (!byHp.has(key)) byHp.set(key, new Set());
       const stats = byHp.get(key);
@@ -12647,7 +12648,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!dep?.variants || dep.owner !== rec || dep.stat !== stat) throw UNRESOLVED_DRY;
       return { values: [...dep.variants(0)] };
     };
-    const damage = (_, [input], ask) => {
+    const damage = (_, [input], ask, items) => {
       const byAmount = new Map();
       for (const value of spaceOf(input.rec, input.stat).values) for (const amount of ask([value])) {
         if (!Number.isInteger(amount) || amount <= 0) throw UNRESOLVED_DRY;
@@ -12660,7 +12661,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats]));
       }
       count('EV prepared stat unions');
-      return { ...band('down', hit.what), natureAxis: { dep, attack, support } };
+      // Retain the holder only for the one exact start. A capped
+      // batch or unobserved display never reaches the item projection.
+      const held = items && attack && groups.size === 1 ? { ...items, before: ctx.before } : null;
+      return { ...band('down', hit.what), natureAxis: { dep, attack, support, held } };
     };
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
   }
@@ -12703,7 +12707,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Every prepared branch already contains the possible losses.
     // Keep their union by initial item and stat, across all other
     // gear and starting states. The empty id covers inert choices.
-    const holder = training && !training.proposing && !fixedDamage && !changedItems.has(participant.pokemon)
+    const holder = ((training && !training.proposing) || (ev && target.kn.known && natureHits.holdAttack)) &&
+      !fixedDamage && !changedItems.has(participant.pokemon)
       ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
     const amounts = new Map();
     // With an exact recipient there is only one printed loss to meet.
