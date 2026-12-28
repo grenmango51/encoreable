@@ -576,10 +576,29 @@ function evCount(kn, { profiles, masks, link }) {
     // on that maximum. Then only the nature and non-HP links matter.
     const byHP = new Set(kn.axes.filter(a => !a.by && a.groups.some(g => g.support.length > 1)).map(a => a.stat));
     if (kn.link) byHP.add(kn.link.stat);
-    const starts = profiles.flatMap((p, i) => (i && p.names === profiles[i - 1].names ? [] : [i]));
-    const spans = starts.map((from, i) => ((1n << BigInt((starts[i + 1] ?? profiles.length) - from)) - 1n) << BigInt(from));
-    // A nature may have several disjoint inputs of the winning stat.
-    const labels = starts.map((_, i) => storedBit(i));
+    // After these stats are spent, two profiles permitting the same
+    // EVs on every remaining stat have identical completions. IVs can
+    // differ, and are still counted separately by evSets. The profiles
+    // of one HP walk already share all their remaining rows.
+    const remaining = STAT_IDS.filter(s => s !== 'hp' && !byHP.has(s));
+    const groups = new Map(), ids = new Map(), keys = new Map();
+    const support = row => {
+      if (!ids.has(row)) {
+        const key = row ? String.fromCharCode(...Uint8Array.from(row, Boolean)) : '';
+        if (!keys.has(key)) keys.set(key, keys.size);
+        ids.set(row, keys.get(key));
+      }
+      return ids.get(row);
+    };
+    for (let i = 0, end; i < profiles.length; i = end) {
+      const { names, row } = profiles[i];
+      for (end = i + 1; end < profiles.length && profiles[end].names === names; end++);
+      const key = remaining.map(s => support(row[s])).join();
+      const span = (storedBit(end - i) - 1n) << BigInt(i);
+      groups.set(key, (groups.get(key) || 0n) | span);
+    }
+    const spans = [...groups.values()];
+    const labels = spans.map((_, i) => storedBit(i));
     const natures = mask => spans.reduce((all, span, i) => (mask & span ? all | labels[i] : all), 0n);
     for (let first = 0, end; first <= kn.cap; first = end) {
       const mask = masks.hp[first], ways = empty();
@@ -597,11 +616,10 @@ function evCount(kn, { profiles, masks, link }) {
     // for the same investments, one which permits every remaining EV
     // of another can stand in for it. This counts EV vectors only,
     // never the IVs or natures that witness them.
-    const remaining = STAT_IDS.filter(s => s !== 'hp' && !byHP.has(s));
     const leaders = new Set(kn.axes.map(a => a.by));
     remaining.sort((a, b) => leaders.has(b) - leaders.has(a));
     const future = remaining.map(s => masks[s].map(natures));
-    const all = (1n << BigInt(starts.length)) - 1n;
+    const all = storedBit(spans.length) - 1n;
     const cover = future.map(row => {
       const sets = new Set(row);
       return labels.map(bit => {
@@ -2089,21 +2107,23 @@ function heldLinks(heldStats, refused, events, turn, summaries) {
     if (!holders.has(rec)) holders.set(rec, []);
     holders.get(rec).push({ space, stat, possible, links });
   }
-  for (const [rec, axes] of holders) linkHolder(rec, axes, refused.get(rec.id), events, turn, summaries);
+  for (const [rec, axes] of holders) {
+    const reading = itemReading(rec, axes, refused.get(rec.id));
+    if (!reading) continue;
+    const before = lastSummary(rec.kn, summaries);
+    intersectEVs(rec.kn, reading);
+    const change = cut(rec, before, summaries);
+    if (change.after < change.before) events.push({
+      turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
+    });
+  }
 }
 
-function linkHolder(rec, axes, omitted, events, turn, summaries) {
+function itemReading(rec, axes, omitted) {
   if (axes.length < 2) return;
-  const { kn } = rec;
   axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
   const reading = commonItem(axes, omitted, rec) || { axes: heldPairs(axes, omitted) };
-  if (!reading.link && !reading.axes.length) return;
-  const before = lastSummary(kn, summaries);
-  intersectEVs(kn, { ...reading, pairs: {} });
-  const change = cut(rec, before, summaries);
-  if (change.after < change.before) events.push({
-    turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
-  });
+  if (reading.link || reading.axes.length) return { ...reading, pairs: {} };
 }
 
 /** Called within evidence.mjs's instrumented replay. Unknown or remapped
@@ -2474,23 +2494,20 @@ function heldAttacks(answer, knowledge, equipment) {
       holders.get(id).changed = true;
     }
   }
-  function finish(events, turn, summaries) {
-    for (const [id, { rec, axes, changed }] of holders) {
-      if (!changed) continue;
-      const choices = equipment.get(id), omitted = new Set(answer.refused.get(id));
-      for (const { possible } of axes.values()) {
-        for (const [item, mask] of possible) if (!mask) omitted.add(item);
-      }
-      linkHolder(rec, [...axes.values()], omitted, events, turn, summaries);
-      const before = lastSummary(rec.kn, summaries);
-      for (const axis of axes.values()) projectHeld(rec, axis.space, axis, omitted, before);
-      const change = cut(rec, before, summaries);
-      if (change.after < change.before) events.push({
-        turn, what: `${rec.name}'s attacks and orders with one item`, cuts: [change],
-      });
-      const items = choices.items.filter(item => !omitted.has(toID(item)));
-      if (items.some(item => toID(item) === toID(rec.pokemon.set.item))) choices.items = items;
+  function finish(id, before) {
+    const holder = holders.get(id);
+    if (!holder?.changed) return;
+    const { rec, axes } = holder;
+    const choices = equipment.get(id), omitted = new Set(answer.refused.get(id));
+    for (const { possible } of axes.values()) {
+      for (const [item, mask] of possible) if (!mask) omitted.add(item);
     }
+    const reading = itemReading(rec, [...axes.values()], omitted);
+    if (reading) intersectEVs(rec.kn, reading);
+    for (const axis of axes.values()) projectHeld(rec, axis.space, axis, omitted, before);
+    const items = choices.items.filter(item => !omitted.has(toID(item)));
+    if (items.some(item => toID(item) === toID(rec.pokemon.set.item))) choices.items = items;
+    return true;
   }
   return { record, finish };
 }
@@ -2640,15 +2657,18 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
         const attacks = possible.size ? null : heldAttacks(answer, knowledge, equipment);
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
           holdAttack: attacks?.record, natures: dex.natures.all().map(n => n.name) });
-        if (attacks && !extra.hiddenTaint) attacks.finish(events, extra.reach, summaries);
         for (const rec of extra.recs) {
           const kn = knowledge.get(rec.id);
           if (kn.known || !rec.seen || (!rec.natureSupport && rec.keys.length === EV_INPUTS)) continue;
           const before = lastSummary(kn, summaries);
+          // Count the intersection once. The item and HP projections
+          // below both come from the same completed rows.
+          const held = !extra.hiddenTaint && attacks?.finish(rec.id, before);
           intersectHits(kn, rec);
           const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before, summaries);
           if (change.after < change.before) events.push({ turn: extra.reach,
-            what: `${change.pokemon}'s HP history`, shown: 'Stored stats and HP across observed hits', cuts: [change] });
+            what: held ? `${change.pokemon}'s hits and orders with one item` : `${change.pokemon}'s HP history`,
+            shown: 'Stored stats and HP across observed hits', cuts: [change] });
         }
       }
     } else {
