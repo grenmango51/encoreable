@@ -806,6 +806,8 @@ function bitten(lines) {
     for (let k = i + 1; k < lines.length && !OVER.test(lines[k]); k++) {
       if (/^\|-activate\|[^|]*\|trapped$/.test(lines[k])) held.push(k);
     }
+    // A repeat hit without an announcement leaves the earlier one pending.
+    if (!held.length) continue;
     const previous = earlier.get(user);
     earlier.delete(user);
     if (held.length !== 1) continue;
@@ -818,10 +820,12 @@ function bitten(lines) {
     if (!foe && lines[at] !== `|-activate|${user}|trapped`) continue;
     earlier.set(user, { at, target, foe });
     if (!previous || previous.foe === foe) continue;
-    if (foe ? previous.target === target : previous.target !== target) continue;
     const between = lines.slice(previous.at + 1, i);
+    // The same foe can also become the second target after Terastallizing.
+    const changed = foe && previous.target === target && between.find(l => l.startsWith(`|-terastallize|${target}|`));
+    if (foe ? previous.target === target && !changed : previous.target !== target) continue;
     if (!foe && !between.some(l => ENTERED.test(l) || l.startsWith('|faint|'))) continue;
-    if (between.some(l => (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
+    if (between.some(l => l !== changed && (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
         /\|(?:typechange|typeadd|trapped)(?:\||$)/.test(l)) && [user, target].includes(l.split('|')[2]))) continue;
     earlier.delete(user);
     told.set(at, foe ? [lines[previous.at], lines[at]] : [lines[at], lines[previous.at]]);
