@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, heldHit, illusionStays, maskTimestamps, permutations, publishedAbilities, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, heldBefore, heldHit, illusionStays, maskTimestamps, permutations, publishedAbilities, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -2473,7 +2473,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       const first = lo;
       hi = rolls - 1;
       while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (rankAt(mid) > wantRank) hi = mid - 1; else lo = mid; }
-      const fits = [], held = heldHit(wantHard, line - 1);
+      const fits = [], held = heldBefore(wantHard, line);
       for (let r = first; r <= lo; r++) if (printed(r) === want && (!held || caught.has(r))) fits.push(r);
       // Two rolls that leave the target on the same exact HP, the same way,
       // dealt the same damage, so everything after plays out the same: one of
