@@ -1427,20 +1427,25 @@ export function attachSpeed(battle, {
       // at this sort, independently at every comparison.
       const keep = (rec, opponent, fast, actor, priorities) => {
         if (rec.kn.known) return;
-        const speed = speeds.get(rec)?.held;
-        if (!speed) return;
-        const queue = actor?.moves?.held;
-        if (actor && (!queue || queue.id !== actor.action.move.id || queue.state !== speed.state)) return;
         const other = speeds.get(opponent);
         const bound = fast ? other?.lo || other : other?.hi || other;
         if (!bound?.table.length || bound.owner !== opponent.id) return;
         const extreme = fast ? Math.min : Math.max;
         const fixed = extreme(...bound.table), priority = priorities && extreme(...priorities);
         if (!Number.isFinite(fixed)) return;
-        if (!heldOrders.has(speed.state)) heldOrders.set(speed.state, []);
-        const order = { rec, fast, speed, queue, fixed, priority, bound };
-        heldOrders.get(speed.state).push(order);
-        return order;
+        const remember = (speed, queue) => {
+          if (!heldOrders.has(speed.state)) heldOrders.set(speed.state, []);
+          const order = { rec, fast, speed, queue, fixed, priority, bound };
+          heldOrders.get(speed.state).push(order);
+          return order;
+        };
+        // Require an order even at the most favourable priorities.
+        // Leave the item and all other abilities free on each sort.
+        const { ability, held } = speeds.get(rec) || {};
+        if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) remember(ability);
+        const queue = actor?.moves?.held;
+        if (!held || actor && (!queue || queue.id !== actor.action.move.id || queue.state !== held.state)) return;
+        return remember(held, queue);
       };
       const a = keep(X, Y, true, u, pv), b = keep(Y, X, false, v, pu);
       if (X.kn.known || Y.kn.known || !(a || b)) return;
@@ -1922,7 +1927,8 @@ export function attachSpeed(battle, {
       const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...(o.queue?.groups.keys() || [])]));
       const supported = new Uint8Array(rec.flat.spe.length);
       const classOf = id => ids.has(id) ? id : '';
-      const remaining = new Set(speed.ids.filter(id => !refused.get(rec.id)?.has(id)).map(classOf));
+      const excluded = speed.kind === 'ability' ? null : refused.get(rec.id);
+      const remaining = new Set(speed.ids.filter(id => !excluded?.has(id)).map(classOf));
       for (const id of remaining) {
         const alive = rec.flat.spe.slice();
         for (const { fast, speed, queue, fixed, priority } of orders) {
@@ -1948,6 +1954,10 @@ export function attachSpeed(battle, {
       // disagreement with the actual rebuild abandons this proof.
       const lost = new Set(speed.ids.filter(id => impossible.has(classOf(id))));
       if (!supported.some(Boolean) || lost.has(speed.actual)) continue;
+      if (speed.kind === 'ability') {
+        keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)), 'ability');
+        continue;
+      }
       if (lost.size) {
         if (!refused.has(rec.id)) refused.set(rec.id, new Set());
         for (const id of lost) refused.get(rec.id).add(id);
