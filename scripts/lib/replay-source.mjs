@@ -1347,7 +1347,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
       if (use && kind === '-damage' && !own && !line.includes('|[from]')) {
         const { species, level } = shown.get(who), kept = [...screens], key = JSON.stringify([species, level, max, !!use.crit, kept]);
         if (!rolled.has(key)) rolled.set(key, beatUpRolls(formatid, dex, { species, level, max: max === 100 ? 0 : max }, !!use.crit, kept));
-        use.hits.push({ target: who, was: left.get(who).now, now, follows: use.hits.at(-1)?.target === who, ...rolled.get(key) });
+        use.hits.push({ target: who, crit: !!use.crit, was: left.get(who).now, now, follows: use.hits.at(-1)?.target === who, ...rolled.get(key) });
         use.crit = false;
       }
       left.set(who, { now, max });
@@ -1392,8 +1392,10 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
   // use before the second of any. A later call to the same party
   // member can settle its strength before the next unseen member
   // multiplies the guesses and pushes it out of the shortlist.
+  // Within a position, try critical hits first. They can separate
+  // strengths still tied on the ordinary hits before pruning.
   const hits = steps.flatMap(({ use }) => use?.hits.map((hit, rank) => ({ hit, rank, use })) || [])
-    .map((x, i) => ({ ...x, i })).sort((a, b) => a.rank - b.rank);
+    .map((x, i) => ({ ...x, i })).sort((a, b) => a.rank - b.rank || Number(!!b.hit?.crit) - Number(!!a.hit?.crit));
   const through = new Map();
   let best;
   for (const rest of permutations([...mons.slice(1).map(mon => ({ mon })), ...unseen])) {
