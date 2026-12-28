@@ -565,13 +565,18 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
     // Keep every reading after suppression. When ordering guesses only,
     // a later disguise can still say who was last, even if an earlier
     // entrance in the open told us nothing.
-    if (unmaskedLines[i].includes('Revival Blessing')) return true;
+    if (!forPreview && unmaskedLines[i].includes('Revival Blessing')) return true;
     if (unmaskedLines[i].includes('Neutralizing Gas')) {
       if (!forPreview) return true;
       mayBeVisible = true;
     }
     const uParts = String(unmaskedLines[i]).split('|');
     const kind = uParts[1];
+    // When ordering the preview guesses, a benched teammate healed
+    // after fainting can supply a disguise on the next entrance.
+    if (forPreview && kind === '-heal' && uParts[2].startsWith(sideId + ': ')) {
+      fainted.delete(uParts[2].slice(sideId.length + 2));
+    }
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
     if (kind === '-terastallize' && m[3] === zoroarkName) return true;
