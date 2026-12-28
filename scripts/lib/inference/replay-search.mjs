@@ -6886,7 +6886,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
       if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
-      if (/^ability: /.test(cause) && await tryAnnouncement(best)) break experiments;
+      if (/^ability: /.test(cause)) {
+        // A silent alternative may change a hit before the first
+        // entrance on which the guessed ability announced itself.
+        const earlier = [];
+        if (await tryAnnouncement(best, new Set(), earlier)) break experiments;
+        for (const { trial } of earlier) if (behind(trial)) {
+          await solveHits(trial);
+          if (further()) break experiments;
+        }
+      }
       // Earlier hits may already fix both spreads. If this move reads
       // happiness, use Showdown's stronger end and the HP the trial left
       // to bisect the guesses. Only a replay can accept one.
