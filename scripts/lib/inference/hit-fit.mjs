@@ -182,7 +182,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
               if (drawn.length === 1 && to !== undefined) {
                 mine.faces = Array.from({ length: to - from }, (_, k) => {
                   b.random = () => from + k;
-                  return Math.max(1, Math.trunc(damageCallback.apply(this, args)));
+                  return b.clampIntRange(damageCallback.apply(this, args), 1);
                 });
               }
               return amount;
@@ -191,7 +191,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         try {
           const amount = getDamage.call(this, source, target, ...rest);
-          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount: mine.faces ? Math.max(1, Math.trunc(amount)) : amount, waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
+          // A damage callback can return a fraction. Match the integer
+          // Showdown passes to the Damage event, even without a draw.
+          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount: b.clampIntRange(amount, 1), waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
           return amount;
         } finally {
           current = outer;
