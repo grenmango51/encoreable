@@ -17,5 +17,7 @@ export default ({ played }) => {
     const old = observed.toSpliced(at, 1).toSpliced(hit, 1, line, observed[hit] + '|[of] p1a: Ting-Lu');
     assert.deepEqual(inTodaysLines(old), observed);
     assert.deepEqual(inTodaysLines(observed), observed);
+    const unrelated = old.with(hit + 1, old[hit + 1].replace('Stealth Rock', 'psn'));
+    assert.equal(inTodaysLines(unrelated)[hit], line);
   }
 };

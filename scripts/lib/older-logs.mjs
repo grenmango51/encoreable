@@ -1456,8 +1456,8 @@ function balloonOnEntry(lines) {
   for (let i = 0; i < out.length; i++) {
     const holder = /^\|-item\|([^|]*)\|Air Balloon$/.exec(out[i])?.[1];
     if (!holder) continue;
-    if (out[i - 1]?.startsWith(`|switch|${holder}|`) && out[i + 1]?.startsWith(`|-damage|${holder}|`) &&
-        out[i + 1].includes('|[of] ') && inTodaysWords(out[i + 1]) !== out[i + 1]) {
+    const [, hit, cause] = /^\|-damage\|([^|]+)\|[^|]+\|\[from\] ([^|]+)\|\[of\] /.exec(out[i + 1]) || [];
+    if (hit === holder && out[i - 1]?.startsWith(`|switch|${holder}|`) && Dex.conditions.get(cause).onSwitchIn) {
       [out[i], out[i + 1]] = [out[i + 1], out[i]];
       i++;
     }
