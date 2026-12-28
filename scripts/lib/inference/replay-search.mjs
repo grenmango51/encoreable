@@ -3204,6 +3204,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return false;
       }
       if (actions && await tryStopped(base, lines, actors)) return true;
+      // The order of a stopped action can fit by moving its opponent
+      // first, but then their end-of-turn effects run in the wrong order.
+      // Let the faster actor choose a later move instead.
+      if (reversed && validator.dex.gen <= 3) {
+        const stopped = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith(`|cant|${lines[0][2]}|`));
+        if (stopped && !stopped.split('|')[4] && await tryPriority(base, actors[0], true, stopped.split('|'))) return true;
+      }
       if (actions && actors[1] && !actors[1].pinned && lines[1][1] === 'move') {
         const slot = actors[1], set = base.sets[slot.s][slot.i];
         const { dex } = validator;
