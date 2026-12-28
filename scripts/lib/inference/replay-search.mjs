@@ -3284,7 +3284,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         // The two may only meet with different IVs or natures.
-        if (donors && !tied.length && training.evs && !done()) {
+        if ((donors || actions && validator.dex.gen === 3) && !tied.length && training.evs && !done()) {
           const model = new Battle({ formatid });
           try {
             const step = await fitOrder(model, { trial: base, moved: [], tie: true });
