@@ -6724,9 +6724,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const strong = name && happinessFor(validator.dex, [name]), slot = strong != null && shownBy(who);
         if (slot && !slot.pinned) {
-          // A weaker move may fit this hit but force too much Attack
-          // for the next. Try the ordinary spread fit at full power first.
-          if (!turns.slice(0, diff.turn).some(turn => turn.some(l => l.startsWith(`|move|${who}|`)))) {
+          // A weaker move can mask both the Attack needed for the
+          // user's later moves and the bulk needed for another hit,
+          // even if the user has already attacked someone else.
+          const first = !turns.slice(0, diff.turn).some(turn => turn.some(l => l.startsWith(`|move|${who}|`)));
+          if (first || chaining && training.evs && !shownBy(want[2])?.pinned &&
+              turns.slice(diff.turn + 1).some(turn => turn.some(l => l.startsWith(`|-damage|${want[2]}|`) && !tagsOf(l).from))) {
             await solveHits(best, [[false, true], [false, false]]);
             if (further()) break experiments;
           }
