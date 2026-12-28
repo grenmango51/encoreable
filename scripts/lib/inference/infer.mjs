@@ -1307,6 +1307,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   };
   const recordMonState = (info, mon) => {
     if (!info || !mon) return;
+    if (mon.isActive) info.lastTurn = mon.battle.turn;
     if (mon.status && !info.seenStatuses.has(mon.status)) info.seenStatuses.add(mon.status);
     const vols = mon.volatiles;
     if (vols) {
@@ -4223,7 +4224,7 @@ function natureReader(dex, id) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, cache = new Map(), simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null, focusSet = null,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null, focusSet = null, beforeTurn,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -4235,7 +4236,7 @@ async function settleClosedFocus({
     if (pass > 0 && (Date.now() >= deadline || readingEvents() >= eventDeadline)) break;
     const basePass = await readEvidence({
       inputLog, observed, channel, knowledge: kn, cache, simCache, record: false,
-      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates, focusSet,
+      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates, focusSet, beforeTurn,
     });
     orders = basePass.orders || [];
     let moved = false;
@@ -4276,7 +4277,7 @@ async function settleClosedFocus({
         passKn.set(id, sub);
         const { pass: subPass } = await readNature(nat, sub, () => readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          joints: false, hidden: activeHidden, natureHits: id, natureOf: id, disguiseCandidates, focusSet,
+          joints: false, hidden: activeHidden, natureHits: id, natureOf: id, disguiseCandidates, focusSet, beforeTurn,
         }));
         const r = subPass.recs.find(x => x.id === id);
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
@@ -5657,7 +5658,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
-          let union = task.union;
+          // A verified prefix can suffice for a single holder. Stop
+          // after its last active turn in the rebuild, even if a later
+          // interaction might narrow its spread further.
+          const last = refBase.moveInfoByPid.get(pid)?.lastTurn;
+          const beforeTurn = last == null ? Infinity : last + 1;
+          let union;
           while (groups.length) {
             const { item, pool } = groups.shift();
             if (!withinGroups()) break targets;
@@ -5676,7 +5682,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             }
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
             });
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
@@ -5685,12 +5691,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty || !read.focusKn) continue targets;
             if (spreadsLeft(read.focusKn) >= before) {
               // A large product of hidden callbacks can leave a hit
-              // unread. Try both halves after the other holders have
-              // had their first pass. The entire cover must still fit.
+              // unread. Finish a partial cover first. If nothing has
+              // narrowed yet, let the other holders try before splitting.
               if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
-                agenda.push({ ...task, union });
+                if (union) continue;
+                agenda.push(task);
               }
               continue targets;
             }
