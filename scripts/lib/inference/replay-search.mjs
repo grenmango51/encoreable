@@ -86,8 +86,7 @@ function searchContext(observed, unmasked) {
   const split = log => splitTurns(log).map((turn, t) => t ? turn : turn.filter(line => !SOFT_PRETURN.has(line.split('|')[1])));
   const lines = battleLines(observed);
   const visible = split(lines);
-  const turns = unmasked ? split(battleLines(unmasked)) : lines.some(line => line.startsWith('|replace|')) ?
-    split(unmaskIllusion(lines).lines) : visible;
+  const turns = unmasked ? split(battleLines(unmasked)) : visible;
   const unlike = trial => {
     let d = trial.built.report.diffs[0];
     const seen = d.expected;
@@ -1862,6 +1861,16 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
           if (!found || far < found.far || far === found.far && v < found.v) found = { v, iv, far };
         }
       }
+      // With the EV budget spent on other stats, the two end IVs
+      // can straddle the goal with no points left to get there.
+      if (!found && training.evs && s === stat) {
+        for (const iv of training.ivsOf(set, s)) {
+          const now = value(s, nature, 0, iv);
+          if (now < least || now > most) continue;
+          const far = Math.abs(now - wanted);
+          if (!found || far < found.far) found = { v: 0, iv, far };
+        }
+      }
       left -= found ? found.v : Infinity;
       if (left < 0) break;
       if (s === stat) off = found.far;
@@ -2054,6 +2063,9 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   // A proposed disguise can give the same displayed name two
   // distinct maxima. Seed each set from its own entrance.
   const maxima = maxHpFromLog(unmasked ?? observed);
+  // Use the same actors to choose a move variant and to repair its
+  // hits. The apparent target can resist what hit its impersonator.
+  if (!unmasked && observed.some(line => line.startsWith('|replace|'))) unmasked = unmaskIllusion(observed).lines;
   const model = new Battle({ formatid });
   const current = TeamValidator.get(formatid);
   // An event or the type of a Hidden Power can fix IVs. An edit that asks for
@@ -2187,7 +2199,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
         .map(x => x.item.name);
     };
-    const variants = moveVariants(dex, set, prior, observed, side);
+    const variants = moveVariants(dex, set, prior, unmasked ?? observed, side);
     slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants,
       working: abilities.filter(ability => !stopsItem(formatid, set, ability)) });
     // A forced move late in a stay may reveal an item needed for
@@ -2763,10 +2775,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const keptAway = async (slot, trial) => {
       const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       const d = difference(trial), actors = actorsOf(d);
-      // An ability explaining the later effectiveness can bring
-      // out an earlier survival effect. Try a smaller hit with
-      // the new ability before giving it up.
-      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:activate|ability|enditem)\|/.test(d.actual) &&
+      // An ability explaining the later effectiveness can change an
+      // earlier hit or bring out a survival effect. Refit that hit.
+      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:damage|activate|ability|enditem)\|/.test(d.actual) &&
           [diff.expected, diff.actual].some(l => /^\|-(?:resisted|supereffective|immune)\|/.test(l))) {
         await solveHits(trial);
         if (further()) return true;
@@ -2884,6 +2895,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (trial && better(trial.score, next.score)) next = trial;
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
+        if (!other && patch.ability && await keptAway(slot, trial)) return true;
         retreats.push({ slot, trial });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
@@ -5974,10 +5986,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
         if (await tryPair(slot, maxima)) return true;
+        // A small recoil can need both the lowest attack and a
+        // different HP maximum. The IV can still move at zero EVs.
+        const attack = shared.hit.reads[0];
+        if (attack?.slot === slot && slot === last.slot && !set.evs[attack.stat]) {
+          const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
+          const free = unread(slot, difference(start));
+          const low = [{}, ...maxima.slice(0, 3)].map(patch =>
+            heldEnd(model, { ...set, ...patch }, attack.stat, false, natures, training, free));
+          if (await tryPair(slot, low)) return true;
+        }
       }
-      // A repeated hit can show the right damage but share one HP
-      // too much. Keep the two maxima and try a nearby stat on that hit.
-      for (const input of shared.hit.reads) {
+      // Either direction can be off by one. The return hit can
+      // leave too little HP for the next recoil or recovery.
+      const reply = lines.findLast(line => line.slot === shared.dealt.slot && line.shared?.dealt?.slot === last.slot);
+      for (const input of shared.hit.reads.concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>

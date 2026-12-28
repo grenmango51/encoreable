@@ -97,6 +97,12 @@ function announced(lines) {
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
+    // Before f2b3d0412 the target announced its ability in place of
+    // the immunity. A copied ability has its own source tags.
+    if (line === `|-ability|${target}|Good as Gold` && user !== target &&
+        playedBefore(lines, Date.UTC(2022, 10, 30, 2, 57, 16))) {
+      return `|-immune|${target}|[from] ability: Good as Gold`;
+    }
     // Before d12b9c1e9 an already trapped user got just the zero
     // boosts. Today the refused volatile also prints a failure.
     // Some old logs omit the timestamps altogether.
