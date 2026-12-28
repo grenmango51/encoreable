@@ -42,7 +42,7 @@ import {
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, checkedRowEvents, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
+import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -2724,7 +2724,7 @@ const STAGE2_QUESTION = 2;
 // the other formats it narrowed nothing.
 const STAGE2_LEAST = 10_000_000;
 const rowWork = new WeakMap();
-const priorReading = best => (best?.work?.events || 0) - (rowWork.get(best)?.checked || 0);
+const priorReading = best => (best?.work?.events || 0) + (rowWork.get(best)?.adjustment || 0);
 const stage2Question = (best, least = 1) => {
   const prior = priorReading(best) + (rowWork.get(best)?.reused || 0);
   const events = Math.max(least, STAGE2_QUESTION * prior);
@@ -8369,7 +8369,7 @@ export async function inferSpreads(options) {
   if (expandedFormat(options.formatid) && !options.deferSharedAttacks) {
     options = { ...options, usage: formatGuesses(options.formatid, options.battleDate)?.spreads || null };
   }
-  const from = meter(), reused = reusedRowEvents, checked = checkedRowEvents;
+  const from = meter(), reused = reusedRowEvents, adjustment = readingEvents() - eventsNow();
   // The census counts the outermost inference on this thread, the ones it
   // runs inside included.
   if (!inferring++) clearCensus();
@@ -8392,8 +8392,9 @@ export async function inferSpreads(options) {
   } finally { inferring--; }
   const used = since(from);
   if (res?.work) res.work.events = used.events;
-  if (res && (reusedRowEvents > reused || checkedRowEvents > checked)) {
-    rowWork.set(res, { reused: reusedRowEvents - reused, checked: checkedRowEvents - checked });
+  const change = readingEvents() - eventsNow() - adjustment;
+  if (res && (reusedRowEvents > reused || change)) {
+    rowWork.set(res, { reused: reusedRowEvents - reused, adjustment: change });
   }
   if (res) res.cpu = used.cpu === null ? null : Number(used.cpu.toFixed(2));
   if (res && !inferring) res.census = takeCensus();

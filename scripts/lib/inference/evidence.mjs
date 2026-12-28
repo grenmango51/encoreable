@@ -66,7 +66,11 @@ let livenessDepth = 0;
 // Keep those events in the meter and out of the closed search's limits.
 // A check inside another check only costs the difference once.
 export let checkedRowEvents = 0;
-export const readingEvents = () => eventsNow() - checkedRowEvents;
+// An HP-independent Damage answer avoids another simulator call.
+// The search still receives the allowance that call would have earned,
+// and the per-class limits charge its cost just as on a cold reading.
+let sharedDamageEvents = 0;
+export const readingEvents = () => eventsNow() - checkedRowEvents + sharedDamageEvents;
 function checkRow(fn) {
   const start = readingEvents();
   try { return fn(); }
@@ -8252,12 +8256,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const old = track.shared.get(key);
       if (old) {
         count('Damage events independent of HP');
-        if (!VERIFY_ROWS) return old;
+        if (!ev) sharedDamageEvents += old.cost;
+        if (VERIFY_ROWS && !sameAnswer(checkRow(() => read(track)), old.out)) {
+          throw new Error('VERIFY_ROWS changed a Damage event shared across HP');
+        }
+        return old.out;
       }
       track.read = false;
-      const out = old ? checkRow(() => read(track)) : read(track);
-      if (old && !sameAnswer(out, old)) throw new Error('VERIFY_ROWS changed a Damage event shared across HP');
-      if (!track.read && !hiddenTaint && track.shared.size < 8192) track.shared.set(key, out);
+      const start = readingEvents();
+      const out = read(track);
+      if (!track.read && !hiddenTaint && track.shared.size < 8192) {
+        track.shared.set(key, { out, cost: readingEvents() - start });
+      }
       return out;
     });
   }

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { clearCensus, takeCensus } from '../inference/census.mjs';
+import '../inference/infer.mjs'; // install the simulator event meter
+import { clearCensus, eventsNow, takeCensus } from '../inference/census.mjs';
 import { freshKnowledge } from '../inference/knowledge.mjs';
-import { evidencePass } from '../inference/evidence.mjs';
+import { checkedRowEvents, evidencePass, readingEvents } from '../inference/evidence.mjs';
 
 const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -20,11 +21,17 @@ export default async ({ played, spare, bench }) => {
   // Some HP inputs make this amount lethal. Across the others the
   // same simulator answer may serve many maxima and current HPs.
   clearCensus();
+  const before = readingEvents(), raw = eventsNow(), checked = checkedRowEvents;
   const pass = await evidencePass({ ...game, knowledge, cache: new Map(), natureHits: { project: 'p2:0' },
     hidden: { 'p2:0': { items: ['', 'Leftovers'], abilities: ['Intimidate'] } },
   });
   assert.equal(pass.cutoff, null);
-  assert(takeCensus().counts['Damage events independent of HP'] > 0);
+  const saved = takeCensus().counts['Damage events independent of HP'];
+  assert(saved > 0);
+  // A reused event still counts toward the next reading's allowance.
+  // Optional verification reruns are measured only by the raw meter.
+  const actual = eventsNow() - raw - (checkedRowEvents - checked);
+  assert(readingEvents() - before >= actual + saved);
   const support = pass.recs.find(r => r.id === 'p2:0').natureSupport.get('Serious').spd;
   assert(support[32 * 33 + 32]);
   assert(!support[0]);
