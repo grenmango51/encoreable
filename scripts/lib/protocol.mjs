@@ -501,10 +501,11 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
   const close = (slot, end) => {
     const stay = stays.get(slot);
     stays.delete(slot);
-    if (!stay || !stay.proved || stay.spoiled) return;
+    if (!stay || stay.spoiled || !stay.proved && !stay.as) return;
     // With several users, try one whose trial set covers the whole stay.
     // This is a choice for playback only. No preview sheet settles it.
-    const actor = single || users.find(user => stay.moves.every(move => user.moves.has(move)));
+    const actor = single || users.find(user => (!stay.as || user.name === stay.as) &&
+      stay.moves.every(move => user.moves.has(move)));
     if (!actor) return;
     rename(out, stay, slot, actor.name, end);
     if (disguises[side] && !disguises[side].includes(stay.name)) disguises[side].push(stay.name);
@@ -527,6 +528,8 @@ function unmaskBySheet(out, side, sheet, disguises, forced) {
       stays.set(slot, {
         at: i, name, spoiled: false,
         moves: single ? null : [],
+        // A playback trial can name which user to try at this entrance.
+        as: !single && forced?.get?.(i),
         proved: single && (forced?.has(i) || sheet.exact && max && !could(shown, max) && could(single, max)),
       });
       continue;

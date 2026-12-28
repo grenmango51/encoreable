@@ -573,10 +573,9 @@ function sheetsOf(formatid, packedTeams, channel, guessed = null) {
  * every Illusion disguise shown in `rawLines` when replayed against `unmaskedLines`.
  */
 export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideId, sheet) {
-  const users = (sheet?.members || []).filter(m => m.illusion);
-  if (users.length !== 1) return true;
+  const hidden = new Set((sheet?.members || []).filter(m => m.illusion).map(m => m.name));
+  if (!hidden.size) return true;
   if (new Set(sheet.members.map(m => m.name)).size !== sheet.members.length) return true;
-  const zoroarkName = users[0].name;
   const slots = orderNames.slice();
   const leads = Math.min(sheet.leads || 2, slots.length);
   const fainted = new Set();
@@ -588,7 +587,7 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
     const kind = uParts[1];
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
-    if (kind === '-terastallize' && m[3] === zoroarkName) return true;
+    if (kind === '-terastallize' && hidden.has(m[3])) return true;
     const pos = 'abcd'.indexOf(m[2]);
     const realName = m[3];
     if (kind === 'faint') {
@@ -612,8 +611,8 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       if (from < leads || fainted.has(realName)) return false;
       [slots[pos], slots[from]] = [slots[from], slots[pos]];
     }
-    if (realName === zoroarkName) {
-      let disguisedAs = zoroarkName;
+    if (hidden.has(realName)) {
+      let disguisedAs = realName;
       for (let j = slots.length - 1; j > pos; j--) {
         if (!fainted.has(slots[j])) {
           disguisedAs = slots[j];
@@ -771,7 +770,7 @@ function sideConsistent(rawLines, seenLines, side, sheet, size, forcedOnSide) {
       entered.add(name);
     }
   }
-  if (users.length === 1 && new Set(sheet.members.map(m => m.name)).size === sheet.members.length) {
+  if (users.length && new Set(sheet.members.map(m => m.name)).size === sheet.members.length) {
     const leads = Math.min(sheet.leads || 2, size);
     const front = rev.slice(0, leads);
     const known = rev.slice(leads);
@@ -930,12 +929,40 @@ function analyseIllusion(lines, sheets) {
   };
 }
 
+// When several users copy the same teammate, the moves alone can
+// leave an entrance under its apparent name. Try another owner if
+// no party order reproduces the disguises. Only playback uses this.
+function trialDisguises(lines, sheets, side) {
+  const sheet = sheets[side];
+  const users = sheet.members.filter(m => m.illusion);
+  if (users.length === 1) return analyseIllusionSide(lines, sheets, side).autoForced.map(at => [at]);
+  const own = { [side]: sheet };
+  const seen = unmaskIllusion(lines, own);
+  const copies = seen.disguises[side];
+  const size = teamSizes(lines)[side];
+  const fits = reading => sideConsistent(lines, reading, side, sheet, size, []);
+  if (!copies.length || fits(seen.lines)) return [];
+  let tried = 0;
+  for (const [at, line] of lines.entries()) {
+    if (line !== seen.lines[at] || !/^\|(switch|drag)\|/.test(line)) continue;
+    const id = line.split('|')[2];
+    if (identSide(id) !== side || !copies.includes(identName(id))) continue;
+    for (const user of users) {
+      if (++tried > 16) return [];
+      const guess = [[at, user.name]];
+      const reading = unmaskIllusion(lines, own, new Map(guess)).lines;
+      if (reading[at] !== line && fits(reading)) return guess;
+    }
+  }
+  return [];
+}
+
 // A trial often changes only an investment or the opposing team. Enumerating
 // the possible disguises reads just the public lines and one side's sheet.
 // Save the forced entrances alone, before applying this trial's choices.
 function unmaskWithSheet(lines, sheets, forced, trialPlan) {
   if (!sheets) return unmaskIllusion(lines, null, forced);
-  const fullForced = new Set(forced);
+  const fullForced = new Map(Array.from(forced || [], at => [at]));
   let prior = trialPlan?.disguises;
   if (trialPlan && (!prior || prior.lines.length !== lines.length || !prior.lines.every((l, i) => lines[i] === l))) {
     prior = trialPlan.disguises = { lines, entries: new Map() };
@@ -948,17 +975,17 @@ function unmaskWithSheet(lines, sheets, forced, trialPlan) {
     if (ats) {
       count('trial disguise analyses reused');
       if (globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES &&
-          ats.join() !== analyseIllusionSide(lines, sheets, side).autoForced.join()) {
+          JSON.stringify(ats) !== JSON.stringify(trialDisguises(lines, sheets, side))) {
         throw new ProbeVerificationError(`VERIFY_PROBES changed forced entrances for ${side}`);
       }
     } else {
-      ats = analyseIllusionSide(lines, sheets, side).autoForced;
+      ats = trialDisguises(lines, sheets, side);
       if (prior) {
         if (prior.entries.size >= 16) prior.entries.delete(prior.entries.keys().next().value);
         prior.entries.set(key, ats);
       }
     }
-    for (const at of ats) fullForced.add(at);
+    for (const [at, as] of ats) fullForced.set(at, as);
   }
   return unmaskIllusion(lines, sheets, fullForced);
 }
