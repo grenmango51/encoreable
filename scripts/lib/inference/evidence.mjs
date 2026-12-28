@@ -6790,6 +6790,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
     if (!slots.length) return null;
     const rel = slots.map(() => new Set());
+    // A different ability can change the move type or add a listener.
+    // Ask about the abilities with inert items first. Each assignment
+    // contributes its own item lookups and type tests. Only then charge
+    // the whole product, before spending rows needed by later hits.
+    const pending = forPrepared?.canFit && training && slots.some(s => s.kind === 'ability')
+      ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
     const seen = new Set();
     hiddenSafe++;
     try {
@@ -6810,11 +6816,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const record = forPrepared?.canFit && training && slots.some((s, i) => s.kind === 'item' && !combo[i])
             ? isolatedTypes : recording;
           const { looked, types } = record(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
-          // A whole product of power items and active abilities can
-          // consume the allowance of every later attacker. Keep its
-          // full price in the admission check.
-          if (types && slots.some(sl => sl.kind === 'ability' &&
-            sl.ids.some(id => bearing(sl, id, looked, forPrepared)))) types.delete('onBasePower');
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
@@ -6831,8 +6832,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 return false;
               }
-              if (b === 1) { rel[k].add(id); grew = true; }
+              if (b !== 1) continue;
+              if (pending?.[k]) pending[k].add(id);
+              else { rel[k].add(id); grew = true; }
             }
+          }
+        }
+        if (!grew && pending) {
+          for (const [k, items] of pending.entries()) {
+            if (!items?.size) continue;
+            for (const id of items) rel[k].add(id);
+            items.clear();
+            grew = true;
           }
         }
         if (!grew) break;
