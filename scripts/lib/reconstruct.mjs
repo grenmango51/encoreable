@@ -146,6 +146,24 @@ function placeReleases(want, got) {
   return placed;
 }
 
+// A player can see only some announcements. Match those in order,
+// skipping additional private lines in the simulator's full channel.
+function abilityDifference(want, full) {
+  const actual = publishedAbilities(full);
+  let skipped;
+  for (const { turn, line } of want) {
+    for (;;) {
+      const event = actual.next().value;
+      if (!event || event.turn > turn) {
+        return skipped?.turn === turn ? skipped : { turn, expected: line, actual: null };
+      }
+      if (event.turn !== turn) continue;
+      if (event.line === line) break;
+      if (skipped?.turn !== turn) skipped = { turn, expected: line, actual: event.line };
+    }
+  }
+}
+
 /** Last turn opening reproduced in a fresh simulation of the actual
  * commands. A difference within turn N still permits a branch at its start. */
 export function verifiedReplay(observed, replayed, details = false, full = replayed) {
@@ -163,15 +181,8 @@ export function verifiedReplay(observed, replayed, details = false, full = repla
   }
   const match = i === want.length && i === got.length;
   if (match) {
-    const actual = publishedAbilities(full);
-    for (const { turn, line } of publishedAbilities(observed)) {
-      for (;;) {
-        const event = actual.next().value;
-        if (!event || event.turn > turn) return { opening: turn, match: false,
-          ...(details && { diff: { turn, index: -1, expected: line, actual: null } }) };
-        if (event.turn === turn && event.line === line) break;
-      }
-    }
+    const diff = abilityDifference(publishedAbilities(observed), full);
+    if (diff) return { opening: diff.turn, match: false, ...(details && { diff: { ...diff, index: -1 } }) };
   }
   return { opening, match, ...(!match && details && { diff: {
     turn: opening, index: i - start, expected: want[i] ?? null, actual: got[i] ?? null,
@@ -1984,7 +1995,7 @@ const pastHp = (want, got) => got.map((line, i) =>
   line !== want[i] && i < want.length && sameButHp(want[i], line) ? want[i] : line);
 
 // The observed turn stays what it is over every rebuild.
-const observedTurns = new WeakMap(), delayedTurns = new WeakMap(), looseTurns = new WeakSet();
+const abilityTurns = new WeakMap(), observedTurns = new WeakMap(), delayedTurns = new WeakMap(), looseTurns = new WeakSet();
 
 /**
  * A turn as the observed log has it (`wantHard`) and as the rebuilt one printed
@@ -2003,6 +2014,8 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
   if (!observedTurns.has(seen)) {
     const lines = hard(seen);
     observedTurns.set(seen, lines);
+    const abilities = [...publishedAbilities(seen)];
+    if (abilities.length) abilityTurns.set(seen, abilities);
     const order = lines.some(l => l.startsWith('|-end|') || l.includes('|[wisher] ')) && delayedOrder(segments[0], lines);
     if (order) delayedTurns.set(seen, order);
     if (lines.some(l => l.endsWith('|[unplaced]'))) looseTurns.add(seen);
@@ -3812,7 +3825,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // A replay can also stop on a turn whose replacements were never chosen - a
     // forfeit, the timer - and a last turn that printed everything it shows is
     // reproduced, whatever the simulator is still waiting for.
-    const found = firstDivergence(wantHard, gotHard);
+    let found = firstDivergence(wantHard, gotHard);
+    const announced = abilityTurns.get(segments[k]);
+    if (!found && announced) {
+      const wrong = abilityDifference(announced, onChannel(slice, -1));
+      if (wrong) found = { index: wantHard.length, expected: wrong.expected, actual: wrong.actual || '' };
+    }
     const early = found && found.index < gotHard.length ? found : null;
     const finished = !found && !cutEarly && k === segments.length - 1;
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
