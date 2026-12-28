@@ -1647,27 +1647,60 @@ export function override(obj, name, fn) {
 // in every mod that keeps the method, except on duration queries. Look them
 // up afresh for every event: calling a handler can change any of them.
 const missesByDex = new WeakMap();
+const LAST_ENTRY = Symbol('emptyHandlerEntry');
+const LAST_COND = Symbol('emptyCondEntry');
 function sameEffects(entry, p, slots) {
   if (entry.species !== p.baseSpecies || entry.status !== p.status ||
       entry.ability !== p.ability || entry.item !== p.item) return false;
-  return sameIds(entry.volatiles, p.volatiles) && sameIds(entry.slots, slots);
+  if (!sameIds(entry.volatiles, p.volatiles)) return false;
+  return slots ? sameIds(entry.slots, slots) : entry.slots.length === 0;
 }
 function sameIds(ids, held) {
+  const n = ids.length;
+  if (n === 0) {
+    for (const _ in held) return false;
+    return true;
+  }
   let i = 0;
-  for (const id in held) if (ids[i++] !== id) return false;
-  return i === ids.length;
+  for (const id in held) {
+    if (i >= n || ids[i++] !== id) return false;
+  }
+  return i === n;
 }
 
 // The names an event is asked under, spelt once: a name put together for
 // every look-up is a new string to be hashed each time.
 const eventNames = new Map();
+const nameToId = new Map();
+let nextNameId = 0;
+function nameIdOf(name) {
+  let id = nameToId.get(name);
+  if (id === undefined) {
+    id = nextNameId++;
+    nameToId.set(name, id);
+  }
+  return id;
+}
+function markEmpty(entry, id) {
+  let buf = entry.empty;
+  if (id >= buf.length) {
+    const next = new Uint8Array(Math.max(buf.length * 2, id + 64));
+    next.set(buf);
+    entry.empty = buf = next;
+  }
+  buf[id] = 1;
+}
 const UNPREFIXED = ['BeforeTurn', 'Update', 'Weather', 'WeatherChange', 'TerrainChange'];
 function namesOf(event) {
   let names = eventNames.get(event);
   if (!names) {
     const [on, ally, any, foe, source] = Object.keys(Object.fromEntries(
       ['', 'Ally', 'Any', 'Foe', 'Source'].map(who => [`on${who}${event}`, 0])));
-    eventNames.set(event, names = { on, ally, any, foe, source, prefixed: !UNPREFIXED.includes(event) });
+    eventNames.set(event, names = {
+      on, ally, any, foe, source,
+      onId: nameIdOf(on), allyId: nameIdOf(ally), anyId: nameIdOf(any), foeId: nameIdOf(foe), sourceId: nameIdOf(source),
+      prefixed: !UNPREFIXED.includes(event),
+    });
   }
   return names;
 }
@@ -1691,7 +1724,6 @@ export function rememberEmptyHandlers(battle, verify) {
   watches.set(battle, watch);
   let memory = missesByDex.get(dex);
   if (!memory) missesByDex.set(dex, memory = { species: new WeakMap(), side: [], field: [] });
-  const last = new WeakMap();
   const remember = (states, entry, most) => {
     if (states.length >= most) states.shift();
     states.push(entry);
@@ -1704,31 +1736,39 @@ export function rememberEmptyHandlers(battle, verify) {
         p.getStatus !== Pokemon.prototype.getStatus || p.getItem !== Pokemon.prototype.getItem ||
         p.getAbility !== Pokemon.prototype.getAbility) return null;
     const slots = p.side.slotConditions[p.position];
-    let entry = last.get(p);
-    if (!entry || !sameEffects(entry, p, slots)) {
+    let entry = p[LAST_ENTRY];
+    if (!entry || entry.dex !== dex || !sameEffects(entry, p, slots)) {
       let states = memory.species.get(p.baseSpecies);
       if (!states) memory.species.set(p.baseSpecies, states = []);
-      entry = states.find(e => sameEffects(e, p, slots)) || remember(states, {
-        species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
-        volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [], empty: new Set(),
-      }, 16);
-      last.set(p, entry);
+      entry = null;
+      for (let i = 0; i < states.length; i++) {
+        if (sameEffects(states[i], p, slots)) { entry = states[i]; break; }
+      }
+      if (!entry) {
+        entry = remember(states, {
+          dex, species: p.baseSpecies, status: p.status, ability: p.ability, item: p.item,
+          volatiles: Object.keys(p.volatiles), slots: slots ? Object.keys(slots) : [],
+          empty: new Uint8Array(Math.max(256, nextNameId + 64)),
+        }, 16);
+      }
+      p[LAST_ENTRY] = entry;
     }
     return entry;
   };
   const lookup = function (p, name, key) {
     const entry = key || name === 'onSwitchIn' || this !== battle ? null : entryOf(p);
     if (!entry) return find.call(this, p, name, key);
-    if (entry.empty.has(name)) {
+    const id = nameIdOf(name);
+    if (entry.empty[id]) {
       if (verify && find.call(this, p, name, key).length) {
         throw new Error(`Simulator found a handler for a cached miss on ${p.fullname} ${name}`);
       }
-      watch.asked?.(p, name);
+      if (watch.asked) watch.asked(p, name);
       // findEventHandlers appends other listeners to the returned array.
       return [];
     }
     const handlers = find.call(this, p, name, key);
-    if (!handlers.length) entry.empty.add(name);
+    if (!handlers.length) markEmpty(entry, id);
     return handlers;
   };
   // Keep the hooks out of snapshots and state signatures.
@@ -1746,71 +1786,135 @@ export function rememberEmptyHandlers(battle, verify) {
   if (findAll !== own.findEventHandlers || battle.findSideEventHandlers !== own.findSideEventHandlers ||
       battle.findFieldEventHandlers !== own.findFieldEventHandlers ||
       battle.findBattleEventHandlers !== own.findBattleEventHandlers) return watch;
-  const ask = (handlers, p, entry, name) => {
-    if (entry?.empty.has(name)) {
-      watch.asked?.(p, name);
-      watch.skipped?.(p, name);
+  const ask = (handlers, p, entry, name, id, askedFn, skippedFn) => {
+    if (entry && entry.empty[id]) {
+      if (askedFn) askedFn(p, name);
+      if (skippedFn) skippedFn(p, name);
     } else {
-      for (const handler of battle.findPokemonEventHandlers(p, name)) handlers.push(handler);
+      const found = battle.findPokemonEventHandlers(p, name);
+      for (let i = 0; i < found.length; i++) handlers.push(found[i]);
     }
   };
-  const held = new WeakMap();
   const conditionsOf = (holder, states, conditions, weather, terrain) => {
-    const same = e => e.weather === weather && e.terrain === terrain && sameIds(e.ids, conditions);
-    let entry = held.get(holder);
-    if (!entry || !same(entry)) {
-      entry = states.find(same) ||
-        remember(states, { weather, terrain, ids: Object.keys(conditions), empty: new Set() }, 32);
-      held.set(holder, entry);
+    let entry = holder[LAST_COND];
+    if (!entry || entry.dex !== dex || entry.weather !== weather || entry.terrain !== terrain || !sameIds(entry.ids, conditions)) {
+      entry = null;
+      for (let i = 0; i < states.length; i++) {
+        const e = states[i];
+        if (e.weather === weather && e.terrain === terrain && sameIds(e.ids, conditions)) { entry = e; break; }
+      }
+      if (!entry) {
+        entry = remember(states, {
+          dex, weather, terrain, ids: Object.keys(conditions),
+          empty: new Uint8Array(Math.max(256, nextNameId + 64)),
+        }, 32);
+      }
+      holder[LAST_COND] = entry;
     }
     return entry;
   };
-  const askHolder = (handlers, method, holder, entry, name) => {
-    if (entry.empty.has(name)) return;
-    const found = battle[method](holder, name);
-    if (!found.length) entry.empty.add(name);
-    for (const handler of found) handlers.push(handler);
+  const askSide = (handlers, holder, entry, name, id) => {
+    if (entry.empty[id]) return;
+    const found = battle.findSideEventHandlers(holder, name);
+    if (!found.length) markEmpty(entry, id);
+    else for (let i = 0; i < found.length; i++) handlers.push(found[i]);
+  };
+  const askField = (handlers, holder, entry, name, id) => {
+    if (entry.empty[id]) return;
+    const found = battle.findFieldEventHandlers(holder, name);
+    if (!found.length) markEmpty(entry, id);
+    else for (let i = 0; i < found.length; i++) handlers.push(found[i]);
+  };
+  const hasAnyKey = obj => {
+    for (const _ in obj) return true;
+    return false;
+  };
+  const LIVENESS = Symbol.for('encoreable.liveness');
+  const liveness = Side.prototype.allies[LIVENESS];
+  const isAlive = p => {
+    if (!p) return false;
+    if (!liveness) return !!p.hp;
+    liveness(1);
+    try { return !!p.hp; } finally { liveness(-1); }
   };
   const events = function (target, event, source) {
     if (this !== battle || battle.sides.length > 2 || battle.events ||
         Array.isArray(target) || target instanceof Side) return findAll.call(this, target, event, source);
-    const { on, ally, any, foe, source: bySource, prefixed } = namesOf(event);
+    const { on, ally, any, foe, source: bySource, onId, allyId, anyId, foeId, sourceId, prefixed } = namesOf(event);
+    const askedFn = watch.asked;
+    const skippedFn = watch.skipped;
     const handlers = [];
     let side = null;
     if (target instanceof Pokemon && (target.isActive || source?.isActive)) {
       side = target.side;
       const entry = entryOf(target);
-      ask(handlers, target, entry, on);
+      ask(handlers, target, entry, on, onId, askedFn, skippedFn);
       if (prefixed) {
-        // Through the simulator's own methods: an evidence pass tells their
-        // question, who is left standing, from a reading of HP.
-        for (const p of target.alliesAndSelf()) {
-          const its = p === target ? entry : entryOf(p);
-          ask(handlers, p, its, ally);
-          ask(handlers, p, its, any);
-        }
-        for (const p of target.foes()) {
-          const its = entryOf(p);
-          ask(handlers, p, its, foe);
-          ask(handlers, p, its, any);
+        // Through the simulator's own methods when wrapped; on standard 2-side
+        // battles with unwrapped prototype methods, scan active slots directly
+        // while preserving evidence's liveness depth around the hp check.
+        const fast = battle.gameType !== 'multi' && battle.gameType !== 'freeforall'
+          && target.alliesAndSelf === Pokemon.prototype.alliesAndSelf
+          && target.foes === Pokemon.prototype.foes
+          && side.allies === Side.prototype.allies
+          && side.foes === Side.prototype.foes
+          && side.activeTeam === Side.prototype.activeTeam
+          && side.foe?.allies === Side.prototype.allies
+          && side.foe?.activeTeam === Side.prototype.activeTeam;
+        if (fast) {
+          const ownActive = side.active;
+          for (let i = 0; i < ownActive.length; i++) {
+            const p = ownActive[i];
+            if (!isAlive(p)) continue;
+            const its = p === target ? entry : entryOf(p);
+            ask(handlers, p, its, ally, allyId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+          const foeActive = side.foe.active;
+          for (let i = 0; i < foeActive.length; i++) {
+            const p = foeActive[i];
+            if (!isAlive(p)) continue;
+            const its = entryOf(p);
+            ask(handlers, p, its, foe, foeId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+        } else {
+          const allies = target.alliesAndSelf();
+          for (let i = 0; i < allies.length; i++) {
+            const p = allies[i];
+            const its = p === target ? entry : entryOf(p);
+            ask(handlers, p, its, ally, allyId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
+          const foes = target.foes();
+          for (let i = 0; i < foes.length; i++) {
+            const p = foes[i];
+            const its = entryOf(p);
+            ask(handlers, p, its, foe, foeId, askedFn, skippedFn);
+            ask(handlers, p, its, any, anyId, askedFn, skippedFn);
+          }
         }
       }
     }
-    if (source && prefixed) ask(handlers, source, entryOf(source), bySource);
+    if (source && prefixed) ask(handlers, source, entryOf(source), bySource, sourceId, askedFn, skippedFn);
     if (side) {
-      for (const each of battle.sides) {
+      const sides = battle.sides;
+      for (let i = 0; i < sides.length; i++) {
+        const each = sides[i];
+        if (!hasAnyKey(each.sideConditions)) continue;
         const entry = conditionsOf(each, memory.side, each.sideConditions, '', '');
         if (!entry.ids.length) continue;
-        if (each === side) askHolder(handlers, 'findSideEventHandlers', each, entry, on);
-        else if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, foe);
-        if (prefixed) askHolder(handlers, 'findSideEventHandlers', each, entry, any);
+        if (each === side) askSide(handlers, each, entry, on, onId);
+        else if (prefixed) askSide(handlers, each, entry, foe, foeId);
+        if (prefixed) askSide(handlers, each, entry, any, anyId);
       }
     }
     const { field } = battle;
-    askHolder(handlers, 'findFieldEventHandlers', field,
-      conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on);
+    askField(handlers, field,
+      conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on, onId);
     if (battle.format[on] !== undefined) {
-      for (const handler of battle.findBattleEventHandlers(on)) handlers.push(handler);
+      const found = battle.findBattleEventHandlers(on);
+      for (let i = 0; i < found.length; i++) handlers.push(found[i]);
     }
     if (verify) {
       const real = findAll.call(this, target, event, source);
