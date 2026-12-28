@@ -4835,6 +4835,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) { next = trial; return true; }
         if (readable(trial)) undone.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
         const other = difference(trial);
+        // Restoring an ability that checks opposing moves can block
+        // a move that only had priority under our guessed ability.
+        if (ability && validator.dex.abilities.get(value).onFoeTryMove) {
+          const [got, want] = [other.actual, other.expected].map(line => String(line).split('|'));
+          const by = failedOnlyIn(got, want) && shownBy(want[2]);
+          if (by && !by.pinned && validator.dex.abilities.get(trial.sets[by.s][by.i].ability).onModifyPriority) {
+            for (const ability of by.abilities) {
+              if (ability !== trial.sets[by.s][by.i].ability && await tryChange(by, { ability }, trial)) return true;
+            }
+          }
+        }
         // The ability can have spared its holder something before (Inner Focus), which an item did.
         if (ability && better(base.score, trial.score) && await trySparing(trial, [], base)) return true;
         // The hit the item was given for: others that make it larger or smaller
