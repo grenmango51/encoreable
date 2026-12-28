@@ -3061,7 +3061,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             !reverse && orderedSpeeds(pairs, known, false, held) || orderedSpeeds(pairs, known, true, held) ||
             orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
           let { sets } = base;
-          const changed = [];
+          const changed = [], disturbed = [];
           if (!speeds && !held) for (const slot of known.keys()) crossed.add(slot);
           for (const [slot, { value, v, set: { nature, ivs } }] of speeds || []) {
             const set = base.sets[slot.s][slot.i];
@@ -3070,8 +3070,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // Two natures that give one Speed give another forme two.
             const natures = model.dex.natures.all().filter(n => !formes.has(slot) ||
               ['plus', 'minus'].every(sign => (n[sign] === 'spe') === (model.dex.natures.get(nature)[sign] === 'spe')));
-            sets = replace(sets, slot, belowSpeed(model, slot, set, heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
-              natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, through)) ||
+            const preserved = heldSpread(model, set, 'spe', value, options.sets[slot.s][slot.i].nature ? [set.nature] :
+              natures.map(n => n.name).filter((n, i, all) => staysBest(model, slot, set, n, value) || !all.some(x => staysBest(model, slot, set, x, value))), training, unread(slot, through));
+            if (!preserved) disturbed.push(slot);
+            sets = replace(sets, slot, belowSpeed(model, slot, set, preserved ||
               { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
           }
           // A previous tie may have settled several residual orders.
@@ -3091,7 +3093,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (changed.length === before) return;
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
-          return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1 };
+          return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1, disturbed };
         };
         let step = await meet();
         if (!step) return reached;
@@ -3102,7 +3104,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const together = speeds && await meet(null, speeds);
           if (together && better(together.trial.score, step.trial.score)) step = together;
         }
-        for (const held of step.both ? [pair.first, pair.second] : []) {
+        // An earlier pair can still cost HP or a defence when moving
+        // the latest one. Try keeping that participant at its old Speed.
+        const hold = [pair.first, pair.second];
+        if (training.evs && pairs.length > 1) hold.push(...step.disturbed);
+        for (const held of step.both ? new Set(hold) : []) {
           if (!held || !better(base.score, step.trial.score) || done()) continue;
           const alone = await meet(held);
           if (alone && better(alone.trial.score, step.trial.score)) step = alone;
@@ -6689,6 +6695,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const strong = name && happinessFor(validator.dex, [name]), slot = strong != null && shownBy(who);
         if (slot && !slot.pinned) {
+          // A weaker move may fit this hit but force too much Attack
+          // for the next. Try the ordinary spread fit at full power first.
+          if (!turns.slice(0, diff.turn).some(turn => turn.some(l => l.startsWith(`|move|${who}|`)))) {
+            await solveHits(best, [[false, true], [false, false]]);
+            if (further()) break experiments;
+          }
           for (let lo = 1, hi = 254; lo <= hi && !done();) {
             const happiness = (lo + hi) >> 1;
             const played = await test(replace(best.sets, slot, { happiness }), best);
