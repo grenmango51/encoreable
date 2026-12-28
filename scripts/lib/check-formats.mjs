@@ -3053,7 +3053,7 @@ if (mine()) {
   for (const [formatid, species, ability, nature, evs, move, seed, hp, item, provenItem, unresolvedHit] of [
     [adv, 'Alakazam', 'Synchronize', 'Modest', { spa: 120 }, 'Psychic', 4, 0, 'Focus Band', false, false],
     [sv, 'Espeon', 'Synchronize', 'Modest', { spa: 120 }, 'Psychic', 4, 252, 'Assault Vest', true, false],
-    [sv, 'Gardevoir', 'Synchronize', 'Modest', { spa: 120 }, 'Focus Blast', 6, 252, 'Assault Vest', false, false],
+    [sv, 'Gardevoir', 'Synchronize', 'Modest', { spa: 120 }, 'Focus Blast', 6, 252, 'Assault Vest', true, false],
     [sv, 'Heracross', 'Swarm', 'Adamant', { atk: 120 }, 'Rock Blast', 6, 252, 'Heavy-Duty Boots', false, true],
   ]) {
     const teams = [

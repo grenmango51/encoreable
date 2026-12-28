@@ -8310,7 +8310,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const bucket = useBuckets ? altBuckets[i] : null;
           const localCached = bucket?.rows?.get(localKey);
           const localEarlier = localCached?.row;
-          if (localEarlier && VERIFY_ROWS) count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
           if (localEarlier && !VERIFY_ROWS) {
             count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
             if (hit.natureUnion) reusedRowEvents += localCached.events;
@@ -8329,6 +8328,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             continue;
           }
           const earlier = localEarlier || pureEarlier;
+          if (earlier) count(prepared ? 'prepared class rows reused' : 'hidden class rows reused');
           if (earlier && hit.natureUnion) reusedRowEvents += (localCached || pureCached).events;
           const from = bucket || pureBucket ? readingEvents() : 0;
           const row = earlier ? checkRow(() => withHidden(hit.alts[i], () => dryRow(hit, patches, new Map())))
@@ -8381,7 +8381,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const localKey = localShared?.rows ? JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp])) : null;
         const localCached = localShared?.rows?.get(localKey);
         const localEarlier = localCached?.row;
-        if (localEarlier && VERIFY_ROWS) count('prepared class rows reused');
         if (localEarlier && !VERIFY_ROWS) {
           count('prepared class rows reused');
           reusedRowEvents += localCached.events;
@@ -8398,6 +8397,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           return pureEarlier;
         }
         const earlier = localEarlier || pureEarlier;
+        if (earlier) count('prepared class rows reused');
         if (earlier && hit.natureUnion) reusedRowEvents += (localCached || pureCached).events;
         const from = readingEvents();
         const row = earlier ? checkRow(() => run(true)) : run(false);
