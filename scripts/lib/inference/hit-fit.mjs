@@ -473,6 +473,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const amount = [step(left)].flat();
             if (amount.some(x => x >= from && x <= to)) fits.push(earlier.behind - left);
           }
+          // With no pass, prefer the earlier hit over a second estimate
+          // of the same line from the maker’s maximum.
+          if (fits.length && broken.maker.who === `${broken.target.side.id} ${broken.target.name}`) delete line.gift;
           if (fits.length) earlier.spent = { turn: line.turn, index: line.index, gained, leaves: true,
             takes: [Math.min(...fits) / earlier.max, Math.max(...fits) / earlier.max] };
         }
