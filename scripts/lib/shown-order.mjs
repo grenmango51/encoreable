@@ -166,6 +166,21 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       const then = effect.onResidualSubOrder || 0;
       if (last?.kind === effect.onResidualOrder && last.side !== side) before(last.pace, pace(one), last.then > then);
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
+      // A transfer can fill the other holder before its item gets
+      // to heal. A later turn of the same stay can reveal that item.
+      const recipient = /\|\[of\] (p[12]a: [^|]+)$/.exec(line)?.[1];
+      if (recipient && kind === '-damage' && lines[i + 1]?.startsWith('|-heal|' + recipient + '|100/100') &&
+          lines[i + 1].endsWith('|[silent]') && lines[i - 1]?.startsWith('|-damage|' + recipient + '|')) {
+        for (let j = i + 2; j < lines.length; j++) {
+          const [, event, target] = lines[j].split('|');
+          if (target?.slice(0, 3) !== recipient.slice(0, 3)) continue;
+          if (['switch', 'drag', '-item', '-enditem', 'faint'].includes(event)) break;
+          if (event !== '-heal' || !lines[j].includes('|[from] item: ')) continue;
+          const item = effectOf(lines[j].split('|[from] ')[1]);
+          if (item.onResidualOrder === last.kind) before(last.pace, pace(active[recipient.slice(0, 2)]), then > item.onResidualSubOrder);
+          break;
+        }
+      }
     } else if (!met && !/^(?:switch|)$/.test(kind) && !line.includes('[silent]')) last = null;
   }
   for (const [first, second, priority, later] of interrupted) {
