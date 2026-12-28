@@ -21,7 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
-import { coveredLines, fitHits, fittingRolls, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
+import { fitHits, fittingRolls, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -5347,63 +5347,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
       offer(gear, slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
     };
+    // Spreads for all the hits so far at once. A line the answer still gets wrong
+    // bounds the hit behind it for the next one.
     const paceItems = new Set();
-    // The total regained across hits on a Substitute depends on
-    // both maxima. Another attacker may have hit it first.
-    const solveCover = async (model, read, start, reach) => {
-      const last = read.lines.at(-1), giver = last?.gift;
-      if (!last?.slot || !read.lines.some(line => line.who === last.who && line.gift?.previous)) return;
-      read = { ...read, lines: coveredLines(read.lines) };
-      const lines = read.lines.filter(line => line.who === last.who);
-      // A new hit can need less than the uninvested attack. Keep
-      // both maxima and replay all the intervening drains for each IV.
-      // Rounding can hide the difference until a later recovery.
-      const attack = !giver && lines.findLast(line => line.hit)?.hit.reads[0];
-      if (training.evs && attack?.slot && !attack.slot.pinned) {
-        const { slot, stat } = attack, set = start.sets[slot.s][slot.i];
-        let tried = 0;
-        for (const iv of training.ivsOf(set, stat, true)) {
-          const sets = replace(start.sets, slot, { evs: { ...set.evs, [stat]: 0 }, ivs: { ...set.ivs, [stat]: iv } });
-          if (!rollsFor(model, { lines }, start.built.dice, sets, start.sets, training)) continue;
-          const trial = await testFit(model, read, start, sets);
-          if (trial && reach(trial) || done()) return true;
-          if (++tried >= 4) break;
-        }
-      }
-      if (!giver?.previous || !giver.slot) return;
-      const possible = ({ slot, who }) => {
-        if (slot.pinned || slot.max) return [{}];
-        const set = start.sets[slot.s][slot.i], missed = read.missedHP(who);
-        const wrong = unshownBy(formatid, set, shares, slot, turns);
-        return [{}, ...nearbyHp(formatid, set, training, Infinity)].filter(patch => {
-          const max = fullHp({ ...set, ...patch });
-          return !missed(max) && !wrong(max);
-        }).slice(0, 6);
-      };
-      const maxima = possible(giver);
-      for (const own of possible(last)) for (const other of maxima) {
-        const sets = replace(replace(start.sets, last.slot, own), giver.slot, other);
-        if (!rollsFor(model, { lines }, start.built.dice, sets, start.sets, training)) continue;
-        const trial = await testFit(model, read, start, sets);
-        if (trial && reach(trial) || done()) return true;
-        if (!trial) continue;
-        const d = difference(trial);
-        const prior = lines.find(line => line.turn === d.turn && line.index === d.index)?.gift?.other;
-        const slot = prior?.slot;
-        if (slot && !slot.pinned) {
-          const set = sets[slot.s][slot.i];
-          for (const value of [0, training.cap]) {
-            const evs = invest(set.evs, prior.stat, value, training.budget);
-            const changed = await testFit(model, read, start, replace(sets, slot, { evs }));
-            if (changed && reach(changed) || done()) return true;
-          }
-        }
-      }
-    };
     // An earlier hit may have taken its power from Speed. To change
     // the other hits without losing that one, try both stats together.
-    let retriedRolls = false;
+    let triedPower = false;
     const solvePower = async (model, read, start, reach) => {
+      triedPower = true;
       const who = read.lines.at(-1)?.who;
       const hit = read.lines.findLast(line => line.who === who && line.hit?.pace)?.hit;
       if (!hit) return;
@@ -5432,8 +5383,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
-    // Spreads for all the hits so far at once. A line the answer still gets wrong
-    // bounds the hit behind it for the next one.
     const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
       const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
@@ -5459,10 +5408,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const rolled = await otherRolls(trial, reach), { d, read } = rolled;
             trial = rolled.trial;
             if (rolled.reached || done()) return top;
-            if (trial === best && !retriedRolls && Number.isFinite(trial.score[2])) {
-              retriedRolls = true;
-              if (await solveCover(model, read, trial, reach) || await solvePower(model, read, trial, reach)) return top;
-            }
+            if (trial === best && !triedPower && Number.isFinite(trial.score[2]) && await solvePower(model, read, trial, reach)) return top;
             // With both orders visible, taking points for Speed can
             // spoil an earlier hit. Refit that one holder with its item
             // while every other spread still plays the matched turns.
