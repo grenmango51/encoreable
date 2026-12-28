@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { evidencePass } from '../inference/evidence.mjs';
 import { freshKnowledge, keyOf, pinKnowledge } from '../inference/knowledge.mjs';
-import { battleLines } from '../protocol.mjs';
+import { battleLines, maskTimestamps } from '../protocol.mjs';
 
 export default async ({ played, bench, spare }) => {
   const play = channel => played('gen9championsou', [
@@ -28,7 +28,8 @@ export default async ({ played, bench, spare }) => {
   const fresh = await read(new Map(), true);
   assert(reused?.rolls?.size);
   assert.deepEqual(reused.rolls, fresh.rolls);
-  assert.deepEqual(reused.exact, fresh.exact);
+  const turns = pass => [...pass.exact].map(([turn, step]) => [turn, { ...step, lines: maskTimestamps(step.lines) }]);
+  assert.deepEqual(turns(reused), turns(fresh));
   const damage = lines => lines.filter(line => line.startsWith('|-damage|'));
   const actual = damage(play(-1).observed);
   assert.equal(actual.length, 2);
