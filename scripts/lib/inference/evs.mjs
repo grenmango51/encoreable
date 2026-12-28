@@ -1187,9 +1187,7 @@ function fixedDamageReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, byPokemon, tainted } = context;
   return (hit, amounts) => {
     const target = byPokemon.get(hit.target);
-    const p = hit.target;
-    if (tainted() || !target || target.kn.known || p.transformed ||
-        p.species !== target.startSpecies || p.baseMaxhp !== p.maxhp) return;
+    if (tainted() || !target || target.kn.known || !context.originalHP(target)) return;
     const change = healthChange(context, target, battle.log.length, true);
     if (!change || change.after.kind !== '-damage' || change.tags.from) return;
     const { line, at, before, previous, after } = change;
@@ -1229,8 +1227,7 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
     const p = user.pokemon;
     const { suggest } = context;
     if (tainted() || !remaining || user === target || user.kn.known && target.kn.known) return;
-    if ([user, target].some(({ pokemon: q, startSpecies }) =>
-      q.transformed || q.species !== startSpecies || q.baseMaxhp !== q.maxhp)) return;
+    if (!context.originalHP(user) || !context.originalHP(target)) return;
     const after = healthChange(context, user, battle.log.length, true);
     const from = effect ? `${effect.effectType.toLowerCase()}: ${effect.name}` : drain ? 'drain' : 'Recoil';
     if (!after || after.after.kind !== (drain ? '-heal' : '-damage') || after.tags.from !== from ||
@@ -1344,8 +1341,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     if (move && suggest?.outgoing) return;
     const healing = move && (effect.heal || /\.heal\(/.test(effect.onHit));
     const p = rec.pokemon;
-    if (tainted() || rec.exact || rec.kn.known || p.transformed || p.species !== rec.startSpecies ||
-        p.baseMaxhp !== p.maxhp) return;
+    if (tainted() || rec.exact || rec.kn.known || !context.originalHP(rec)) return;
     const change = healthChange(context, rec, transfer ? transfer.lines[1 - transfer.known].at : battle.log.length, !suggest);
     if (!change) return;
     const { line, at, before, previous, after, tags } = change;
@@ -1423,8 +1419,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
 function delayedReader(context, spaceOf, displaysFor, chains, links) {
   const { battle, events, tainted, suggest } = context;
   let remaining = 65536;
-  const eligible = rec => rec && !rec.kn.known && !rec.exact && !rec.pokemon.transformed &&
-    rec.pokemon.species === rec.startSpecies && rec.pokemon.maxhp === rec.pokemon.baseMaxhp;
+  const eligible = rec => rec && !rec.kn.known && !rec.exact && context.originalHP(rec);
   return {
     prepare(rec, move, ask) {
       if (!remaining || tainted() || !rec) return;
@@ -2277,6 +2272,28 @@ function readTraining(context) {
     }
     return inputs.get(key);
   };
+  const identified = rec => rec.pokemon.species === rec.startSpecies ||
+    changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species;
+  // A new forme can still use the original HP table if Showdown
+  // gives the same maximum for every input. An announcement still
+  // breaks the path, so the next change needs a fresh HP display.
+  const maxima = new Map();
+  const originalHP = rec => {
+    const p = rec.pokemon;
+    if (p.transformed || p.maxhp !== p.baseMaxhp || !identified(rec)) return false;
+    if (p.species === rec.startSpecies) return true;
+    const initial = inputs.get(rec.id + '|hp');
+    if (initial?.species !== rec.startSpecies) return false;
+    if (!maxima.has(rec)) maxima.set(rec, new Map());
+    const forms = maxima.get(rec);
+    if (!forms.has(p.species)) {
+      const current = inputSpace(battle, rec, 'hp');
+      forms.set(p.species, initial.sets.every(({ byInput }, n) => byInput.every((id, i) =>
+        initial.values[id] === current.values[current.sets[n].byInput[i]])));
+    }
+    return forms.get(p.species);
+  };
+  context = { ...context, originalHP };
   const displays = new Map();
   const displaysFor = (rec, max) => {
     const key = `${rec.exact}|${max}`;
@@ -2290,7 +2307,7 @@ function readTraining(context) {
   const speedInputs = (rec, read, real) => {
     const p = rec.pokemon;
     if (rec.unmapped.has('spe') || rec.deps.spe || p.transformed) return null;
-    if (p.species !== rec.startSpecies && changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme !== p.species) return null;
+    if (!identified(rec)) return null;
     if (p.storedStats.spe !== battle.statModify(p.species.baseStats, p.set, 'spe')) return null;
     if (rec.kn.known) return { owner: rec.id, table: Float64Array.of(real), ownSpeed: real };
     if (!spaces.has(rec)) {
