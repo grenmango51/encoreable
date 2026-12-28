@@ -1075,10 +1075,11 @@ async function playedAgain(trial, turn, hook) {
 
 // A holder can take its first hit long before it deals one. Collect
 // the simulator's equipment questions over the whole prefix in one pass.
-export async function itemQuestions(trial, turn) {
+export async function itemQuestions(trial, turn, by) {
   const questions = new Map();
   await playedAgain(trial, turn, battle => {
     const lookups = installClosedLookups(battle, (pid, event) => {
+      if (by && (battle.effect?.effectType !== by.effectType || battle.effect.id !== by.id)) return;
       if (event === '#grounded' || event === '#item:*') return;
       if (!questions.has(pid)) questions.set(pid, new Set());
       questions.get(pid).add(event);
@@ -2439,7 +2440,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (kind === 'move') return [move];
         return kind === 'cant' && tried && move.startsWith('move: ') ? [tried] : [];
       });
-      return slots.map(x => {
+      // Try removing the foe's matching guess before stripping the
+      // user's alternatives. A later knockout can hide one of those.
+      return [...slots.filter(x => x !== slot), slot].map(x => {
         if (x === slot) return { slot: x, moves: !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
         const seals = x.side !== slot.side && trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove);
         const owner = seals && copiedBy(x, turn), { moves = [], boxes } = owner ? trial.sets[owner.s][owner.i] : {}, guessed = boxes?.standIns || [];
@@ -2768,6 +2771,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await solveHits(trial);
         if (further()) return true;
       }
+      // An ability can leave the hit unchanged until a teammate also
+      // has an ability it asks about. The teammate may since have left.
+      const changed = validator.dex.abilities.get(trial.sets[slot.s][slot.i].ability);
+      if (level(trial.score, best.score) && Number.isFinite(trial.score[2]) &&
+          Object.values(changed).some(fn => typeof fn === 'function' && /\.hasAbility\b/.test(String(fn)))) {
+        const asked = await itemQuestions(trial, d.turn, changed);
+        for (const other of slots) {
+          if (other === slot || other.pinned || other.s !== slot.s) continue;
+          const events = asked.get(`${other.side}:${other.i}`);
+          for (const ability of other.abilities) {
+            if (ability === trial.sets[other.s][other.i].ability || !events?.has(`#ability:${toID(ability)}`)) continue;
+            const paired = !done() && await test(replace(trial.sets, other, { ability }), trial);
+            if (!paired) continue;
+            if (better(paired.score, next.score)) next = paired;
+            if (!further() && readable(paired)) await solveHits(paired);
+            if (further()) return true;
+          }
+        }
+      }
       // An ability can restore the missing announcement
       // too early. Keep it while fitting the order of the effects.
       if (d.turn === diff.turn && d.index < diff.index && d.actual === diff.expected &&
@@ -3003,7 +3025,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return { ...patch, evs: next.evs, ...(training.evs && { ivs: next.ivs }) };
     };
-    const fitOrder = async (model, { trial: base, moved, tie = false }) => {
+    const fitOrder = async (model, { trial: base, moved, tie = false, keep }) => {
       const speedOf = set => model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
       const known = new Map(), pairs = [], formes = new Set();
       // Another item can put an earlier turn out of order. The hits
@@ -3030,7 +3052,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const name = switching ? active.get(ident.slice(0, 3)) : ident;
           if (!name) return null;
           const slot = pacedBy(name, d, turns, slots);
-          if (!slot || slot.pinned) return { side: identSide(name), name: identName(name) };
+          if (!slot || slot.pinned || slot === keep) return { side: identSide(name), name: identName(name) };
           if (!known.has(slot)) {
             const set = training.settled(base.sets[slot.s][slot.i]);
             const now = speedOf(set);
@@ -3205,6 +3227,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // new priority alone will not change what the simulator offers.
         if (locked && await tryChange(slot, { moves, item: '' }, base)) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
+      }
+      // The move that replaced this choice still had to precede it.
+      // At the same priority, try changing that user's Speed too.
+      if (!later && line[1] === 'move') {
+        const d = difference(base);
+        const before = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|') && l.split('|')[4] === line[2]);
+        const by = before && mover(before, d);
+        if (by && by !== slot && !by.pinned) {
+          const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
+          for (const patch of extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training)) {
+            if (known.includes(at) && await tryChange(by, patch, base)) return true;
+            for (const move of kinds.values()) if (places(move.id).includes(at) &&
+              await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+          }
+        }
       }
       // With an ordinary one it can still be in the wrong place by its Speed alone.
       const ordinary = [...kinds.values()].sort((a, b) => Math.abs(places(a.id)[1]) - Math.abs(places(b.id)[1])).slice(0, 2);
@@ -5087,20 +5124,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await solveHits(trial, [[false, true]]);
           if (further()) return [];
         }
+        // Giving up Speed can expose a partner's guessed equipment
+        // before this boost. Keep the spread while changing that guess.
+        const d = difference(trial);
+        if (now === 'spe' && d.turn === diff.turn && d.index < diff.index &&
+            d.actual?.startsWith('|-') && !isLater(d) && await tryAnnouncement(trial)) return [];
         // A newly dominant stat can reverse the order of entry effects.
         // Keep that spread and try moving the other entrant.
-        if ((diff.turn === 0 || arriving(difference(trial))) && await tryOrder(trial, false, [slot])) return [];
+        if ((diff.turn === 0 || arriving(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
         // Giving up Speed can reverse the order of two entrances
         // before the best stat is announced.
-        if (now === 'spe' && arriving(difference(trial))) {
+        if (now === 'spe' && arriving(d)) {
           await placed(step);
           if (further()) return [];
         }
         // Raising Speed can overtake a rival that acted first.
         // Try its Speed abilities as well as items and refit the hit.
-        const d = difference(trial), rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
+        const rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
         if (!rival || rival.pinned) continue;
         raced++;
         const model = new Battle({ formatid });
@@ -6114,6 +6156,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // the same.
             played = await otherDice(played);
             if (reach(played)) return top;
+            // Keep the spread fitting both the hits and the announcement.
+            // A different Speed can restore an earlier end-of-turn order.
+            if (other?.slot && closing(difference(played))) {
+              const ordered = await fitOrder(model, { trial: played, moved: [], keep: other.slot });
+              if (ordered && reach(ordered.trial)) return top;
+            }
             if (!furthest || better(played.score, furthest)) [furthest, idle] = [played.score, 0];
             else idle++;
             trial = played;
@@ -6858,6 +6906,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = await test(replace(best.sets, slot, { item }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
+          // Restoring the targets can displace an item that
+          // accounted for an earlier hit. Refit it with the new item.
+          if (!further() && readable(trial)) await solveHits(trial);
           if (!further() && (arriving(difference(trial)) || actorsOf(difference(trial)).includes(slot))) await placed({ trial, moved: [] });
           if (further()) break experiments;
         }

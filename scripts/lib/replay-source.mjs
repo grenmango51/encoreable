@@ -2128,6 +2128,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const waited = kind === '-enditem' && p.length === 4 && dex.items.get(p[3]);
     if (waited && waited.isBerry && waited.condition) continue;
     if (kind === '-enditem' && sKey) {
+      // Cud Chew repeats the consumption and the Berry's effect.
+      // Even a thrown Berry is announced this way. Neither line
+      // identifies or spends the item the eater holds now.
+      if (tags.eat !== undefined && unmasked[idx - 1] === `|-activate|${p[2]}|ability: Cud Chew`) {
+        eating.set(sKey, toID(p[3]));
+        continue;
+      }
       // A gain already read at consumption can also have a silent
       // loss immediately before it. Neither line moves the item twice.
       if (idx + 1 === receivedAt && pairedGain(idx, p, tags)) continue;
