@@ -23,8 +23,15 @@ export default async ({ played }) => {
   // With the same defence both times, it is the low maximum
   // that cannot account for this loss under the item the order needs.
   const mixed = { hp: 0, spd: 252, spe: 0 };
-  const apart = { ...kn, axes: kn.axes.filter(a => a.stat !== 'hp') };
+  const apart = { ...kn, axes: kn.axes.filter(a => a.branch == null) };
   assert(acceptsEVs(apart, mixed, 'Serious', {}));
   assert(!acceptsEVs(kn, mixed, 'Serious', {}));
   assert(evSets(kn) < evSets(apart));
+  // Speed alone can allow different items for the outgoing and
+  // incoming hits. A low Special Attack needs its own boost, which
+  // cannot share the item slot with the one that explains this loss.
+  const spread = { spe: 156, spd: 156 };
+  assert(acceptsEVs(apart, spread, 'Adamant', { spa: 0 }));
+  assert(!acceptsEVs(kn, spread, 'Adamant', { spa: 0 }));
+  assert(acceptsEVs(kn, spread, 'Adamant', { spa: 18 }));
 };

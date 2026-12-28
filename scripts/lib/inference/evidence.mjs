@@ -6980,7 +6980,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // The empty id covers every item the question never looked up.
   // A change of item state breaks the link between two readings.
   const heldRows = (alts, rows, id) => {
-    if (!readTraining || battle.gen <= 3) return; // the silent priority draw can change on each turn
+    if (!readTraining) return;
     const k = alts[0].findIndex(([slot]) => slot.kind === 'item' && slot.rec.id === id);
     if (k < 0) return;
     const [slot] = alts[0][k];
@@ -7006,8 +7006,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     live: p => liveSlots().some(slot => slot.rec.pokemon === p),
     // The speeds `compute` gives under each, as the highest and the lowest at
     // each Stat Point (`hi`, `lo`), beside the rebuild's own: null where one
-    // gives none, or bears on it in a way a dry run cannot ask.
-    speeds(read, compute) {
+    // gives none, or bears on it in a way a dry run cannot ask. Keep
+    // both outcomes of a silent draw under the very same held item.
+    speeds(read, compute, other) {
       const snap = snapshot(battle);
       const runSnap = (assign, fn, wrapGuarded = false) => {
         if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
@@ -7032,13 +7033,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (!state.dry) state.watchReal('a dry run');
         }
       };
-      const alts = hiddenAlternatives(read, liveSlots(), (assign, r) => runSnap(assign, r, false));
+      const alts = hiddenAlternatives(other ? () => [read(), other()] : read, liveSlots(),
+        (assign, r) => runSnap(assign, r));
       hiddenSafe++;
       try {
         const base = runSnap(null, () => compute(read), true);
-        if (alts === null || !base) return base;
+        if (!base || (alts === null && !other)) return base;
         if (alts === false) return null;
-        const each = alts.map(alt => runSnap(alt, () => compute(read), true));
+        const rows = fn => (alts || [null]).map(alt => runSnap(alt, () => compute(fn), true));
+        const each = alts ? rows(read) : [base];
+        if (other) each.push(...rows(other));
         if (each.some(r => !r || r.owner !== base.owner || !!r.tables !== !!base.tables)) return null;
         const fold = (pick) => {
           const table = Float64Array.from(base.table, (_, v) => pick(each.map(r => r.table[v])));
@@ -7057,7 +7061,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         const hi = fold(v => Math.max(...v));
         const lo = fold(v => Math.min(...v));
-        return hi && lo ? { ...base, hi, lo, held: heldRows(alts, each, base.owner) } : null;
+        const held = alts && heldRows(other ? alts.concat(alts) : alts, each, base.owner);
+        return hi && lo ? { ...base, hi, lo, held } : null;
       } finally {
         hiddenSafe--;
       }
@@ -7093,9 +7098,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hiddenSafe++;
       try {
         if (alts === false) return null;
-        if (alts === null) return [runSnap(null, fn, true)];
-        const rows = alts.map(alt => runSnap(alt, fn, true));
-        if (mode?.unannounced && readTraining) mode.held = heldRows(alts, rows, byPokemon.get(mode.unannounced)?.id);
+        const rows = (alts || [null]).map(alt => runSnap(alt, fn, true));
+        if (mode?.unannounced && readTraining) {
+          // No lookup in the queue question means every initial
+          // item gave this fraction. A later sort can still read it.
+          const assignments = alts ?? [liveSlots().map(slot => [slot, ''])];
+          mode.held = heldRows(assignments, rows, byPokemon.get(mode.unannounced)?.id);
+        }
         return rows;
       } finally {
         hiddenSafe--;
