@@ -529,6 +529,17 @@ function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
   }
 }
 
+function withRolls(pins, rolls) {
+  return { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
+}
+
+// Use the ordinals of the edited battle, where the order draws may
+// have changed. Keep all the choices and unrelated rolls it matched.
+export function fittedPins({ pins, dice }, { lines }) {
+  const rolls = pins && fittingRolls(lines, dice);
+  return rolls && withRolls(pins, rolls);
+}
+
 // An edit can remove an early tie. A later hit may still need the very
 // same roll, now at a different ordinal. Take the longest suffix whose
 // turn boundaries agree on a single shift. Try its faces as guesses only.
@@ -2468,11 +2479,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }).filter(({ slot: x, moves }) => x && !x.pinned && moves?.length);
     });
   };
-  const withRolls = ({ built }, rolls) => {
-    const { pins } = built;
-    const turns = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
-    return { built: { ...built, pins: { ...pins, turns, subs } } };
-  };
   const unhelped = new Map();
   const test = async (sets, base, retry, prior = base) => {
     if (options.keepAbilities?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
@@ -2580,9 +2586,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // several turns later can be the first line to distinguish it.
     if (retry === 'speeds' && drawn.score[0] < prior?.score?.[0] && Number.isFinite(drawn.score[2]) && drawn.built.pins) {
       const read = await hitsOf(drawn, difference(drawn));
-      const rolls = fittingRolls(read.lines, drawn.built.dice);
-      if (rolls) {
-        const again = await test(sets, withRolls(drawn, rolls), 'rolls');
+      const pins = fittedPins(drawn.built, read);
+      if (pins) {
+        const again = await test(sets, { built: { ...drawn.built, pins } }, 'rolls');
         if (better(again.score, drawn.score)) drawn = again;
       }
     }
@@ -5792,7 +5798,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let d = difference(trial), read = await hitsOf(trial, d);
       const refused = new Set();
       for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
-        const start = withRolls(trial, rolls);
+        const { built } = trial;
+        const start = { built: { ...built, pins: withRolls(built.pins, rolls) } };
         let again = await test(trial.sets, start, 'rolls');
         // The turn can also ask for them to be drawn anew with the rest of it.
         if (!better(again.score, trial.score)) {
@@ -5854,7 +5861,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { pins, dice } = trial.built;
       const rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
       if (!rolls) return read.jointRolls ? null : test(sets, best, retry);
-      const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
+      const next = withRolls(pins, rolls);
       return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
     };
     // A guessed item can tie several HP changes together. Replay the
