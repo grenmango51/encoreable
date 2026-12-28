@@ -471,7 +471,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const cut = apart || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
       if (shown) {
-        line.stay.rows.push({ shown, step: line.step });
+        line.stay.rows.push({ shown, step: line.step, held: line.held === 'both' && line.now === 1 });
         for (const { stay, shift } of [line, line.own]) {
           const from = Math.max(stay.from, shown[0] - shift), to = Math.min(stay.to, shown[1] - shift);
           // No HP prints all of them under this maximum.
@@ -494,10 +494,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         sums.push([last[0] + low, last[1] + high]);
       }
       let [least, most] = [1, max];
-      for (const { shown: [from, to], step: at } of rows) {
+      for (const { shown: [from, to], step: at, held } of rows) {
         const [low, high] = [0, 1].map(k => sums[step][k] - sums[at][k]).sort((a, b) => a - b);
-        least = Math.max(least, Math.ceil(from * max - 1e-6) + low);
-        most = Math.min(most, Math.floor(to * max + 1e-6) + high);
+        least = Math.max(least, (held ? 1 : Math.ceil(from * max - 1e-6)) + low);
+        most = Math.min(most, (held ? 1 : Math.floor(to * max + 1e-6)) + high);
       }
       return least <= most ? [least, most] : null;
     };
@@ -599,9 +599,18 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return raised ? raised.apply(share) : share;
       }));
       if (part) line.ofRest = { key: `${left.turn}|${left.index}`, who: holders.get(left.who), sharesOf };
-      const amounts = times => {
+      // A shared starting value and a share of the knockout must
+      // both use the same integer in the two HP histories.
+      const amounts = (times, stats, rest, whole = line.max) => {
         const [least, most] = wholes(fallen, Math.round(given * times)) || [1, 0], all = new Set();
-        for (let hp = least; hp <= most; hp++) for (const share of sharesOf(hp)) all.add(share);
+        const same = last.equal === fallen, was = same && wholes(last, whole), is = same && wholes(line, whole);
+        for (let hp = least; hp <= most; hp++) for (const share of sharesOf(hp)) {
+          if (same) {
+            const now = gained ? Math.min(whole, hp + share) : hp - share;
+            if (!was || !is || hp < was[0] || hp > was[1] || now < is[0] || now > is[1]) continue;
+          }
+          all.add(share);
+        }
         return all.size ? [[...all].sort((a, b) => a - b)] : [];
       };
       found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max,
