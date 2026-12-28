@@ -5761,6 +5761,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!read.hits.length) return;
         // The answers before it were asked for with more to suit. One that fits every hit
         // as they are is worth its trial.
+        // A typed move can keep the last HP IV out of reach. If the
+        // highest maximum fits every recovery and fixed hit, refit the
+        // earlier attacks with that maximum and a compatible IV pattern.
+        const fixed = read.hits.find(hit => hit.turn === missed.turn && hit.index === missed.index && !hit.raises && !hit.against);
+        const holder = fixed?.target;
+        if (training.evs && struck.includes(holder) && holder.variants.length) {
+          const set = training.settled(start.sets[holder.s][holder.i]);
+          const high = { ...set, ivs: { ...set.ivs, hp: training.ivCap }, evs: invest(set.evs, 'hp', training.cap, training.budget) };
+          if (lost(holder, set) && !lost(holder, high)) {
+            for (const { j, name } of holder.variants) {
+              if (j < 0 || done()) continue;
+              const patch = typedSpread(model, high, name, training, unread(holder, missed));
+              if (!patch || lost(holder, { ...high, ...patch })) continue;
+              const sets = replace(start.sets, holder, { ...patch, moves: set.moves.with(j, name), hpType: undefined });
+              const trial = await testFit(model, read, start, sets, 'redraw');
+              if (!trial) continue;
+              if (better(trial.score, next.score)) next = trial;
+              if (!further() && readable(trial)) await solveHits(trial, [[false, true], [false, false]]);
+              if (further() || done()) return;
+            }
+          }
+        }
         const asIs = fit(read.hits);
         if (!asIs.off) {
           const first = asIs.sets !== start.sets && (read.lines.some(line => line.equal)
