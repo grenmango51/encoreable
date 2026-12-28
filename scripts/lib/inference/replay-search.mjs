@@ -5984,9 +5984,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
       if (!shared?.dealt?.slot || !last.slot) return;
       const pair = [last, shared.dealt];
-      const lines = read.lines.filter(line => line.slot === last.slot || line.slot === shared.dealt.slot);
-      if (!lines.some(line => line.slot === last.slot && line.shared !== shared &&
-        line.shared?.dealt?.slot === shared.dealt.slot)) return;
+      // A switch can put the preceding recoil on another target.
+      // Keep that target's damage rolls as well, so each roll fits
+      // both the damage shown and the HP the attacker carried on.
+      const prior = read.lines.findLast(line => line.slot === last.slot && line.shared !== shared && line.shared?.dealt?.slot);
+      if (!prior) return;
+      const participants = new Set([last.slot, shared.dealt.slot, prior.shared.dealt.slot]);
+      const lines = read.lines.filter(line => participants.has(line.slot));
       const tryPair = async (slot, patches) => {
         let trials = 0;
         for (const patch of patches) {
