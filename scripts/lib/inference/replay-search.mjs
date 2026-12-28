@@ -5780,9 +5780,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (recipient && who[1] && by.side === identSide(who[1]) && by.name === identName(who[1]) && training.evs &&
               parseFloat(diff.expected.split('|')[3]) > parseFloat(diff.actual?.split('|')[3]) && !by.pinned && !by.max) {
             const low = recipient.reduce((a, b) => a.max <= b.max ? a : b);
-            const set = start.sets[by.s][by.i], moves = withoutFillers(set);
-            const high = { evs: invest(set.evs, 'hp', training.cap, training.budget),
-              ivs: { ...training.settled(set).ivs, hp: training.ivCap }, ...(moves && { moves }), hpType: undefined };
+            const set = start.sets[by.s][by.i];
+            // Keep the defenses that matched the preceding hit. A guessed
+            // move may still be needed to reproduce a stopped action's order.
+            const high = { evs: invest(set.evs, 'hp', training.cap, training.budget, 'spe'),
+              ivs: { hp: training.ivCap }, hpType: undefined };
+            const moves = withoutFillers(set);
+            if (moves && !pack(replace(start.sets, by, high)[by.s], by.s)) high.moves = moves;
             edges.push({ patches: [[by, high], ...low.patch ? [[low.slot, low.patch]] : []] });
           }
           // Only what it gives counts of the one it is taken from: the nearest maximum with each amount.
