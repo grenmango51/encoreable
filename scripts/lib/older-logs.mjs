@@ -1214,7 +1214,8 @@ function stirred(lines) {
     if (!who || lines[i + 1] !== `|-end|${who}|Slow Start|[silent]`) return [line];
     // Other abilities can announce their return before this one.
     let at = i - 1;
-    while (/^\|-(?:weather|fieldstart)\|[^|]+\|\[from\] ability: /.test(lines[at])) at--;
+    while (/^\|-ability\|[^|]+\|[^|]+$/.test(lines[at]) ||
+        /^\|-(?:weather|fieldstart)\|[^|]+\|\[from\] ability: /.test(lines[at])) at--;
     return /^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(lines[at]) ? [`|-start|${who}|ability: Slow Start`, line] : [line];
   });
 }
