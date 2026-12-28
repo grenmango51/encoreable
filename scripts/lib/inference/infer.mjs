@@ -5648,7 +5648,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { items, statefulItems, abilities } = scout[pid];
           return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
-        targets: for (const task of agenda) {
+        targets: while (agenda.length) {
+          // A holder can enter and leave without taking or dealing a
+          // hit. Finish the covers with damage evidence first, including
+          // any groups that need another split.
+          const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
+          const [task] = agenda.splice(Math.max(0, hit), 1);
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
@@ -5657,6 +5662,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // interaction might narrow its spread further.
           const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
           const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
+          const started = groups.length;
           let union = task.union;
           while (groups.length) {
             const { item, pool } = groups.shift();
@@ -5679,19 +5685,23 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
             });
-            if (!withinGroups()) break targets;
+            // The limit stops the next group. A final group that
+            // crossed it can still finish the cover on this pass.
             // As in the single-class pass, a completed empty prefix
             // under a fixed item supplies no spreads to the union.
             if (read.empty && !pool) continue;
             if (read.empty || !read.focusKn) continue targets;
             if (spreadsLeft(read.focusKn) >= before) {
               // A large product of hidden callbacks can leave a hit
-              // unread. Try both halves after the other holders have
-              // had their first pass. The entire cover must still fit.
+              // unread. If even after splitting the remaining work has
+              // halved, try to finish it now. Otherwise let the other
+              // holders go first. Only the entire cover can narrow.
               if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift({ pool: pool.filter((_, n) => n % 2 === 0) }, { pool: pool.filter((_, n) => n % 2 === 1) });
-                agenda.push({ ...task, union });
+                task.union = union;
+                if (groups.length * 2 <= started) agenda.unshift(task);
+                else agenda.push(task);
               }
               continue targets;
             }
