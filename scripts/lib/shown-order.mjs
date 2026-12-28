@@ -76,7 +76,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       last = null;
       if (from && from !== 'lockedmove') continue;
       const move = dex.moves.get(what);
-      if (move.exists && move.id !== 'struggle') one?.mon.moves.add(move.id);
+      if (move.exists && move.id !== 'struggle') (one?.copied || one?.mon)?.moves.add(move.id);
       // A switch interception can precede the ordinary actions. When
       // the foe has already acted, it counted first either way.
       if (!turn.acts.length && move.condition?.onFoeBeforeSwitchOut) turn.off = true;
@@ -114,6 +114,7 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
         const certain = moves.size === 4 ? [...moves].every(id => dex.moves.get(id).priority >= first.priority) :
           stopped && slowest(species) >= first.priority;
         if (certain) before(turn.before[first.side], start);
+        else if (moves.size < 4) interrupted.push([turn.before[first.side], start, first.priority, true]);
       }
       if (kind === 'cant') turn.off = true;
       else {
@@ -137,6 +138,9 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       for (const x of Object.values(active)) x.stage = 0;
     } else if (/^-(?:copyboost|swapboost|clearboost|clearnegativeboost|clearpositiveboost|invertboost|transform)$/.test(kind)) {
       if (one) one.changed = true;
+      // The copy can reveal the rest of the original set, even after
+      // its owner has switched out.
+      if (one && kind === '-transform') one.copied = active[what.slice(0, 2)]?.mon;
     } else if (kind === '-start') {
       if (what === 'Encore') turn.encored = side;
     } else if (kind === '-status') {
@@ -164,9 +168,9 @@ export function outOfOrder(dex, lines, slowest = () => -Infinity) {
       last = { kind: effect.onResidualOrder, side, pace: pace(one), then };
     } else if (!met && !/^(?:switch|)$/.test(kind) && !line.includes('[silent]')) last = null;
   }
-  for (const [first, second, priority] of interrupted) {
-    const { moves } = first.mon;
-    if (moves.size === 4 && !moves.has('mimic') && [...moves].every(id => dex.moves.get(id).priority <= priority)) before(first, second);
+  for (const [first, second, priority, later] of interrupted) {
+    const { moves } = (later ? second : first).mon;
+    if (moves.size === 4 && !moves.has('mimic') && [...moves].every(id => later ? dex.moves.get(id).priority >= priority : dex.moves.get(id).priority <= priority)) before(first, second);
   }
   // Every order bounds the two it names by one another. A changed Speed is cut to a whole
   // number at each step, so it can be up to 2 less than what the multipliers say.
