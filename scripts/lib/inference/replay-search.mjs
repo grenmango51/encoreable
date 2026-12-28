@@ -4057,7 +4057,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const spares = (ability, by) => events.some(event => validator.dex.abilities.get(ability)[`on${by}${event}`]);
       // An ability can spare an ally the same (Flower Veil).
       const allies = slots.filter(x => x.s === slot.s && !x.pinned).flatMap(by => by.abilities.filter(ability => ability !== base.sets[by.s][by.i].ability && spares(ability, 'Ally')).map(ability => ({ by, patch: { ability } })));
-      const items = !slot.items.length ? [] : immune ? [''] : redirected ? await sparingItems(validator, base, slot, d.turn, events) :
+      const pace = immune && validator.dex.items.get(set.item).onModifySpe;
+      const samePace = pace && pacingItems(slot, set).get(String(pace));
+      const items = !slot.items.length ? [] : immune ? (samePace ? [samePace, ''] : ['']) : redirected ? await sparingItems(validator, base, slot, d.turn, events) :
         [...await askedByName(base, slot), ...activated || hurt && validator.dex.conditions.get(from).effectType !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)];
       const spared = [];
       for (const { by, patch } of [...[...items.map(item => ({ item })), ...slot.abilities.filter(ability => ability !== set.ability && spares(ability, '')).map(ability => ({ ability }))].map(patch => ({ by: slot, patch })), ...allies]) {
