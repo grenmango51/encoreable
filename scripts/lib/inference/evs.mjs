@@ -1577,12 +1577,11 @@ function damageLinks() {
 // maximum. Stop looking for a partner once the value has one. If a
 // maximum is still unsupported, ask every remaining row until it too
 // has support. Neither the order nor a sample can prove an exclusion.
-function supportDamage(axes, maxima, losses, link, ask) {
+function supportDamage(axes, hpAlive, losses, link, ask) {
   const [left, right] = axes;
   const width = right?.alive.length || 1;
   const tested = new Uint8Array(left.alive.length * width);
-  const hpAlive = new Uint8Array(maxima.length);
-  let outstanding = new Set([...losses.values()].flat()).size;
+  let outstanding = new Set([...losses.values()].flat().filter(i => !hpAlive[i])).size;
   const probe = (i, j) => {
     if ((left.space.allowed && !left.space.allowed[i]) || (right?.space.allowed && !right.space.allowed[j])) return true;
     const pos = i * width + j;
@@ -1637,7 +1636,7 @@ function supportDamage(axes, maxima, losses, link, ask) {
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
+function damageReader(context, spaceOf, displaysFor, chains, links, heldStats, prepared = false) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   // Knockouts have their own allowance so a new proof never displaces
@@ -1645,9 +1644,9 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
   let remaining = DAMAGE_ROWS, knockouts = DAMAGE_ROWS;
   // Do not spend the share of a later hit that would have fitted
   // under the full-product accounting. Use the rows saved so far.
-  let reserved = remaining;
+  let reserved = prepared ? 0 : remaining;
   const attacks = context.suggest?.outgoing && new Map();
-  return (hit, inputs, ask, held, afterSkippedBatch, onLoss) => {
+  return (hit, inputs, rowsForHit, held, afterSkippedBatch, onLoss) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
@@ -1732,45 +1731,53 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
     const enough = faint && Math.max(...starts);
     const rolled = new Map();
     const link = !faint ? links?.collect(axes, target, maxHP, losses) : null;
-    const hpAlive = supportDamage(axes, maxima, losses, link, (values, i) => {
-      if (faint ? !knockouts : remaining <= reserved) return;
-      if (faint) knockouts--;
-      else remaining--;
-      let row = ask(values, enough);
-      if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
-      if (faint) {
-        const most = Math.max(...row);
-        row = starts.filter(hp => hp <= most);
-      }
-      if (roll && (path || attacks)) roll.rows[i] = row;
-      if (path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
-      return row;
-    });
-    if (!hpAlive) return;
-    if (globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS) {
-      // Check the completed projection against the unabridged product.
-      const width = axes[1]?.alive.length || 1;
-      const masks = [...axes.map(x => x.alive), hpAlive];
-      const ref = masks.map(m => new Uint8Array(m.length));
-      for (let i = 0; i < size; i++) {
-        const a = Math.floor(i / width), b = i % width;
-        if ((axes[0].space.allowed && !axes[0].space.allowed[a]) || (axes[1]?.space.allowed && !axes[1].space.allowed[b])) continue;
-        const row = ask([axes[0].space.values[a], axes[1]?.space.values[b] ?? null]);
-        if (!row?.length) throw new Error('VERIFY_ROWS could not read a stored stat pair');
-        for (const n of faint ? starts : row) {
-          if (!losses.has(n) || faint && !row.some(amount => amount >= n)) continue;
-          ref[0][a] = 1;
-          if (axes[1]) ref[1][b] = 1;
-          for (const j of losses.get(n)) {
-            link?.verify(a, b, j);
-            ref.at(-1)[j] = 1;
+    // A prepared pair runs this same projection once per assignment.
+    // Already witnessed inputs need no new partner, but the remaining
+    // inputs must be exhausted before the union can be published.
+    const hpAlive = new Uint8Array(maxima.length);
+    const masks = [...axes.map(x => x.alive), hpAlive];
+    const ref = globalThis.process?.env?.ENCOREABLE_VERIFY_ROWS && masks.map(m => new Uint8Array(m.length));
+    const projectRows = ask => {
+      const complete = supportDamage(axes, hpAlive, losses, link, (values, i) => {
+        if (faint ? !knockouts : remaining <= reserved) return;
+        if (faint) knockouts--;
+        else remaining--;
+        let row = ask(values, enough);
+        if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
+        if (faint) {
+          const most = Math.max(...row);
+          row = starts.filter(hp => hp <= most);
+        }
+        if (roll && (path || attacks)) roll.rows[i] = row;
+        if (path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
+        return row;
+      });
+      if (!complete) return false;
+      if (ref) {
+        // Check the completed projection against the unabridged product.
+        const width = axes[1]?.alive.length || 1;
+        for (let i = 0; i < size; i++) {
+          const a = Math.floor(i / width), b = i % width;
+          if ((axes[0].space.allowed && !axes[0].space.allowed[a]) || (axes[1]?.space.allowed && !axes[1].space.allowed[b])) continue;
+          const row = ask([axes[0].space.values[a], axes[1]?.space.values[b] ?? null]);
+          if (!row?.length) throw new Error('VERIFY_ROWS could not read a stored stat pair');
+          for (const n of faint ? starts : row) {
+            if (!losses.has(n) || faint && !row.some(amount => amount >= n)) continue;
+            ref[0][a] = 1;
+            if (axes[1]) ref[1][b] = 1;
+            for (const j of losses.get(n)) {
+              link?.verify(a, b, j);
+              ref.at(-1)[j] = 1;
+            }
           }
         }
+        if (masks.some((m, j) => m.some((v, k) => ref[j][k] !== v))) {
+          throw new Error('VERIFY_ROWS changed a stored stat projection');
+        }
       }
-      if (masks.some((m, j) => m.some((v, k) => ref[j][k] !== v))) {
-        throw new Error('VERIFY_ROWS changed a stored stat projection');
-      }
-    }
+      return true;
+    };
+    if (!(prepared ? rowsForHit(projectRows) : projectRows(rowsForHit))) return;
     return (start, end) => {
       if (tainted() || start !== expected || lineAt >= end) return;
       // Keep the masks after intersecting earlier hits, before
@@ -1830,7 +1837,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, heldStats) {
       if (onLoss) onLoss(losses);
       // A hit recovered by skipping an earlier batch must not displace
       // the shared reader's independent link to the HP history.
-      if (!afterSkippedBatch) context.covered?.add(start);
+      if (!afterSkippedBatch && !prepared) context.covered?.add(start);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
@@ -2393,6 +2400,7 @@ function readTraining(context) {
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
     damage: damageReader(context, spaceOf, displaysFor, chains, links, heldStats),
+    preparedPair: !context.suggest && damageReader(context, spaceOf, displaysFor, chains, null, null, true),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
     recoil: responseReader(context, spaceOf, displaysFor, chains, links),
