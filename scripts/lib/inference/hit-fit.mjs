@@ -98,7 +98,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     choice === 'move' && mon?.side.id === identSide(who) && mon.name === identName(who));
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  const lethal = new Map();
+  const lethal = new Map(), announced = new WeakMap();
   let hooked = false, portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
@@ -204,8 +204,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // for a type reads the HP of everyone as well, to see who is still up (Leech Seed): only
       // where more for the one or for the other makes a difference are the two compared.
       const { singleEvent } = b;
+      let field;
       b.singleEvent = function (event, effect, state, target, source, ...rest) {
         const ask = () => singleEvent.call(this, event, effect, state, target, source, ...rest);
+        // Some handlers print a counter or a status instead of naming
+        // their effect. Keep the span written by the actual callback.
+        if (field?.event === event && field.handlers?.length && target?.side) {
+          const at = this.log.length, result = ask();
+          if (at < this.log.length) {
+            const handler = field.handlers.find(h => h.effect === effect && h.state === state && h.effectHolder === target);
+            if (handler) announced.set(handler, [at, this.log.length]);
+          }
+          return result;
+        }
         // An earlier Try can refuse the move before TryImmunity
         // gets to compare those same HPs. It names the user first.
         const early = event === 'Try' && effect?.onTry && effect.onTryImmunity;
@@ -230,17 +241,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
       // order. Under Trick Room the slower one goes first.
       const { speedSort, fieldEvent } = b;
-      let field = false;
       b.fieldEvent = function (...args) {
         const outer = field;
-        field = true;
+        field = { event: args[0] };
         try { return fieldEvent.apply(this, args); } finally { field = outer; }
       };
       b.speedSort = function (list, ...by) {
         speedSort.call(this, list, ...by);
         // Nothing shows who picked a team first.
-        const ours = !by.length && list[0]?.choice !== 'team' && (list[0]?.choice || field);
-        field = false;
+        const ours = !by.length && list[0]?.choice !== 'team' && (list[0]?.choice || field && !field.handlers);
+        if (field && !field.handlers) field.handlers = crossed.every(Boolean) ? list.slice() : [];
         const paceOf = ({ pokemon, effectHolder, speed }) => {
           const mon = pokemon || effectHolder, ask = speeds.get(mon);
           if (!ask) return;
@@ -864,14 +874,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A field effect can sort even its silent recipients. When
       // repairing a visible order, avoid defending such a trial order.
       if (overtaken && entry !== overtaken && !entry.acts[0].choice) {
-        // A later residual on the same holder need not belong to
-        // this sort. Match the effect as well as its recipient.
-        const after = (turns[turn] || []).slice(indexOf(turn, at));
-        if (!entry.acts.every(({ effectHolder: mon, effect }) => after.some(line => {
-          const who = line.split('|')[2] || '';
-          return mon?.side?.id === identSide(who) && mon.name === identName(who) &&
-            toID(tagsOf(line).from?.replace(/^(?:ability|item|move): /, '')) === effect?.id;
-        }))) return;
+        if (!entry.acts.every(action => {
+          const span = announced.get(action), mon = action.effectHolder;
+          if (!span) return false;
+          const [start, end] = span.map(i => indexOf(turn, i));
+          return (turns[turn] || []).slice(start, end).some(line => {
+            const who = line.split('|')[2] || '';
+            return mon.side.id === identSide(who) && mon.name === identName(who);
+          });
+        })) return;
       }
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
       if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, asked: was?.asked || entry === overtaken });
@@ -1554,10 +1565,15 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // So do shares of that maximum alone, in a row (Spikes, then Leftovers).
   const says = items => items.some(item => item.portion || item.meets) || items.filter(item => item.key || health && item.share).length > 1;
   const followed = chains.filter(({ items }) => says(items));
-  // With one of them goes whoever took the hit that a drain or a recoil there comes from, as
-  // only one roll does both.
-  const sources = new Set(hits.filter(({ key, exact }) => exact?.of && followed.some(({ items }) => items.some(item => item.key === key))).map(({ exact }) => exact.of));
-  followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ key }) => sources.has(key))));
+  // If either side of a shared roll has a history, follow both. Even a
+  // single reply can require a roll that no earlier HP path permits.
+  const paired = new Set();
+  for (const { key, exact } of hits) {
+    if (exact?.of && followed.some(({ items }) => items.some(item => item.key === key || item.key === exact.of))) {
+      paired.add(key).add(exact.of);
+    }
+  }
+  followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ key }) => paired.has(key))));
   // Nor does it take a hit to see that a maximum never prints a line (1 HP left by Sturdy).
   if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
   // An ability can change the hits of others alone (Friend Guard).
@@ -1688,7 +1704,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const known = new Map(parts.filter(part => part.hit?.exact?.amounts).map(part => [part.hit.key, part]));
   for (const { slot, max, body, items } of followed) {
     const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
-    if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => sources.has(line.key))) continue;
+    if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => paired.has(line.key))) continue;
     const state = !slot.max && states.get(slot) || null, chain = { slot, state, lines, told, wholes: new Map(), split: [],
       whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
     linked.push(chain);

@@ -2367,7 +2367,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   }
   if (standIn && expandedFormat(formatid)) {
     const date = battleDateOf(lines);
-    const seen = guessTeam(formatid, sets, date, { lines, side });
+    const seen = guessTeam(formatid, sets, date, { lines, unmasked, side });
     const guessed = hiddenRoster && teamSize > seen.length ? completeRoster(formatid, seen, teamSize, date, gaps) : seen;
     return {
       sets: guessed, boxes: guessed.map(set => set.boxes),

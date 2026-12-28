@@ -495,7 +495,7 @@ export function variantsByHits(dex, lines, side, name, move) {
 
 /** A search move is never evidence. In particular, Showdown must accept
  * the complete movepool on the witness, including moves it never used. */
-export function guessTeam(formatid, sets, date, { trial = false, lines = [], side } = {}) {
+export function guessTeam(formatid, sets, date, { trial = false, lines = [], unmasked = lines, side } = {}) {
   const validator = TeamValidator.get(formatid);
   const { dex, ruleTable } = validator;
   const usage = formatGuesses(formatid, date);
@@ -519,7 +519,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], sid
       const preferred = prior?.moves.find(m => dex.moves.get(m).id === move.id);
       // With no preferred one, the type that perfect IVs give goes first of those its hits allow.
       const first = preferred ? dex.moves.get(preferred).type : dex.getHiddenPower({ hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }).type;
-      const [best] = variantsByHits(dex, lines, side, set.name || species.name, move)
+      const [best] = variantsByHits(dex, unmasked, side, set.name || species.name, move)
         .sort((a, b) => b.fits - a.fits || (b.type === first) - (a.type === first));
       return best && best.type !== first ? best.name : preferred ? dex.moves.get(preferred).name : name;
     });
