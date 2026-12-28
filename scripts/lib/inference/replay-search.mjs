@@ -2769,8 +2769,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) return true;
       }
       const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
-      if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
+      if (!better(best.score, trial.score) || !from || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
+      // The discarded ability may also have hidden the recoil of a
+      // guessed item. Keep the new ability while refitting that hit.
+      if (from.startsWith('item: ')) return want[1] === '-damage' && solveWithout(trial, slot, 'ability');
+      if (from.startsWith('ability: ')) return false;
       // Where the guesses hold none that keeps it away, those the simulator asked for.
       const id = `${slot.side}:${slot.i}`, known = new Set(slot.items);
       for (const item of known) if (await tryChange(slot, { item }, trial)) return true;
@@ -4455,6 +4459,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // when the target's item is in plain view.
     const tryModified = async (base = best) => {
       const d = difference(base), got = String(d.actual).split('|');
+      // A modifier of the move's priority can also change which
+      // targets it reaches. An immunity may start with a hint.
+      if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
+        const [, kind, who, name] = (turns[d.turn]?.[d.index - 1] || '').split('|');
+        const by = kind === 'move' && shownBy(who);
+        if (by && !by.pinned && by.abilities.length) {
+          const move = validator.dex.moves.get(name), set = base.sets[by.s][by.i];
+          // A simple ability change gets its own order refit in
+          // swaps. Speed alone cannot undo a guessed priority item.
+          if (by.items.length && validator.dex.items.get(set.item).onFractionalPriority) {
+            for (const ability of by.abilities) {
+              if (placeOf(move, { ability }) === placeOf(move, set)) continue;
+              if (await tryChange(by, { ability, item: '' })) return true;
+              const [fast] = extremes(by, set, 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
+              if (fast && await tryChange(by, { ability, item: '', ...fast })) return true;
+            }
+          }
+        }
+      }
       const flinch = got[1] === 'cant' && got[3] === 'flinch';
       // Modifying a move can also avoid an ability's reaction to a hit.
       // The new item may change how much the preceding hit took.

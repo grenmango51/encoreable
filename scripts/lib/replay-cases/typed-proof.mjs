@@ -58,6 +58,36 @@ export default async ({ played }) => {
     assert.deepEqual(classes, neutral);
   }
 
+  // The same bare immunity can be natural or come from an ability.
+  // Both attacks must survive, even when nobody announced Levitate.
+  const immune = type => played('gen3ou', [
+    [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power ' + type] }],
+    [{ species: 'Gengar', ability: 'Levitate', moves: ['Mean Look'] }],
+  ], ['move 1', 'move 1'], [], 2);
+  const floating = immune('Ground'), ghost = immune('Fighting');
+  assert(floating.observed.includes('|-immune|p2a: Gengar'));
+  assert.deepEqual(visible(floating), visible(ghost));
+  const resultImmune = await inferSpreads({ ...floating, known: [false, true] });
+  assert(resultImmune.complete);
+  const immuneKn = resultImmune.knowledge.get('p1:0');
+  for (const [type, keep] of [['Ground', true], ['Fighting', true], ['Fire', false]]) {
+    const mon = immune(type).sets[0][0];
+    assert.equal(acceptsEVs(immuneKn, mon.evs, mon.nature, mon.ivs), keep, type);
+  }
+
+  // The target can acquire that immunity even when its own
+  // species has no such ability.
+  const gifted = played('gen3ou', [
+    [{ species: 'Gengar', ability: 'Levitate', moves: ['Skill Swap', 'Hidden Power Ground'] }],
+    [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Soft-Boiled'] }],
+  ], ['move 1', 'move 1'], [['move 2', 'move 1']], 2);
+  assert(gifted.observed.includes('|-immune|p2a: Blissey'));
+  const traded = await inferSpreads({ ...gifted, known: [false, true] });
+  assert(traded.complete);
+  const giver = gifted.sets[0][0], taught = traded.knowledge.get('p1:0');
+  assert(taught.ivClasses?.length);
+  assert(acceptsEVs(taught, giver.evs, giver.nature, giver.ivs));
+
   // A changed target type can reverse the answer entirely.
   const changed = played('gen3ou', [
     [{ species: 'Zapdos', ability: 'Pressure', moves: ['Agility', 'Hidden Power Fire'] }],

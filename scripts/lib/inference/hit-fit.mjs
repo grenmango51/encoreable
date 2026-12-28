@@ -603,7 +603,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (own && seen?.shown && line.shown && !seen.held && !line.held && seen.who !== line.who &&
             seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
           line.equal = seen;
-          exact = { room: max => wholes(line, max), amounts: times => {
+          // A full bar fixes the user's HP at its maximum. The ordinary
+          // ratio fit already has that value, with no roll to reconsider.
+          if (seen.shown[0] < 1) exact = { room: max => wholes(line, max), amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
             return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
           } };
