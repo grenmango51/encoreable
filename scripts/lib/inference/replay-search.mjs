@@ -2665,12 +2665,36 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     }
     const announcement = command => !!command?.startsWith('-') && !HP_FIELD[command];
-    const earlierHit = order === 'repair' && best.score[2] >= -2 && best.score[2] < 0;
+    const returning = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] &&
+      turns[diff.turn].slice(0, diff.index).some(line => line.startsWith('|switch|' + want[2] + '|'));
+    const earlierHit = (returning || order === 'repair') && best.score[2] >= -2 && best.score[2] < 0;
     if (options.maxTrials == null && diff.turn > 1 && (earlierHit || announcement(want[1]) !== announcement(got[1]))) {
       const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn);
       for (const pins of guesses) {
         if (done()) break;
-        const trial = await test(best.sets, { built: { ...best.built, pins } }, 'prior');
+        let trial = await test(best.sets, { built: { ...best.built, pins } }, returning ? 'rolls' : 'prior');
+        // A roll that leaves the right HP for a later heal can upset
+        // recoil. An earlier recoil can depend on the HP of whoever
+        // made the Substitute that broke, even after it was passed.
+        if (returning && trial && !trial.built.report.complete) {
+          const prior = difference(trial);
+          // Recoil loses its optional [of] tag in the public protocol.
+          if (prior.turn < diff.turn && tagsOf(prior.expected || '').from === 'Recoil' &&
+              turns[prior.turn]?.[prior.index - 1]?.startsWith('|-damage|' + want[2] + '|')) {
+            const holder = prior.expected.split('|')[2];
+            const turn = turns.slice(0, prior.turn).findLastIndex(lines => lines.some(line =>
+              line.startsWith(`|-damage|${holder}|`) && tagsOf(line).from === 'Recoil'));
+            const maker = turn > 0 && substituteMaker({ turn, index: turns[turn].length - 1 }, turns, holder);
+            const slot = maker && slots.find(x => x.side === identSide(maker) && x.name === identName(maker));
+            if (slot && !slot.pinned && !slot.max) {
+              for (const patch of nearbyHp(formatid, best.sets[slot.s][slot.i], training, 32)) {
+                if (done()) break;
+                const both = await test(replace(best.sets, slot, patch), { built: { ...best.built, pins } }, 'rolls');
+                if (both && better(both.score, best.score)) { trial = both; break; }
+              }
+            }
+          }
+        }
         if (trial && better(trial.score, best.score)) {
           best = trial;
           continue search;
