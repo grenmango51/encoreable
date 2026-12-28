@@ -2440,7 +2440,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (kind === 'move') return [move];
         return kind === 'cant' && tried && move.startsWith('move: ') ? [tried] : [];
       });
-      return slots.map(x => {
+      // Try removing the foe's matching guess before stripping the
+      // user's alternatives. A later knockout can hide one of those.
+      return [...slots.filter(x => x !== slot), slot].map(x => {
         if (x === slot) return { slot: x, moves: !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
         const seals = x.side !== slot.side && trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove);
         const owner = seals && copiedBy(x, turn), { moves = [], boxes } = owner ? trial.sets[owner.s][owner.i] : {}, guessed = boxes?.standIns || [];
