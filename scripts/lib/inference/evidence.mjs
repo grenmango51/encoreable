@@ -10215,6 +10215,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const hps = [...new Set([...(W.chain ? W.chain.keys() : W.knKeys)].map(k => KEY_HP[k]))];
       return statAmountChange(T, kind, new Map(hps.map(v => [v, tag.at(v)])), { rec: W, dim: 'hp' }, ctx, `Wish from ${named(W)} on ${named(T)}`);
     }
+    // With no stored amount, the effect can calculate the heal on
+    // receipt. Replay its callback only if changing the recipient's
+    // HP changes what the callback hands the simulator.
+    if (W && W !== T && !tag) {
+      const read = framesChange(T, before, what);
+      if (read.moves && read.change) return read.change;
+    }
     if (W) note(what, 'the heal its maker stored was not asked per candidate, so it was not read off that');
     if (id === 'wish' && kind === 'heal' && wisher && W !== T) return band(dir, what);
 
