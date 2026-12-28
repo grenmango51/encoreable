@@ -993,8 +993,8 @@ export function delayedOrder(header, lines) {
 export const SWITCHES_TOGETHER = Date.UTC(2025, 0, 29);
 const RETURNED_FACE = /^\|detailschange\|([^|]*)\|Eiscue(?:,|$)/;
 const HELD_BACK = [
-  [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
-  [1, /^\|-enditem\|([^|]*)\|Room Service$/, /^\|-unboost\|([^|]*)\|.*\|\[from\] item: Room Service$/],
+  [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-(?:un)?boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
+  [1, /^\|-enditem\|([^|]*)\|Room Service$/, /^\|-(?:un)?boost\|([^|]*)\|.*\|\[from\] item: Room Service$/],
   [1, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/],
   [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/, null, true],
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/, null, true],

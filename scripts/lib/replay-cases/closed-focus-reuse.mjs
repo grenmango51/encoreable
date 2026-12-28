@@ -102,18 +102,21 @@ export default async ({ played, bench, spare }) => {
 
   // 3. Champions OU: a Pokemon already slightly narrowed by Speed order with
   // many surviving items must still run groupedItems and narrow further while
-  // preserving its real spread.
+  // preserving its real spread. Its replacement plays another turn
+  // that the first holder's item groups can leave out.
   const singlesGame = played('gen9championsou', [
-    [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Earthquake'] }, ...extra],
+    [{ species: 'Garchomp', ability: 'Rough Skin', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Earthquake', 'Protect'] }, ...extra],
     [{ species: 'Kingambit', ability: 'Defiant', item: 'Assault Vest', nature: 'Adamant', evs: { hp: 32, def: 32, spd: 2 }, moves: ['Kowtow Cleave'] }, ...extra],
   ], ['team 123456', 'team 123456'], [
-    ['move 1', 'move 1'],
+    ['move 1', 'move 1'], ['move 2', 'switch 2'], ['move 1', 'move 1'],
   ], 1);
   const p2Read = setsFromLog(singlesGame.observed, 'p2', singlesGame.formatid, { standIn: true, channel: 1 }).sets;
   const r = await inferSpreads({ ...singlesGame, sets: [singlesGame.sets[0], p2Read], known: [true, false], battleDate: '2026-12-20' });
   assert(r.complete, `expected complete rebuild, got ${r.stop}`);
-  const corv = r.pokemon.find(p => p.id === 'p2:0');
-  assert(corv.contains(singlesGame.sets[1][0].evs, singlesGame.sets[1][0].nature),
-    'real Corviknight spread must survive');
-  assert(corv.spreads < corv.from, 'Corviknight must narrow');
+  assert(r.census.counts['closed item groups read through the last active turn'] > 0);
+  assert(r.census.counts['closed grouped item reads narrowed'] > 0);
+  const holder = r.pokemon.find(p => p.id === 'p2:0');
+  assert(holder.contains(singlesGame.sets[1][0].evs, singlesGame.sets[1][0].nature),
+    'real Kingambit spread must survive');
+  assert(holder.spreads < holder.from, 'Kingambit must narrow');
 };
