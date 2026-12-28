@@ -12879,6 +12879,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const forTyped = preparationBudget(), forListener = preparationBudget();
   const forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget();
+  let abilityRows = 4000;
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -12908,8 +12909,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Once some assignment covers it, another can add no support to
     // this stat value. A knockout can cover every possible start too.
     const loss = !knockout && reader.exactLoss?.(target);
-    const ability = loss > 0 ? abilityIndex(participant, prep) : -1;
-    const fits = ability < 0 ? null : new Map();
+    const ability = training && !reader.proposing && !fixedDamage ? abilityIndex(participant, prep) : -1;
+    const byAbility = ability < 0 ? null : new Map();
     // When keeping the item too, only an assignment with that
     // same item can cover its row.
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
@@ -12935,7 +12936,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       budget.skipped = true;
       return false;
     };
-    const table = (previous, id) => (_, inputs, ask) => {
+    const addAmounts = (rows, value, all) => {
+      if (!rows.has(value)) rows.set(value, new Set(all));
+      else for (const n of all) rows.get(value).add(n);
+    };
+    const table = (previous, support, hasEvent) => (_, inputs, ask) => {
       if (fixedDamage) {
         if (inputs.length) throw UNRESOLVED_DRY;
         return new Map([[null, ask([])]]);
@@ -12944,15 +12949,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       input = inputs[0];
       const space = reader.spaceOf(participant, input.stat);
       const rows = new Map();
+      // A witness for the same stat and item under a different
+      // ability cannot answer whether this ability fits the display.
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
-        if (!verifying && covered(previous?.get(value))) {
-          // A different ability may already have covered this stat.
-          // Skipping the row cannot rule out the current ability.
-          fits?.set(id, true);
-          continue;
-        }
-        if (!verifying) {
+        const extra = !verifying && covered(previous?.get(value));
+        if (extra) {
+          // This assignment can add nothing to the stat or item.
+          // Never spend a later hit's budget on ability alone. An
+          // unasked Damage event leaves this ability possible too.
+          if (!support || covered(support.get(value))) continue;
+          if (hasEvent || !abilityRows) {
+            support.set(value, new Set(previous.get(value)));
+            continue;
+          }
+          abilityRows--;
+        } else if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
           if (!budget.rows) {
             count('EV preparations over the row budget');
@@ -12962,7 +12974,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         const row = ask([value], verifying ? undefined : enough);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
-        rows.set(value, row);
+        if (extra) addAmounts(support, value, row);
+        else rows.set(value, row);
       }
       return rows;
     };
@@ -12982,9 +12995,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const item = holder >= 0 ? assign[holder][1] : null;
       if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Map());
       const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
-      const id = fits && assign[ability][1];
-      if (fits && !verifying && !fits.has(id)) fits.set(id, false);
-      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, id), reader, standing);
+      const id = byAbility && assign[ability][1];
+      if (byAbility && !verifying && !byAbility.has(id)) byAbility.set(id, new Map());
+      const support = !verifying && byAbility?.get(id);
+      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, support, hasEvent), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
@@ -12995,26 +13009,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
         if (verifying) {
-          const kept = aggregate.get(value);
-          if (covered(previous.get(value))) continue;
-          if (item !== null) {
-            const recorded = previous.get(value);
-            if (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...recorded) :
-              [...all].some(n => !recorded.has(n))) throw new Error('VERIFY_HIDDEN changed a held item damage answer');
+          // Check each projection separately. A witness for the item
+          // need not cover this ability, even at the same stat.
+          const covers = row => row && (covered(row) || (knockout
+            ? Math.min(enough, Math.max(...all)) <= Math.max(...row)
+            : [...all].every(n => row.has(n))));
+          if (byAbility && !covers((byAbility.get(id) || byAbility.get('')).get(value))) {
+            throw new Error('VERIFY_HIDDEN changed an ability damage answer');
           }
-          // A knockout only asks whether some amount reaches the
-          // displayed HP. Verify that predicate with complete rows.
-          if (!kept || (knockout ? Math.min(enough, Math.max(...all)) > Math.max(...kept) :
-            [...all].some(n => !kept.has(n)))) {
+          if (item !== null && !covers(previous.get(value))) {
+            throw new Error('VERIFY_HIDDEN changed a held item damage answer');
+          }
+          if (!covers(aggregate.get(value))) {
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
-          if (fits && all.has(loss)) fits.set(id, true);
-          if (item !== null) {
-            const values = amounts.get(item);
-            if (!values.has(value)) values.set(value, new Set(all));
-            else for (const n of all) values.get(value).add(n);
-          }
+          if (support) addAmounts(support, value, all);
+          if (item !== null) addAmounts(amounts.get(item), value, all);
           if (!aggregate.has(value)) aggregate.set(value, all);
           else for (const n of all) aggregate.get(value).add(n);
         }
@@ -13069,14 +13080,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (fixedDamage) return reader.fixedDamage(hit, aggregate.get(null));
-    const onLoss = fits && (losses => {
-      if (losses.size === 1 && losses.has(loss)) keepAbilities(participant, prep.slots[ability].ids, fits);
-    });
     const separate = budget.skipped || budget === forStanding || hit.modifiedMove;
+    const held = amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null;
+    const original = byAbility?.size > 1 ? { amounts: byAbility, slot: prep.slots[ability] } : null;
     return reader.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, separate, onLoss);
+    }, held, separate, original);
   }
 
   // Keep the original amount as well as every returned amount across
