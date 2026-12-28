@@ -3313,21 +3313,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const edits = actors.map(slot => slot ? extremes(slot, base.sets[slot.s][slot.i], 'spe', validator.dex,
         options.sets[slot.s][slot.i].nature, training) : []);
       // A faster outgoing Pokémon may have fainted before its own
-      // choice ran. Try a later priority with the new Speed so that
+      // choice ran. Try a later priority with the new Speeds so that
       // both the preceding hit and the replacement order can match.
-      if (switching && base === best && edits[0].length && !done()) {
-        const first = lines[0][2].slice(0, 3), who = occupants(d, turns).get(first);
-        if (who && turns[d.turn].slice(0, d.index).includes('|faint|' + who) && unsaid(d.turn, who)) {
-          const slot = actors[0];
-          const [fast] = edits[0];
-          for (const patch of [{ evs: fast.evs }, fast]) {
-            if (done()) break;
-            const faster = await test(replace(base.sets, slot, patch), base);
-            if (faster && better(faster.score, next.score)) { next = faster; return true; }
-            if (faster && difference(faster).turn === d.turn && difference(faster).index < d.index &&
-                await tryPriority(faster, slot, true, ['', 'faint', who])) return true;
-          }
-        }
+      const lateChoice = async trial => {
+        const stop = difference(trial);
+        if (stop.turn !== d.turn || stop.index >= d.index) return false;
+        const who = occupants(d, turns).get(lines[0][2].slice(0, 3));
+        const faint = turns[d.turn].slice(0, d.index).find(l => l === '|faint|' + who);
+        return faint && unsaid(d.turn, who) && tryPriority(trial, actors[0], true, faint.split('|'));
+      };
+      if (switching && base === best && edits[0].length && !edits[1].length && !done()) {
+        const trial = await test(replace(base.sets, actors[0], edits[0][0]), base);
+        if (trial && better(trial.score, next.score)) { next = trial; return true; }
+        if (trial && await lateChoice(trial)) return true;
       }
       // A double switch can need both outgoing investments to
       // change. Preserve those while fixing an earlier order.
@@ -3341,6 +3339,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = await test(sets, base);
           if (!changed) continue;
           if (better(changed.score, next.score)) { next = changed; return true; }
+          if (await lateChoice(changed)) return true;
           if (changed.score[0] < best.score[0] && await tryOrder(changed, false, actors)) return true;
         }
       }
