@@ -2010,7 +2010,7 @@ function affordableItem(axes, kn) {
 // the last stat as their union. This makes the products disjoint even
 // when several items explain the same set. A wide product falls back
 // to the pairwise links without using any partial results.
-function commonItem(axes, omitted, rec) {
+function commonEquipment(axes, omitted, rec, kind) {
   const hp = axes.find(a => a.stat === 'hp');
   const stats = axes.filter(a => a !== hp).sort((a, b) => !!a.links - !!b.links);
   if (!hp && stats.some(a => a.links)) return;
@@ -2025,7 +2025,7 @@ function commonItem(axes, omitted, rec) {
   if (groups.size < 2 || groups.size > 24) return;
   const fits = affordableItem(axes, rec.kn);
   const lost = [...groups].filter(([, ids]) => !fits(ids[0]));
-  if (lost.length === groups.size || lost.some(([, ids]) => ids.includes(toID(rec.pokemon.set.item)))) return;
+  if (lost.length === groups.size || lost.some(([, ids]) => ids.includes(toID(rec.pokemon.set[kind])))) return;
   for (const [key, ids] of lost) {
     for (const id of ids) omitted.add(id);
     groups.delete(key);
@@ -2185,28 +2185,38 @@ function projectHeld(rec, space, { own, possible, stat }, omitted, previous) {
 // with different items. Join their completed rows by the initial item,
 // leaving the other equipment free to differ. The fallback links
 // the first informative stat to the others separately, keeping more.
-function heldLinks(heldStats, refused, events, turn, summaries) {
+function equipmentLinks(table, refused, events, turn, summaries, kind) {
   const holders = new Map();
-  for (const [space, { rec, stat, possible, links }] of heldStats) {
+  for (const [space, { rec, stat, possible, links, own }] of table) {
     if (!holders.has(rec)) holders.set(rec, []);
-    holders.get(rec).push({ space, stat, possible, links });
+    holders.get(rec).push({ space, stat, possible, links, own });
   }
   for (const [rec, axes] of holders) {
-    const reading = itemReading(rec, axes, refused.get(rec.id));
-    if (!reading) continue;
-    const before = lastSummary(rec.kn, summaries);
-    intersectEVs(rec.kn, reading);
+    const omitted = kind === 'item' ? refused.get(rec.id) : (rec.refusedAbilities ||= new Set());
+    const reading = equipmentReading(rec, axes, omitted, kind);
+    let before;
+    if (kind === 'ability') {
+      // The hit can fit a different ability at each stat value.
+      // Keep the union after requiring one ability across hits.
+      for (const axis of axes) {
+        const previous = projectHeld(rec, axis.space, axis, omitted, before || summaries?.get(rec.kn));
+        before ||= previous;
+      }
+    }
+    if (!reading && !before) continue;
+    before ||= lastSummary(rec.kn, summaries);
+    if (reading) intersectEVs(rec.kn, reading);
     const change = cut(rec, before, summaries);
     if (change.after < change.before) events.push({
-      turn, what: `${rec.name}'s stats with one held item`, cuts: [change],
+      turn, what: `${rec.name}'s stats with one ${kind === 'item' ? 'held item' : 'ability'}`, cuts: [change],
     });
   }
 }
 
-function itemReading(rec, axes, omitted) {
+function equipmentReading(rec, axes, omitted, kind) {
   if (axes.length < 2) return;
   axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
-  const reading = commonItem(axes, omitted, rec) || { axes: heldPairs(axes, omitted) };
+  const reading = commonEquipment(axes, omitted, rec, kind) || { axes: heldPairs(axes, omitted) };
   if (reading.link || reading.axes.length) return { ...reading, pairs: {} };
 }
 
@@ -2538,7 +2548,7 @@ function readTraining(context) {
           shown: `HP and ${names.join(' and ')} across observed hits`, cuts: [change],
         });
       }
-      heldLinks(heldStats, refused, events, battle.turn, context.summaries);
+      equipmentLinks(heldStats, refused, events, battle.turn, context.summaries, 'item');
       // A later hit can settle a stat the first ability check left
       // open. Ask for the same starting ability at every surviving
       // value, including the HP maximum paired with each defence.
@@ -2556,10 +2566,13 @@ function readTraining(context) {
         if (lost.some(([id]) => id === toID(rec.pokemon.set.ability))) continue;
         for (const [id] of lost) (rec.refusedAbilities ||= new Set()).add(id);
       }
+      if (context.originalAbilities && abilityStats.size) {
+        equipmentLinks(abilityStats, null, events, battle.turn, context.summaries, 'ability');
+      }
       readTypes(context);
     },
     result: () => ({ checks, events, refused, hiddenTaint: tainted(),
-      refusedAbilities: recs.filter(rec => rec.refusedAbilities).map(rec => [rec.id, rec.refusedAbilities]),
+      refusedAbilities: recs.filter(rec => rec.refusedAbilities?.size).map(rec => [rec.id, rec.refusedAbilities]),
       held: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
     }),
   };
@@ -2615,7 +2628,7 @@ function heldDamage(answer, knowledge, equipment) {
     for (const { possible } of axes.values()) {
       for (const [item, mask] of possible) if (!mask) omitted.add(item);
     }
-    const reading = itemReading(rec, Array.from(axes, ([space, axis]) => ({ ...axis, space })), omitted);
+    const reading = equipmentReading(rec, Array.from(axes, ([space, axis]) => ({ ...axis, space })), omitted, 'item');
     if (reading) intersectEVs(rec.kn, reading);
     for (const [space, axis] of axes) projectHeld(rec, space, axis, omitted, before);
     const items = choices.items.filter(item => !omitted.has(toID(item)));
@@ -2753,7 +2766,8 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const date = Date.parse(options.battleDate ?? battleDateOf(observed));
     const sideSlots = date < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
-      readTraining: context => readTraining({ ...context, covered, sideSlots, date, summaries }) });
+      readTraining: context => readTraining({ ...context, covered, sideSlots, date, summaries,
+        originalAbilities: !possible.size && !replaced.length && !pin }) });
     if (answer) {
       events = answer.events;
       checks.push(...answer.checks);
