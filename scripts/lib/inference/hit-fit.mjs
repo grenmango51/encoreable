@@ -309,18 +309,25 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
         // The whole of a heal, before it is cut at the maximum.
         const { heal, damage } = mon;
+        // A move can read a stat to heal (Strength Sap). Keep that
+        // read even when the TryHeal callback deals the amount instead.
+        const rememberHeal = (amount, reversed = false) => {
+          const boost = raised?.made === amount ? raised : null;
+          const by = !current && read?.move === b.activeMove && read?.value === (boost?.value ?? amount) ? read : null;
+          if (!reversed || by) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt, reversed });
+          raised = null;
+        };
         mon.damage = function (...args) {
-          // A drain can deal damage instead. The simulator still cut
-          // the share as a heal, even though no heal line will print.
-          if (b.event?.id === 'TryHeal' && b.event.target === this && b.event.effect?.id === 'drain') reversedDrains.add(b.log.length);
+          if (b.event?.id === 'TryHeal' && b.event.target === this) {
+            if (b.event.effect?.id === 'drain') reversedDrains.add(b.log.length);
+            else if (b.activeMove && b.event.effect?.id === b.activeMove.id) rememberHeal(args[0], true);
+          }
           portions.set(b.log.length, portion);
           return damage.apply(this, args);
         };
         mon.heal = function (amount, ...args) {
-          // Some are a stat the move has just read (Strength Sap).
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          healed.set(b.log.length, { amount, by: !current && read && read.move === b.activeMove && read.value === (raised?.made === amount ? raised.value : amount) ? read : null, raised: raised?.made === amount ? raised : null, dealt: portion?.dealt });
-          raised = null;
+          rememberHeal(amount);
           return heal.call(this, amount, ...args);
         };
         mon.transformInto = function (other, ...args) {
@@ -409,7 +416,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.reversed = reversedDrains.has(line.at - 1);
-      line.healed = line.kind === '-heal' ? healed.get(line.at - 1) : undefined;
+      const heal = healed.get(line.at - 1);
+      if (heal && line.kind === (heal.reversed ? '-damage' : '-heal')) line.healed = heal;
       const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
       // When the preceding loss used the last HP, the following
@@ -464,9 +472,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const by = line.now - last.now, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const earlier = hits.filter(h => h.maker === broken.maker && h.at < broken.at);
         const previous = spent && earlier.some(h => h.source === broken.source && h.amount === spent);
-        if (part && earlier.length && line.turn === lastTurn && line === lines.at(-1) && shown) {
+        if (part && earlier.length && shown && line.cover) {
           const step = stepOf(broken.behind, Math.abs(line.by), { share: part / of }, true);
-          line.remainder = { earlier, sharesOf: hp => [step(hp)].flat().map(Math.abs) };
+          line.remainder = { earlier, size, sharesOf: hp => [step(hp)].flat().map(Math.abs) };
         }
         const left = (max, whole = line.max) => size(max) - (previous ? Math.round(spent * whole / line.max) : spent);
         const share = cut => (max, whole) => Math.max(1, cut(left(max, whole) * part / of));
@@ -559,13 +567,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (shared) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = partOf(line, hit, shared.sign > 0), full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
-        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit);
+        const step = line.part = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign)), amounts = hit.raw && hit.roll && amountsOf(hit, x => [step(x)].flat().map(Math.abs));
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
           ...(amounts && is[1] > 0 && { exact: { of: `${dealt.turn}|${dealt.index}`, room: max => {
             const [was, is] = [wholes(last, max), wholes(line, max)];
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
-          }, amounts: (...at) => amounts(...at).map(x => [step(x)].flat().map(Math.abs)) } }) });
+          }, amounts } }) });
         // It is a share of the same roll the hit had, so whatever that one was, the
         // two lines say how many times the one maximum is the other.
         const [had, left] = [shared.dealt.last, shared.dealt].map(x => x && behind(x));
@@ -617,6 +625,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return before && after && [before[0] - after[1], before[1] - after[0]];
         }, amounts: hit.roll ? amountsOf(hit) : () => hit.faces || [hit.amount] } }) });
     }
+    const changeRange = gained => (was, is) => gained ?
+      [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
     // Off a knockout, a drain is a share of the HP that was left, which any roll
     // of the hits before can have changed. It says how many times the one maximum is
     // the other.
@@ -626,7 +636,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (!was || !is || !had) continue;
       const before = left.hit?.hp ?? fallen.now, given = left.hit?.max ?? fallen.max;
       if (!(before > left.now) || !given) continue;
-      const gained = line.by > 0, between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
+      const gained = line.by > 0, between = changeRange(gained);
       const [from, to] = between(was, is), full = gained && FULL.test(tokenOf(line.line)), { raised } = line.healed || {};
       const [part, of] = left.hit ? partOf(line, left.hit, gained) || [] : [1, 1];
       // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
@@ -664,7 +674,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // Shown at full HP it can have been any more.
       if (was && is) {
         const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && FULL.test(tokenOf(line));
-        const between = (was, is) => (gained ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]), takes = between(was, is);
+        const between = changeRange(gained), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
         const step = gift.amounts || raisedStep(healed?.raised, given, dealt, gift.at && portions.get(gift.at - 1));
         if (gift.at && gained) entry.transfer = step;
@@ -684,14 +694,18 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const was = by && last && behind(last.own), is = by && behind(own), slot = by && (by.of.transformed && copied.get(by.of) || owners.get(by.of));
       if (!was || !is) continue;
       const raises = slot && { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name };
-      const full = FULL.test(tokenOf(line.line)), gives = raises && becomes(raises.value, by.value);
+      const gained = line.kind === '-heal', gives = raises && becomes(raises.value, by.value);
+      const capped = gained ? FULL.test(tokenOf(line.line)) : !is[1];
+      const between = changeRange(gained);
+      const [from, to] = between(was, is);
       const amountAt = value => { const whole = gives ? gives(value) : by.value; return raised ? raised.apply(whole) : whole; };
-      if (!raises || gives) line.gains = { read: raises, amountAt };
-      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained: true, raises, top: amount, low: 1,
-        takes: [is[0] - was[1] - 1 / max, full ? Infinity : is[1] - was[0] + 1 / max],
+      if (!raises || gives) line.gains = { read: raises, amountAt: gained ? amountAt : value => -amountAt(value) };
+      found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained, raises, top: amount, low: 1,
+        takes: [from - 1 / max, capped ? Infinity : to + 1 / max],
         ...(line.gains && { exact: { room: whole => {
           const [before, after] = [wholes(last, whole), wholes(line, whole)];
-          return before && after && [after[0] - before[1], full ? Infinity : after[1] - before[0]];
+          const room = before && after && between(before, after);
+          return room && [room[0], capped ? Infinity : room[1]];
         }, amounts: (times, stats, rest = 1) => [[Math.floor(amountAt(stats?.[0] ?? raises?.value) * rest + 1e-6)]] } }) });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
@@ -768,6 +782,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const slot = holders.get(line.who);
       Object.assign(line, { room: behind(line), slot, body: bodyAt(slot, line.max) });
+      if (line.remainder) {
+        const { who, max } = line.cover.maker, slot = holders.get(who);
+        line.remainder.maker = { who, max, slot, body: bodyAt(slot, max) };
+      }
     }
     // Over several Pokemon an effect adds them up (Download), which says nothing of one alone.
     const alone = [...compared.values()].filter(({ read }) => read[0].slot && read.every(x => x.slot === read[0].slot));
@@ -950,7 +968,7 @@ function becomes(from, to) {
 
 // What each roll of a hit takes at some other times the stats it had, by the same
 // changes that Showdown made to this one.
-function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
+function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, project) {
   const run = (from, to, some) => {
     const all = [];
     let at = from;
@@ -964,40 +982,64 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }) {
   const force = up?.made && run(up.value, up.made.at(-1).made, up.made), guard = down?.made && over && run(down.value, over, down.made);
   const rate = force && power / force(up.value), dealt = guard && ((a, d) => Math.floor(Math.floor(rate * force(a) + 1e-6) / Math.max(1, guard(d))) / 50);
   const known = dealt && dealt(up.value, down.value) === raw && dealt;
+  // Many different pairs of proposed stats reach the same input to
+  // the rolls. The remaining transformations, including a linked
+  // heal or recoil, are fixed for the lifetime of this hit reading.
+  const rows = new Map();
+  const verify = globalThis.process?.env?.ENCOREABLE_VERIFY_FITS;
+  const read = whole => {
+    const row = Array.from({ length: ROLLS }, (_, face) => Math.max(1, then(Math.floor(whole * (100 - face) / 100))));
+    return project ? row.map(project) : row;
+  };
   // `stats` are the two it is asked for, `rest` what else makes more or less of it.
   return !first || !then ? null : (times, stats, rest = 1) => {
     const whole = first(Math.floor(known && stats ? (rest === 1 ? known(...stats) : (known(...stats) * 50 + 0.5) * rest / 50) : (raw * 50 + 0.5) * times / 50));
-    return Array.from({ length: ROLLS }, (_, face) => Math.max(1, then(Math.floor(whole * (100 - face) / 100))));
+    const saved = rows.get(whole);
+    if (saved) {
+      if (verify && JSON.stringify(saved) !== JSON.stringify(read(whole))) throw new Error('VERIFY_FITS changed a roll table');
+      return saved;
+    }
+    const row = read(whole);
+    if (rows.size < 256) rows.set(whole, row);
+    return row;
   };
 }
 
 // The simulator logs no HP for a Substitute. Give its hits a separate
 // history just for fitting rolls. A heal on the way uses the same die,
 // and the last heal uses what was left, as on a knockout.
-function withCover(lines) {
-  const end = lines.at(-1);
+function withCover(lines, end = lines.at(-1)) {
   const { earlier, sharesOf } = end.remainder;
   const who = end.cover.maker, max = who.initial;
-  let last = { who, max, now: max };
+  const base = { who, max, substitute: end.remainder };
+  let last = { ...base, now: max };
   const out = [last];
   let at = 0;
   for (const line of lines) {
     while (at < earlier.length && earlier[at].at < line.at) {
       const hit = earlier[at++];
       if (hit.behind !== last.now || hit.amount >= hit.behind) return lines;
-      last = { who, max, last, hit, now: hit.behind - hit.amount };
+      last = { ...base, last, hit, now: hit.behind - hit.amount };
       out.push(last);
     }
     if (line === end) {
       if (last.now !== line.cover.behind) return lines;
-      const left = { who, max, last, now: 0 };
+      const left = { ...base, last, now: 0 };
       out.push(left, { ...line, left, ofRest: { sharesOf } });
     } else if (line.cover?.maker === who) {
       const shared = { hit: line.cover, sign: Math.sign(line.by) };
-      out.push({ ...line, shared });
+      const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
+      out.push({ ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) });
     } else out.push(line);
   }
   return out;
+}
+
+// All the recoveries of one holder have to fit under the same two
+// maxima, including the ones before a fresh Substitute went up.
+export function coveredHistory(lines, who) {
+  for (const end of lines) if (end.who === who && end.remainder) lines = withCover(lines, end);
+  return lines;
 }
 
 /**
@@ -1263,8 +1305,9 @@ export function rollsFor(model, { lines }, dice, sets, before, training) {
     }
     return dealt.get(hit);
   };
-  const maxima = new Map(), max = ({ slot, body, max }) => {
-    if (!changed(slot) || !body) return max;
+  const maxima = new Map(), max = ({ slot, body, max: original, substitute }) => {
+    if (substitute) return substitute.size(max(substitute.maker));
+    if (!changed(slot) || !body) return original;
     const key = `${slot.side}:${slot.i} ${body}`, set = sets[slot.s][slot.i];
     if (!maxima.has(key)) maxima.set(key, hpAt(model, species.get(body), set, set.evs.hp));
     return maxima.get(key);
@@ -1527,9 +1570,15 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   // What each roll takes. With another item Showdown cuts other numbers down, so there anything
   // down to what the next roll takes can be what one does.
+  const widened = new WeakMap();
   const dealtAt = ({ exact, at, loose }) => {
     const each = exact.amounts(...at);
-    return loose ? each.map((x, i) => { const top = [x].flat().at(-1), low = [each[i + 1] ?? x].flat()[0]; return Array.from({ length: Math.max(1, top - low + 1) }, (_, k) => Math.min(low, top) + k); }) : each;
+    if (!loose) return each;
+    if (!widened.has(each)) widened.set(each, each.map((x, i) => {
+      const top = [x].flat().at(-1), low = [each[i + 1] ?? x].flat()[0];
+      return Array.from({ length: Math.max(1, top - low + 1) }, (_, k) => Math.min(low, top) + k);
+    }));
+    return widened.get(each);
   };
   // The fit, the forward HP path and the backward walk of a shared
   // roll all ask the same window for its amounts.

@@ -5469,12 +5469,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let hiddenSafe = 0;
   // Interrupting a dry question abandons it like any other unresolved
   // dependency, so only complete observations count.
-  // Check every hidden alternative without using up the EV reader's
+  // Check hidden alternatives and cached rows without using up the EV
   // proof budget midway through a row. The census still counts all
   // simulator events, including nested checks, exactly once.
   let checkedEvents = 0, checkingAt = null;
   const proofEvents = () => (checkingAt ?? eventsNow()) - checkedEvents;
-  const verifyAlternatives = fn => {
+  const verifyAlternatives = (fn, kind = 'EV hidden verification events') => {
     // A Stat Point reading has its own search meter. Checking another
     // hidden assignment must not use a later equipment class's share.
     if (!ev) return checkRow(fn);
@@ -5485,7 +5485,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const cost = eventsNow() - checkingAt;
       checkingAt = null;
       checkedEvents += cost;
-      count('EV hidden verification events', cost);
+      count(kind, cost);
     }
   };
   if (ev) state.overBudget = () => proofEvents() >= natureHits.until;
@@ -5645,7 +5645,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // The HP history below is indexed by the initial maximum. Some
       // permanent changes can replace it. Later displays then need a new
       // history, and cannot be tested against the old table.
-      const hpSpecies = pokemon.species;
+      let hpSpecies = pokemon.species;
       if (ev && kn.known) {
         kn.keys.fill(0);
         kn.keys[inputOf(pokemon.set).hp] = 1;
@@ -5725,11 +5725,31 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!readTraining && pokemon.updateMaxHp) {
         const update = pokemon.updateMaxHp;
         override(pokemon, 'updateMaxHp', function (...args) {
-          const before = this.baseMaxhp;
+          const before = this.baseMaxhp, at = battle.log.length;
+          const full = !state.dry && this.hp === before && this.maxhp === before;
           const result = update.apply(this, args);
           if (!state.dry && !state.ended && before !== this.baseMaxhp) {
             noTrace();
             state.coupled = Math.min(state.coupled, battle.turn);
+            // Read the entrance at the old maximum, before the silent
+            // heal. With no intervening change, every surviving key
+            // starts the new history full. Keep the keys, not the old
+            // display: the reverse scan uses one maximum throughout.
+            const fresh = full && !state.hold && this.hp === this.maxhp && this.maxhp === this.baseMaxhp &&
+              !this.illusion && !this.transformed && !rec.fixedHp;
+            // Even when we must stop, finish any pending hit at the old maximum.
+            sync(at);
+            const first = rec.history[0]?.change;
+            if (fresh && !state.ended && !rec.pending.length && rec.history.length === 1 && first.same &&
+                first.turn === battle.turn && rec.shown.length === 1 && !rec.hpLent.size && !rec.coupled.size) {
+              hpSpecies = this.species;
+              rec.hpTable = Int32Array.from({ length: SPAN }, (_, v) => rec.stat('hp', v));
+              rec.knKeys = [...rec.chain.keys()];
+              rec.history.length = rec.shown.length = 0;
+              rec.lastToken = null;
+              initChain(rec);
+              return result;
+            }
             state.ended = true;
             note(`${pokemon.name}'s maximum HP`, 'changed during the battle. Later observations were left out of the Stat Point ranges.');
           }
@@ -6790,6 +6810,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
     if (!slots.length) return null;
     const rel = slots.map(() => new Set());
+    // A different ability can change the move type or add a listener.
+    // Ask about the abilities with inert items first. Each assignment
+    // contributes its own item lookups and type tests. Only then charge
+    // the whole product, before spending rows needed by later hits.
+    const checkTypes = forPrepared?.canFit && (training || (ev && forPrepared.source));
+    const pending = checkTypes && slots.some(s => s.kind === 'ability')
+      ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
     const seen = new Set();
     hiddenSafe++;
     try {
@@ -6807,14 +6834,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const sig = combo.join('|');
           if (seen.has(sig)) continue;
           seen.add(sig);
-          const record = forPrepared?.canFit && training && slots.some((s, i) => s.kind === 'item' && !combo[i])
+          const record = checkTypes && slots.some((s, i) => s.kind === 'item' && !combo[i])
             ? isolatedTypes : recording;
           const { looked, types } = record(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
-          // A whole product of power items and active abilities can
-          // consume the allowance of every later attacker. Keep its
-          // full price in the admission check.
-          if (types && slots.some(sl => sl.kind === 'ability' &&
-            sl.ids.some(id => bearing(sl, id, looked, forPrepared)))) types.delete('onBasePower');
+          // Price the first expansion before discounting power items.
+          // An ability can still bring every one of them back into play.
+          const broad = pending && seen.size === 1 && types?.get('onBasePower');
+          if (broad?.size && !broad.has(null) && forPrepared.reserve) {
+            const all = new Map(types);
+            all.delete('onBasePower');
+            const sizes = slots.map(sl => 1 + sl.ids.filter(id => id && bearing(sl, id, looked, forPrepared, all)).length);
+            if (sizes.some((n, k) => n > 1 && slots[k].kind === 'ability')) {
+              forPrepared.reserve(sizes.reduce((a, b) => a * b, 1) - 1);
+            }
+          }
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
@@ -6831,8 +6864,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 return false;
               }
-              if (b === 1) { rel[k].add(id); grew = true; }
+              if (b !== 1) continue;
+              if (pending?.[k]) pending[k].add(id);
+              else { rel[k].add(id); grew = true; }
             }
+          }
+        }
+        if (!grew && pending) {
+          for (const [k, items] of pending.entries()) {
+            if (!items?.size) continue;
+            for (const id of items) rel[k].add(id);
+            items.clear();
+            grew = true;
           }
         }
         if (!grew) break;
@@ -7772,13 +7815,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let base;
       let targetHp = false;
       let sourceHp = false;
+      // Trying positive HP on a user already queued to faint before
+      // getDamage puts its ability back among the active handlers.
+      const queued = p => p.faintQueued && hpBefore.get(p) === 0;
       try {
         base = runShape([]);
         trackingReads = false;
         // HP matters to Water Spout, Multiscale, Brine, pinch abilities, and max
         // HP to a one-hit knockout. Ask rather than list: the row either moves
         // with them or it does not.
-        const probe = (p) => [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
+        const probe = p => queued(p) ? [] : [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
           Math.floor(p.maxhp / 2), Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
         const changes = p => {
           let moved = false;
@@ -7836,7 +7882,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || others.find(x => FLAT.includes(x.stat))
         || others[0] || null;
       const extraVars = others.filter(x => x !== offVar);
+      // If the maximum still matters, the live HP histories cannot
+      // pair its alternatives with a queued faint's fixed zero.
       const supportedShape = shaped && !moved.size && dims.length <= 1 && others.length <= 3
+        && !(sourceHp && queued(source) || targetHp && queued(target))
         && (!offVar || FLAT.includes(offVar.stat) || offVar.owner !== T.id);
       const def = dims[0]?.stat || roomStat(wantDef);
       const off = offVar ? offVar.stat : null;
@@ -9607,7 +9656,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const frames = new Error().stack?.split('\n');
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
-                  || (training && frames?.[2]?.includes('Pokemon.removeVolatile'))
+                  || ((training || (original.stored && original.T?.kn.known && p === source && value > 0 && p.isActive))
+                    && frames?.[2]?.includes('Pokemon.removeVolatile'))
                   // useItem's one HP read asks only whether the user stands.
                   || (p === source && value > 0 && p.isActive && frames?.[2]?.includes('Pokemon.useItem'))
                   // The opposite chance missed. Its return from the move
@@ -9743,7 +9793,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
-  let statRoom = 350_000;
+  const statRoom = { defence: 350_000, attack: 200_000 };
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
     const shown = provenLines(ctx.lines, ctx.dice);
@@ -9823,25 +9873,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (start?.event) replay(assign, false, 1, { ...start, repeats: 0 });
           }
         }, mode), PREPARED_LIMIT);
-      if (alternatives === false) return null;
+      const side = ev && original.S && !!original.S.kn.known !== !!T.kn.known
+        ? (T.kn.known ? 'attack' : 'defence') : null;
       const runPreparedStat = () => {
-        if (!ev || !original.S?.kn.known || T.kn.known || !statRoom || natureHits.covered?.has(ctx.startAt)) return null;
+        if (!side || !statRoom[side] || natureHits.covered?.has(ctx.startAt)) return null;
         // A wide or unresolved preparation cannot displace the ordinary reading
         // of a later hit. Abandon an incomplete table at its separate cap.
         const start = proofEvents(), until = natureHits.until;
-        natureHits.until = start + statRoom;
+        natureHits.until = start + statRoom[side];
         try {
           return preparedStatChange(T, original, ctx);
         } finally {
           const cost = proofEvents() - start;
-          statRoom = Math.max(0, statRoom - cost);
+          statRoom[side] = Math.max(0, statRoom[side] - cost);
           natureHits.until = until + cost;
           count('EV pooled preparation events', cost);
         }
       };
-      if (alternatives?.length > PREPARED_LIMIT) {
-        return alternatives.length <= 32 ? runPreparedStat() : null;
-      }
+      // An unresolved critical ratio can stop the first pass. The
+      // stored-stat reader can fix the observed outcome and replay
+      // preparation again from scratch under every relevant assignment.
+      if (alternatives === false || alternatives?.length > 32) return side === 'attack' ? runPreparedStat() : null;
+      if (alternatives?.length > PREPARED_LIMIT) return runPreparedStat();
       const assignments = alternatives || [[]];
       const runs = [];
       const baseBranchIndex = [];
@@ -11903,7 +11956,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     change.turn = battle.turn;
     change.logAt = battle.log.length;
-    changeOrdinal++;
+    change.ordinal = changeOrdinal++;
     rec.pending.push(change);
   }
 
@@ -12402,9 +12455,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A hit whose scaffold rolled `|-crit|` at the cutoff where the replay went
   // straight on to its non-critical `-damage` line.
   let critAwait = null;
-  function sync() {
+  function sync(until = Infinity) {
     if (state.dry || state.hold) return;
-    while (!state.ended && viewPos < view.length && view[viewPos].at < battle.log.length) {
+    while (!state.ended && viewPos < view.length && view[viewPos].at < until && view[viewPos].at < battle.log.length) {
       const entry = view[viewPos++];
       if (critAwait && entry.at >= critAwait.from) {
         if (entry.at === critAwait.from || entry.at === critAwait.skipAt) continue;
@@ -12608,8 +12661,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const groups = groupsOf(T, null);
     if (!groups.size || groups.size > 2048) return;
     const starts = [...groups.values()].map(([hp, , h]) => [maxHp(T, hp), h]);
+    // One unknown attacker stat can explain a hit on an exact target.
+    // The live target has already taken damage. Replay Damage from the
+    // pre-hit HP only if every surviving history agrees on that start.
+    const attack = T.kn.known;
+    if (attack && (!T.exact || !starts.every(([max, h]) => max === hit.target.maxhp && h === ctx.before))) return;
     let dep;
     const spaceOf = (rec, stat) => {
+      if (attack && !FLAT.includes(stat)) throw UNRESOLVED_DRY;
       dep = damageDep(rec, stat);
       if (!dep?.variants || dep.owner !== rec || dep.stat !== stat) throw UNRESOLVED_DRY;
       return { values: [...dep.variants(0)] };
@@ -12627,7 +12686,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats]));
       }
       count('EV prepared stat unions');
-      return { ...band('down', hit.what), natureAxis: { dep, attack: false, support } };
+      return { ...band('down', hit.what), natureAxis: { dep, attack, support } };
     };
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
   }
@@ -12647,6 +12706,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // finish it on a separate allowance. Leave later hits their full
   // share of the ordinary reader and the shared HP projection.
   const forStanding = preparationBudget();
+  // A large ability/item product can now fit after discarding inert
+  // items. It must not displace a later, cheaper attacker's reading.
+  const forTyped = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -12659,7 +12721,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       count(!budget.branches ? 'EV preparations over the branch budget' : 'EV preparations over the row budget');
       return;
     }
-    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : reader.damageStarts(target, knockout);
+    const starts = target.kn.known ? [[hit.target.maxhp, context?.before ?? hit.target.hp]] : reader.damageStarts(target, knockout);
     if (!starts?.length) return;
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
@@ -12706,6 +12768,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (space.allowed && !space.allowed[j]) continue;
         if (!verifying && covered(previous?.get(value))) continue;
         if (!verifying) {
+          if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
           if (!budget.rows) {
             count('EV preparations over the row budget');
             throw UNRESOLVED_DRY;
@@ -12770,7 +12833,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     });
     if (!replay) return;
-    const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null, moveStreak: prep.moveStreak ?? 5, canFit };
+    const reserve = !ev && target.kn.known && (size => {
+      if (!canFit(size)) budget = forTyped;
+    });
+    const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null, moveStreak: prep.moveStreak ?? 5, canFit, reserve };
     const ask = assign => {
       replay(assign, true, 1);
       if (mode.source) for (const [slot, id] of assign) {
@@ -12978,7 +13044,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (dependent || n !== (reused ? 0 : row.length)) return null;
           if ((reused || row.length < ROLLS) && VERIFY_ROWS) {
             n = 0;
-            const ref = dryRow(hit, patches, new Map());
+            const replay = () => dryRow(hit, patches, new Map());
+            const ref = ev ? verifyAlternatives(replay, 'EV row verification events') : replay();
             if (dependent || n !== ROLLS || row.some((value, i) => value !== ref[i]) ||
                 (row.length < ROLLS && !row.some(value => value >= enough))) {
               throw new Error('VERIFY_ROWS changed a stored stat damage row');
@@ -13114,6 +13181,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hit.rollAt = draws.length === 1 ? draws[0] : null;
         hit.realRoll = hit.rollAt !== null ? (thrown.find(d => d.i === hit.rollAt)?.value ?? null) : null;
       }
+      if (ev) hit.suppress = suppress;
       if (prepLooked?.start && !blockedBySub) hit.prepAt = prepLooked;
       // A hit a Substitute takes moves no HP; the line after it says whether it
       // broke. Each supported hit on the same Substitute updates the remainders
@@ -13947,7 +14015,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }, null)) || band('down', hit.what);
     change.turn = battle.turn;
     change.logAt = battle.log.length;
-    changeOrdinal++;
+    change.ordinal = changeOrdinal++;
     rec.pending.push(change);
     observe(want, want.token, next ? next.at : battle.log.length, true, surv);
     state.ended = true;
@@ -13966,7 +14034,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (v === undefined) { v = MAXHP_CHECK_RE.test(String(fn)); MAXHP_HANDLERS.set(fn, v); }
     return v;
   };
-  function runThresholdGate(tag, target, name, hasOrig, needStep, runDry, runReal, source = null) {
+  function runThresholdGate(tag, target, name, hasOrig, runDry, runReal, source = null) {
     const rec = target && typeof target === 'object' ? byPokemon.get(target) : null;
     if (!rec || rec.exact || !rec.moved || rec.thresholdMarks?.[tag] === rec.moved) return runReal();
     if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return runReal();
@@ -13974,8 +14042,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (state.ended || awaited || critAwait || !rec.chain) return runReal();
     if (liveSlots().some(slot => slot.rec === rec && slot.kind === 'ability')) return runReal();
     for (const c of rec.pending.splice(0)) apply(rec, c, null);
-    const steps = hasOrig ? rec.history.slice(rec.actionStep ?? 0).filter(e => !e.change.same) : null;
-    if (needStep && !steps.length) return runReal();
+    // A hit can enter history only when its display is read, in the next
+    // action. Ask about the HP that entered this action, never that hit's.
+    const action = hasOrig && frames.findLast(frame => frame.kind === 'action');
+    const steps = hasOrig ? rec.history.filter(e => !e.change.same && e.change.ordinal >= action?.firstChange) : null;
+    if (hasOrig && !steps.length) return runReal();
     (rec.thresholdMarks ||= {})[tag] = rec.moved;
     const logAt = battle.log.length;
     const thrKeyPrefix = `thr|${logAt}|${tag}|${name}|${rec.id}|`;
@@ -14387,7 +14458,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const [target, source, move] = args;
         if (target === effectHolder && source && source !== effectHolder && effectHolder.hp && move?.totalDamage
           && !move.smartTarget && (move.multihit || effectHolder.attackedBy?.at(-1)?.damage > 0)) {
-          return runThresholdGate('AfterMoveSecondary', effectHolder, effect.name, true, true, (_M, orig, cur) => {
+          return runThresholdGate('AfterMoveSecondary', effectHolder, effect.name, true, (_M, orig, cur) => {
             const dealt = Math.max(0, orig - cur);
             const atk = effectHolder.attackedBy?.at(-1);
             const prevDmg = atk ? atk.damage : undefined;
@@ -14403,7 +14474,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
       if (residualHp && args[0] === effectHolder) {
-        return runThresholdGate('Residual', effectHolder, effect.name, false, false, () => {
+        return runThresholdGate('Residual', effectHolder, effect.name, false, () => {
           battle.singleEvent('Residual', effect, effectHolder.abilityState, effectHolder);
         }, runFramed);
       }
@@ -14431,14 +14502,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origRunAction = battle.runAction;
   battle.runAction = function (action) {
     if (state.dry || state.ended) return origRunAction.call(this, action);
-    const steps = recs.map(r => r.actionStep);
-    for (const r of recs) r.actionStep = r.history.length;
-    try {
-      return framed({ kind: 'action', effect: null, holder: action.pokemon || null, args: [action], fn: origRunAction },
-        () => origRunAction.call(this, action));
-    } finally {
-      recs.forEach((r, i) => { r.actionStep = steps[i]; });
-    }
+    return framed({ kind: 'action', firstChange: changeOrdinal, effect: null, holder: action.pokemon || null,
+      args: [action], fn: origRunAction }, () => origRunAction.call(this, action));
   };
 
   // A move's HP cost - Substitute's quarter, Belly Drum's half - goes through
@@ -14656,7 +14721,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   battle.runEvent = function (eventid, target, source, sourceEffect, originalHp, ...rest) {
     const ability = eventid === 'EmergencyExit' && !state.dry && !state.ended && target && typeof target === 'object' ? target.getAbility() : null;
     if (!ability?.onEmergencyExit) return origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest);
-    return runThresholdGate('EmergencyExit', target, ability.name, true, false, (_M, orig) => {
+    return runThresholdGate('EmergencyExit', target, ability.name, true, (_M, orig) => {
       origExit.call(battle, 'EmergencyExit', target, source, sourceEffect, orig, ...rest);
     }, () => origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest), source);
   };

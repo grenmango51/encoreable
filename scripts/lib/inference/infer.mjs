@@ -25,7 +25,7 @@
 import { createRequire } from 'module';
 
 import { baseFormat, expandedFormat } from '../formats.mjs';
-import { checkedTeam, hpGuess, trainingFor } from '../replay-teams.mjs';
+import { checkedTeam, hpGuess, replayMovePool, trainingFor } from '../replay-teams.mjs';
 import { evSliders, inferEVs } from './evs.mjs';
 import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
@@ -348,14 +348,24 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
   const sheets = {};
   for (const [s, team] of baseSets.entries()) {
-    sheets[`p${s + 1}`] = {
+    const side = `p${s + 1}`;
+    sheets[side] = {
       exact: false,
-      members: team.map(m => ({
-        name: m.name || m.species,
-        moves: new Set((m.moves || []).map(move => dex.moves.get(move).id)),
-        maxhp: 0,
-        illusion: setsIllusion(dex, m.ability),
-      })),
+      members: team.map(m => {
+        const name = m.name || m.species;
+        const moves = new Set((m.moves || []).map(move => dex.moves.get(move).id));
+        // Reassigning an entrance can free the apparent user's fourth
+        // move. Its absence from the original guess cannot identify a
+        // later disguise. Keep the other teammates' guesses unchanged.
+        if (!known?.[s] && m.boxes?.assumedMoves?.length && !m.boxes.standIns?.length && moves.size === 4 &&
+            forcedAts.some(at => {
+              const who = lines[at].split('|')[2];
+              return identSide(who) === side && identName(who) === name;
+            })) {
+          for (const move of replayMovePool(dex, formatid, dex.species.get(m.species).id)) moves.add(move);
+        }
+        return { name, moves, maxhp: 0, illusion: setsIllusion(dex, m.ability) };
+      }),
     };
   }
   const unmasked = unmaskIllusion(lines, sheets, new Set(forcedAts));
@@ -573,8 +583,22 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     return [...asked.flatMap(({ at }) => steady.filter(other => other.includes(at))),
       ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(fits)].filter(next => !tried.has(String(next)));
   };
-  await read(steady[0]);
-  if (!readings.length) await read([]);
+  // A Terastallized Pokemon can return wearing a different disguise.
+  // Try the entrances carrying that same mark together, even if the
+  // earlier HP readings alone do not suggest changing either one.
+  const marked = new Set(steady[0]);
+  for (const side of new Set(open.map(stay => stay.side))) {
+    const at = lines.findIndex(l => l.startsWith(`|-terastallize|${side}`));
+    if (at < 0) continue;
+    const [, , user, type] = lines[at].split('|');
+    const entered = lines.findLastIndex((l, i) => i < at && /^\|(?:switch|drag)\|/.test(l) && l.split('|')[2] === user);
+    const same = open.filter(stay => stay.side === side && (stay.at === entered ||
+      stay.at > at && lines[stay.at].split('|')[3]?.split(', ').includes(`tera:${type}`)));
+    if (same.some(stay => stay.name !== identName(user))) for (const stay of same) marked.add(stay.at);
+  }
+  if (marked.size > steady[0].length) await read([...marked].sort((a, b) => a - b));
+  if (!readings[0]?.trial.built.report.complete) await read(steady[0]);
+  if (!readings.length && !tried.has('')) await read([]);
   if (!readings.length) return null;
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
     const waiting = readings.filter(r => !r.spent), room = readings.length < MOST_READINGS;

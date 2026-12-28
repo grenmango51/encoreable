@@ -189,7 +189,11 @@ function publishedMoves(lines) {
     if (!user) continue;
     if (tag === '|[miss]' && lines[last + 1] === `|-miss|${user}|${who}`) lines[last] = `|move|${user}|${move}|${who}${tag}`;
     else if (tag === '|[still]' && lines[last + 1] === `|-fail|${user}`) lines[last] = lines[last].slice(0, -tag.length);
-    else if (!tag && Dex.moves.get(move).target === 'self' && !lines[last + 1].startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
+    else if (!tag) {
+      const { target, status } = Dex.moves.get(move), next = lines[last + 1];
+      if (['self', 'all', 'allySide', 'allyTeam'].includes(target) && !next.startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
+      else if (status && next === `|-status|${who}|${status}`) lines[last] = `|move|${user}|${move}|${who}`;
+    }
   }
   return lines;
 }
@@ -1493,12 +1497,15 @@ function choiceFor(side, plan, state, notes) {
         .map((m, j) => {
           const [lo, hi, prio] = priorityRange(battle, sideId, i, m.id, plan);
           const miss = hi < minPrio ? minPrio - hi : lo > maxPrio ? lo - maxPrio : 0;
+          // A powered choice can be offered even when its ordinary
+          // slot is disabled. Being knocked out hides it completely.
+          const powered = m.disabled && !action && !transform && slot.canZMove?.[j];
           // A field effect may already put the move outside the order
           // its base priority would fit. Try one that fits now before
           // the Speed comparison, which can still change this turn.
-          return { ...m, j, prio, miss, outside: prio < minPrio || prio > maxPrio };
+          return { ...m, j, prio, miss, powered, outside: prio < minPrio || prio > maxPrio };
         })
-        .filter(m => !m.disabled && (!named || m.id === hint))
+        .filter(m => (!m.disabled || m.powered) && (!named || m.id === hint))
         .sort((a, b) => Number(b.id === hint) - Number(a.id === hint) || a.miss - b.miss
           || Number(a.outside) - Number(b.outside)
           || Number(crossed.has(a.prio)) - Number(crossed.has(b.prio))
@@ -1508,15 +1515,16 @@ function choiceFor(side, plan, state, notes) {
           || a.j - b.j);
       const options = [];
       for (const m of usable) {
-        for (const suffix of targetOptions(side, i, m.target, loc)) {
+        const mode = m.powered ? ' zmove' : transform;
+        for (const suffix of targetOptions(side, i, m.powered?.target || m.target, loc)) {
           const target = suffix && /^ [+-]\d+$/.test(suffix) ? suffix : null;
-          options.push({ str: `move ${m.j + 1}${suffix}${transform}`, base: `move ${m.j + 1}${transform}`, target, prio: m.prio, miss: m.miss });
+          options.push({ str: `move ${m.j + 1}${suffix}${mode}`, base: `move ${m.j + 1}${mode}`, target, prio: m.prio, miss: m.miss });
         }
       }
       if (!options.length) return 'pass';
       const picked = options[state.nextVariantDigit(options.length, true, ownKey, options)];
       state.invisiblePrios.push({ key: ownKey, ability: side.active[i]?.ability, prio: picked.prio, miss: picked.miss,
-        lowest: Math.min(...usable.map(m => m.prio)) });
+        disabled: slot.moves.filter(m => m.disabled).map(m => m.id), lowest: Math.min(...usable.map(m => m.prio)) });
       return picked.str;
     }
 
@@ -2209,7 +2217,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     observedTurns.set(seen, lines);
     const abilities = [...publishedAbilities(seen)];
     if (abilities.length) abilityTurns.set(seen, abilities);
-    const order = lines.some(l => l.startsWith('|-end|') || l.includes('|[wisher] ')) && delayedOrder(segments[0], lines);
+    const order = lines.some(l => l.startsWith('|-end|') || l.includes('|[wisher] ') || l.startsWith('|-terastallize|')) && delayedOrder(segments[0], lines);
     if (order) delayedTurns.set(seen, order);
     if (lines.some(l => l.endsWith('|[unplaced]'))) looseTurns.add(seen);
   }
@@ -2998,8 +3006,11 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         st.draws === i + 1 && items[faceOf(i)] === sampled) {
       const now = standing();
       const line = now?.wantHard[now.from];
-      if (line?.startsWith('|move|') && tagsOf(line).from === 'move: ' + frame.preMove.name) {
-        const [, , actor, name] = line.split('|');
+      // A refused call names its selection on the cant line instead.
+      const refused = line?.startsWith('|cant|') && line.split('|')[4];
+      if (refused || line?.startsWith('|move|') && tagsOf(line).from === 'move: ' + frame.preMove.name) {
+        const [, , actor, shown] = line.split('|');
+        const name = refused || shown;
         const user = battle.activePokemon;
         // A call with the power of a crystal names the Z-Move that the one it calls becomes: a
         // face for each power that this one can have then.
