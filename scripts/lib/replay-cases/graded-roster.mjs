@@ -14,4 +14,12 @@ export default async ({ played, readOff }) => {
   assert.equal(gap.boxes.species, 'assumed');
   const team = gradingOrder(game.sets[0], [lead, gap, shown]);
   assert.deepEqual(team.map(p => p.species), ['Skarmory', 'Celebi', 'Dugtrio']);
+
+  // Reserve later visible members before assigning either gap, even
+  // when an earlier placeholder guessed a visible member's species.
+  const roster = [...game.sets[0], ...game.sets[1]];
+  const guessed = { boxes: gap.boxes, species: shown.species };
+  const slots = [lead, guessed, shown, gap];
+  assert.deepEqual(gradingOrder(roster, slots), [roster[0], roster[2], roster[1], roster[3]]);
+  assert.throws(() => gradingOrder(roster, slots.with(2, { species: 'Ditto' })), /Ditto/);
 };
