@@ -579,10 +579,12 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     // When the same missing ability points to a disguise again,
     // try the unresolved entrances together before spending one
     // reading per appearance. Keep each single guess available.
-    if (actual?.startsWith('|-ability|') && forced.length) {
+    if (actual?.startsWith('|-ability|')) {
       const who = actual.split('|')[2];
       const same = open.filter(stay => stay.slot + ': ' + stay.name === who);
-      if (same.some(stay => forced.includes(stay.at))) {
+      // Playback may already have guessed the earlier entrances
+      // before the team search asked for another reading.
+      if (same.some(stay => stay.turn < turn) && same.some(stay => stay.turn === turn)) {
         const together = [...new Set([...forced, ...same.map(stay => stay.at)])].sort((a, b) => a - b);
         if (!tried.has(String(together)) && fits(together)) return [together];
       }
