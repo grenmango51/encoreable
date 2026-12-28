@@ -1771,8 +1771,13 @@ export function unshownBy(formatid, set, shares, slot, turns) {
     for (const [i, line] of shown.entries()) {
       const p = line.split('|'), last = token, held = hidden;
       token = hpToken(p);
-      const all = displays.get(token) || [];
-      if (survived[i] && all.length && !all.includes(survived[i])) wrong++;
+      let all = displays.get(token) || [];
+      // Carry the HP this trial's survival effect left into the next
+      // recovery. A percentage can cover several starting values.
+      if (survived[i] && all.length) {
+        if (all.includes(survived[i])) all = [survived[i]];
+        else wrong++;
+      }
       if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
       hidden = all;
       // Below a hundred HP some percentages are never shown at all.
@@ -4482,12 +4487,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // that is too much for one of them, another can have got more than its share (Big Root).
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
-      if (!giver || !(parseInt(got[3]) > parseInt(want[3]))) return false;
+      if (!giver || done()) return false;
       const others = new Map(), same = (one, other) => identSide(one) === identSide(other) && identName(one) === identName(other);
       for (const [turn, before] of [...turns.slice(0, diff.turn), lines.slice(0, diff.index)].entries()) for (const [k, line] of before.entries()) {
         const who = k && line.startsWith('|-heal|') && drained(before[k - 1], line), [,, gets] = line.split('|');
         if (who && same(who, giver) && !same(gets, want[2])) others.set(slots.find(x => x.side === identSide(gets) && x.name === identName(gets)), turn);
       }
+      // Conversely, too little can mean an earlier recipient was
+      // wrongly given a healing item. Removing it breaks the earlier
+      // hit, so reread all the transfers before fitting their maxima.
+      if (parseInt(got[3]) < parseInt(want[3])) {
+        const holders = [...others.keys()].filter(slot => guessedHeal(slot, best.sets));
+        if (!holders.length) return false;
+        const model = new Battle({ formatid });
+        try {
+          await refitBare(model, best, { ...withItems(best, holders, ''), sources: holders });
+          return further();
+        } finally { model.destroy(); }
+      }
+      if (!(parseInt(got[3]) > parseInt(want[3]))) return false;
       for (const [slot, turn] of others) {
         if (!slot || slot.pinned || !slot.items.length || done()) continue;
         for (const item of await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
@@ -5548,6 +5566,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
       return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
     };
+    // A guessed item can tie several HP changes together. Replay the
+    // same choices without it before refitting the hits and their rolls.
+    const refitBare = async (model, start, again, settings) => {
+      const bare = again.sources.reduce((sets, slot) => replace(sets, slot, { item: '' }), start.sets);
+      const other = await readHits(again, slots, turns, channel, difference(start));
+      const patches = fitHits(model, other.hits, bare, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        health: true, ...settings, paces: other.paces, ranks: other.ranks, chains: other.chains, splits: other.splits });
+      const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), bare);
+      const played = await testFit(model, other, { ...start, sets: bare }, sets);
+      if (played && better(played.score, next.score)) next = played;
+    };
     // `by` says how many times larger each hit gets with each of them.
     const offer = (gear, slot, field, names, own, times) => {
       const alike = new Map();
@@ -5968,13 +5997,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         const again = options.solveFirst && !found.length && maxima.size && !done() && withoutAttackingItems(start, read.hits, maxima);
         if (again) {
-          const bare = again.sources.reduce((sets, slot) => replace(sets, slot, { item: '' }), start.sets);
-          const other = await readHits(again, slots, turns, channel, missed);
-          const patches = fitHits(model, other.hits, bare, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-            near: true, health: true, unshown, paces: other.paces, ranks: other.ranks, chains: other.chains, splits: other.splits, maxima });
-          const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), bare);
-          const played = await testFit(model, other, { ...start, sets: bare }, sets);
-          if (played && better(played.score, next.score)) next = played;
+          await refitBare(model, start, again, { near: true, unshown, maxima });
           if (further() || done()) return;
         }
         // What each other item would have made of the hits. Those that do the same to every
