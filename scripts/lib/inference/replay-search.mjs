@@ -5727,7 +5727,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const name of names) {
         // One whose set is known has no slot here.
         const on = target => id => (target ? id === `${target.s}:${target.i}` : !slots.some(x => id === `${x.s}:${x.i}`));
-        const by = own.map(({ turn, at, target }) => times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(name) ?? 1);
+        // A delayed hit can read an item or ability before it lands,
+        // even against a different target. Use that simulator call.
+        const by = own.map(hit => {
+          const { turn, at, target } = field !== 'moves' && hit.computed || hit;
+          return times.find(x => x.turn === turn && x.at === at && on(target)(x.target))?.weights.get(name) ?? 1;
+        });
         const key = by.map(x => x.toFixed(3)).join();
         if (alike.has(key)) alike.get(key).names.push(name);
         else if (by.some(x => x !== 1) && by.every(x => x > 0)) {
