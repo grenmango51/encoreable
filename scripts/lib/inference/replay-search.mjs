@@ -5740,7 +5740,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const testFit = (model, read, trial, sets, retry) => {
       const { pins, dice } = trial.built;
       const rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
-      if (!rolls) return test(sets, best, retry);
+      if (!rolls) return read.pair ? null : test(sets, best, retry);
       const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
       return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
     };
@@ -5873,13 +5873,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = { ...set, ...patch };
           if (missed(hpAt(model, species, changed, changed.evs.hp))) continue;
           const sets = replace(start.sets, slot, patch);
-          const rolls = rollsFor(model, { lines }, start.built.dice, sets, start.sets, training);
-          if (!rolls) continue;
-          const { pins } = start.built;
-          const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
-          const trial = await test(sets, { ...start, built: { ...start.built, pins: next } }, 'rolls');
+          const trial = await testFit(model, { lines, pair: true }, start, sets, 'rolls');
           if (trial && reach(trial) || done()) return true;
-          if (++trials >= 3) break;
+          if (trial && ++trials >= 3) break;
         }
       }
     };
