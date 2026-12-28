@@ -6,7 +6,7 @@
  * decides, and what it still gets wrong bounds the next one.
  */
 import { createRequire } from 'module';
-import { battleLines } from '../protocol.mjs';
+import { battleLines, heldBefore } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, opensMoveAct, tagsOf } from '../reconstruct.mjs';
 import { bodyOf, hpAt } from '../replay-teams.mjs';
 import { withDice } from '../rng-control.mjs';
@@ -385,9 +385,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const p = log[i + 1].split('|');
       if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
       let index = indexOf(turn, i);
-      // Held at 1 HP. Where the log shows an ordinary hit, that one is a line sooner.
-      const held = heldHit([log[i - 1], log[i + 1]], 0) && (heldHit(turns[turn] || [], index - 1) ? 'both' : 'here');
-      if (held === 'here') index--;
+      // If only the trial held at 1 HP, the ordinary hit in the
+      // recording starts where the survival announcements began.
+      const count = heldBefore(log, i);
+      const held = count && (heldHit(turns[turn] || [], index - count) ? 'both' : 'here');
+      if (held === 'here') index -= count;
       // The two lines of a move that sets the HP of both go together.
       if (turn === lastTurn && index > lastIndex && !(index === lastIndex + 1 && p[1] === '-sethp' && lines.at(-1)?.kind === '-sethp' && lines.at(-1).index === lastIndex)) break;
       const line = heldHit(turns[turn] || [], index) || turns[turn]?.[index] || '', shown = line.split('|');

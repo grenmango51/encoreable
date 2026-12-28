@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
-import { announcedMove, battleLines, unmaskIllusion } from '../protocol.mjs';
+import { announcedMove, battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf, verifyTrial } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
@@ -1693,7 +1693,8 @@ export function learnShares(shares, log, dex) {
     before.set(who, max ? hp : 0);
     // Keep what a survival effect left in this trial. At low levels even
     // one remaining HP can print as different percentages.
-    if (hp === 1 && heldHit(log, i - 1)) shares.set(log[i - 1], hp);
+    const held = hp === 1 && heldBefore(log, i);
+    if (held) shares.set(log[i - held], hp);
     const cause = shareName(line, acted, dex), times = count(p, cause), name = max && was && hp !== max && cause;
     if (!name) continue;
     const lost = Math.abs(hp - was);
