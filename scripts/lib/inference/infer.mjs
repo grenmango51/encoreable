@@ -5654,7 +5654,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { items, statefulItems, abilities } = scout[pid];
           return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
-        targets: for (const task of agenda) {
+        targets: while (agenda.length) {
+          // A holder can enter and leave without taking or dealing a
+          // hit. Finish the covers with damage evidence first, including
+          // any groups that need another split.
+          const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
+          const [task] = agenda.splice(Math.max(0, hit), 1);
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
