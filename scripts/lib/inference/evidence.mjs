@@ -11956,6 +11956,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     change.turn = battle.turn;
     change.logAt = battle.log.length;
+    change.hpBefore = info.before;
     change.ordinal = changeOrdinal++;
     rec.pending.push(change);
   }
@@ -14034,7 +14035,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (v === undefined) { v = MAXHP_CHECK_RE.test(String(fn)); MAXHP_HANDLERS.set(fn, v); }
     return v;
   };
-  function runThresholdGate(tag, target, name, hasOrig, runDry, runReal, source = null) {
+  function runThresholdGate(tag, target, name, hasOrig, runDry, runReal, source = null, originalHp) {
     const rec = target && typeof target === 'object' ? byPokemon.get(target) : null;
     if (!rec || rec.exact || !rec.moved || rec.thresholdMarks?.[tag] === rec.moved) return runReal();
     if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return runReal();
@@ -14047,10 +14048,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const action = hasOrig && frames.findLast(frame => frame.kind === 'action');
     const steps = hasOrig ? rec.history.filter(e => !e.change.same && e.change.ordinal >= action?.firstChange) : null;
     if (hasOrig && !steps.length) return runReal();
-    // For another Pokémon's move Showdown supplies HP from the damage
-    // dealt, even when the move set HP without dealing any damage. Only
-    // a recorded hit links that argument to the target's previous HP.
-    if (tag === 'EmergencyExit' && source && source !== target && !steps[0].change.hitsOn) return runReal();
+    // The simulator can snapshot HP after a contact penalty or supply
+    // a damage total for a move that only set HP. Neither establishes
+    // the link to the HP that entered this action.
+    if (tag === 'EmergencyExit' && (steps[0].change.hpBefore !== originalHp ||
+      source && source !== target && !steps[0].change.hitsOn)) return runReal();
     (rec.thresholdMarks ||= {})[tag] = rec.moved;
     const logAt = battle.log.length;
     const thrKeyPrefix = `thr|${logAt}|${tag}|${name}|${rec.id}|`;
@@ -14727,7 +14729,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!ability?.onEmergencyExit) return origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest);
     return runThresholdGate('EmergencyExit', target, ability.name, true, (_M, orig) => {
       origExit.call(battle, 'EmergencyExit', target, source, sourceEffect, orig, ...rest);
-    }, () => origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest), source);
+    }, () => origExit.call(this, eventid, target, source, sourceEffect, originalHp, ...rest), source, originalHp);
   };
   const runEventBefore = battle.runEvent;
   battle.runEvent = function (eventid, target, ...rest) {

@@ -29,6 +29,19 @@ export default async ({ played }) => {
   assert(split.observed.some(l => l.startsWith('|-sethp|p1a: Golisopod|50/100|')));
   assert(!split.observed.some(l => l.includes('ability: Emergency Exit')));
   await retainsHP(split);
+
+  // A contact penalty can already have been paid when the failed
+  // move snapshots the user's HP for a later ability check.
+  const contact = played('gen9nationaldex', [
+    [{ species: 'Golisopod', ability: 'Emergency Exit', moves: ['Substitute', 'Aqua Jet'],
+      evs: { hp: 252, spe: 252 }, nature: 'Jolly' },
+    { species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
+    [{ species: 'Chesnaught', ability: 'Overgrow', moves: ['Wood Hammer', 'Spiky Shield'],
+      evs: { atk: 252 }, ivs: { spe: 0 }, nature: 'Brave' }],
+  ], ['team 12', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 2', 'move 2']], 0);
+  assert(contact.observed.some(l => l.startsWith('|-damage|p1a: Golisopod|38/100|')));
+  assert(!contact.observed.some(l => l.includes('ability: Emergency Exit')));
+  await retainsHP(contact);
 };
 
 async function retainsHP(game) {
