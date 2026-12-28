@@ -5140,11 +5140,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await placed(step);
           if (further()) return [];
         }
-        // Raising Speed can overtake a rival that acted first.
-        // Try its Speed abilities as well as items and refit the hit.
-        const rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
-        if (!rival || rival.pinned) continue;
+        // Raising Speed can overtake a rival that acted first. Drop
+        // a guessed Speed item even if the rival's set is known.
+        if (stat !== 'spe' || raced >= 2 || paceOf(trial, slot) !== 'early') continue;
         raced++;
+        if (slot.items.length && dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe &&
+            await tryChange(slot, { item: '' }, trial)) return [];
+        const rival = mover(d.expected, d);
+        if (!rival || rival.pinned) continue;
         const model = new Battle({ formatid });
         try { if (await tryRival(model, { ...step, rival })) return []; }
         finally { model.destroy(); }
