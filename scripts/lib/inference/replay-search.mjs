@@ -2458,6 +2458,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }).filter(({ slot: x, moves }) => x && !x.pinned && moves?.length);
     });
   };
+  const withRolls = ({ built }, rolls) => {
+    const { pins } = built;
+    const turns = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
+    return { built: { ...built, pins: { ...pins, turns, subs } } };
+  };
   const unhelped = new Map();
   const test = async (sets, base, retry, prior = base) => {
     if (options.keepAbilities?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
@@ -2560,6 +2565,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       from = followed.turn;
       latest = await test(sets, { built: { ...prior.built, pins: followed.pins } }, 'align');
       if (better(latest.score, drawn.score)) drawn = latest;
+    }
+    // A changed tie can move an earlier damage draw. A recovery
+    // several turns later can be the first line to distinguish it.
+    if (retry === 'speeds' && drawn.score[0] < prior?.score?.[0] && Number.isFinite(drawn.score[2]) && drawn.built.pins) {
+      const read = await hitsOf(drawn, difference(drawn));
+      const rolls = fittingRolls(read.lines, drawn.built.dice);
+      if (rolls) {
+        const again = await test(sets, withRolls(drawn, rolls), 'rolls');
+        if (better(again.score, drawn.score)) drawn = again;
+      }
     }
     // It can also put a Pokemon that never showed its choice out of place on a
     // turn the team before it got right: walk the choices of that turn. A spot
@@ -5767,8 +5782,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let d = difference(trial), read = await hitsOf(trial, d);
       const refused = new Set();
       for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
-        const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
-        const start = { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } };
+        const start = withRolls(trial, rolls);
         let again = await test(trial.sets, start, 'rolls');
         // The turn can also ask for them to be drawn anew with the rest of it.
         if (!better(again.score, trial.score)) {
@@ -6082,11 +6096,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 if (!fit.length || fit.unpaced || fit.unfit) continue;
                 const edited = await test(replace(trial.sets, slot, fit[0].patch), trial, 'speeds');
                 if (edited && reach(edited) || done()) return top;
-                // The new tie can move an earlier damage draw. A later
-                // recovery on an unchanged holder can be the first line
-                // that distinguishes the two rolls.
-                if (edited && edited.score[0] < d.turn && Number.isFinite(edited.score[2]) && readable(edited) &&
-                    (await otherRolls(edited, reach)).reached) return top;
               }
             }
             // Giving a target the Speed to beat an earlier holder
