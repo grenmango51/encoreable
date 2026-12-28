@@ -2060,12 +2060,12 @@ export function rememberEmptyHandlers(battle, verify) {
  */
 function drawsOf(trace, seg) {
   const rows = [];
-  for (const { i, from, to, value, mark, at, chance, chanceNum, noop } of trace || []) {
+  for (const { i, from, to, value, mark, at, chance, chanceNum, noop, preparing } of trace || []) {
     if (mark !== seg || from < 0) continue;
     const lo = to < 0 ? 0 : from;
     const hi = (to < 0 ? from : to) - 1;
     if (hi <= lo) continue;
-    rows.push({ i, lo, hi, value, at, chance: !!chance, chanceNum: chanceNum ?? null, noop: !!noop });
+    rows.push({ i, lo, hi, value, at, preparing, chance: !!chance, chanceNum: chanceNum ?? null, noop: !!noop });
   }
   return rows;
 }
@@ -3653,6 +3653,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   trace.push = row => push.call(trace, {
     ...row, at: battle.log.length,
     shuffle: !!battle.__rng?.shuffle,
+    preparing: battle.event?.id === 'ModifyMove',
     // An effect can reveal a random interval or a sample several turns
     // later. Its id only orders probes, never decides a die.
     effect: row.chance ? undefined : battle.effect?.id,
@@ -4906,7 +4907,10 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     const diff = run.diffs[0], blamed = all.find(d => reach(d) && wrong(d) && !run.steer.get(d.i).reps.length);
     // What a die after that one mends is a line further down (the next target of a spread move).
     if (diff && (common.directed === true ? !rawFixes.length && blamed && sameButHp(diff.expected, diff.actual) :
-      common.directed && !rawFixes.some(d => !blamed || d.i < blamed.i) && beyondDice(diff, Boolean(blamed)))) {
+      common.directed && !rawFixes.some(d => !blamed || d.i < blamed.i) && beyondDice(diff, Boolean(blamed)) &&
+      // The damage roll can be right for a different power selected
+      // while preparing the move. Try that draw before changing stats.
+      !(blamed && all.some(d => d.preparing && d.i < blamed.i && subs[d.i] === undefined && reach(d))))) {
       count('HP stops handed back after checking the roll');
       cut = 'probes';
       break;
@@ -5087,7 +5091,9 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
           // steer again from this probe and try the two pins together.
           // Two strikes can also need both pins changed: the first
           // has to leave a different exact HP for the next roll.
-          if ((draw.i === previous || common.state0.openSheet && wrong(draw) && draw.chance) && probes + 2 <= budget
+          // A new power can need a new damage roll in the same trial.
+          const prepared = draw.preparing && first?.expected?.startsWith('|-damage|') && sameButHp(first.expected, rec.diffs[0]?.actual);
+          if ((prepared || draw.i === previous || common.state0.openSheet && wrong(draw) && draw.chance) && probes + 2 <= budget
             && rec.score[0] === score[0] && rec.diffs[0]?.actual !== diff?.actual) {
             const next = { ...subs, [draw.i]: v };
             const flipped = await runTo(common, next, t, t);
