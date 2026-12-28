@@ -1512,6 +1512,22 @@ function widened(ratio, amount, hidden) {
   return [ratio, ratio * (ratio > 1 ? 1 + hidden / amount : 1 - hidden / (amount + hidden)), (1 + ratio) / 2];
 }
 
+// A broken Substitute can determine the recoil or drain, even when the
+// difference shows up only on a later heal. Try the maximum of its maker,
+// who may have passed it on to another occupant of the same position.
+function substituteMaker(diff, turns, who) {
+  const lines = turns[diff.turn];
+  for (let i = diff.index; i > 0; i--) {
+    const line = lines[i];
+    if (!line?.startsWith(`|-damage|${who}|`) && !line?.startsWith(`|-heal|${who}|`)) continue;
+    if (!['Recoil', 'drain'].includes(tagsOf(line).from)) continue;
+    const [, end, target, effect] = lines[i - 1].split('|');
+    if (end !== '-end' || effect !== 'Substitute') continue;
+    const before = [...turns.slice(0, diff.turn).flat(), ...lines.slice(0, i - 1)];
+    return before.findLast(l => l.startsWith(`|-start|${target.slice(0, 3)}:`) && l.split('|')[3] === effect)?.split('|')[2];
+  }
+}
+
 // Whom the recoil of a knockout goes by: it is a share of the HP that one had left.
 function felled(diff, turns) {
   const last = tagsOf(diff.expected).from === 'Recoil' && turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|-damage|'))?.split('|');
@@ -6098,6 +6114,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // What was announced may have been guessed for an earlier amount, which
       // then needs other stats.
       if (chaining && await chase(undone.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1).slice(0, 8))) break experiments;
+      if (Number.isFinite(best.score[2]) && ['-heal', '-damage'].includes(want[1])) {
+        const maker = substituteMaker(diff, turns, want[2]);
+        const slot = maker && shownBy(maker);
+        if (slot && !slot.pinned && !slot.max) {
+          const set = best.sets[slot.s][slot.i];
+          for (let i = 0; i <= 8; i++) {
+            const evs = invest(set.evs, 'hp', Math.round(training.cap * i / 8), training.budget);
+            if (await tryChange(slot, { evs })) break experiments;
+          }
+        }
+      }
       // A small residual discrepancy can be the first visible sign
       // that two otherwise indistinguishable HP maxima differ. Nearby
       // maxima come from the simulator, including at a zero HP spend:
