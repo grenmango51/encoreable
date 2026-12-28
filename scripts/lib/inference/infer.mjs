@@ -3287,23 +3287,6 @@ function recordMoveEvent(info, role, move, dex = null) {
   }
 }
 
-function effectMatchesDirectLooked(dex, field, val, looked) {
-  if (!looked || !looked.size) return false;
-  if (!val) return true;
-  const eff = field === 'item' ? dex.items.get(val) : dex.abilities.get(val);
-  if (!eff?.exists) return false;
-  if (looked.has(`#${field}:${eff.id}`)) return true;
-  const checkObj = (obj) => {
-    if (!obj) return false;
-    for (const k of Object.keys(obj)) {
-      if (!k.startsWith('on') || k.length <= 2) continue;
-      if (looked.has(k.slice(2))) return true;
-    }
-    return false;
-  };
-  return checkObj(eff) || checkObj(eff.condition);
-}
-
 function stage2ARefutable(dex, field, val, looked) {
   if (field !== 'item' || !val) return true;
   const item = dex.items.get(val);
@@ -3499,7 +3482,7 @@ function refuteClosedEquipment({
     : null);
   const isPriorityItem = (val, looked, priorItems) => {
     const id = toID(val);
-    return Boolean(priorItems?.has(id) || (formatItemFreq.get(id) || 0) > 0 || effectMatchesDirectLooked(dex, 'item', val, looked));
+    return Boolean(priorItems?.has(id) || (formatItemFreq.get(id) || 0) > 0 || effectMatchesLooked(dex, 'item', val, looked, { direct: true }));
   };
 
   // The budget grows with the question: a run per value a slot's handlers
@@ -3795,27 +3778,6 @@ function refuteClosedEquipment({
 
     const baseIsInert = !baseVal || inertSet.has(toID(baseVal));
 
-    // Order refutable (log-emitting / choice-disabling / state-mutating) items
-    // ahead of pure numeric modifiers, and prioritize items from the format's
-    // starting guesses so budget caps never starve common refutable items.
-    const priorItems = field === 'item' ? priorItemsOf(s, i) : null;
-    const orderedList = field === 'item' ? curList.slice().sort((a, b) => {
-      const ra = stage2ARefutable(dex, field, a, looked) ? 0 : 1;
-      const rb = stage2ARefutable(dex, field, b, looked) ? 0 : 1;
-      if (ra !== rb) return ra - rb;
-      if (priorItems) {
-        const pa = priorItems.get(toID(a)) ?? 1e6;
-        const pb = priorItems.get(toID(b)) ?? 1e6;
-        if (pa !== pb) return pa - pb;
-      }
-      if (formatItemFreq.size) {
-        const fa = formatItemFreq.get(toID(a)) || 0;
-        const fb = formatItemFreq.get(toID(b)) || 0;
-        if (fa !== fb) return fb - fa;
-      }
-      return 0;
-    }) : curList;
-
     const refutedIds = new Set();
     const comboBlocked = [];
     const runValues = (values, capOverride = null) => {
@@ -3925,18 +3887,33 @@ function refuteClosedEquipment({
       if (kept.length) survMap.set(pid, kept);
     };
 
-    const isEntryItem = val => {
-      if (!val) return false;
-      const it = dex.items.get(val);
-      return Boolean(it?.exists && (typeof it.onStart === 'function' || typeof it.onSwitchIn === 'function'
-        || typeof it.onTerrainChange === 'function' || typeof it.onDisableMove === 'function'));
-    };
-    const priorityList = field === 'item' ? orderedList.filter(v => isPriorityItem(v, looked, priorItems)) : orderedList;
-    const entryList = field === 'item' ? priorityList.filter(isEntryItem) : [];
-    const restPriorityList = field === 'item' ? priorityList.filter(v => !isEntryItem(v)) : priorityList;
-    const tailList = field === 'item' ? orderedList.filter(v => !isPriorityItem(v, looked, priorItems)) : [];
+    if (field === 'ability') return { runAll: () => runValues(curList) };
+
+    // Read each item's callbacks once to rank it. Keep the same stable
+    // order within all three passes, even where the budget ends early.
+    const priorItems = priorItemsOf(s, i);
+    const ranked = curList.map(val => {
+      const id = toID(val);
+      return {
+        val,
+        refutable: stage2ARefutable(dex, field, val, looked),
+        prior: priorItems?.get(id) ?? 1e6,
+        frequency: formatItemFreq.get(id) || 0,
+      };
+    });
+    ranked.sort((a, b) => b.refutable - a.refutable || a.prior - b.prior || b.frequency - a.frequency);
+    const entryList = [], restPriorityList = [], tailList = [];
+    for (const { val } of ranked) {
+      if (!isPriorityItem(val, looked, priorItems)) {
+        tailList.push(val);
+        continue;
+      }
+      const it = val && dex.items.get(val);
+      if (it?.exists && (typeof it.onStart === 'function' || typeof it.onSwitchIn === 'function'
+        || typeof it.onTerrainChange === 'function' || typeof it.onDisableMove === 'function')) entryList.push(val);
+      else restPriorityList.push(val);
+    }
     return {
-      runAll: () => runValues(orderedList),
       runEntry: () => { if (entryList.length) runValues(entryList); },
       runPriority: () => runValues(restPriorityList),
       runComboRetry: () => {
