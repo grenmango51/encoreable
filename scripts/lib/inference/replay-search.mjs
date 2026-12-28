@@ -5160,8 +5160,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // a guessed Speed item even if the rival's set is known.
         if (stat !== 'spe' || raced >= 2 || paceOf(trial, slot) !== 'early') continue;
         raced++;
-        if (slot.items.length && dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe &&
-            await tryChange(slot, { item: '' }, trial)) return [];
+        if (slot.items.length && dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) {
+          const freed = !done() && await test(replace(trial.sets, slot, { item: '' }), trial);
+          if (freed && better(freed.score, next.score)) next = freed;
+          // The order can now be right but the new nature changed an
+          // earlier hit. Refit it without giving up the nature again.
+          if (freed && !further() && readable(freed)) await solveHits(freed, [[false, true], [true, true]], slot);
+          if (further()) return [];
+        }
         const rival = mover(d.expected, d);
         if (!rival || rival.pinned) continue;
         const model = new Battle({ formatid });
