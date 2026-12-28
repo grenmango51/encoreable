@@ -5759,8 +5759,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       try {
         if (!read.hits.length) return;
-        // The answers before it were asked for with more to suit. One that fits every hit
-        // as they are is worth its trial.
         // A typed move can keep the last HP IV out of reach. If the
         // highest maximum fits every recovery and fixed hit, refit the
         // earlier attacks with that maximum and a compatible IV pattern.
@@ -5783,6 +5781,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
           }
         }
+        // The answers before it were asked for with more to suit. One that fits every hit
+        // as they are is worth its trial.
         const asIs = fit(read.hits);
         if (!asIs.off) {
           const first = asIs.sets !== start.sets && (read.lines.some(line => line.equal)
