@@ -623,6 +623,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         continue;
       }
       found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, computed: hit.computed, target: owners.get(hit.target), max: hit.max,
+        // The trial needed a survival effect. In the replay the
+        // target lived through that same hit without one.
+        held: line.held === 'here' && is[1] > 0,
         raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown

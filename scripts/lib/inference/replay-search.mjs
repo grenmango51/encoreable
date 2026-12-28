@@ -2763,6 +2763,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const keptAway = async (slot, trial) => {
       const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       const d = difference(trial), actors = actorsOf(d);
+      // An ability explaining the later effectiveness can bring
+      // out an earlier survival effect. Try a smaller hit with
+      // the new ability before giving it up.
+      if (d.turn < diff.turn && d.expected?.startsWith('|-damage|') && /^\|-(?:activate|ability|enditem)\|/.test(d.actual) &&
+          [diff.expected, diff.actual].some(l => /^\|-(?:resisted|supereffective|immune)\|/.test(l))) {
+        await solveHits(trial);
+        if (further()) return true;
+      }
       // An ability can leave the hit unchanged until a teammate also
       // has an ability it asks about. The teammate may since have left.
       const changed = validator.dex.abilities.get(trial.sets[slot.s][slot.i].ability);
@@ -5132,18 +5140,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await placed(step);
           if (further()) return [];
         }
-        // A Speed that is its best stat can put it ahead of one it moved after, which then
-        // had an item for it (Choice Scarf).
+        // Raising Speed can overtake a rival that acted first.
+        // Try its Speed abilities as well as items and refit the hit.
         const rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
         if (!rival || rival.pinned) continue;
         raced++;
-        for (const item of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
-          const paced = !done() && await test(replace(trial.sets, rival, { item }), trial);
-          if (!paced) continue;
-          if (better(paced.score, next.score)) next = paced;
-          if (further()) return [];
-          if (readable(paced)) made.push({ trial: paced, moved: [...step.moved, `${rival.side}:${rival.i}:item`] });
-        }
+        const model = new Battle({ formatid });
+        try { if (await tryRival(model, { ...step, rival })) return []; }
+        finally { model.destroy(); }
       }
       // The hits and the order it moved in can need others to change along with it.
       if (!further()) await solveHits();
@@ -6066,7 +6070,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // One that goes by the user's HP has no roll to read a direction from.
             const [want, got] = [d.expected, d.actual].map(line => parseFloat(String(line).split('|')[3]));
             // A heal by a stat or by another one's maximum has none either.
-            const at = hitAt(d), missed = at?.weighed !== undefined ? at.weighed !== null && { more: at.weighed } :
+            const at = hitAt(d), missed = at?.held ? { more: false } : at?.weighed !== undefined ? at.weighed !== null && { more: at.weighed } :
               at?.leaves !== undefined || at?.gained ? want !== got && { more: want < got === !at.gained } : missedHit(trial, d, turns, slots);
             const back = !(missed && hitAt(d)) && hitBefore(d, turns, slots);
             const hit = hitAt(back ? back.diff : d);
