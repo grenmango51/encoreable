@@ -4069,12 +4069,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // A replay can also stop on a turn whose replacements were never chosen - a
     // forfeit, the timer - and a last turn that printed everything it shows is
     // reproduced, whatever the simulator is still waiting for.
-    let found = firstDivergence(wantHard, gotHard);
-    const announced = abilityTurns.get(segments[k]);
-    if (!found && announced) {
+    const divergence = lines => {
+      const found = firstDivergence(wantHard, lines);
+      const announced = abilityTurns.get(segments[k]);
+      if (found || !announced) return found;
       const wrong = abilityDifference(announced, onChannel(slice, -1));
-      if (wrong) found = { index: wantHard.length, expected: wrong.expected, actual: wrong.actual || '' };
-    }
+      return wrong ? { index: wantHard.length, expected: wrong.expected, actual: wrong.actual || '' } : found;
+    };
+    const found = divergence(gotHard);
     const early = found && found.index < gotHard.length ? found : null;
     const finished = !found && !cutEarly && k === segments.length - 1;
     // `cap` marks a turn our own guard gave up on, which no refusal decided.
@@ -4082,35 +4084,41 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       ? (early || { index: -1, prefix: gotHard.length, expected: state.unsatisfied, actual: '',
         ...(state.refused?.length ? { refused: state.refused, accepted: state.accepted, locked: state.locked } : {}), ...(state.cap ? { cap: state.cap } : {}) }) : found;
 
-    if (diff && state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
     if (reading && (state.unsatisfied || (variant && unseen !== (radices?.[k] || 0)))) reading = false;
-    if (reading && diff) {
-      const other = firstDivergence(wantHard, pastHp(wantHard, gotHard));
-      if (other) {
-        ahead = { badTurn: k, diffs: [{ turn: k, ...other }], inputLog: [...battle.inputLog], rawLog: [...battle.log], trace: [...trace] };
-        reading = false;
-      }
-    }
     if (diff) {
-      const [, kind, who, hp] = String(diff.actual || '').split('|');
-      const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
-      // A hit one side was held at 1 HP through is still a hit of another size. One
-      // held only in the trial, by what the replay never shows, is not about size,
-      // unless that Pokemon can have nothing else.
-      const [real, tried] = [wantHard, gotHard].map(lines => diff.index >= 0 && heldHit(lines, diff.index));
-      const certain = held => {
-        // The matching single-turn announcement already identifies the
-        // effect even when only the trial hit triggered its activation.
-        if (diff.actual.startsWith('|-activate|') &&
-            wantHard.slice(0, diff.index).includes(diff.actual.replace('|-activate|', '|-singleturn|'))) return true;
-        const bearer = battle.sides.flatMap(side => side.active).find(p => p && held.split('|')[2] === `${p.side.id}${'abc'[p.position]}: ${p.name}`);
-        return bearer && (guessed && !guessed.includes(bearer.side.id) ||
-          diff.actual.startsWith('|-ability|') && new Set(Object.values(bearer.baseSpecies.abilities)).size === 1);
+      // The tolerant prefix and a fresh lookahead must describe the
+      // same stop, including a refused move or damage beyond a knockout.
+      const describe = (diff, lines) => {
+        if (state.disabled && !diff.refused) diff.refused = state.disabled.map(p => `${p.side.id}:${slotOf(p.side, p)}`);
+        const [, kind, who, hp] = String(diff.actual || '').split('|');
+        const over = kind === '-damage' && hp === '0 fnt' && excess.findLast(x => x.who === who);
+        // A hit one side was held at 1 HP through is still a hit of another size. One
+        // held only in the trial, by what the replay never shows, is not about size,
+        // unless that Pokemon can have nothing else.
+        const [real, tried] = [wantHard, lines].map(lines => diff.index >= 0 && heldHit(lines, diff.index));
+        const certain = held => {
+          // The matching single-turn announcement already identifies the
+          // effect even when only the trial hit triggered its activation.
+          if (diff.actual.startsWith('|-activate|') &&
+              wantHard.slice(0, diff.index).includes(diff.actual.replace('|-activate|', '|-singleturn|'))) return true;
+          const bearer = battle.sides.flatMap(side => side.active).find(p => p && held.split('|')[2] === `${p.side.id}${'abc'[p.position]}: ${p.name}`);
+          return bearer && (guessed && !guessed.includes(bearer.side.id) ||
+            diff.actual.startsWith('|-ability|') && new Set(Object.values(bearer.baseSpecies.abilities)).size === 1);
+        };
+        const plain = (line, held) => /^\|-damage\|[^|]+\|[^|]+$/.test(line || '') && line.split('|')[2] === held.split('|')[2];
+        const hit = real && plain(diff.actual, real) ? { expected: real } :
+          tried && plain(diff.expected, tried) && (segments.some(lines => lines.includes(diff.actual)) || certain(tried)) ? { actual: tried } : null;
+        return { turn: k, ...diff, ...(over && { over: over.hp / over.max }), ...(hit && { hit }) };
       };
-      const plain = (line, held) => /^\|-damage\|[^|]+\|[^|]+$/.test(line || '') && line.split('|')[2] === held.split('|')[2];
-      const hit = real && plain(diff.actual, real) ? { expected: real } :
-        tried && plain(diff.expected, tried) && (segments.some(lines => lines.includes(diff.actual)) || certain(tried)) ? { actual: tried } : null;
-      diffs.push({ turn: k, ...diff, ...(over && { over: over.hp / over.max }), ...(hit && { hit }) });
+      if (reading) {
+        const lines = pastHp(wantHard, gotHard);
+        const other = divergence(lines);
+        if (other) {
+          ahead = { badTurn: k, diffs: [describe(other, lines)], inputLog: [...battle.inputLog], rawLog: [...battle.log], trace: [...trace] };
+          reading = false;
+        }
+      }
+      diffs.push(describe(diff, gotHard));
       badTurn = k;
       targetRead = targetsWatched ? [...curTargetRead.entries()] : null;
       if (!tolerant) break;
