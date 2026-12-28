@@ -6688,7 +6688,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // spread first when another hit will need that same spread.
           if (chaining && training.evs && !shownBy(want[2])?.pinned &&
               turns.slice(diff.turn + 1).some(lines => lines.some(l => l.startsWith(`|-damage|${want[2]}|`) && !tagsOf(l).from)) &&
-              await chase(undefined, 1)) break experiments;
+              await chase(undefined, 2)) break experiments;
           for (let lo = 1, hi = 254; lo <= hi && !done();) {
             const happiness = (lo + hi) >> 1;
             const played = await test(replace(best.sets, slot, { happiness }), best);
