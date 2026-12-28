@@ -99,14 +99,15 @@ function announced(lines) {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
     // Before d12b9c1e9 an already trapped user got just the zero
     // boosts. Today the refused volatile also prints a failure.
+    // Some old logs omit the timestamps altogether.
     if (line.startsWith('|move|') && user === target && lines[i + 1]?.startsWith(`|-boost|${user}|`) &&
-        lines[i + 1].endsWith('|0') && playedBefore(lines, Date.UTC(2026, 9, 16, 19, 30, 44))) {
+        lines[i + 1].endsWith('|0') && playedBefore(lines, Date.UTC(2026, 9, 16, 19, 30, 44)) !== false) {
       const action = Dex.moves.get(move);
       if (action.target === 'self' && action.boosts && action.volatileStatus && action.onTry && action.condition?.onStart) {
         const stats = Object.keys(action.boosts);
         if (stats.every((s, j) => lines[i + 1 + j] === `|-boost|${user}|${s}|0`) &&
             lines.slice(0, i).findLast(l => l === `|-activate|${user}|trapped` ||
-              /^\|(?:switch|drag)\|/.test(l) && l.split('|')[2] === user) === `|-activate|${user}|trapped`) {
+              /^\|(?:switch|drag|faint|replace)\|/.test(l)) === `|-activate|${user}|trapped`) {
           failedAt = i + stats.length;
           return [`|move|${user}|${move}||[still]`];
         }

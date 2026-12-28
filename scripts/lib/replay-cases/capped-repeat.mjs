@@ -13,6 +13,8 @@ export default ({ played }) => {
   const then = today.with(at, '|move|p1a: Smeargle|No Retreat|p1a: Smeargle').toSpliced(at + 6, 1);
   assert.deepEqual(inTodaysLines(today), today);
   assert.deepEqual(inTodaysLines(then), today);
+  const undated = lines => lines.filter(line => !line.startsWith('|t:|'));
+  assert.deepEqual(inTodaysLines(undated(then)), undated(today));
   const later = then.with(0, '|t:|' + Date.parse('2026-10-17') / 1000);
   assert.deepEqual(inTodaysLines(later), later);
 };
