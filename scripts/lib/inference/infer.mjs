@@ -1307,6 +1307,7 @@ function baselineClosedReplay(formatid, built, sets, observed, channel, known) {
   };
   const recordMonState = (info, mon) => {
     if (!info || !mon) return;
+    if (mon.isActive) info.lastTurn = mon.battle.turn;
     if (mon.status && !info.seenStatuses.has(mon.status)) info.seenStatuses.add(mon.status);
     const vols = mon.volatiles;
     if (vols) {
@@ -4223,7 +4224,7 @@ function natureReader(dex, id) {
 
 async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, cache = new Map(), simCache, disguiseCandidates, deadline,
-  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null, focusSet = null,
+  eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null, focusSet = null, beforeTurn,
 }) {
   const kn = cloneKnowledge(baseKnowledge);
   let cutShort = false;
@@ -4235,7 +4236,7 @@ async function settleClosedFocus({
     if (pass > 0 && (Date.now() >= deadline || readingEvents() >= eventDeadline)) break;
     const basePass = await readEvidence({
       inputLog, observed, channel, knowledge: kn, cache, simCache, record: false,
-      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates, focusSet,
+      joints: false, hidden: activeHidden, natureHits: { project: focusId || true }, disguiseCandidates, focusSet, beforeTurn,
     });
     orders = basePass.orders || [];
     let moved = false;
@@ -4276,7 +4277,7 @@ async function settleClosedFocus({
         passKn.set(id, sub);
         const { pass: subPass } = await readNature(nat, sub, () => readEvidence({
           inputLog, observed, channel, knowledge: passKn, cache, simCache, record: false,
-          joints: false, hidden: activeHidden, natureHits: id, natureOf: id, disguiseCandidates, focusSet,
+          joints: false, hidden: activeHidden, natureHits: id, natureOf: id, disguiseCandidates, focusSet, beforeTurn,
         }));
         const r = subPass.recs.find(x => x.id === id);
         if (r && intersectKnowledge(sub, r.keys, r.flat, r.ties)) {
@@ -5657,6 +5658,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
+          // A verified prefix can suffice for a single holder. Stop
+          // after its last active turn in the rebuild, even if a later
+          // interaction might narrow its spread further.
+          const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
+          const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
           let union = task.union;
           while (groups.length) {
             const { item, pool } = groups.shift();
@@ -5674,9 +5680,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               hidden = prunedHiddenOf(candSets, pid, true);
               if (abilities) hidden[pid] = { abilities };
             }
+            if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
             });
             if (!withinGroups()) break targets;
             // As in the single-class pass, a completed empty prefix
