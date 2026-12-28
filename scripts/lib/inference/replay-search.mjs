@@ -4712,17 +4712,39 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // An Encore before it acts puts another move in the place of the one it had chosen.
       const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
       // A check before execution can open the trial action before the move itself.
-      if (!last?.exists || !opensMoveAct(d.actual) || !optional.length || slot.pinned ||
+      if (!last?.exists || !opensMoveAct(d.actual) || !set || slot.pinned ||
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
       // A nominally slower choice can be disabled. Use the priorities
       // Showdown gave the moves available at this request.
       const actor = `${slot.side}:${identSlot(got[2])}`;
-      const lowestOf = trial => trial.built.variantsTried?.hidden.find(p => p.key === actor)?.lowest;
-      const lowest = lowestOf(base);
+      const requestOf = trial => trial.built.variantsTried?.hidden.find(p => p.key === actor);
+      const { lowest, disabled } = requestOf(base) || {};
       if (lowest == null) return false;
       const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
+      // A disabled move can have a powered alternative. A knockout
+      // before it acts hides both the choice and the crystal.
+      if (slot.items.length && lowest > latest && disabled?.length) {
+        for (const id of disabled) {
+          if (place(dex.moves.get(id)) > latest) continue;
+          for (const { item } of zMoveOptions(formatid, set.species, null, id)) {
+            if (item === set.item || !canHold(validator, set, dex.items.get(item))) continue;
+            const trial = !done() && await test(replace(base.sets, slot, { item }), base);
+            if (!trial) continue;
+            if (better(trial.score, next.score)) next = trial;
+            if (further()) return true;
+            // A powered choice can restore the priority bracket but
+            // still go first. Refit the order with the crystal held.
+            if (requestOf(trial)?.lowest <= latest) {
+              await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:item`] });
+              if (further()) return true;
+              break;
+            }
+          }
+        }
+      }
+      if (!optional.length) return false;
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
         if (place(move) < lowest && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
@@ -4737,7 +4759,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const moved = [`${slot.side}:${slot.i}:swap`, ...(item === set.item ? [] : [`${slot.side}:${slot.i}:item`])];
           if (!further()) await inPlace(model, { trial, moved });
           if (further()) return true;
-          if (lowestOf(trial) <= place(move)) break;
+          if (requestOf(trial)?.lowest <= place(move)) break;
         }
       }
       return false;
