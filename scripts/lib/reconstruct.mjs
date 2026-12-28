@@ -691,7 +691,17 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
       const rParts = String(rawLines[i] || '').split('|');
       const rMatch = /^(p[1-4])[a-d]: (.+)$/.exec(rParts[2] || '');
       const shownName = rMatch ? rMatch[2] : realName;
-      if (disguisedAs !== shownName && !(mayBeVisible && shownName === realName)) return false;
+      if (disguisedAs !== shownName) {
+        if (shownName !== realName) return false;
+        // Suppression can already apply when both leads enter, before
+        // either announces its ability. A later disguise still matters.
+        for (let j = i + 1; !mayBeVisible && j < unmaskedLines.length; j++) {
+          const line = unmaskedLines[j];
+          if (/^\|(?:turn|upkeep|move|cant)\b/.test(line)) break;
+          if (/^\|-ability\|[^|]*\|Neutralizing Gas(?:\||$)/.test(line)) mayBeVisible = true;
+        }
+        if (!mayBeVisible) return false;
+      }
     }
   }
   return true;
