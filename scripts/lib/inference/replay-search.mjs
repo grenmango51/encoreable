@@ -5204,7 +5204,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         } finally { model.destroy(); }
         if (!Number.isFinite(free.score[2])) continue;
-        const { hints, equipment } = await inspectStats(free);
+        const { hints, readings, equipment } = await inspectStats(free);
         if (order === 'repair' && !training.evs) {
           const targets = [refused, ...hints.map(h => h.slot)];
           const limit = work.passes + 72 * budgetScale;
@@ -5239,6 +5239,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           const reads = equipment.get(id);
           const previous = best.sets[refused.s][refused.i].item;
+          // A guessed lock can stand in for two smaller boosts. Ask
+          // Showdown which other items and abilities changed this hit.
+          if (training.evs && dex.items.get(previous).isChoice && refused.abilities.length > 1) {
+            const miss = difference(free), hit = missedHit(free, miss, turns, slots);
+            const read = hit && readings(hit.target).find(x => x.by === refused);
+            if (read) {
+              const names = [...askedItems(refused, reads?.get(read.at))].filter(name => !dex.items.get(name).isChoice);
+              const [held, innate] = await timesOf(free, [
+                { slot: refused, field: 'item', names }, { slot: refused, field: 'ability', names: refused.abilities },
+              ], miss.turn, at => at === read.at);
+              for (const [ability, factor] of innate[0]?.weights || []) {
+                if ((factor > 1) !== hit.more) continue;
+                for (const [item, weight] of held[0]?.weights || []) {
+                  if (done()) return true;
+                  if ((weight > 1) !== hit.more) continue;
+                  for (const spread of ends) if (await tryChange(refused, { item, ability, ...spread }, free)) return true;
+                }
+              }
+            }
+          }
           const items = new Set(['', ...refused.items, ...refused.extraItems(reads, previous).slice(0, 8),
             ...refused.extraItems(reads).slice(0, 20)]);
           // A different item on the actor can support the earlier
