@@ -14155,6 +14155,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const held = [...new Set([battle.activeMove, entered.state, ...frame.args])]
       .filter(x => x && typeof x === 'object' && !Object.isFrozen(x) && (isPlain(x) || x.effectType === 'Move'))
       .map(x => keep(x, 2));
+    // A whole action can run past the HP change under study and
+    // cure teammates the ordinary field snapshot does not cover.
+    if (entered.queue) for (const side of battle.sides) {
+      for (const p of side.pokemon) if (!side.active.includes(p)) held.push(keep(p, 3, POKEMON_SHALLOW));
+    }
     const formeNow = entered.holder ? snapForme(entered.holder) : null;
     if (entered.holder) {
       // Under an ability asked in place of the rebuild's (`withHidden`), the
