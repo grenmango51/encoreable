@@ -6080,6 +6080,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 if (!fit.length || fit.unpaced || fit.unfit) continue;
                 const edited = await test(replace(trial.sets, slot, fit[0].patch), trial, 'speeds');
                 if (edited && reach(edited) || done()) return top;
+                // The new tie can move an earlier damage draw. A later
+                // recovery on an unchanged holder can be the first line
+                // that distinguishes the two rolls.
+                if (edited && edited.score[0] < d.turn && Number.isFinite(edited.score[2]) && readable(edited) &&
+                    (await otherRolls(edited, reach)).reached) return top;
               }
             }
             // Giving a target the Speed to beat an earlier holder
