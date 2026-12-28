@@ -342,6 +342,21 @@ function waited(lines) {
       const told = lines.slice(i, end);
       if (handed(told[1])) told.push(...told.splice(1, 1));
       i = end - 1;
+      // Before 7bb2fd186 each hit announced its own copy. Today the
+      // same activation prints one total per stat, in first-seen order.
+      const prior = item === 'Opportunist' && held.find(x => x.told[0] === told[0]);
+      if (prior) {
+        const boosts = [...prior.told.slice(1), ...told.slice(1)];
+        if (boosts.every(line => /^\|-boost\|[^|]+\|\w+\|\d+$/.test(line))) {
+          const totals = new Map();
+          for (const line of boosts) {
+            const key = line.slice(0, line.lastIndexOf('|'));
+            totals.set(key, (totals.get(key) || 0) + Number(line.slice(key.length + 1)));
+          }
+          prior.told = [told[0], ...Array.from(totals, ([key, amount]) => `${key}|${amount}`)];
+          continue;
+        }
+      }
       if (Dex.items.get(item).onStart) {
         const at = onReceipt(out, lines, end, holder, item);
         if (at >= 0) {
