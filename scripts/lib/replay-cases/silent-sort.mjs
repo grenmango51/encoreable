@@ -9,10 +9,11 @@ const { Battle } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played, searchReplay }) => {
   // The first field sort has Incineroar between the Primarina, but
-  // all three are at full HP. Only the next turn shows who moves first.
+  // all three are at full HP. Other effects name both holders
+  // later. Only the next turn shows who moves first.
   const play = spe => played('gen9doublesou', [
-    [{ species: 'Primarina', ability: 'Torrent', evs: { hp: 4, spe }, moves: ['Protect', 'Calm Mind'] },
-      { species: 'Incineroar', ability: 'Blaze', evs: { spe: 4 }, moves: ['Roar'] }],
+    [{ species: 'Primarina', ability: 'Torrent', item: 'Black Sludge', evs: { hp: 4, spe }, moves: ['Protect', 'Calm Mind'] },
+      { species: 'Incineroar', ability: 'Blaze', item: 'Toxic Orb', evs: { spe: 4 }, moves: ['Roar'] }],
     [{ species: 'Primarina', ability: 'Torrent', evs: { spe: 8 }, moves: ['Calm Mind'] },
       { species: 'Rillaboom', ability: 'Grassy Surge', moves: ['Swords Dance'] }],
   ], ['team 12', 'team 12'], [['move 1, move 1 1', 'move 1, move 1'], ['move 2, move 1 1', 'move 1, move 1']], 0);
