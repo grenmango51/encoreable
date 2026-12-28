@@ -3006,8 +3006,11 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
         st.draws === i + 1 && items[faceOf(i)] === sampled) {
       const now = standing();
       const line = now?.wantHard[now.from];
-      if (line?.startsWith('|move|') && tagsOf(line).from === 'move: ' + frame.preMove.name) {
-        const [, , actor, name] = line.split('|');
+      // A refused call names its selection on the cant line instead.
+      const refused = line?.startsWith('|cant|') && line.split('|')[4];
+      if (refused || line?.startsWith('|move|') && tagsOf(line).from === 'move: ' + frame.preMove.name) {
+        const [, , actor, shown] = line.split('|');
+        const name = refused || shown;
         const user = battle.activePokemon;
         // A call with the power of a crystal names the Z-Move that the one it calls becomes: a
         // face for each power that this one can have then.
