@@ -9808,6 +9808,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
+  // Attribute only the original species' own ability. A copied
+  // ability has no slot in this species map, even with the same name.
+  function abilityIndex(owner, prep) {
+    const p = owner.pokemon;
+    if (moved(p) || p.species !== battle.dex.species.get(p.set.species)) return -1;
+    const original = hiddenSlots.find(s => s.kind === 'ability' && s.rec === owner);
+    const slot = original?.bySpecies.get(p.species);
+    return slot && slot.ids.length === original.ids.length ? prep.slots.indexOf(slot) : -1;
+  }
+
+  function keepAbilities(owner, ids, fits) {
+    // A single supporting assignment suffices, including an inert
+    // default shared by several abilities. An unasked id stays open.
+    const supported = id => fits.get(id) ?? fits.get('');
+    if (supported(toID(owner.pokemon.set.ability))) {
+      for (const id of ids) if (supported(id) === false) (owner.refusedAbilities ||= new Set()).add(id);
+    }
+  }
+
   const statRoom = { defence: 350_000, attack: 200_000 };
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
@@ -10165,17 +10184,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const axis = first.natureAxis;
       let natureAxis = null;
       if (sameAxes && axis && changes.every(c => sameStat(axis, c.natureAxis))) {
-        // An exact recipient can also distinguish the attacker's
-        // abilities. Only its original species' own slot carries this
-        // identity. A copied ability has no entry in its species map.
-        let ability = -1;
-        if (ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
-            !moved(source) && source.species === battle.dex.species.get(source.set.species) &&
-            changes.every(c => c.natureAxis.support.size)) {
-          const originalSlot = hiddenSlots.find(s => s.kind === 'ability' && s.rec === original.S);
-          const slot = originalSlot?.bySpecies.get(source.species);
-          if (slot && slot.ids.length === originalSlot.ids.length) ability = prep.slots.indexOf(slot);
-        }
+        const ability = ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
+          changes.every(c => c.natureAxis.support.size) ? abilityIndex(original.S, prep) : -1;
         const support = changes.flatMap((c, i) => ability < 0 ? [...c.natureAxis.support] :
           Array.from(c.natureAxis.support, ([g, row]) => [g, row, runs[i][0][ability][1]]));
         natureAxis = { ...axis, support, abilities: prep.slots[ability]?.ids };
@@ -12027,14 +12037,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (losses?.size) natureHits.holdDamage(battle, dep, held, losses, attack);
-    if (fits) {
-      // A single supporting assignment suffices, including an inert
-      // default shared by several abilities. An unasked id stays open.
-      const supported = id => fits.get(id) ?? fits.get('');
-      if (supported(toID(dep.owner.pokemon.set.ability))) {
-        for (const id of abilities) if (supported(id) === false) (dep.owner.refusedAbilities ||= new Set()).add(id);
-      }
-    }
+    if (fits) keepAbilities(dep.owner, abilities, fits);
     const masks = dep.owner.natureSupport ||= new Map();
     for (const nature of dep.owner.kn.natures.keys()) {
       if (!masks.has(nature)) masks.set(nature, {});
@@ -12788,6 +12791,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Once some assignment covers it, another can add no support to
     // this stat value. A knockout can cover every possible start too.
     const loss = !knockout && reader.exactLoss?.(target);
+    const ability = loss > 0 ? abilityIndex(participant, prep) : -1;
+    const fits = ability < 0 ? null : new Map();
     // When keeping the item too, only an assignment with that
     // same item can cover its row.
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
@@ -12807,7 +12812,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       budget.skipped = true;
       return false;
     };
-    const table = previous => (_, inputs, ask) => {
+    const table = (previous, id) => (_, inputs, ask) => {
       if (fixedDamage) {
         if (inputs.length) throw UNRESOLVED_DRY;
         return new Map([[null, ask([])]]);
@@ -12818,7 +12823,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const rows = new Map();
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
-        if (!verifying && covered(previous?.get(value))) continue;
+        if (!verifying && covered(previous?.get(value))) {
+          // A different ability may already have covered this stat.
+          // Skipping the row cannot rule out the current ability.
+          fits?.set(id, true);
+          continue;
+        }
         if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
           if (!budget.rows) {
@@ -12849,7 +12859,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const item = holder >= 0 ? assign[holder][1] : null;
       if (item !== null && !verifying && !amounts.has(item)) amounts.set(item, new Map());
       const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
-      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous), reader, standing);
+      const id = fits && assign[ability][1];
+      if (fits && !verifying && !fits.has(id)) fits.set(id, false);
+      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, id), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
@@ -12874,6 +12886,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             throw new Error(`VERIFY_HIDDEN changed a stored stat row for ${participant.id} at ${battle.log.length}`);
           }
         } else {
+          if (fits && all.has(loss)) fits.set(id, true);
           if (item !== null) {
             const values = amounts.get(item);
             if (!values.has(value)) values.set(value, new Set(all));
@@ -12925,10 +12938,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (fixedDamage) return reader.fixedDamage(hit, aggregate.get(null));
+    const onLoss = fits && (losses => {
+      if (losses.size === 1 && losses.has(loss)) keepAbilities(participant, prep.slots[ability].ids, fits);
+    });
     return reader.damage(hit, [input], ([value]) => {
       if (!aggregate.has(value)) throw UNRESOLVED_DRY;
       return [...aggregate.get(value)];
-    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, budget.skipped || budget === forStanding);
+    }, amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null, budget.skipped || budget === forStanding, onLoss);
   }
 
   // Keep the original amount as well as every returned amount across
