@@ -36,6 +36,13 @@ const better = (x, y) => {
 const level = (x, y) => [0, 1, 2].every(i => x[i] === y[i]);
 
 const sameMove = (want, got) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]);
+// A changed Speed tie can shift a draw even when the same actor
+// still moves first. A different actor needs another order instead.
+export function redrawAfterSpeed({ expected, actual }) {
+  const lines = [expected, actual];
+  return sameMove(...lines.map(line => String(line).split('|'))) ||
+    !lines.every(line => opensMoveAct(line) || String(line).startsWith('|switch|'));
+}
 const failedOnlyIn = (got, want) => sameMove(want, got) && got.includes('[still]') && !want.includes('[still]');
 
 function score(built, channel) {
@@ -2552,11 +2559,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (again && better(again.score, drawn.score)) drawn = Object.assign(again, { unwalked: drawn });
       else unhelped.set(spot, failed + 1);
     }
-    // Several Speeds put in order at once deal the dice of a turn out anew, so
-    // even the right move can now be missing its miss annotation.
     const unlucky = (d = difference(drawn)) => otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ||
-      retry === 'speeds' && (sameMove(...[d.expected, d.actual].map(line => String(line).split('|'))) ||
-        ![d.expected, d.actual].every(line => opensMoveAct(line) || String(line).startsWith('|switch|')));
+      retry === 'speeds' && redrawAfterSpeed(d);
     while (base && (!retry || retry === 'speeds') && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
       !drawn.built.report.complete && unlucky()) {
       const redrawn = await test(sets, drawn, 'redraw');
