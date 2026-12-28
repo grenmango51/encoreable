@@ -156,6 +156,26 @@ Dex.data.Rulesets[toID(SILENT_FLASH)] = {
   onBegin() { silentFlash(this); },
 };
 
+// From 08562488b until 20923d437 the simulator kept the disguise
+// on the bench until the next entrance. A party cure printed it.
+export const BENCHED_NAME = 'Benched Name Mod';
+export const keptName = (lines, date) => date >= Date.UTC(2026, 1, 3, 23, 9, 4) &&
+  date < Date.UTC(2026, 11, 7, 12, 50, 6) && lines.some(l => /^\|-curestatus\|p[12]: /.test(l));
+
+function benchName(battle) {
+  const { add } = battle;
+  battle.add = function (...parts) {
+    const mon = parts[1];
+    if (parts[0] === '-curestatus' && mon?.m?.benchedName && !mon.isActive && !mon.fainted) parts[1] = mon.m.benchedName;
+    return add.apply(this, parts);
+  };
+}
+Dex.data.Rulesets[toID(BENCHED_NAME)] = {
+  effectType: 'Rule', name: BENCHED_NAME, desc: 'Prints the last disguise of a benched party member when cured',
+  onSwitchOut(mon) { mon.m.benchedName = mon.illusion?.fullname; },
+  onBegin() { benchName(this); },
+};
+
 export const DELAYED_ENERGY = 'Delayed Energy Mod';
 function delayEnergy(battle) {
   const { fieldEvent } = battle;
@@ -240,6 +260,7 @@ Dex.data.Rulesets[toID(EARLY_HINT)] = {
 
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(BENCHED_NAME))) benchName(battle);
   if (battle.ruleTable.has(toID(SECOND_IMMUNITY))) showSecond(battle);
   if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
