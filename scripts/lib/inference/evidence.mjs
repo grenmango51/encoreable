@@ -5469,12 +5469,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   let hiddenSafe = 0;
   // Interrupting a dry question abandons it like any other unresolved
   // dependency, so only complete observations count.
-  // Check every hidden alternative without using up the EV reader's
+  // Check hidden alternatives and cached rows without using up the EV
   // proof budget midway through a row. The census still counts all
   // simulator events, including nested checks, exactly once.
   let checkedEvents = 0, checkingAt = null;
   const proofEvents = () => (checkingAt ?? eventsNow()) - checkedEvents;
-  const verifyAlternatives = fn => {
+  const verifyAlternatives = (fn, kind = 'EV hidden verification events') => {
     // A Stat Point reading has its own search meter. Checking another
     // hidden assignment must not use a later equipment class's share.
     if (!ev) return checkRow(fn);
@@ -5485,7 +5485,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const cost = eventsNow() - checkingAt;
       checkingAt = null;
       checkedEvents += cost;
-      count('EV hidden verification events', cost);
+      count(kind, cost);
     }
   };
   if (ev) state.overBudget = () => proofEvents() >= natureHits.until;
@@ -6813,7 +6813,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Ask about the abilities with inert items first. Each assignment
     // contributes its own item lookups and type tests. Only then charge
     // the whole product, before spending rows needed by later hits.
-    const pending = forPrepared?.canFit && training && slots.some(s => s.kind === 'ability')
+    const checkTypes = forPrepared?.canFit && (training || (ev && forPrepared.source));
+    const pending = checkTypes && slots.some(s => s.kind === 'ability')
       ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
     const seen = new Set();
     hiddenSafe++;
@@ -6832,7 +6833,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const sig = combo.join('|');
           if (seen.has(sig)) continue;
           seen.add(sig);
-          const record = forPrepared?.canFit && training && slots.some((s, i) => s.kind === 'item' && !combo[i])
+          const record = checkTypes && slots.some((s, i) => s.kind === 'item' && !combo[i])
             ? isolatedTypes : recording;
           const { looked, types } = record(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
           // Price the first expansion before discounting power items.
@@ -7813,13 +7814,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let base;
       let targetHp = false;
       let sourceHp = false;
+      // Trying positive HP on a user already queued to faint before
+      // getDamage puts its ability back among the active handlers.
+      const queued = p => p.faintQueued && hpBefore.get(p) === 0;
       try {
         base = runShape([]);
         trackingReads = false;
         // HP matters to Water Spout, Multiscale, Brine, pinch abilities, and max
         // HP to a one-hit knockout. Ask rather than list: the row either moves
         // with them or it does not.
-        const probe = (p) => [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
+        const probe = p => queued(p) ? [] : [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
           Math.floor(p.maxhp / 2), Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
         const changes = p => {
           let moved = false;
@@ -7877,7 +7881,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || others.find(x => FLAT.includes(x.stat))
         || others[0] || null;
       const extraVars = others.filter(x => x !== offVar);
+      // If the maximum still matters, the live HP histories cannot
+      // pair its alternatives with a queued faint's fixed zero.
       const supportedShape = shaped && !moved.size && dims.length <= 1 && others.length <= 3
+        && !(sourceHp && queued(source) || targetHp && queued(target))
         && (!offVar || FLAT.includes(offVar.stat) || offVar.owner !== T.id);
       const def = dims[0]?.stat || roomStat(wantDef);
       const off = offVar ? offVar.stat : null;
@@ -9648,7 +9655,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 const frames = new Error().stack?.split('\n');
                 const living = (frames?.[3]?.includes('Array.every') && frames[4]?.includes('hitStepMoveHitLoop'))
                   || frames?.[2]?.includes('Pokemon.addVolatile')
-                  || (training && frames?.[2]?.includes('Pokemon.removeVolatile'))
+                  || ((training || (original.stored && original.T?.kn.known && p === source && value > 0 && p.isActive))
+                    && frames?.[2]?.includes('Pokemon.removeVolatile'))
                   // useItem's one HP read asks only whether the user stands.
                   || (p === source && value > 0 && p.isActive && frames?.[2]?.includes('Pokemon.useItem'))
                   // The opposite chance missed. Its return from the move
@@ -9784,7 +9792,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
-  let statRoom = 350_000;
+  const statRoom = { defence: 350_000, attack: 200_000 };
   function preparedMoveChange(T, original, ctx) {
     const { preparation: prep, source, target } = original;
     const shown = provenLines(ctx.lines, ctx.dice);
@@ -9864,25 +9872,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (start?.event) replay(assign, false, 1, { ...start, repeats: 0 });
           }
         }, mode), PREPARED_LIMIT);
-      if (alternatives === false) return null;
+      const side = ev && original.S && !!original.S.kn.known !== !!T.kn.known
+        ? (T.kn.known ? 'attack' : 'defence') : null;
       const runPreparedStat = () => {
-        if (!ev || !original.S?.kn.known || T.kn.known || !statRoom || natureHits.covered?.has(ctx.startAt)) return null;
+        if (!side || !statRoom[side] || natureHits.covered?.has(ctx.startAt)) return null;
         // A wide or unresolved preparation cannot displace the ordinary reading
         // of a later hit. Abandon an incomplete table at its separate cap.
         const start = proofEvents(), until = natureHits.until;
-        natureHits.until = start + statRoom;
+        natureHits.until = start + statRoom[side];
         try {
           return preparedStatChange(T, original, ctx);
         } finally {
           const cost = proofEvents() - start;
-          statRoom = Math.max(0, statRoom - cost);
+          statRoom[side] = Math.max(0, statRoom[side] - cost);
           natureHits.until = until + cost;
           count('EV pooled preparation events', cost);
         }
       };
-      if (alternatives?.length > PREPARED_LIMIT) {
-        return alternatives.length <= 32 ? runPreparedStat() : null;
-      }
+      // An unresolved critical ratio can stop the first pass. The
+      // stored-stat reader can fix the observed outcome and replay
+      // preparation again from scratch under every relevant assignment.
+      if (alternatives === false || alternatives?.length > 32) return side === 'attack' ? runPreparedStat() : null;
+      if (alternatives?.length > PREPARED_LIMIT) return runPreparedStat();
       const assignments = alternatives || [[]];
       const runs = [];
       const baseBranchIndex = [];
@@ -12649,8 +12660,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const groups = groupsOf(T, null);
     if (!groups.size || groups.size > 2048) return;
     const starts = [...groups.values()].map(([hp, , h]) => [maxHp(T, hp), h]);
+    // One unknown attacker stat can explain a hit on an exact target.
+    // The live target has already taken damage. Replay Damage from the
+    // pre-hit HP only if every surviving history agrees on that start.
+    const attack = T.kn.known;
+    if (attack && (!T.exact || !starts.every(([max, h]) => max === hit.target.maxhp && h === ctx.before))) return;
     let dep;
     const spaceOf = (rec, stat) => {
+      if (attack && !FLAT.includes(stat)) throw UNRESOLVED_DRY;
       dep = damageDep(rec, stat);
       if (!dep?.variants || dep.owner !== rec || dep.stat !== stat) throw UNRESOLVED_DRY;
       return { values: [...dep.variants(0)] };
@@ -12668,7 +12685,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats]));
       }
       count('EV prepared stat unions');
-      return { ...band('down', hit.what), natureAxis: { dep, attack: false, support } };
+      return { ...band('down', hit.what), natureAxis: { dep, attack, support } };
     };
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
   }
@@ -12703,7 +12720,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       count(!budget.branches ? 'EV preparations over the branch budget' : 'EV preparations over the row budget');
       return;
     }
-    const starts = target.kn.known ? [[hit.target.maxhp, hit.target.hp]] : reader.damageStarts(target, knockout);
+    const starts = target.kn.known ? [[hit.target.maxhp, context?.before ?? hit.target.hp]] : reader.damageStarts(target, knockout);
     if (!starts?.length) return;
     const enough = knockout && Math.max(...starts.map(([, hp]) => hp));
     let input;
@@ -12750,6 +12767,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (space.allowed && !space.allowed[j]) continue;
         if (!verifying && covered(previous?.get(value))) continue;
         if (!verifying) {
+          if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
           if (!budget.rows) {
             count('EV preparations over the row budget');
             throw UNRESOLVED_DRY;
@@ -13025,7 +13043,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (dependent || n !== (reused ? 0 : row.length)) return null;
           if ((reused || row.length < ROLLS) && VERIFY_ROWS) {
             n = 0;
-            const ref = dryRow(hit, patches, new Map());
+            const replay = () => dryRow(hit, patches, new Map());
+            const ref = ev ? verifyAlternatives(replay, 'EV row verification events') : replay();
             if (dependent || n !== ROLLS || row.some((value, i) => value !== ref[i]) ||
                 (row.length < ROLLS && !row.some(value => value >= enough))) {
               throw new Error('VERIFY_ROWS changed a stored stat damage row');
@@ -13161,6 +13180,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         hit.rollAt = draws.length === 1 ? draws[0] : null;
         hit.realRoll = hit.rollAt !== null ? (thrown.find(d => d.i === hit.rollAt)?.value ?? null) : null;
       }
+      if (ev) hit.suppress = suppress;
       if (prepLooked?.start && !blockedBySub) hit.prepAt = prepLooked;
       // A hit a Substitute takes moves no HP; the line after it says whether it
       // broke. Each supported hit on the same Substitute updates the remainders
