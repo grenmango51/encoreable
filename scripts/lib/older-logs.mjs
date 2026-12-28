@@ -898,8 +898,11 @@ function hosted(lines) {
   for (let at = 1; at < out.length; at++) {
     if (!out[at].startsWith('|-') || !ENTERED.test(out[at - 1])) continue;
     const entered = new Set();
+    // The simulator updates the visible types for the next turn
+    // after all the entry effects have finished.
     let end = from(out, at, line => RETURNED_FACE.test(line) ||
-      line.startsWith('|-') && !line.startsWith('|-singleturn|') && !EVOLVED.test(line) && !OVER.test(line));
+      line.startsWith('|-') && !line.startsWith('|-singleturn|') && !EVOLVED.test(line) && !OVER.test(line) &&
+      !/^\|-start\|[^|]*\|typechange\|[^|]*\|\[silent\]$/.test(line));
     const mover = /^\|(?:move|cant)\|([^|]*)/.exec(out[end])?.[1];
     if (mover) end = Math.max(at, beforeMoving(out, end, mover));
     end = beforeLeaving(out, end, out[end], at);
