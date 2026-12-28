@@ -4429,14 +4429,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Of a heal that gave another amount: the item that makes it so (Big Root), and with it
     // the stats that every line before needs.
     const tryHealers = async () => {
-      if (want[1] !== '-heal' || got[1] !== '-heal' || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
+      if (want[1] !== got[1] || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
       const { from, of } = tagsOf(diff.expected);
+      const gained = want[1] === '-heal';
+      if (!gained && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
+          validator.dex.abilities.get(from.slice(9)).onSourceTryHeal)) return false;
       const slot = shownBy(want[2]), donor = of && shownBy(of);
       // A heal from another stat can be cut at full HP. Scale the stat
       // by what Showdown offered before the cut, not the two percentages.
-      if (slot && !want[4] && !got[4]) {
+      if (slot && (!gained || !want[4] && !got[4])) {
         const { hits } = await readHits(best, slots, turns, channel, diff, halves);
-        const hit = hits.find(h => h.key === position && h.gained && h.raises?.slot);
+        const hit = hits.find(h => h.key === position && h.gained === gained && h.raises?.slot);
         const room = hit?.exact?.room(hit.max);
         if (room && Number.isFinite(room[1]) && !hit.raises.slot.pinned) {
           const { slot: donor, stat } = hit.raises, model = new Battle({ formatid });
@@ -4448,6 +4451,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           } finally { model.destroy(); }
         }
       }
+      if (!gained) return false;
       // A fixed recipient leaves the donor's maximum to explain the
       // return hit. Try the paired edit first in that case. Otherwise
       // a refit on the recipient can spare the wider search.
