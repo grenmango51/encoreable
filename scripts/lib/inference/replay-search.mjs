@@ -4019,7 +4019,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // effect can still be extra or missing at the same line.
           if (!further() && level(trial.score, best.score) && difference(trial).actual !== diff.actual &&
               (await trySparing(trial) || await tryUnspared(trial))) return true;
-          if (!further() && readable(trial)) await solveHits(trial);
+          // Refitting an earlier hit can otherwise give the eater
+          // the very nature we just changed to match the berry.
+          if (!further() && readable(trial)) await solveHits(trial, undefined, slot);
           if (further()) return true;
         }
       } finally { model.destroy(); }
@@ -5258,7 +5260,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
-    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]]) => {
+    const solveHits = async (start = best, passes = [[false, true], [true, true], [true, false], [true, false, true]], keepNature) => {
+      const fixed = slot => slot === keepNature || Boolean(options.sets[slot.s][slot.i].nature);
       const model = new Battle({ formatid }), bounds = new Map(), turned = new Map(), unshown = unshownIn();
       const share = ({ raises, against, given, max }) => (raises?.value ?? 1) * (given?.value ?? 1) / (against?.value ?? 1) / max;
       let top = start;
@@ -5336,7 +5339,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               const { floor = 0, ceiling = Infinity, apart = [] } = bounds.get(hit.key) || {}, x = share(hit);
               return { ...hit, floor: floor / x, ceiling: ceiling / x, apart: apart.map(by => Math.log(by / x)) };
             });
-            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health,
+            const answer = seed => fitHits(model, asked, trial.sets, { training, fixed, health,
               near: near || round > 0, unshown, ranks: [...read.ranks, ...turned.values()], paces: paced && [...paces.values()], chains: [...chains.values()], splits: read.splits, seed });
             // Working one out again from other numbers costs far less than a trial.
             let patches = answer(round + 1);
@@ -5370,7 +5373,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             ({ unfit } = patches);
             if (unfit && health && !round) {
               doubtStays(trial, { hits: asked, chains: [...chains.values()] }, (hits, chains) => !fitHits(model, hits, trial.sets, { training,
-                fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), health, near, unshown, ranks: read.ranks, chains, splits: read.splits, seed: 1 }).unfit);
+                fixed, health, near, unshown, ranks: read.ranks, chains, splits: read.splits, seed: 1 }).unfit);
             }
             if (!patches.length) break;
             // The rolls that print every line so far at those spreads, as far as they can be told.
