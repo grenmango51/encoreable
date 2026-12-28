@@ -6684,6 +6684,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, , who, name] = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|') || [];
         const strong = name && happinessFor(validator.dex, [name]), slot = strong != null && shownBy(who);
         if (slot && !slot.pinned) {
+          // A weaker move may fit this hit but force too much Attack
+          // for the next. Try the ordinary spread fit at full power first.
+          if (!turns.slice(0, diff.turn).some(turn => turn.some(l => l.startsWith(`|move|${who}|`)))) {
+            await solveHits(best, [[false, true], [false, false]]);
+            if (further()) break experiments;
+          }
           for (let lo = 1, hi = 254; lo <= hi && !done();) {
             const happiness = (lo + hi) >> 1;
             const played = await test(replace(best.sets, slot, { happiness }), best);
