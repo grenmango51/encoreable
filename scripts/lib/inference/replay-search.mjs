@@ -3319,10 +3319,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const first = lines[0][2].slice(0, 3), who = occupants(d, turns).get(first);
         if (who && turns[d.turn].slice(0, d.index).includes('|faint|' + who) && unsaid(d.turn, who)) {
           const slot = actors[0];
-          const faster = await test(replace(base.sets, slot, edits[0][0]), base);
-          if (faster && better(faster.score, next.score)) { next = faster; return true; }
-          if (faster && difference(faster).turn === d.turn && difference(faster).index < d.index &&
-              await tryPriority(faster, slot, true, ['', 'faint', who])) return true;
+          const [fast] = edits[0];
+          for (const patch of [{ evs: fast.evs }, fast]) {
+            if (done()) break;
+            const faster = await test(replace(base.sets, slot, patch), base);
+            if (faster && better(faster.score, next.score)) { next = faster; return true; }
+            if (faster && difference(faster).turn === d.turn && difference(faster).index < d.index &&
+                await tryPriority(faster, slot, true, ['', 'faint', who])) return true;
+          }
         }
       }
       // A double switch can need both outgoing investments to
