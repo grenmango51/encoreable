@@ -33,7 +33,7 @@ import os from 'os';
 import { createRequire } from 'module';
 import { Worker, isMainThread, parentPort, workerData } from 'worker_threads';
 
-import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
+import { announcedMove, battleLines, beatUpOff, CALLED_BACK, curedInOrder, firstDivergence, heldHit, illusionStays, maskTimestamps, permutations, unmaskIllusion } from './protocol.mjs';
 import { expandedFormat } from './formats.mjs';
 import { install, traceOn, markDraws, atLine, keepTargets } from './rng-control.mjs';
 import { count, eventsNow } from './inference/census.mjs';
@@ -41,6 +41,8 @@ import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { delayedOrder } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
+
+export { heldHit };
 
 const require = createRequire(import.meta.url);
 const { Battle, BattleStream, Dex, Pokemon, Side, Teams, toID } = require('pokemon-showdown');
@@ -1256,11 +1258,12 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
   // And the hits of a Beat Up, each as strong as the one it goes by.
-  const strengths = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
-  if (strengths) {
+  const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  if (hits) {
+    const { strengths, defence } = hits;
     const off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId)];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
   }
@@ -1284,7 +1287,20 @@ function choiceFor(side, plan, state, notes) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
     const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
       const { battle } = side, { basePowerCallback } = battle.dex.moves.get('Beat Up');
-      return side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
+      // A change of Defence between hits can make a weaker party
+      // member look stronger. Compare them on one scale for ordering.
+      const values = new Map();
+      const defence = (who, stage) => {
+        if (!stage) return 1;
+        const key = `${who}|${stage}`;
+        if (!values.has(key)) {
+          const mon = battle.getSide(identSide(who)).pokemon.find(p => p.name === identName(who));
+          values.set(key, mon ? askedDry(battle, () => mon.calculateStat('def', stage)) / mon.storedStats.def : 1);
+        }
+        return values.get(key);
+      };
+      return { strengths, defence };
     });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
@@ -1580,17 +1596,6 @@ export function hpRank(token, exact) {
   const pct = Number(m[1]);
   const upper = (pct === 20 && m[3] === 'y') || (pct === 50 && m[3] === 'g');
   return { rank: 1 + 2 * pct + (upper ? 1 : 0), max: null };
-}
-
-/**
- * The knockout a Focus Sash, a Sturdy or an Endure turned into 1 HP, where the
- * line shows what held the Pokemon and the next one leaves it there.
- */
-export function heldHit(lines, index) {
-  const [, kind, who, , tag] = String(lines[index]).split('|');
-  if (!['-enditem', '-activate', '-ability'].includes(kind) || tag) return;
-  const [, next, taker, hp, from] = String(lines[index + 1]).split('|');
-  if (next === '-damage' && taker === who && /^1\//.test(hp) && !from) return `|-damage|${who}|0 fnt`;
 }
 
 /** Item and volatile state, captured so a dry run can hand it back untouched. */
