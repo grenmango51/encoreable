@@ -1960,29 +1960,30 @@ function keepDamageSupport(byStatSpace, { rec, stat, space, own }, { amounts, sl
     hpMasks?.set(id, hp);
     if (byStat) atMaximum.set(id, byStat);
   }
-  // Which ids are inert can differ between moves, so expand
-  // their common row before intersecting with an earlier one.
-  const keep = (space, stat, own, masks, conditional) => {
-    const prior = byStatSpace.get(space), earlier = prior?.possible;
-    const links = conditional ? new Map() : prior?.links;
-    const possible = new Map();
-    for (const id of slot.ids) {
-      const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
-      possible.set(id, fits);
-      if (conditional) {
-        const next = atMaximum.get(id) || atMaximum.get('');
-        const old = prior?.links?.get(id);
-        links.set(id, !old ? next : !next ? old : next.map((m, j) => m & old[j]));
-      }
-    }
-    if (own >= 0 && ((possible.get(toID(rec.pokemon.set[slot.kind])) ?? 0n) & storedBit(own))) {
-      byStatSpace.set(space, { rec, stat, own, possible, links });
-      return true;
-    }
-  };
-  const kept = keep(space, stat, own, masks, hpMasks);
-  if (hpMasks) keep(maxHP, 'hp', ownHP, hpMasks);
+  const kept = keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, hpMasks && atMaximum);
+  if (hpMasks) keepEquipment(byStatSpace, rec, slot, maxHP, 'hp', ownHP, hpMasks);
   return kept;
+}
+
+// Which ids are inert can differ between moves, so expand
+// their common row before intersecting with an earlier one.
+function keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, atMaximum) {
+  const prior = byStatSpace.get(space), earlier = prior?.possible;
+  const links = atMaximum ? new Map() : prior?.links;
+  const possible = new Map();
+  for (const id of slot.ids) {
+    const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
+    possible.set(id, fits);
+    if (atMaximum) {
+      const next = atMaximum.get(id) || atMaximum.get('');
+      const old = prior?.links?.get(id);
+      links.set(id, !old ? next : !next ? old : next.map((m, j) => m & old[j]));
+    }
+  }
+  if (own >= 0 && ((possible.get(toID(rec.pokemon.set[slot.kind])) ?? 0n) & storedBit(own))) {
+    byStatSpace.set(space, { rec, stat, own, possible, links });
+    return true;
+  }
 }
 
 // An item or ability can fit each stat in isolation but require two
@@ -2665,6 +2666,14 @@ function equipmentDamage(answer, knowledge, equipment, kind) {
     const space = spaceFor(stat), maxHP = !attack && spaceFor('hp');
     if (space.species !== forme || (maxHP && maxHP.species !== forme)) return;
     const own = space.own ?? space.values.indexOf(owner.ownStat(stat, forme));
+    if (held.fits) {
+      const masks = new Map();
+      for (const [choice, values] of held.fits) {
+        masks.set(choice, space.values.reduce((mask, value, i) => values.has(value) ? mask | storedBit(i) : mask, 0n));
+      }
+      if (keepEquipment(axes, rec, held.slot, space, stat, own, masks)) holder.changed = true;
+      return;
+    }
     const ownHP = maxHP && maxHP.values.indexOf(owner.ownStat('hp'));
     // A public percentage may fit several starts and maxima. Keep
     // all maxima that allowed this amount from any surviving start.
