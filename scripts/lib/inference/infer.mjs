@@ -573,8 +573,22 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     return [...asked.flatMap(({ at }) => steady.filter(other => other.includes(at))),
       ...asked.map(({ at }) => [...forced, at].sort((a, b) => a - b)).filter(fits)].filter(next => !tried.has(String(next)));
   };
-  await read(steady[0]);
-  if (!readings.length) await read([]);
+  // A Terastallized Pokemon can return wearing a different disguise.
+  // Try the entrances carrying that same mark together, even if the
+  // earlier HP readings alone do not suggest changing either one.
+  const marked = new Set(steady[0]);
+  for (const side of new Set(open.map(stay => stay.side))) {
+    const at = lines.findIndex(l => l.startsWith(`|-terastallize|${side}`));
+    if (at < 0) continue;
+    const [, , user, type] = lines[at].split('|');
+    const entered = lines.findLastIndex((l, i) => i < at && /^\|(?:switch|drag)\|/.test(l) && l.split('|')[2] === user);
+    const same = open.filter(stay => stay.side === side && (stay.at === entered ||
+      stay.at > at && lines[stay.at].split('|')[3]?.split(', ').includes(`tera:${type}`)));
+    if (same.some(stay => stay.name !== identName(user))) for (const stay of same) marked.add(stay.at);
+  }
+  if (marked.size > steady[0].length) await read([...marked].sort((a, b) => a - b));
+  if (!readings[0]?.trial.built.report.complete) await read(steady[0]);
+  if (!readings.length && !tried.has('')) await read([]);
   if (!readings.length) return null;
   while (!furthest(readings).trial.built.report.complete && Date.now() < deadline) {
     const waiting = readings.filter(r => !r.spent), room = readings.length < MOST_READINGS;
