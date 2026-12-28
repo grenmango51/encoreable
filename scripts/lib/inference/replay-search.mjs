@@ -6089,6 +6089,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         } finally { model.destroy(); }
         if (further()) break experiments;
       }
+      // Try the priority of a choice the log never named before changing
+      // Speeds and having to refit all the hits those spreads took.
+      if (actors.length && await tryStopped(best, [want, got], actors)) break experiments;
       if (order === 'chain') {
         // Late in a long battle any change to one set moves a hit somewhere before it, so the
         // spreads for all of them together come first.
@@ -6115,7 +6118,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       if (!chaining && actors.length) {
-        if (await tryStopped(best, [want, got], actors)) break experiments;
         const model = new Battle({ formatid });
         try {
           if (await tryLater(model) || await tryUnlocked()) break experiments;
