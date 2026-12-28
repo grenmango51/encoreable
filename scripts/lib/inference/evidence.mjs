@@ -5645,7 +5645,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // The HP history below is indexed by the initial maximum. Some
       // permanent changes can replace it. Later displays then need a new
       // history, and cannot be tested against the old table.
-      const hpSpecies = pokemon.species;
+      let hpSpecies = pokemon.species;
       if (ev && kn.known) {
         kn.keys.fill(0);
         kn.keys[inputOf(pokemon.set).hp] = 1;
@@ -5725,11 +5725,31 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!readTraining && pokemon.updateMaxHp) {
         const update = pokemon.updateMaxHp;
         override(pokemon, 'updateMaxHp', function (...args) {
-          const before = this.baseMaxhp;
+          const before = this.baseMaxhp, at = battle.log.length;
+          const full = !state.dry && this.hp === before && this.maxhp === before;
           const result = update.apply(this, args);
           if (!state.dry && !state.ended && before !== this.baseMaxhp) {
             noTrace();
             state.coupled = Math.min(state.coupled, battle.turn);
+            // Read the entrance at the old maximum, before the silent
+            // heal. With no intervening change, every surviving key
+            // starts the new history full. Keep the keys, not the old
+            // display: the reverse scan uses one maximum throughout.
+            const fresh = full && !state.hold && this.hp === this.maxhp && this.maxhp === this.baseMaxhp &&
+              !this.illusion && !this.transformed && !rec.fixedHp;
+            // Even when we must stop, finish any pending hit at the old maximum.
+            sync(at);
+            const first = rec.history[0]?.change;
+            if (fresh && !state.ended && !rec.pending.length && rec.history.length === 1 && first.same &&
+                first.turn === battle.turn && rec.shown.length === 1 && !rec.hpLent.size && !rec.coupled.size) {
+              hpSpecies = this.species;
+              rec.hpTable = Int32Array.from({ length: SPAN }, (_, v) => rec.stat('hp', v));
+              rec.knKeys = [...rec.chain.keys()];
+              rec.history.length = rec.shown.length = 0;
+              rec.lastToken = null;
+              initChain(rec);
+              return result;
+            }
             state.ended = true;
             note(`${pokemon.name}'s maximum HP`, 'changed during the battle. Later observations were left out of the Stat Point ranges.');
           }
@@ -7795,13 +7815,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       let base;
       let targetHp = false;
       let sourceHp = false;
+      // Trying positive HP on a user already queued to faint before
+      // getDamage puts its ability back among the active handlers.
+      const queued = p => p.faintQueued && hpBefore.get(p) === 0;
       try {
         base = runShape([]);
         trackingReads = false;
         // HP matters to Water Spout, Multiscale, Brine, pinch abilities, and max
         // HP to a one-hit knockout. Ask rather than list: the row either moves
         // with them or it does not.
-        const probe = (p) => [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
+        const probe = p => queued(p) ? [] : [...new Set([p.maxhp, p.maxhp - 1, Math.ceil(p.maxhp / 2),
           Math.floor(p.maxhp / 2), Math.floor(p.maxhp / 3), Math.floor(p.maxhp / 4), 1])].filter(h => h >= 1);
         const changes = p => {
           let moved = false;
@@ -7859,7 +7882,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         || others.find(x => FLAT.includes(x.stat))
         || others[0] || null;
       const extraVars = others.filter(x => x !== offVar);
+      // If the maximum still matters, the live HP histories cannot
+      // pair its alternatives with a queued faint's fixed zero.
       const supportedShape = shaped && !moved.size && dims.length <= 1 && others.length <= 3
+        && !(sourceHp && queued(source) || targetHp && queued(target))
         && (!offVar || FLAT.includes(offVar.stat) || offVar.owner !== T.id);
       const def = dims[0]?.stat || roomStat(wantDef);
       const off = offVar ? offVar.stat : null;
@@ -12430,9 +12456,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A hit whose scaffold rolled `|-crit|` at the cutoff where the replay went
   // straight on to its non-critical `-damage` line.
   let critAwait = null;
-  function sync() {
+  function sync(until = Infinity) {
     if (state.dry || state.hold) return;
-    while (!state.ended && viewPos < view.length && view[viewPos].at < battle.log.length) {
+    while (!state.ended && viewPos < view.length && view[viewPos].at < until && view[viewPos].at < battle.log.length) {
       const entry = view[viewPos++];
       if (critAwait && entry.at >= critAwait.from) {
         if (entry.at === critAwait.from || entry.at === critAwait.skipAt) continue;
