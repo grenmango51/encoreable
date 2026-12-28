@@ -4932,6 +4932,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = candidate && !done() && await test(candidate, best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
+        // A hidden disable can both force Struggle and leave it
+        // behind another action. Keep the disable while fitting Speeds.
+        if (!further() && !readable(trial) && want[1] === '-activate' && names(diff.expected, struggled)) {
+          const paced = await placed({ trial, moved: [`${struggled.side}:${struggled.i}:item`] });
+          if (paced && !further()) await solveHits(paced.trial);
+        }
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
       }
