@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { statHints, itemWeights } from '../inference/replay-search.mjs';
+import { statHints, itemTimes, itemWeights } from '../inference/replay-search.mjs';
 import { readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
@@ -24,6 +24,13 @@ export default async ({ played, searchReplay }) => {
   const source = hints.readings(hit.target).find(read => read.raises);
   const items = await itemWeights({ built }, source.by, 3, source.at, ['Choice Band'], source.computed);
   assert(items.get('Choice Band') > 1);
+  // A joint fit looks up the simulator call by turn, log position
+  // and target. On impact the item is no longer consulted.
+  assert.deepEqual(hit.computed, { ...source.computed, target: hit.against.slot });
+  const calls = await itemTimes({ built }, source.by, ['Choice Band'], hit.turn);
+  const { turn, at, target } = hit.computed;
+  const call = calls.find(x => x.turn === turn && x.at === at && x.target === `${target.s}:${target.i}`);
+  assert.equal(call?.weights.get('Choice Band'), items.get('Choice Band'));
   const [least, most] = hit.exact.room(hit.max);
   assert(hit.exact.amounts(1).some(amount => amount >= least && amount <= most));
 };
