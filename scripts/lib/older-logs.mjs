@@ -5,7 +5,7 @@
  * anything the older log does not tell.
  */
 import { createRequire } from 'module';
-import { dancedAlong, inTodaysWords } from './protocol.mjs';
+import { HANDED_ON, dancedAlong, inTodaysWords } from './protocol.mjs';
 
 const { Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -1063,8 +1063,6 @@ const HELD_BACK = [
   [3, /^\|-enditem\|([^|]*)\|Booster Energy$/, /^\|-(?:activate|start)\|([^|]*)\|(?:ability: (?:Protosynthesis|Quark Drive)|protosynthesis|quarkdrive)/],
   [4, /^\|-enditem\|([^|]*)\|[^|]* Berry\|\[eat\]$/, /^\|-(?:heal|boost|curestatus|start)\|([^|]*)\|/],
 ];
-// What an ally has comes right after the item that made room for it.
-const HANDED_ON = /^\|-activate\|[^|]*\|ability: Symbiosis\|[^|]*\|\[of\] (.*)$/;
 // Before Showdown 7bb2fd186 the item waited until no runSwitch
 // remained. Today it can race an ability at the same priority. Keep
 // its messages together, after those abilities in either speed order.
