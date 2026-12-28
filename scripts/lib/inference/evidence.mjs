@@ -5645,7 +5645,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // The HP history below is indexed by the initial maximum. Some
       // permanent changes can replace it. Later displays then need a new
       // history, and cannot be tested against the old table.
-      const hpSpecies = pokemon.species;
+      let hpSpecies = pokemon.species;
       if (ev && kn.known) {
         kn.keys.fill(0);
         kn.keys[inputOf(pokemon.set).hp] = 1;
@@ -5725,11 +5725,30 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!readTraining && pokemon.updateMaxHp) {
         const update = pokemon.updateMaxHp;
         override(pokemon, 'updateMaxHp', function (...args) {
-          const before = this.baseMaxhp;
+          const before = this.baseMaxhp, at = battle.log.length;
+          const full = this.hp === before && this.maxhp === before;
           const result = update.apply(this, args);
           if (!state.dry && !state.ended && before !== this.baseMaxhp) {
             noTrace();
             state.coupled = Math.min(state.coupled, battle.turn);
+            // Read the entrance at the old maximum, before the silent
+            // heal. With no intervening change, every surviving key
+            // starts the new history full. Keep the keys, not the old
+            // display: the reverse scan uses one maximum throughout.
+            sync(at);
+            const first = rec.history[0]?.change;
+            if (!state.ended && !state.hold && full && this.hp === this.maxhp && this.maxhp === this.baseMaxhp &&
+                !this.illusion && !this.transformed && !rec.fixedHp && !rec.pending.length &&
+                rec.history.length === 1 && first.same && first.turn === battle.turn &&
+                rec.shown.length === 1 && !rec.hpLent.size && !rec.coupled.size) {
+              hpSpecies = this.species;
+              rec.hpTable = Int32Array.from({ length: SPAN }, (_, v) => rec.stat('hp', v));
+              rec.knKeys = [...rec.chain.keys()];
+              rec.history.length = rec.shown.length = 0;
+              rec.lastToken = null;
+              initChain(rec);
+              return result;
+            }
             state.ended = true;
             note(`${pokemon.name}'s maximum HP`, 'changed during the battle. Later observations were left out of the Stat Point ranges.');
           }
@@ -12424,9 +12443,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A hit whose scaffold rolled `|-crit|` at the cutoff where the replay went
   // straight on to its non-critical `-damage` line.
   let critAwait = null;
-  function sync() {
+  function sync(until = Infinity) {
     if (state.dry || state.hold) return;
-    while (!state.ended && viewPos < view.length && view[viewPos].at < battle.log.length) {
+    while (!state.ended && viewPos < view.length && view[viewPos].at < until && view[viewPos].at < battle.log.length) {
       const entry = view[viewPos++];
       if (critAwait && entry.at >= critAwait.from) {
         if (entry.at === critAwait.from || entry.at === critAwait.skipAt) continue;
