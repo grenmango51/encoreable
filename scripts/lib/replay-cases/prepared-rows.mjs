@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { takeCensus } from '../inference/census.mjs';
+import '../inference/infer.mjs'; // install the simulator event meter
+import { eventsNow, takeCensus } from '../inference/census.mjs';
 import { freshKnowledge } from '../inference/knowledge.mjs';
-import { evidencePass } from '../inference/evidence.mjs';
+import { checkedRowEvents, evidencePass, readingEvents, reusedRowEvents } from '../inference/evidence.mjs';
 
 const { Battle, Teams, Dex } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -32,13 +33,34 @@ export default async ({ played, spare, bench }) => {
   };
   // Removing the boosting item changes the union. Only individual
   // rows of the two remaining items can be reused.
-  const cache = new Map(), kept = ['', 'Magnet'];
-  const before = await read([...kept, 'Never-Melt Ice'], cache);
+  const kept = ['', 'Magnet'];
   const reused = () => takeCensus().counts['prepared class rows reused'] || 0;
-  const start = reused();
-  const after = await read(kept, cache);
-  if (!process.env.ENCOREABLE_VERIFY_ROWS && !process.env.ENCOREABLE_VERIFY_HIDDEN) assert(reused() > start);
-  assert.notDeepEqual(after, before);
-  assert(after.get('Serious').spa[32]);
-  assert.deepEqual(after, await read(kept, new Map()));
+  const pair = async () => {
+    const cache = new Map();
+    const start = readingEvents(), saved = reusedRowEvents;
+    const before = await read([...kept, 'Never-Melt Ice'], cache);
+    const prior = reused();
+    const after = await read(kept, cache);
+    if (!process.env.ENCOREABLE_VERIFY_HIDDEN) assert(reused() > prior);
+    assert.notDeepEqual(after, before);
+    assert(after.get('Serious').spa[32]);
+    return { after, cost: readingEvents() - start, saved: reusedRowEvents - saved };
+  };
+  const ordinary = await pair();
+  assert.deepEqual(ordinary.after, await read(kept, new Map()));
+  if (process.env.ENCOREABLE_VERIFY_ROWS || process.env.ENCOREABLE_VERIFY_HIDDEN) return;
+
+  // Rereading every shared row adds real work to the score, while the
+  // next closed proof still has exactly its usual budget and credits.
+  const actual = eventsNow(), checked = checkedRowEvents;
+  const previous = process.env.ENCOREABLE_VERIFY_ROWS;
+  try {
+    process.env.ENCOREABLE_VERIFY_ROWS = '1';
+    assert.deepEqual(await pair(), ordinary);
+    assert(checkedRowEvents > checked);
+    assert.equal(eventsNow() - actual, ordinary.cost + (checkedRowEvents - checked));
+  } finally {
+    if (previous === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
+    else process.env.ENCOREABLE_VERIFY_ROWS = previous;
+  }
 };

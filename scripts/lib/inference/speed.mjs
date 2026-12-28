@@ -10,7 +10,7 @@
 
 import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
-import { SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
+import { KEYS, SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: Attract(?:\||$)|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
@@ -174,14 +174,21 @@ export function attachSpeed(battle, {
         ownSpe = read();
         if (ownSpe === real) {
           const byStat = new Map();
+          const byMod = new Map();
           const tables = {};
           for (const n of rec.kn.natures.keys()) {
-            const t = new Float64Array(SPAN);
-            for (let s = 0; s < SPAN; s++) {
-              const st = rec.statFor(n, 'spe', s, forme);
-              let v = byStat.get(st);
-              if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
-              t[s] = v;
+            const nat = battle.dex.natures.get(n);
+            const mod = nat.plus === 'spe' ? 1 : nat.minus === 'spe' ? -1 : 0;
+            let t = byMod.get(mod);
+            if (!t) {
+              t = new Float64Array(SPAN);
+              for (let s = 0; s < SPAN; s++) {
+                const st = rec.statFor(n, 'spe', s, forme);
+                let v = byStat.get(st);
+                if (v === undefined) { p.storedStats.spe = st; v = read(); byStat.set(st, v); }
+                t[s] = v;
+              }
+              byMod.set(mod, t);
             }
             tables[n] = t;
           }
@@ -219,15 +226,25 @@ export function attachSpeed(battle, {
     note(`${label(rec)}'s Speed`, 'no one candidate value says what it is, so its turn order was not used');
     return null;
   }));
-  // With items and abilities unshown, the speeds under each that bears on
-  // them: a bound takes the faster Pokemon's highest and the slower one's
-  // lowest (`hi`, `lo`), so it holds whichever was real. Gens 2 and 3 roll for every
-  // Quick Claw at once and print nothing: under one of those the roll came up.
-  const clawed = read => (battle.gen > 3 || battle.ruleTable.isBanned('item:quickclaw') ? read : () => {
-    const undo = override(battle, 'quickClawRoll', true);
-    try { return read(); } finally { undo(); }
-  });
-  const speedsUnder = (rec, read) => (hidden ? hidden.speeds(read, r => speedsOf(rec, r), clawed(read)) : speedsOf(rec, read));
+  const alike = (a, b) => a.owner === b.owner && !a.tables && !b.tables && a.table.every((v, s) => v === b.table[s]);
+  // Gen 3 silently rolls once for every Quick Claw. Even an identified
+  // holder (including after a transfer) could have lost the roll. Take
+  // both outcomes across the hidden equipment for each observed order.
+  const speedsUnder = (rec, read) => {
+    const measure = fn => hidden ? hidden.speeds(fn, r => speedsOf(rec, r)) : speedsOf(rec, fn);
+    const base = measure(read);
+    if (!base || !speedInputs || battle.gen > 3 || battle.ruleTable.isBanned('item:quickclaw')) return base;
+    const undo = override(battle, 'quickClawRoll', !battle.quickClawRoll);
+    let other;
+    try { other = measure(read); } finally { undo(); }
+    if (!other || other.owner !== base.owner) return null;
+    if (!base.hi && !other.hi && alike(base, other)) return base;
+    const bound = (key, pick) => {
+      const first = base[key] || base, second = other[key] || other;
+      return { owner: base.owner, table: Float64Array.from(first.table, (v, i) => pick(v, second.table[i])) };
+    };
+    return { ...base, hi: bound('hi', Math.max), lo: bound('lo', Math.min) };
+  };
   const speedMemo = (prefixKey, rec, read) => {
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
       readNature(rec, SPEED_READ);
@@ -674,18 +691,39 @@ export function attachSpeed(battle, {
       }
     };
   }
-  for (const [dispatch, targetAt] of [['singleEvent', 3], ['runEvent', 1]]) {
-    const orig = battle[dispatch];
-    battle[dispatch] = function (...args) {
-      const top = open[open.length - 1];
-      if (!top || top.dispatch !== dispatch || top.depth > 0 || state.dry) {
-        if (top) top.depth++;
-        try { return orig.apply(this, args); } finally { if (top) top.depth--; }
+  {
+    const origSingle = battle.singleEvent;
+    battle.singleEvent = function (a0, a1, a2, a3, a4, a5, a6, a7) {
+      const n = open.length;
+      if (!n) return origSingle.call(this, a0, a1, a2, a3, a4, a5, a6, a7);
+      const top = open[n - 1];
+      if (top.dispatch !== 'singleEvent' || top.depth > 0 || state.dry) {
+        top.depth++;
+        try { return origSingle.call(this, a0, a1, a2, a3, a4, a5, a6, a7); } finally { top.depth--; }
       }
-      const span = { holder: args[targetAt], effect: dispatch === 'singleEvent' ? args[1] : null, start: battle.log.length };
+      const span = { holder: a3, effect: a1, start: battle.log.length };
       top.depth++;
       try {
-        return orig.apply(this, args);
+        return origSingle.call(this, a0, a1, a2, a3, a4, a5, a6, a7);
+      } finally {
+        top.depth--;
+        span.end = battle.log.length;
+        top.entry.spans.push(span);
+      }
+    };
+    const origRun = battle.runEvent;
+    battle.runEvent = function (a0, a1, a2, a3, a4, a5, a6) {
+      const n = open.length;
+      if (!n) return origRun.call(this, a0, a1, a2, a3, a4, a5, a6);
+      const top = open[n - 1];
+      if (top.dispatch !== 'runEvent' || top.depth > 0 || state.dry) {
+        top.depth++;
+        try { return origRun.call(this, a0, a1, a2, a3, a4, a5, a6); } finally { top.depth--; }
+      }
+      const span = { holder: a1, effect: null, start: battle.log.length };
+      top.depth++;
+      try {
+        return origRun.call(this, a0, a1, a2, a3, a4, a5, a6);
       } finally {
         top.depth--;
         span.end = battle.log.length;
@@ -742,7 +780,6 @@ export function attachSpeed(battle, {
     }
     return speeds.table.some(v => v !== speeds.table[0]);
   };
-  const alike = (a, b) => a.owner === b.owner && !a.tables && !b.tables && a.table.every((v, s) => v === b.table[s]);
   // Whether a table gives, at the replay's own Stat Points, the speed an item
   // was sorted by.
   const sortedBy = (speeds, item, speed = item.speed) => speeds.ownSpeed === speed;
@@ -1837,7 +1874,7 @@ export function attachSpeed(battle, {
       readNature(rec, SPEED_READ);
       if (rec.kn.natures && !rec.kn.nature) {
         const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
-        intersectKnowledge(cloned, rec.chain ? [...rec.chain.keys()] : rec.knKeys, rec.flat, rec.ties);
+        intersectKnowledge(cloned, rec.chain ? (rec.chain.size === KEYS ? { size: KEYS } : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
         speedMap.set(rec.id, cloned);
       } else {
         speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });
