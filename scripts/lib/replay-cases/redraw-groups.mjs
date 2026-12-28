@@ -23,10 +23,16 @@ export default async ({ played }) => {
     delete process.env.ENCOREABLE_VERIFY_PROBES;
     const trial = await reconstruct(options);
     assert.equal(trial.report.diffs[0].turn, 6);
-    assert(takeCensus().counts['redraw scores reused']);
+    const reused = takeCensus().counts;
+    assert(reused['redraw scores reused']);
+    // The failed edit visits other turns before it comes back to
+    // this same position. Verify those local probes too.
+    assert(reused['turn plays reused']);
     process.env.ENCOREABLE_VERIFY_PROBES = '1';
     const checked = await reconstruct(options);
-    assert(takeCensus().counts['redraw scores verified']);
+    const verified = takeCensus().counts;
+    assert(verified['redraw scores verified']);
+    assert(verified['turn plays verified']);
     assert.deepEqual(trial.report, checked.report);
     assert.deepEqual(trial.pins, checked.pins);
     assert.deepEqual(trial.cost, checked.cost);

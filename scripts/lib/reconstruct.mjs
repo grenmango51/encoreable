@@ -3266,7 +3266,7 @@ function diceBefore(st, subs) {
 /** Whether a play under `subs` shows every die before the snapshot as it did. */
 function sameDice(snap, subs) {
   const dice = snap.dice;
-  if (!dice) return pinsBefore(subs, snap.draws) === snap.pins;
+  if (!dice) return pinKey(subs, snap.draws) === snap.pins;
   const { value, real, lo, hi, pinned } = dice;
   for (const key of Object.keys(subs || {})) {
     const i = Number(key);
@@ -3281,9 +3281,9 @@ function sameDice(snap, subs) {
   return true;
 }
 
-const pinsBefore = (subs, draws) => Object.keys(subs || {})
+const pinKey = (subs, end = Infinity, start = 0) => Object.keys(subs || {})
   .map(Number)
-  .filter(i => i < draws)
+  .filter(i => start <= i && i < end)
   .sort((a, b) => a - b)
   .map(i => `${i}=${subs[i]}`)
   .join(' ');
@@ -3320,7 +3320,7 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes,
     draws: st.draws,
     reseeds: st.reseeds,
     sinceReseed: st.sinceReseed,
-    pins: pinsBefore(subs, st.draws),
+    pins: pinKey(subs, st.draws),
     dice: diceBefore(st, subs),
     variants: variants.slice(0, k).map(v => v || 0),
     logAt,
@@ -4161,8 +4161,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   return result;
 }
 
-// Keep only the most recent turn's plays: a stalled turn asks for the same
-// pins in its scans, trial rollbacks and later slices of a variant's budget.
+// A redraw can ask for the same play after visiting earlier turns.
+// Bound the cache across the whole reconstruction, including those visits.
 const TURN_PLAYS_KEPT = 128;
 
 export class ProbeVerificationError extends Error {}
@@ -4186,16 +4186,15 @@ const runTo = async (common, subs, t, steer = null) => {
   let key = null;
   let res;
   if (memo && from?.turn === t) {
-    if (memo.turn !== t) {
-      memo.turn = t;
-      memo.runs.clear();
-    }
-    key = `${common.id}|${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinsBefore(subs, Infinity)}`;
+    // The snapshot identifies the turn and every outcome before it.
+    // Earlier pins can differ, but sameDice already checked their faces.
+    key = `${from.id}|${common.variants[t] || 0}|${radix}|${steer}|${pinKey(subs, Infinity, from.draws)}`;
     res = memo.runs.get(key);
   }
   if (res && !memo.verify) {
     // The search still spends a logical play and reads its target accesses.
     // Only the duplicate simulator work goes away.
+    if (common.tally.plays >= common.tally.limit) throw attemptLimit;
     common.tally.plays++;
     count('turn plays reused');
   } else {
@@ -4445,7 +4444,7 @@ function serveProbes() {
  */
 function prober(common, t) {
   const jobs = new Map();
-  const keyOf = subs => Object.keys(subs).map(Number).sort((a, b) => a - b).map(i => `${i}=${subs[i]}`).join(' ');
+  const keyOf = subs => pinKey(subs);
   return {
     ahead(list) {
       // A single probe has nothing to overlap. Don't start a second
@@ -5972,7 +5971,7 @@ async function reconstructOnce({
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),
     turnPlays: openSheet || (channel === 0 && guessed?.length === 2) || (stopAtMismatch && expandedFormat(formatid))
-      ? { turn: null, runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
+      ? { runs: new Map(), verify: !!globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES }
       : null,
     // Every limit that cut a search short somewhere in this rebuild, even one
     // that later got past the turn some other way (`report.limits`).
@@ -6025,7 +6024,7 @@ async function reconstructOnce({
       if (k < 2 || k <= (pick?.turn || 0)) continue;
       for (const snap of list) {
         const prefix = common.trialPrefixes.get(snap);
-        if (!prefix || snap.pins !== pinsBefore(subs, snap.draws)) continue;
+        if (!prefix || snap.pins !== pinKey(subs, snap.draws)) continue;
         // Zero always selects the first option of every digit. Any
         // other choice needs the same split into high and low digits.
         if (prefix.radices.some((v, i) => snap.variants[i] !== variants[i] ||
