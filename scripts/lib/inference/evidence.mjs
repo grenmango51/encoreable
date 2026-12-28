@@ -7142,7 +7142,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     },
     // What `fn` gives under each that bears on it, as a list: null where one
     // bears on it in a way a dry run cannot ask.
-    each(fn, mode) {
+    each(fn, mode, action) {
       const snap = snapshot(battle);
       const runSnap = (assign, r, wrapGuarded = true) => {
         if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
@@ -7172,6 +7172,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try {
         if (alts === false) return null;
         const rows = (alts || [null]).map(alt => runSnap(alt, fn, true));
+        if (action && alts) action.ability = speedRows(alts, rows, action.owner, 'ability');
         if (mode?.unannounced && readTraining) {
           // No lookup in the queue question means every initial
           // item gave this fraction. A later sort can still read it.
