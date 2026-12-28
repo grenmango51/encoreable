@@ -5079,20 +5079,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await solveHits(trial, [[false, true]]);
           if (further()) return [];
         }
+        // Giving up Speed can expose a partner's guessed equipment
+        // before this boost. Keep the spread while changing that guess.
+        const d = difference(trial);
+        if (now === 'spe' && d.turn === diff.turn && d.index < diff.index &&
+            d.actual?.startsWith('|-') && !isLater(d) && await tryAnnouncement(trial)) return [];
         // A newly dominant stat can reverse the order of entry effects.
         // Keep that spread and try moving the other entrant.
-        if ((diff.turn === 0 || arriving(difference(trial))) && await tryOrder(trial, false, [slot])) return [];
+        if ((diff.turn === 0 || arriving(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
         // Giving up Speed can reverse the order of two entrances
         // before the best stat is announced.
-        if (now === 'spe' && arriving(difference(trial))) {
+        if (now === 'spe' && arriving(d)) {
           await placed(step);
           if (further()) return [];
         }
         // A Speed that is its best stat can put it ahead of one it moved after, which then
         // had an item for it (Choice Scarf).
-        const d = difference(trial), rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
+        const rival = stat === 'spe' && raced < 2 && paceOf(trial, slot) === 'early' && mover(d.expected, d);
         if (!rival || rival.pinned) continue;
         raced++;
         for (const item of pacingItems(rival, trial.sets[rival.s][rival.i]).values()) {
