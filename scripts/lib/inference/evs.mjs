@@ -600,14 +600,20 @@ function evCount(kn, { profiles, masks, link }) {
     const spans = [...groups.values()];
     const labels = spans.map((_, i) => storedBit(i));
     const natures = mask => spans.reduce((all, span, i) => (mask & span ? all | labels[i] : all), 0n);
+    // Spend the row with the most distinct masks last. As soon as
+    // that row is spent only the remaining profiles matter, so add
+    // the window directly to their shared count. Materializing one
+    // vector per HP and defence combination can cost tens of
+    // thousands of identical continuations.
+    const order = [...byHP].sort((a, b) => new Set(masks[a]).size - new Set(masks[b]).size);
     for (let first = 0, end; first <= kn.cap; first = end) {
       const mask = masks.hp[first], ways = empty();
       for (end = first; end <= kn.cap && masks.hp[end] === mask; end++) ways[end] = 1;
       if (!mask) continue;
       let states = new Map([[mask, ways]]);
-      for (const s of byHP) states = spend(states, masks[s]);
+      for (const [i, stat] of order.entries()) states = spend(states, masks[stat], i === order.length - 1 ? natures : null);
       for (const [left, more] of states) {
-        const key = natures(left), sum = counts.get(key);
+        const key = order.length ? left : natures(left), sum = counts.get(key);
         if (sum) for (let cost = 0; cost <= kn.budget; cost++) sum[cost] += more[cost];
         else counts.set(key, more);
       }
