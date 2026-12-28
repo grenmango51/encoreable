@@ -1426,6 +1426,11 @@ function pacedBy(who, diff, turns, slots) {
   return slots.find(x => x.side === identSide(name) && x.name === identName(name));
 }
 
+function missedCover(diff) {
+  const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
+  return held && fell && held[1] !== fell[1] && held[2] === fell[2] && held;
+}
+
 // The hit behind a differing HP display: who dealt it, who took it, and how
 // many times larger the damage has to be before some roll shows the loss: just
 // so, halfway, and by as much as leaves only the last roll. A drain or a recoil
@@ -1436,8 +1441,8 @@ function missedHit({ built }, diff, turns, slots) {
   if (!diff.expected) return;
   const [, kind, who, wanted] = String(diff.expected).split('|');
   const tags = tagsOf(diff.expected);
-  const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
-  if (held && fell && held[1] !== fell[1] && held[2] === fell[2]) {
+  const held = missedCover(diff);
+  if (held) {
     const more = held[1] === 'end';
     return { target: slots.find(x => x.side === identSide(who) && x.name === identName(who)), more,
       steps: more ? [1.08, 1.2, 1.4] : [0.93, 0.85, 0.7] };
@@ -1562,6 +1567,11 @@ function widened(ratio, amount, hidden) {
 // A broken Substitute can determine the recoil or drain, even when the
 // difference shows up only on a later heal. Try the maximum of its maker,
 // who may have passed it on to another occupant of the same position.
+function makerBefore(turns, turn, index, target) {
+  const before = [...turns.slice(0, turn).flat(), ...turns[turn].slice(0, index)];
+  return before.findLast(l => l.startsWith(`|-start|${target.slice(0, 3)}:`) && l.split('|')[3] === 'Substitute')?.split('|')[2];
+}
+
 function substituteMaker(diff, turns, who) {
   const lines = turns[diff.turn];
   for (let i = diff.index; i > 0; i--) {
@@ -1570,8 +1580,7 @@ function substituteMaker(diff, turns, who) {
     if (!['Recoil', 'drain'].includes(tagsOf(line).from)) continue;
     const [, end, target, effect] = lines[i - 1].split('|');
     if (end !== '-end' || effect !== 'Substitute') continue;
-    const before = [...turns.slice(0, diff.turn).flat(), ...lines.slice(0, i - 1)];
-    return before.findLast(l => l.startsWith(`|-start|${target.slice(0, 3)}:`) && l.split('|')[3] === effect)?.split('|')[2];
+    return makerBefore(turns, diff.turn, i - 1, target);
   }
 }
 
@@ -6867,6 +6876,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           await solveHits(trial);
           if (further()) break experiments;
         }
+      }
+      // If the Substitute broke too soon or too late, refit earlier
+      // hits with the maker's maximum held at the appropriate end.
+      const cover = missedCover(diff);
+      if (cover) {
+        const endpoint = async (base, who, high, retry) => {
+          const slot = who && shownBy(who);
+          if (!slot || slot.pinned || slot.max || done()) return;
+          const set = base.sets[slot.s][slot.i];
+          const patch = extremes(slot, set, 'hp', validator.dex, set.nature, training)[high ? 0 : 1];
+          const trial = await test(replace(base.sets, slot, patch), base, retry);
+          if (!trial) return;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && trial.score[0] < diff.turn && readable(trial)) {
+            return solveHits(trial, [[false, true], [false, false]]);
+          }
+        };
+        const fit = await endpoint(best, makerBefore(turns, diff.turn, diff.index, cover[2]), cover[1] === 'activate');
+        // An earlier transfer onto the maker may now need a different
+        // maximum on the other participant, too.
+        if (fit && !further() && fit.score[0] < diff.turn && Number.isFinite(fit.score[2])) {
+          const d = difference(fit);
+          const giver = d.expected?.startsWith('|-heal|') && drained(turns[d.turn]?.[d.index - 1], d.expected);
+          if (giver) await endpoint(fit, giver, gainOff(d, turns)?.[0] > 1, 'redraw');
+        }
+        if (further()) break experiments;
       }
       if (!Number.isFinite(best.score[2]) && String(diff.actual).startsWith('|-')) {
         const made = await tryBest();
