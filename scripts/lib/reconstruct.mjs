@@ -167,7 +167,8 @@ function publishedMoves(lines) {
     if (!user) continue;
     if (tag === '|[miss]' && lines[last + 1] === `|-miss|${user}|${who}`) lines[last] = `|move|${user}|${move}|${who}${tag}`;
     else if (tag === '|[still]' && lines[last + 1] === `|-fail|${user}`) lines[last] = lines[last].slice(0, -tag.length);
-    else if (!tag && Dex.moves.get(move).target === 'self' && !lines[last + 1].startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
+    else if (!tag && ['self', 'all', 'allySide', 'allyTeam'].includes(Dex.moves.get(move).target) &&
+        !lines[last + 1].startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
   }
   return lines;
 }

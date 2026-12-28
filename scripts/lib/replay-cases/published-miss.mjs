@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { inTodaysLines } from '../older-logs.mjs';
 import { verifiedReplay } from '../reconstruct.mjs';
 
 const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
@@ -55,4 +56,29 @@ export default async ({ played, searchReplay }) => {
     assert(!verifiedReplay(sent.with(i, sent[i] + '|[miss]'), g.observed).match);
     await check(g, sent);
   }
+
+  // The target printed for a move affecting the whole side is its user.
+  const wind = [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']];
+  const field = played('gen9nationaldex', [
+    [{ species: 'Shuckle', ability: 'Sturdy', moves: ['Bide'] }],
+    [{ species: 'Shiftry', ability: 'Wind Rider', moves: ['Swords Dance', 'Tailwind'] }],
+  ], wind[0], wind.slice(1), 0, seed);
+  const before = published(field, seed, wind);
+  assert(before.includes('|move|p2a: Shiftry|Tailwind|p2a: Shiftry'));
+  assert(field.observed.includes('|move|p2a: Shiftry|Tailwind||[still]'));
+  assert(verifiedReplay(before, field.observed).match);
+  await check(field, before);
+
+  // The switch request sends the move before a delayed miss edits it.
+  const pivot = [['team 1', 'team 12'], ['move 1', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 3'], ['', 'switch 2']];
+  const future = played('gen9ou', [
+    [{ species: 'Dragapult', ability: 'Clear Body', moves: ['Dragon Dance', 'Phantom Force'] }],
+    [{ species: 'Slowking', ability: 'Regenerator', moves: ['Future Sight', 'Protect', 'Chilly Reception'] },
+      { species: 'Blissey', ability: 'Natural Cure', moves: ['Protect'] }],
+  ], pivot[0], pivot.slice(1), 0, seed);
+  const sent = published(future, seed, pivot), line = '|move|p2a: Slowking|Chilly Reception|p2a: Slowking';
+  assert(sent.includes(line) && future.observed.includes(line + '|[miss]'), sent.join('\n'));
+  assert(verifiedReplay(inTodaysLines(sent), future.observed).match);
+  assert.deepEqual(inTodaysLines(future.observed), future.observed);
+  await check(future, inTodaysLines(sent));
 };
