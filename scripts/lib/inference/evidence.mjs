@@ -6790,6 +6790,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
     if (!slots.length) return null;
     const rel = slots.map(() => new Set());
+    // A different ability can change the move type or add a listener.
+    // Ask about the abilities with inert items first. Each assignment
+    // contributes its own item lookups and type tests. Only then charge
+    // the whole product, before spending rows needed by later hits.
+    const pending = forPrepared?.canFit && training && slots.some(s => s.kind === 'ability')
+      ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
     const seen = new Set();
     hiddenSafe++;
     try {
@@ -6810,11 +6816,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const record = forPrepared?.canFit && training && slots.some((s, i) => s.kind === 'item' && !combo[i])
             ? isolatedTypes : recording;
           const { looked, types } = record(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
-          // A whole product of power items and active abilities can
-          // consume the allowance of every later attacker. Keep its
-          // full price in the admission check.
-          if (types && slots.some(sl => sl.kind === 'ability' &&
-            sl.ids.some(id => bearing(sl, id, looked, forPrepared)))) types.delete('onBasePower');
+          // Price the first expansion before discounting power items.
+          // An ability can still bring every one of them back into play.
+          const broad = pending && seen.size === 1 && types?.get('onBasePower');
+          if (broad?.size && !broad.has(null) && forPrepared.reserve) {
+            const all = new Map(types);
+            all.delete('onBasePower');
+            const sizes = slots.map(sl => 1 + sl.ids.filter(id => id && bearing(sl, id, looked, forPrepared, all)).length);
+            if (sizes.some((n, k) => n > 1 && slots[k].kind === 'ability')) {
+              forPrepared.reserve(sizes.reduce((a, b) => a * b, 1) - 1);
+            }
+          }
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
@@ -6831,8 +6843,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 }
                 return false;
               }
-              if (b === 1) { rel[k].add(id); grew = true; }
+              if (b !== 1) continue;
+              if (pending?.[k]) pending[k].add(id);
+              else { rel[k].add(id); grew = true; }
             }
+          }
+        }
+        if (!grew && pending) {
+          for (const [k, items] of pending.entries()) {
+            if (!items?.size) continue;
+            for (const id of items) rel[k].add(id);
+            items.clear();
+            grew = true;
           }
         }
         if (!grew) break;
@@ -12647,6 +12669,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // finish it on a separate allowance. Leave later hits their full
   // share of the ordinary reader and the shared HP projection.
   const forStanding = preparationBudget();
+  // A large ability/item product can now fit after discarding inert
+  // items. It must not displace a later, cheaper attacker's reading.
+  const forTyped = preparationBudget();
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -12770,7 +12795,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     });
     if (!replay) return;
-    const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null, moveStreak: prep.moveStreak ?? 5, canFit };
+    const reserve = !ev && target.kn.known && (size => {
+      if (!canFit(size)) budget = forTyped;
+    });
+    const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null, moveStreak: prep.moveStreak ?? 5, canFit, reserve };
     const ask = assign => {
       replay(assign, true, 1);
       if (mode.source) for (const [slot, id] of assign) {
