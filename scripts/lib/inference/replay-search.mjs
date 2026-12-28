@@ -6148,16 +6148,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
             let played = await testFit(model, read, trial, sets, crossed && 'speeds');
             if (!played) break;
+            // Keep the spread fitting both the hits and the announcement.
+            // Another Speed can restore an earlier order, even a stopped action.
+            if (other?.slot && behind(played)) {
+              const ordered = await inPlace(model, { trial: played, moved: [], keep: other.slot });
+              if (further()) return next;
+              if (ordered && better(ordered.trial.score, played.score)) played = ordered.trial;
+            }
             // The hit before a heal that is off can have been any roll that printed
             // the same.
             played = await otherDice(played);
             if (reach(played)) return top;
-            // Keep the spread fitting both the hits and the announcement.
-            // A different Speed can restore an earlier end-of-turn order.
-            if (other?.slot && closing(difference(played))) {
-              const ordered = await fitOrder(model, { trial: played, moved: [], keep: other.slot });
-              if (ordered && reach(ordered.trial)) return top;
-            }
             if (!furthest || better(played.score, furthest)) [furthest, idle] = [played.score, 0];
             else idle++;
             trial = played;
