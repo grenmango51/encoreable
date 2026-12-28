@@ -89,7 +89,7 @@ function shareOf(token, printed) {
  * keeps how a drain and a recoil are cut to whole numbers, for the next trial.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex, expected, actual }, halves = {}) {
-  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversed = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [];
+  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversedDrains = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [];
   // Whoever the log shows to act next, and who did instead. Two that switch go by those whose
   // places they take.
   const parted = [expected, actual].map(String), switching = parted.every(line => line.startsWith('|switch|')), queued = [];
@@ -312,7 +312,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.damage = function (...args) {
           // A drain can deal damage instead. The simulator still cut
           // the share as a heal, even though no heal line will print.
-          if (b.event?.id === 'TryHeal' && b.event.target === this && b.event.effect?.id === 'drain') reversed.add(b.log.length);
+          if (b.event?.id === 'TryHeal' && b.event.target === this && b.event.effect?.id === 'drain') reversedDrains.add(b.log.length);
           portions.set(b.log.length, portion);
           return damage.apply(this, args);
         };
@@ -405,7 +405,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     for (const line of lines) {
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
-      line.reversed = reversed.has(line.at - 1);
+      line.reversed = reversedDrains.has(line.at - 1);
       line.healed = line.kind === '-heal' ? healed.get(line.at - 1) : undefined;
       const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
