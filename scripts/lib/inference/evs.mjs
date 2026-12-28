@@ -2665,6 +2665,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           // Count the intersection once. The item and HP projections
           // below both come from the same completed rows.
           const held = !extra.hiddenTaint && damage?.finish(rec.id, before);
+          if (!extra.hiddenTaint && !possible.size && rec.refusedAbilities) {
+            const choices = equipment.get(rec.id);
+            choices.abilities = choices.abilities.filter(a => !rec.refusedAbilities.has(toID(a)));
+          }
           intersectHits(kn, rec);
           const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before, summaries);
           if (change.after < change.before) events.push({ turn: extra.reach,
@@ -2680,8 +2684,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
     summaries.clear();
-    // Discard the item reading that used those same stat rows.
-    for (const [id, choices] of equipment) choices.items = survivingItems.get(id);
+    // Discard the equipment readings that used those same stat rows.
+    for (const [id, choices] of equipment) {
+      choices.items = survivingItems.get(id);
+      choices.abilities = survivingAbilities.get(id);
+    }
     for (const { kn } of units) {
       delete kn.initialStats;
       delete kn.link;

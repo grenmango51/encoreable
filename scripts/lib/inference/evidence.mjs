@@ -10148,8 +10148,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // already paired its amounts with its own Damage event. Leave the
       // rows separate so any branch can support the displayed HP.
       const axis = first.natureAxis;
-      const natureAxis = sameAxes && axis && changes.every(c => sameStat(axis, c.natureAxis))
-        ? { ...axis, support: changes.flatMap(c => [...c.natureAxis.support]) } : null;
+      let natureAxis = null;
+      if (sameAxes && axis && changes.every(c => sameStat(axis, c.natureAxis))) {
+        // An exact recipient can also distinguish the attacker's
+        // abilities. Only its original species' own slot carries this
+        // identity. A copied ability has no entry in its species map.
+        let ability = -1;
+        if (ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
+            !moved(source) && source.species === battle.dex.species.get(source.set.species) &&
+            changes.every(c => c.natureAxis.support.size)) {
+          const originalSlot = hiddenSlots.find(s => s.kind === 'ability' && s.rec === original.S);
+          const slot = originalSlot?.bySpecies.get(source.species);
+          if (slot && slot.ids.length === originalSlot.ids.length) ability = prep.slots.indexOf(slot);
+        }
+        const support = changes.flatMap((c, i) => ability < 0 ? [...c.natureAxis.support] :
+          Array.from(c.natureAxis.support, ([g, row]) => [g, row, runs[i][0][ability][1]]));
+        natureAxis = { ...axis, support, abilities: prep.slots[ability]?.ids };
+      }
       count('hits read under alternate move preparations');
       original.supported = true;
       original.natureUnion = branches.some(b => b.hit.natureUnion);
@@ -11975,9 +11990,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support, held }, token) {
+  function readNatureAxis(rec, { dep, attack, support, held, abilities }, token) {
     const byHp = new Map(), losses = held && new Map();
-    for (const [g, row] of support) {
+    const fits = abilities && new Map();
+    for (const [g, row, ability] of support) {
+      if (fits && !fits.has(ability)) fits.set(ability, false);
       const hp = Math.floor(g / (SPAN * HP_BITS));
       const range = allowed(rec, maxHp(rec, hp), token, false);
       if (!range) continue;
@@ -11987,6 +12004,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const [left, values, amount] of row) {
         if (left < range[0] || left > range[1]) continue;
         for (const value of values) stats.add(value);
+        if (fits && values.size) fits.set(ability, true);
         if (losses) {
           if (!losses.has(amount)) losses.set(amount, new Set());
           losses.get(amount).add(maxHp(rec, hp));
@@ -11994,6 +12012,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (losses?.size) natureHits.holdDamage(battle, dep, held, losses, attack);
+    if (fits) {
+      // A single supporting assignment suffices, including an inert
+      // default shared by several abilities. An unasked id stays open.
+      const supported = id => fits.get(id) ?? fits.get('');
+      if (supported(toID(dep.owner.pokemon.set.ability))) {
+        for (const id of abilities) if (supported(id) === false) (dep.owner.refusedAbilities ||= new Set()).add(id);
+      }
+    }
     const masks = dep.owner.natureSupport ||= new Map();
     for (const nature of dep.owner.kn.natures.keys()) {
       if (!masks.has(nature)) masks.set(nature, {});
@@ -16545,6 +16571,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           seen: !!rec.chain,
           needsNaturePass: !!rec.needsNaturePass,
           ...(rec.natureSupport && { natureSupport: rec.natureSupport }),
+          ...(rec.refusedAbilities && { refusedAbilities: rec.refusedAbilities }),
           lent: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled])],
           partners: [...new Set([...Object.values(rec.lent).flatMap(x => [...x]), ...rec.hpLent, ...rec.coupled, ...rec.partners])],
           hitPartners: [...rec.hitPartners],
