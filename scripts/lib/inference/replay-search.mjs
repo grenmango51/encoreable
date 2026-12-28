@@ -2769,8 +2769,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further()) return true;
       }
       const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
-      if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
+      if (!better(best.score, trial.score) || !from || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
+      // The discarded ability may also have hidden the recoil of a
+      // guessed item. Keep the new ability while refitting that hit.
+      if (from.startsWith('item: ')) return want[1] === '-damage' && solveWithout(trial, slot, 'ability');
+      if (from.startsWith('ability: ')) return false;
       // Where the guesses hold none that keeps it away, those the simulator asked for.
       const id = `${slot.side}:${slot.i}`, known = new Set(slot.items);
       for (const item of known) if (await tryChange(slot, { item }, trial)) return true;
