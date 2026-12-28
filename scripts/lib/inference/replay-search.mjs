@@ -1552,10 +1552,11 @@ function hitBefore(diff, turns, slots) {
     diff: { turn: hit.turn, index: hit.index, expected: line, actual: line } };
 }
 
-// Leech Seed heals without saying from whom: the line before it does.
+// A heal with no source of its own can take the previous loss.
+// A named recovery may follow unrelated damage on contact.
 function drained(before, heal) {
   const [, kind, who] = String(before).split('|');
-  if (kind === '-damage' && tagsOf(before).of === heal.split('|')[2]) return who;
+  if (kind === '-damage' && heal.startsWith('|-heal|') && !tagsOf(heal).from && tagsOf(before).of === heal.split('|')[2]) return who;
 }
 // Whom, and what HP it was shown with before that took the last of it.
 function drainedBy(before, heal, tokens) {
@@ -4650,9 +4651,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (want[1] !== got[1] || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
       const { from, of } = tagsOf(diff.expected);
       const gained = want[1] === '-heal';
-      if (!gained && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
+      // Recoil takes a share of the HP left after earlier drains.
+      // Refit those hits without a guessed healing item on the fallen target.
+      const fallen = from === 'Recoil' && felled(diff, turns);
+      if (!gained && !fallen && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
           validator.dex.abilities.get(from.slice(9)).onSourceTryHeal)) return false;
-      const slot = shownBy(want[2]), donor = of && shownBy(of);
+      const slot = !fallen && shownBy(want[2]), donor = (fallen || of) && shownBy(fallen || of);
       // A heal from another stat can be cut at full HP. Scale the stat
       // by what Showdown offered before the cut, not the two percentages.
       if (slot && (!gained || !want[4] && !got[4])) {
@@ -4669,7 +4673,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           } finally { model.destroy(); }
         }
       }
-      if (!gained) return false;
+      if (!gained && !fallen) return false;
       // A fixed recipient leaves the donor's maximum to explain the
       // return hit. Try the paired edit first in that case. Otherwise
       // a refit on the recipient can spare the wider search.
@@ -5933,7 +5937,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
-      if (!training.evs || !shared?.dealt?.slot || !last.slot) return;
+      if (!shared?.dealt?.slot || !last.slot) return;
       const pair = [last, shared.dealt];
       const lines = read.lines.filter(line => line.slot === last.slot || line.slot === shared.dealt.slot);
       if (!lines.some(line => line.slot === last.slot && line.shared !== shared &&
