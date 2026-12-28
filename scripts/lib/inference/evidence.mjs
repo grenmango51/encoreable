@@ -6501,12 +6501,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     };
   }
-  // A listener can be inert even when consulted. Its entire callback is
-  // inside one test on the move's type. Only use this when no other
-  // listener could have changed the move or the event order. Record
-  // every invocation across the stored-stat rows of this assignment.
-  const typeGuard = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
-  const emptyStateGuard = /^on\w+\([^)]*\)\s*\{\s*if\s*\(\s*this\.effectState\.(\w+)\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
   const itemUserMatches = (item, pokemon) => {
     if (!item?.itemUser?.length || !pokemon || pokemon.transformed) return true;
     const sp = pokemon.species, bsp = pokemon.baseSpecies;
@@ -6518,24 +6512,38 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return false;
   };
+  // A listener can be inert even when consulted. Its entire callback
+  // is inside a test on the move's type. Track every possible type at
+  // that listener across the stored-stat rows of this assignment.
   function isolatedTypes(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
     const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()]]);
     checkingTypes = types;
-    const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect) {
+    const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
       const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' : null;
-      if (!name || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
+      if (!name || fastExit || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
         return run.apply(this, arguments);
       }
       types.get(name).add(move.type);
       finding = name;
       try { return run.apply(this, arguments); }
-      finally { finding = null; }
+      finally {
+        finding = null;
+        // A single other listener can only leave the item before it
+        // or after it. Include both types even if that listener changed it.
+        types.get(name).add(move.type ?? null);
+      }
     });
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
       const handlers = find.apply(this, args);
       if (finding) {
-        if (handlers.length || args[1] !== (finding === 'onBasePower' ? 'BasePower' : 'ModifyDamage')) types.get(finding).add(null);
+        const seen = types.get(finding), [only] = handlers;
+        if (finding === 'onBasePower' && args[1] === 'BasePower' && handlers.length === 1 &&
+            only.effect.effectType === 'Ability' && only.effectHolder === args[0]) {
+          if (seen.listener && (seen.listener.effect !== only.effect || seen.listener.effectHolder !== only.effectHolder ||
+              seen.listener.speed !== only.speed)) seen.add(null);
+          seen.listener = only;
+        } else if (handlers.length || args[1] !== (finding === 'onBasePower' ? 'BasePower' : 'ModifyDamage')) seen.add(null);
         finding = null;
       }
       return handlers;
@@ -6616,7 +6624,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const meta = typeof fn === 'function' ? getFnMeta(fn) : null;
         const seen = types?.get(name);
         if (slot.kind === 'item' && !conds.length && seen?.size && !seen.has(null)) {
-          if (meta?.typeGuard && !seen.has(meta.typeGuard)) return 0;
+          if (meta?.typeGuard && !seen.has(meta.typeGuard)) {
+            const other = seen.listener;
+            if (!other) return 0;
+            // Do not overlook a new draw to settle a tied handler
+            // order. Ask Showdown with both listeners on the same holder.
+            const item = battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
+            if (other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item)) return 0;
+          }
         }
         if (slot.kind === 'item' && name !== 'onTakeItem' && !conds.length && info.effect.itemUser?.length &&
             !itemUserMatches(info.effect, p)) return 0;
