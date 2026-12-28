@@ -4174,8 +4174,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const trySecondaries = async (base, others, who = want[2]) => {
       for (const sets of others) {
         const trial = !done() && await test(sets, base);
-        // A different ability can change the current hit or an
-        // earlier one on the same target. Refit it with the ability.
+        // An ability change can disturb an earlier hit on another
+        // target. Refit it too on a direct retry of the best team.
         if (!trial) continue;
         if (better(best.score, trial.score)) {
           const d = difference(trial);
@@ -4184,7 +4184,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const holder = tagsOf(String(d.actual)).from?.startsWith('item: ') && shownBy(d.actual.split('|')[2]);
           if (holder && sets[holder.s][holder.i].ability !== base.sets[holder.s][holder.i].ability &&
               await solveWithout(trial, holder, 'ability')) return true;
-          if (!readable(trial) || d.turn !== diff.turn && d.expected?.split('|')[2] !== who) continue;
+          if (!readable(trial) || base !== best && d.turn !== diff.turn && d.expected?.split('|')[2] !== who) continue;
         }
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
