@@ -453,7 +453,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // its own maximum.
       const own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
       const before = shares && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit), broken = own?.behind && before?.hit !== own && own;
-      if (broken && last && line.now) line.cover = broken;
+      if (broken && last && line.now) {
+        line.cover = broken;
+        // A hit on an intact Substitute still has a visible share.
+        // On the last line the roll must also leave it up. Earlier
+        // hits can need a different amount when fitting its eventual break.
+        if (line === lines.at(-1) && broken.amount < broken.behind) {
+          line.shared = { hit: broken, part: Math.abs(line.by) / broken.amount, sign: Math.sign(line.by) };
+        }
+      }
       // No line shows a hit on a Substitute, so the one before it is another's.
       const dealt = !broken && before;
       // When both faint only the target may have fainted in the
@@ -572,11 +580,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (fit.length) halves[sign] = fit;
     }
     for (const line of lines) {
-      // A hit on an intact Substitute still has a visible share.
-      // Its roll must leave the Substitute up and print the recoil
-      // or drain, even though no line shows the target's HP.
-      const live = line === lines.at(-1) && line.cover && line.cover.amount < line.cover.behind;
-      const { last, turn, index, back } = line, shared = back || !line.hit && line.shared || live && sharedCover(line).shared;
+      const { last, turn, index, back } = line, shared = back || !line.hit && line.shared;
       const hit = shared?.hit || line.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
       if (!was || !is) continue;
       const [raises, against] = hit.reads;
@@ -584,7 +588,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = partOf(line, hit, shared.sign > 0), full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
         const change = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign));
-        const step = line.part = live ? amount => amount < hit.behind ? change(amount) : [] : change;
+        const step = line.part = !dealt && line.cover ? amount => amount < hit.behind ? change(amount) : [] : change;
         const amounts = hit.raw && hit.roll && amountsOf(hit, x => [step(x)].flat().map(Math.abs));
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
           top: hit.amount * shared.part / (hit.roll || 1), low: hit.roll ? low : 1, takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
@@ -1034,9 +1038,9 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, proje
 // A hit that leaves the Substitute up still has a roll. Its only
 // visible consequence can be the HP lost or gained by the attacker.
 function sharedCover(line) {
-  const shared = { hit: line.cover, sign: Math.sign(line.by), part: Math.abs(line.by) / line.cover.amount };
+  const shared = { hit: line.cover, sign: Math.sign(line.by) };
   const [part, of] = (line.reversed || line.by > 0 ? line.cover.drain : line.cover.recoil) || [];
-  return { ...line, shared, part: line.part || raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) };
+  return { ...line, shared, part: raisedStep(line.healed?.raised, line.cover.amount, line.by, { share: part / of }, true) };
 }
 
 // The simulator logs no HP for a Substitute. Give its hits a separate
@@ -1083,7 +1087,7 @@ export function coveredHistory(lines, who) {
  */
 export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const last = lines.at(-1), live = last?.cover && last.cover.amount < last.cover.behind;
-  if (live) lines = lines.with(-1, sharedCover(last));
+  if (live && !last.shared) lines = lines.with(-1, sharedCover(last));
   else if (!under && last?.remainder) lines = withCover(lines);
   // Long replays try many spreads against the same history. Look up
   // only the rolls at this hit, keeping the draw order for repeated hits.

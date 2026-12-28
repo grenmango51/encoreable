@@ -63,6 +63,18 @@ export default async ({ played, searchReplay }) => {
     return history(game, 2);
   };
   await refit(recoil('1,2,3,1'), recoil('1,2,3,7'), false);
+  // A roll that breaks the Substitute can show the same recoil as
+  // one that leaves it up. The new roll must reproduce both lines.
+  const survives = seed => history(played('gen3ou', [
+    [{ species: 'Umbreon', gender: 'M', ability: 'Synchronize', nature: 'Bold', moves: ['Substitute'] }],
+    [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp: 4, atk: 252 } }],
+  ], ['move 1', 'move 2'], [['move 1', 'move 1']], 0, '1,2,3,' + seed), 2);
+  const intact = survives(1), broken = survives(5);
+  assert(intact.turns[2].some(l => l.includes('|Substitute|[damage]')));
+  assert(broken.turns[2].some(l => l.startsWith('|-end|') && l.endsWith('|Substitute')));
+  const loss = play => play.turns[2].find(l => l.includes('[from] Recoil'));
+  assert.equal(loss(intact), loss(broken));
+  await refit(survives(2), intact, false);
   // The first hit leaves the same 80% in both trials. The known
   // attacker's recoil distinguishes the exact HP after the first hit.
   const strike = played('gen3ou', [
