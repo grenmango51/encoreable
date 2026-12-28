@@ -2486,13 +2486,14 @@ function readTraining(context) {
         if (!refused.has(rec.id)) refused.set(rec.id, new Set());
         for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
       }
-      speed.apply(rules, refused, (rec, ids, supported) => {
+      speed.apply(rules, refused, (rec, ids, supported, kind = 'item') => {
+        if (kind === 'ability' && !context.originalAbilities) return;
         // An attack the shared reader alone can read may still need
         // this order. Keep such orders separate until that pass finishes.
-        const table = refused.has(rec.id) ? heldStats : orders;
+        const table = kind === 'ability' ? abilityStats : refused.has(rec.id) ? heldStats : orders;
         const space = spaces.get(rec);
         if (!space) return;
-        const possible = new Map(), prior = heldStats.get(space)?.possible, masks = new Map();
+        const possible = new Map(), prior = table.get(space)?.possible, masks = new Map();
         for (const id of ids) {
           const alive = supported(id);
           if (!alive) continue;
@@ -2500,8 +2501,8 @@ function readTraining(context) {
           possible.set(id, masks.get(alive) & (prior?.get(id) ?? -1n));
         }
         const own = space.values.indexOf(rec.pokemon.storedStats.spe);
-        if (own >= 0 && ((possible.get(toID(rec.pokemon.set.item)) ?? 0n) & storedBit(own))) {
-          table.set(space, { rec, stat: 'spe', own, possible, links: heldStats.get(space)?.links });
+        if (own >= 0 && ((possible.get(toID(rec.pokemon.set[kind])) ?? 0n) & storedBit(own))) {
+          table.set(space, { rec, stat: 'spe', own, possible, links: table.get(space)?.links });
         }
       });
       for (const [space, axis] of heldStats) {
