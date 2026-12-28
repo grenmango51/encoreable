@@ -1731,13 +1731,24 @@ export function rememberEmptyHandlers(battle, verify) {
   };
   // What is known of the effects a Pokemon holds now, or null if something
   // other than the simulator answers for them.
+  const protoGetStatus = Pokemon.prototype.getStatus;
+  const protoGetItem = Pokemon.prototype.getItem;
+  const protoGetAbility = Pokemon.prototype.getAbility;
+  const protoAlliesAndSelf = Pokemon.prototype.alliesAndSelf;
+  const protoFoes = Pokemon.prototype.foes;
+  const protoSideAllies = Side.prototype.allies;
+  const protoSideFoes = Side.prototype.foes;
+  const protoSideActiveTeam = Side.prototype.activeTeam;
+  const stdGameType = battle.gameType !== 'multi' && battle.gameType !== 'freeforall';
   const entryOf = p => {
     if (p.battle !== battle ||
-        p.getStatus !== Pokemon.prototype.getStatus || p.getItem !== Pokemon.prototype.getItem ||
-        p.getAbility !== Pokemon.prototype.getAbility) return null;
+        p.getStatus !== protoGetStatus || p.getItem !== protoGetItem ||
+        p.getAbility !== protoGetAbility) return null;
     const slots = p.side.slotConditions[p.position];
     let entry = p[LAST_ENTRY];
-    if (!entry || entry.dex !== dex || !sameEffects(entry, p, slots)) {
+    if (!entry || entry.dex !== dex || entry.species !== p.baseSpecies || entry.status !== p.status ||
+        entry.ability !== p.ability || entry.item !== p.item || !sameIds(entry.volatiles, p.volatiles) ||
+        !(slots ? sameIds(entry.slots, slots) : entry.slots.length === 0)) {
       let states = memory.species.get(p.baseSpecies);
       if (!states) memory.species.set(p.baseSpecies, states = []);
       entry = null;
@@ -1853,14 +1864,14 @@ export function rememberEmptyHandlers(battle, verify) {
         // Through the simulator's own methods when wrapped; on standard 2-side
         // battles with unwrapped prototype methods, scan active slots directly
         // while preserving evidence's liveness depth around the hp check.
-        const fast = battle.gameType !== 'multi' && battle.gameType !== 'freeforall'
-          && target.alliesAndSelf === Pokemon.prototype.alliesAndSelf
-          && target.foes === Pokemon.prototype.foes
-          && side.allies === Side.prototype.allies
-          && side.foes === Side.prototype.foes
-          && side.activeTeam === Side.prototype.activeTeam
-          && side.foe?.allies === Side.prototype.allies
-          && side.foe?.activeTeam === Side.prototype.activeTeam;
+        const fast = stdGameType
+          && target.alliesAndSelf === protoAlliesAndSelf
+          && target.foes === protoFoes
+          && side.allies === protoSideAllies
+          && side.foes === protoSideFoes
+          && side.activeTeam === protoSideActiveTeam
+          && side.foe?.allies === protoSideAllies
+          && side.foe?.activeTeam === protoSideActiveTeam;
         if (fast) {
           const ownActive = side.active;
           for (let i = 0; i < ownActive.length; i++) {
@@ -1910,8 +1921,10 @@ export function rememberEmptyHandlers(battle, verify) {
       }
     }
     const { field } = battle;
-    askField(handlers, field,
-      conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on, onId);
+    if (field.weather || field.terrain || hasAnyKey(field.pseudoWeather)) {
+      askField(handlers, field,
+        conditionsOf(field, memory.field, field.pseudoWeather, field.weather, field.terrain), on, onId);
+    }
     if (battle.format[on] !== undefined) {
       const found = battle.findBattleEventHandlers(on);
       for (let i = 0; i < found.length; i++) handlers.push(found[i]);
