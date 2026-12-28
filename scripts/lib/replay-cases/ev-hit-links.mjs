@@ -49,10 +49,10 @@ export default async ({ played }) => {
   // With both sets hidden, the hits have to agree on the exact HP
   // printed as 81%. The two mixed inputs work separately, never
   // together, even though each hit fits that spread in isolation.
-  const twice = (hp, def, seed) => played('gen3ou', [
+  const twice = (hp, def, seed, item) => played('gen3ou', [
     [{ species: 'Nidoking', gender: 'M', level: 51, ability: 'Poison Point', moves: ['Earthquake'],
       nature: 'Timid', ivs: { atk: 0 }, evs: { spa: 252, spe: 252 } }],
-    [{ species: 'Snorlax', gender: 'M', level: 47, ability: 'Immunity', moves: ['Amnesia'], nature: 'Bold', evs: { hp, def } }],
+    [{ species: 'Snorlax', gender: 'M', level: 47, item, ability: 'Immunity', moves: ['Amnesia'], nature: 'Bold', evs: { hp, def } }],
   ], ['move 1', 'move 1'], [['move 1', 'move 1']], 0, '1,2,3,' + seed);
   const two = twice(252, 252, 23);
   const both = await inferSpreads({ ...two, known: [false, false] });
@@ -64,4 +64,11 @@ export default async ({ played }) => {
     assert(acceptsEVs(linked, witness.sets[1][0].evs, 'Bold', {}));
   }
   assert(!acceptsEVs(linked, { hp: 0, def: 200 }, 'Bold', {}));
+
+  // An intervening heal changes HP. The second hit can still read
+  // both stats, but must start from the heal's display.
+  const gap = twice(252, 252, 23, 'Leftovers');
+  const healed = await inferSpreads({ ...gap, known: [false, false] });
+  assert(healed.complete);
+  assert(acceptsEVs(healed.knowledge.get('p2:0'), gap.sets[1][0].evs, 'Bold', {}));
 };

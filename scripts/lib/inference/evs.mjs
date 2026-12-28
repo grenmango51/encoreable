@@ -1567,7 +1567,7 @@ function damageLinks() {
     // Two hits reading the same pair can each match a display but
     // disagree on the exact HP between them. Join losses once per
     // display, then reuse the result for every tested pair of stats.
-    const before = prior && prior.line === previous && prior.ends;
+    const before = prior?.line === previous ? prior?.ends : null;
     const joins = new Map(), ends = faint ? null : new Map();
     for (const [loss, paths] of exits) {
       const pairs = new Map();
