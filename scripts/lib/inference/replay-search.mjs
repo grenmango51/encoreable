@@ -4396,10 +4396,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const tryHealers = async () => {
       if (want[1] !== '-heal' || got[1] !== '-heal' || want[2] !== got[2] || !Number.isFinite(best.score[2])) return false;
       const { from, of } = tagsOf(diff.expected);
-      if (order === 'guided' && from === 'drain' && of && guessedHeal(shownBy(of), best.sets) && await chase()) return true;
+      const donor = from === 'drain' && of ? shownBy(of) : null;
       const slot = shownBy(want[2]);
-      if (!slot || slot.pinned || !slot.items.length) return false;
-      for (const item of await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
+      // With the recipient fixed, fit the opposite maximum and item together.
+      // With both hidden, try the item alone before chasing other spreads.
+      const chaseDrain = () => order === 'guided' && guessedHeal(donor, best.sets) && chase();
+      if (!slot || slot.pinned) return chaseDrain();
+      for (const item of !slot.items.length ? [] : await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given))) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
         // Changing the item may undo the hit that gave the heal.
         // Refit that hit before judging the new amount.
@@ -4408,15 +4411,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
       }
-      // The one it was guessed to have for an earlier heal can be what is wrong with this one.
-      // Everything since is then solved again without it.
-      if (guessedHeal(slot, best.sets) && !done()) {
-        const bare = await test(replace(best.sets, slot, { item: '' }), best, 'redraw');
+      // If they drained each other, a healing item guessed for either one
+      // can force the wrong HP maxima. Refit the earlier hits without it.
+      for (const holder of [slot, donor]) {
+        if (!guessedHeal(holder, best.sets) || done()) continue;
+        const bare = await test(replace(best.sets, holder, { item: '' }), best, 'redraw');
         if (better(bare.score, next.score)) next = bare;
         const fitted = !further() && readable(bare) && await solveHits(bare);
         if (fitted && !further()) await solveSwapped(fitted);
+        if (further()) return true;
       }
-      return further();
+      return further() || chaseDrain();
     };
     // What a Leech Seed gives goes by the maximum of the one it is taken from, whoever gets it. Where
     // that is too much for one of them, another can have got more than its share (Big Root).
