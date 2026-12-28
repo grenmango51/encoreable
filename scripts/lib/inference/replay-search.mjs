@@ -5528,14 +5528,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return { trial, d, read };
     };
+    const paceChanges = (slot, way, sets) => [...pacingItems(slot, sets[slot.s][slot.i]).values()].flatMap((item) => {
+      let by = 1;
+      try { validator.dex.items.get(item).onModifySpe?.call({ chainModify: x => { by *= [x].flat().reduce((a, b) => a / b); } }, 100, { volatiles: {} }); } catch { /* It asks for more of its holder. */ }
+      return Math.sign(by - 1) === way ? [[slot, item, by]] : [];
+    });
     // The others that an order ties to one of these two, with each item that changes their Speeds and by how much.
     const besideOf = ({ fast, slow }, paces, sets) => {
       const beside = new Map(paces.flatMap(pace => (pace.slow.slot === fast.slot ? [[pace.fast.slot, 1]] : pace.fast.slot === slow.slot ? [[pace.slow.slot, -1]] : [])));
-      return [...beside].filter(([slot]) => slot && !slot.pinned && slot !== fast.slot && slot !== slow.slot).flatMap(([slot, way]) => [...pacingItems(slot, sets[slot.s][slot.i]).values()].flatMap((item) => {
-        let by = 1;
-        try { validator.dex.items.get(item).onModifySpe?.call({ chainModify: x => { by *= [x].flat().reduce((a, b) => a / b); } }, 100, { volatiles: {} }); } catch { /* It asks for more of its holder. */ }
-        return Math.sign(by - 1) === way ? [[slot, item, by]] : [];
-      }));
+      return [...beside].filter(([slot]) => slot && !slot.pinned && slot !== fast.slot && slot !== slow.slot).flatMap(([slot, way]) => paceChanges(slot, way, sets));
     };
     // Where no spreads fit all the hits, one of them can be the work of another one: note each time
     // in the field that could have been an Illusion, and without which they fit (`doubts.asked`, by
@@ -5602,7 +5603,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
-    const paceItems = new Set();
+    const paceItems = new Map();
+    const tryPaceItem = (slot, item) => {
+      if (!paceItems.has(slot)) paceItems.set(slot, new Set());
+      paceItems.get(slot).add(item);
+    };
     // A series of drains can determine both maxima. Check the rolls
     // of the earlier hits at each pair before paying for the replay.
     const solveCover = async (model, read, start, reach) => {
@@ -5756,10 +5761,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // Giving a target the Speed to beat an earlier holder
             // can leave it too few points to survive a later hit.
             if (start === best && !round && !health && !paced) {
-              const hurt = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`)?.target;
+              const hit = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`), hurt = hit?.target;
+              const attacker = hit?.raises?.slot;
+              const ranked = attacker && read.ranks.some(rank => rank.slot === attacker && rank.first.stat === 'spe' &&
+                rank.others.some(other => other.stat === hit.raises.stat));
               for (const { fast, slow: { slot } } of read.paces) {
                 if (hurt && fast.slot === hurt && slot?.items.length && !slot.pinned &&
-                    validator.dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) paceItems.add(slot);
+                    validator.dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) tryPaceItem(slot, '');
+                // An announced highest Speed also caps the attack that
+                // fits below it. An earlier faster rival can hold the
+                // item that leaves room for both to rise.
+                if (ranked && slot === attacker && fast.slot?.items.length && !fast.slot.pinned) {
+                  for (const [, item] of paceChanges(fast.slot, 1, trial.sets)) tryPaceItem(fast.slot, item);
+                }
               }
             }
             for (const hit of read.hits) known.set(hit.key, hit);
@@ -6261,11 +6275,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (solved.has(position)) return;
       solved.add(position);
       const fitted = await solveHits();
-      for (const slot of paceItems) {
+      for (const [slot, items] of paceItems) for (const item of items) {
         if (further() || done()) return;
-        const bare = await test(replace(best.sets, slot, { item: '' }), best);
-        if (bare && better(bare.score, next.score)) next = bare;
-        if (bare && !further() && readable(bare)) await solveHits(bare);
+        const edited = await test(replace(best.sets, slot, { item }), best);
+        if (edited && better(edited.score, next.score)) next = edited;
+        if (edited && !further() && readable(edited)) await solveHits(edited);
       }
       if (!further()) await tryTurned();
       if (!further()) await solveHealed();
