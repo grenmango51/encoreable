@@ -1324,8 +1324,14 @@ const THROWN = Date.UTC(2025, 8, 8);
 function thrown(lines) {
   if (!playedBefore(lines, THROWN)) return lines;
   return lines.map((line, i) => {
-    const [, eater, berry] = /^\|-heal\|([^|]*)\|[^|]*\|\[from\] item: ([^|]* Berry)$/.exec(line) || [];
+    const [, eater, item, ability] = /^\|-heal\|([^|]*)\|[^|]*\|\[from\] (?:item: ([^|]* Berry)|ability: ([^|]+))$/.exec(line) || [];
     if (!eater) return line;
+    // The item may have announced its own effect immediately before
+    // an ability healed the recipient of the same Berry.
+    const prior = lines[i - 1];
+    const berry = item || Dex.abilities.get(ability).onEatItem && prior?.split('|')[2] === eater &&
+      /\|\[from\] item: ([^|]* Berry)(?:\||$)/.exec(prior)?.[1];
+    if (!berry) return line;
     // The target's own item can activate between the heal and the
     // thrower's loss. Stay within the same action and match the Berry.
     const end = from(lines, i + 1, l => !NEXT_ACTION.test(l));
