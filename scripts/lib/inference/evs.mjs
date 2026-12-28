@@ -6,7 +6,7 @@
  */
 import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
-import { SWITCHES_TOGETHER } from '../older-logs.mjs';
+import { oldDamageTurn, SWITCHES_TOGETHER } from '../older-logs.mjs';
 import { unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
@@ -2792,6 +2792,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   if (built.report.reorderedSlots < beforeTurn) {
     beforeTurn = built.report.reorderedSlots;
     uncertain(beforeTurn, 'Stat evidence', 'historical effects were replayed in another order');
+  }
+  const changed = oldDamageTurn(observed);
+  if (changed < beforeTurn) {
+    beforeTurn = changed;
+    uncertain(beforeTurn, 'Stat evidence', 'a damage modifier worked differently when this battle was played');
   }
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && beforeTurn > 0;

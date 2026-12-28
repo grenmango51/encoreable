@@ -2035,6 +2035,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
         // One that transformed uses the moves of another with its own crystal.
         const species = mon ? mon.species : ms?.origin && ms.origin !== sKey && monOf(sKey) && shownAs.get(ms.origin);
         const optionsFor = species => zMoveOptions(formatid, species, p[3], poweredBase(dex, p[3], from));
+        // The two teams are read separately. On the copied side offer
+        // the base moves as guesses, never the other side's crystal.
+        const copied = !ms?.ambiguous && ms?.origin !== sKey && monOf(ms?.origin);
+        if (copied) copied.copiedBases = optionsFor(copied.species).map(o => o.move);
         if (mon && ms.ambiguous) {
           // A powered choice under a possible disguise suggests a request
           // for either actor, without revealing either one's item or slot.
@@ -2322,6 +2326,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
         }),
       }),
       ...(mon.zOptions ? { zOptions: mon.zOptions } : {}),
+      ...(mon.copiedBases?.length && { copiedBases: mon.copiedBases }),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
       ...(mon.item === null && mon.barredItems.size ? { barredItems: [...mon.barredItems] } : {}),

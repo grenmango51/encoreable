@@ -419,17 +419,27 @@ export function attachSpeed(battle, {
       });
     });
     let independentHP = true;
-    const askPriority = offered?.held ?
+    const action = speedInputs && rec && !rec.kn.known && !(a.fractionalPriority > 0) && { owner: rec.id };
+    const askPriority = offered?.held || action ?
       () => hidden.watchHP(a.pokemon, askEach, () => { independentHP = false; }) : askEach;
-    const each = hidden.each(() => guarded(askPriority));
+    const each = hidden.each(() => guarded(askPriority), null, action);
     if (!each || !each.every(Array.isArray)) return null;
     const seen = new Set();
     const all = each.flat();
     const moves = all.filter(m => !seen.has(`${m.id}|${m.priority}`) && seen.add(`${m.id}|${m.priority}`));
+    const id = a.move?.id;
+    // Every queued fraction stays possible. The simulator read
+    // this ability while sorting the action, after queueing.
+    if (independentHP && action?.ability) {
+      const groups = new Map();
+      for (const [ability, rows] of action.ability.groups) {
+        groups.set(ability, rows.flat().filter(m => m.id === id).map(m => m.priority));
+      }
+      if (new Set([...groups.values()].flat()).size > 1) moves.ability = { ...action.ability, id, groups };
+    }
     // Keep only the queued fraction tied to an item. Every answer
     // from getActionSpeed for that fraction stays possible, including
     // answers that needed a different ability or other hidden gear.
-    const id = a.move?.id;
     const k = offered?.held ? offered.ids.indexOf(id) : -1;
     if (independentHP && k >= 0 && !(a.fractionalPriority > 0)) {
       const groups = new Map();
@@ -1439,10 +1449,18 @@ export function attachSpeed(battle, {
           heldOrders.get(speed.state).push(order);
           return order;
         };
-        // Require an order even at the most favourable priorities.
-        // Leave the item and all other abilities free on each sort.
-        const { ability, held } = speeds.get(rec) || {};
-        if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) remember(ability);
+        // Keep each ability's priority with its Speed. Without a
+        // priority table we need a tie even at the favourable extremes.
+        const read = speeds.get(rec);
+        const { ability, held } = read || {};
+        const priorityRows = actor?.moves?.ability;
+        const best = fast ? read?.hi || read : read?.lo || read;
+        if (priorityRows && priorityRows.id === actor.action.move.id && best?.owner === rec.id &&
+            (!ability || ability.state === priorityRows.state)) {
+          // A priority effect need not change Speed. Give an
+          // unobserved ability the most favourable Speed at this sort.
+          remember(ability || { ...priorityRows, groups: new Map([['', [best]]]) }, priorityRows);
+        } else if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) remember(ability);
         const queue = actor?.moves?.held;
         if (!held || actor && (!queue || queue.id !== actor.action.move.id || queue.state !== held.state)) return;
         return remember(held, queue);
