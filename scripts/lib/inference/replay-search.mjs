@@ -3730,7 +3730,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 // the stats it opens again. So does one that undoes an earlier hit.
                 const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
                   missedHit(edited, difference(edited), turns, slots)?.more === !hit.more;
-                const undid = better(trial.score, edited.score) && readable(edited);
+                const undid = better(trial.score, edited.score) &&
+                  (readable(edited) || arriving(difference(edited)));
                 if ((past || undid || better(edited.score, trial.score)) && await keep({ trial: edited,
                   moved: [...moved.filter(m => !m.startsWith(`${id}:`) || !/[+-]/.test(m)), `${id}:item`] }, made)) return true;
               }
@@ -6101,7 +6102,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           offer(gear, slot, 'moves', by.keys(), own, own.map(({ turn, at, target }) => ({ turn, at, target: target && `${target.s}:${target.i}`, weights: by })));
         }
         const refit = async first => {
-          const played = await otherDice(first);
+          let played = await otherDice(first);
+          // The item that fitted the hits can also have changed the order
+          // of two entrants' effects before either chose a move.
+          if (!played.built.report.complete && arriving(difference(played))) {
+            played = (await fitOrder(model, { trial: played, moved: [] }))?.trial || played;
+          }
           if (better(played.score, next.score)) next = played;
           if (further()) return played;
           if (readable(played)) return solveHits(played);
