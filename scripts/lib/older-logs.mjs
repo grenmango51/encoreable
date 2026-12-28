@@ -905,12 +905,18 @@ export function delayedOrder(header, lines) {
   const heals = header.includes('|gen|3');
   if (!heals && !header.includes('|gen|9')) return;
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
-  if (!(stamp > 0 && stamp * 1000 < SLOT_ORDER)) return;
+  const singles = header.includes('|gametype|singles');
+  const grouped = stamp * 1000 >= SLOT_ORDER;
+  if (!(stamp > 0) || grouped && (heals || !singles || stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58))) return;
   function effect(i) {
     if (heals) {
       const who = recipient(lines[i]);
       return who && { who, end: i + 1 };
     }
+    // When one slot is empty its entire attack is one hint. In singles
+    // the other attack identifies the occupied slot.
+    const missed = /^\|-hint\|([^|]+) did not hit because the target is fainted\.$/.exec(lines[i]);
+    if (singles && missed && Dex.moves.get(missed[1]).flags.futuremove) return { who: '', end: i + 1 };
     const [, who, move] = /^\|-end\|(p[12][ab]: [^|]+)\|move: (.+)$/.exec(lines[i]) || [];
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
     if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
@@ -923,7 +929,23 @@ export function delayedOrder(header, lines) {
   }
   const pairs = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].startsWith(heals ? '|-heal|' : '|-end|')) continue;
+    // Between 7bb2fd186 and 0f663cd46 an item copying a boost from
+    // Terastallization waited until the first move ended. Never move
+    // it past another boost, and require Showdown to print the same copy.
+    if (grouped) {
+      const [, foe] = /^\|-terastallize\|(p[12]a: [^|]+)\|/.exec(lines[i]) || [];
+      if (!foe) continue;
+      const boost = from(lines, i + 1, l => l.startsWith(`|detailschange|${foe}|`) || l.startsWith(`|-ability|${foe}|`));
+      const [, kind, who, stat, amount] = lines[boost]?.split('|') || [];
+      const move = boost + 1, holder = lines[move]?.split('|')[2];
+      if (kind !== '-boost' || who !== foe || !holder || holder[1] === foe[1] || !lines[move].startsWith('|move|')) continue;
+      const used = from(lines, move + 1, l => /^\|-(?:supereffective|resisted|crit|damage|start|status|miss)\|/.test(l));
+      const item = lines[used]?.split('|')[3];
+      if (lines[used] === `|-enditem|${holder}|${item}` && Dex.items.get(item).onAnyAfterTerastallization &&
+          lines[used + 1] === `|-boost|${holder}|${stat}|${amount}|[from] item: ${item}`) pairs.push([move, used, used + 2]);
+      continue;
+    }
+    if (heals ? !lines[i].startsWith('|-heal|') : !/^\|-(?:end|hint)\|/.test(lines[i])) continue;
     const a = effect(i), b = a && effect(a.end);
     if (!b || a.who[1] === b.who[1]) continue;
     pairs.push([i, a.end, b.end]);
