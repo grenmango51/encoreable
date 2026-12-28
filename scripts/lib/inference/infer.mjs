@@ -348,7 +348,12 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
   const sheets = {};
   for (const [s, team] of baseSets.entries()) {
-    sheets[`p${s + 1}`] = {
+    const side = `p${s + 1}`;
+    // Assigning a stay elsewhere can free the apparent user's last
+    // slot. Its guessed four moves no longer say who came back.
+    const changed = !known?.[s] && forcedAts.some(at => identSide(lines[at].split('|')[2]) === side);
+    const pools = changed && illusionSheetsFromLog(lines, formatid, side)[side];
+    sheets[side] = pools || {
       exact: false,
       members: team.map(m => ({
         name: m.name || m.species,
