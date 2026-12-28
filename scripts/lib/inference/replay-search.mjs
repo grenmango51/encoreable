@@ -3115,14 +3115,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } finally { model.destroy(); }
       return false;
     };
+    const sameRecipient = d => String(d.expected).startsWith('|-item|') && String(d.actual).startsWith(`|-item|${d.expected.split('|')[2]}|`);
     // Two actors printed the same kind of line in the opposite order.
     // Ask about their common spreads and both extremes together before
     // trying equipment that could also disturb the following request.
-    const tryOrder = async (base, refused = false, fixed = null) => {
+    const tryOrder = async (base, retryTies = false, fixed = null) => {
       const d = difference(base);
       // The recipient of an item can be the same in both logs. The
       // donors can race, and lose their position letters on fainting.
-      const donors = String(d.expected).startsWith('|-item|') && String(d.actual).startsWith(`|-item|${d.expected.split('|')[2]}|`);
+      const donors = sameRecipient(d);
       // Abilities starting again can announce their effects on a
       // partner. Order the two sources when both effects are present.
       const effects = [d.expected, d.actual].map(String);
@@ -3217,7 +3218,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if ((base === best || refused) && !done() && (reversed || donors || order === 'repair' && actions)) {
+      if ((base === best || retryTies) && !done() && (reversed || donors || order === 'repair' && actions)) {
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         // The two may only meet with different IVs or natures.
@@ -4270,6 +4271,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Spared it, the turn can still go on in the wrong order.
         if (base === best) noteTurned(by, trial, patch);
         if (!level(solved.score, base.score) || difference(solved).actual === d.actual) continue;
+        // The item that prevented the secondary can be taken on the
+        // same hit. A Speed tie can put the recorded donor first.
+        if (sameRecipient(difference(solved)) && await tryOrder(solved, true)) return true;
         // Sparing the drop can put the holder ahead of the move that
         // knocked it out. Keep that correction for the hidden choice,
         // unless the replay itself shows the effect later in the turn.
