@@ -5927,7 +5927,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
-      if (!training.evs || !shared?.dealt?.slot || !last.slot) return;
+      if (!shared?.dealt?.slot || !last.slot) return;
       const pair = [last, shared.dealt];
       const lines = read.lines.filter(line => line.slot === last.slot || line.slot === shared.dealt.slot);
       if (!lines.some(line => line.slot === last.slot && line.shared !== shared &&
