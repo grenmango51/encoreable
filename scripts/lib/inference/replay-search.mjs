@@ -5209,7 +5209,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const trySealed = async () => {
       const names = (line, { side, name }) => identSide(line.split('|')[2]) === side && identName(line.split('|')[2]) === name;
       const rest = (turns[diff.turn] || []).slice(Math.max(0, diff.index)), before = turns.slice(0, diff.turn).flat();
-      const struggled = slots.find(x => rest.some(line => /^\|move\|[^|]*\|Struggle\|/.test(line) && names(line, x)));
+      const forced = rest.filter(line => /^\|move\|[^|]*\|Struggle\|/.test(line));
+      // A transformation can leave the user with a guessed move from
+      // the copied set even after that opponent has left the field.
+      for (const line of forced) {
+        const source = pacedBy(line.split('|')[2], diff, turns, slots);
+        if (!source || source.pinned || names(line, source)) continue;
+        const moves = withoutFillers(best.sets[source.s][source.i]);
+        if (moves && await tryChange(source, { moves })) return true;
+      }
+      const struggled = slots.find(x => forced.some(line => names(line, x)));
       if (!struggled) return false;
       // A legal alternative may have played instead of a refusal.
       if (want[1] === 'move' && want[3] === 'Struggle' && got[1] === 'move' && got[2] === want[2] &&
