@@ -2582,17 +2582,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Another ability can bring back what the old one kept away before this line, such
     // as the damage of Spikes. An item can keep that away as well.
     const keptAway = async (slot, trial) => {
+      const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
+      const d = difference(trial), actors = actorsOf(d);
+      // Restoring priority can put the move ahead of an earlier
+      // stopped action. The latter may have chosen priority too.
+      if (actors[1] === slot && priority(trial.sets[slot.s][slot.i]) && d.expected.startsWith('|cant|') &&
+          await tryStopped(trial, [d.expected, d.actual].map(l => l.split('|')), actors)) return true;
       // Giving up a priority ability can explain the effect but put
       // another guessed priority user ahead of this one.
-      const priority = set => validator.dex.abilities.get(set.ability).onModifyPriority;
       if (priority(best.sets[slot.s][slot.i]) && !priority(trial.sets[slot.s][slot.i]) &&
-          actorsOf(difference(trial))[0] === slot) {
+          actors[0] === slot) {
         const model = new Battle({ formatid });
         try { await ranked(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] }); }
         finally { model.destroy(); }
         if (further()) return true;
       }
-      const actual = String(difference(trial).actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
+      const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
       if (!better(best.score, trial.score) || !from || /^(?:item|ability): /.test(from) || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
       // Where the guesses hold none that keeps it away, those the simulator asked for.
