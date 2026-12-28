@@ -4378,11 +4378,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const move = validator.dex.moves.get(name), set = base.sets[by.s][by.i];
           for (const ability of by.abilities) {
             if (placeOf(move, { ability }) === placeOf(move, set)) continue;
-            if (await tryChange(by, { ability })) return true;
-            // A guessed item can put its holder last once the
-            // priority advantage is gone.
-            if (by.items.length && validator.dex.items.get(set.item).onFractionalPriority &&
-                await tryChange(by, { ability, item: '' })) return true;
+            // Losing priority can put the user behind its target.
+            // Refit Speed without a guessed modifier of that order.
+            const patch = by.items.length && validator.dex.items.get(set.item).onFractionalPriority ?
+              { ability, item: '' } : { ability };
+            if (await tryChange(by, patch)) return true;
+            const [fast] = extremes(by, set, 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
+            if (fast && await tryChange(by, { ...patch, ...fast })) return true;
           }
         }
       }
