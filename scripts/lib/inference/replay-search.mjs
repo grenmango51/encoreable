@@ -5901,8 +5901,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return false;
       }
       const field = ability ? 'ability' : 'item';
-      // What an item did to another one names its holder last (Rocky Helmet).
       const gave = shownBy(item && tags.of);
+      // An ability can announce someone else's item. If the ability
+      // itself was seen, try an empty slot on the named holder.
+      if (kind === '-item' && ability && gave && who !== tags.of && !gave.abilities.length) {
+        const owner = shownBy(who);
+        if (owner?.items.length && !owner.pinned && toID(base.sets[owner.s][owner.i].item) === toID(item) &&
+            await tryChange(owner, { item: '' }, base)) return true;
+      }
+      // What an item did to another one names its holder last (Rocky Helmet).
       const holder = ability && kind !== '-ability' || gave && toID(base.sets[gave.s][gave.i].item) === toID(item) ? tags.of || who : who;
       const slot = shownBy(ability ? copiedFrom(base.built.rawLog, d, holder) : holder);
       if (!slot || changed.has(`${slot.side}:${slot.i}:${field}`)) return false;
