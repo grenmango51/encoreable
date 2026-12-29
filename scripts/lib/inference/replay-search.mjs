@@ -8319,7 +8319,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of list.slice(16)) if (await tryChange(slot, { item })) break experiments;
       }
     }
-    if (!further() && itemFallback) next = itemFallback;
+    if (next === best && itemFallback) next = itemFallback;
     if (next === best && !done()) {
       const full = await test(best.sets, best, 'full');
       if (better(full.score, best.score)) next = full;
