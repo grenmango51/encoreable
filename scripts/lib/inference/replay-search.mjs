@@ -3009,6 +3009,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const replayed = await test(trial.sets, trial, 'redraw');
         if (replayed && better(replayed.score, trial.score)) trial = replayed;
       }
+      // A hidden choice can restore the right actor but expose a
+      // flinch at the same line. Keep that choice while trying protection.
+      if (trial && patch.moves && base === best && level(trial.score, best.score) && want[1] === 'move' &&
+          got[2] !== want[2] && difference(trial).actual === `|cant|${want[2]}|flinch` && await trySparing(trial)) return true;
       // Dropping a late guessed move can also undo an earlier order.
       const shorter = patch.moves && patch.moves.length < base.sets[slot.s][slot.i].moves.length;
       if (trial && (shorter || patch.item) && base === best && !other && !trial.built.report.complete) {
@@ -3068,6 +3072,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
         if (!other && patch.ability && await keptAway(slot, trial)) return true;
+        // A newly selectable move may cost the holder protection
+        // from an earlier hit. Refit that hit with the choice available.
+        if (patch.moves && patch.item === '' && want[1] === 'cant' && !want[4]) {
+          await solveHits(trial);
+          if (further()) return true;
+        }
         retreats.push({ slot, trial });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
@@ -3414,12 +3424,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // A guessed item can lock the user to a different move. Even a
+    // A guessed item can disable a move or lock in another. Even a
     // later Struggle can suggest a lock that hides this earlier choice.
     const trySelectable = async (base, slot, moves) => {
       if (await tryChange(slot, { moves }, base)) return true;
-      const item = base.sets[slot.s][slot.i].item;
-      return slot.items.length && validator.dex.items.get(item).isChoice && tryChange(slot, { moves, item: '' }, base);
+      const item = validator.dex.items.get(base.sets[slot.s][slot.i].item);
+      return slot.items.length && (item.isChoice || item.onDisableMove) && tryChange(slot, { moves, item: '' }, base);
     };
     const tryPriority = async (base, slot, later, line) => {
       if (!slot || slot.pinned) return false;
@@ -3448,6 +3458,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
           (later ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
+      // A late guess can hide an ordinary choice made too fast by a
+      // guessed ability. Try the revealed moves without that ability.
+      if (!later && line[1] === 'cant' && required.length && optional.some(m => places(m)[1] < 0) &&
+          validator.dex.abilities.get(set.ability).onModifySpe) {
+        for (const ability of slot.abilities) {
+          if (ability !== set.ability && await tryChange(slot, { moves: required, ability }, base)) return true;
+        }
+      }
       for (const move of kinds.values()) {
         if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
@@ -3473,7 +3491,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (model) try {
         for (const move of ordinary) {
           const trial = !done() && await test(replace(base.sets, slot, { moves: [...required, move.name] }), base, 'prior');
-          const paced = trial && await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          const moved = [`${slot.side}:${slot.i}:swap`];
+          const paced = trial && await inPlace(model, { trial, moved });
+          // An ordinary choice in place of a late one can get ahead
+          // of the previous actor. Keep it while fitting that actor's item.
+          if (!paced && !further() && trial && !later && base === best && line[1] === 'cant' && !line[4] &&
+              trial.score[0] === diff.turn && trial.score[1] < diff.index && difference(trial).actual === diff.expected) {
+            const rival = actorsOf(difference(trial))[0];
+            if (rival && !rival.pinned && await tryRival(model, { trial, moved, rival })) return true;
+          }
           // What the others gave up for their Speed can be what an earlier hit went by.
           if (paced && !further()) await solveHits(paced.trial);
           if (further()) return true;
@@ -5135,6 +5161,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       line.startsWith('|move|') || line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).from === 'drain')?.startsWith('|-heal|');
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
+      // Two HP displays agreeing on a single amount can expose a
+      // guessed healing item that fit the earlier transfers.
+      if (want[1] === '-sethp' && got[1] === '-sethp' && Number.isFinite(best.score[2])) {
+        const pair = splitOff(best, diff, turns, channel);
+        for (const name of pair?.times.keys() || []) {
+          const slot = shownBy(name);
+          if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
+        }
+      }
       // A later recovery can separate maxima that agreed on
       // both the hit and its share.
       if (want[1] === '-heal' && Number.isFinite(best.score[2]) && !done() &&
@@ -7687,10 +7722,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
-      // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
+      // A guessed item can add a hit on someone else or an extra
+      // recovery. Try removing it before changing the order.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
-      if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
+      const extraHeal = got[1] === '-heal' && (want[1] !== '-heal' || want[2] !== got[2]);
+      if (/^item: /.test(cause) && (giver && giver !== got[2] || extraHeal) && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause)) {
         // A silent alternative may change a hit before the first

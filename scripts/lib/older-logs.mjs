@@ -888,6 +888,31 @@ function syrupOnce(lines) {
   return lines.filter((line, i) => !(/^\|-ability\|[^|]*\|Supersweet Syrup$/.test(line) && lines[i + 1] === `${line}|boost`));
 }
 
+// Before cb5bbe819 either protection could speak first. Keep the
+// ability for the set reader and supply today's failure only when the
+// same holder also showed the item during that uninterrupted stay.
+function bothProtected(lines) {
+  if (!playedBefore(lines, Date.UTC(2024, 10, 27, 20, 7, 53)) ||
+      !lines.some(l => /^\|-(?:fail|enditem)\|.*Clear Amulet/.test(l)) ||
+      lines.some(l => /^\|-(?:fieldstart|fieldend)\|move: Magic Room/.test(l))) return lines;
+  return lines.flatMap((line, i) => {
+    const who = /^\|-fail\|([^|]+)\|unboost\|(?:Attack|atk)\|\[from\] ability: (?:Inner Focus|Oblivious|Own Tempo|Scrappy)\|\[of\] \1$/.exec(line)?.[1];
+    if (!who) return line;
+    const item = `|-fail|${who}|unboost|[from] item: Clear Amulet|[of] ${who}`;
+    if (lines[i + 1] === item) return line;
+    for (const step of [-1, 1]) {
+      for (let j = i + step; lines[j] !== undefined; j += step) {
+        const other = lines[j];
+        if (other === item || step > 0 && other.startsWith(`|-enditem|${who}|Clear Amulet|`)) return [line, item];
+        if (other.startsWith('|swap|') || HANDED_ON.test(other)) break;
+        if (/^\|(?:switch|drag|replace|faint|-item|-enditem)\|/.test(other) &&
+            other.split('|')[2]?.slice(0, 3) === who.slice(0, 3)) break;
+      }
+    }
+    return line;
+  });
+}
+
 // Of the two abilities a Skill Swap gave, the one of its user started first, until 6 February 2026.
 function givenFirst(lines) {
   const out = lines.slice();
@@ -1085,7 +1110,12 @@ export function delayedOrder(header, lines) {
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
   const singles = header.includes('|gametype|singles');
   const grouped = stamp * 1000 >= SLOT_ORDER;
-  if (!(stamp > 0) || grouped && (heals || !singles || stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58))) return;
+  if (!(stamp > 0) || grouped && (heals || !singles || stamp * 1000 >= STIRRED)) return;
+  function afterFaint(i, who) {
+    if (lines[i] !== `|faint|${who}`) return i;
+    const [, kind, holder, name, tag] = lines[i + 1]?.split('|') || [];
+    return i + (kind === '-end' && holder === who && tag === '[silent]' && Dex.abilities.get(name).condition?.onEnd ? 2 : 1);
+  }
   function effect(i) {
     if (heals) {
       const who = recipient(lines[i]);
@@ -1101,16 +1131,28 @@ export function delayedOrder(header, lines) {
     let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
     if (lines[end] === `|-activate|${who}|move: Substitute|[damage]`) return { who, end: end + 1 };
     if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
-    end++;
-    if (lines[end] === `|faint|${who}`) end++;
-    return { who, end };
+    return { who, end: afterFaint(end + 1, who) };
   }
   const pairs = [];
+  let hitEnd;
   for (let i = 0; i < lines.length; i++) {
+    // Expiring a condition used to leave its faint queued until after
+    // upkeep. A delayed hit now runs a residual callback (a8cdef75c),
+    // and even a silent callback after a countdown can flush the queue
+    // (3db46c58e, 3d4f34e78). Only the upkeep marker can move.
+    if (singles && !heals && lines[i] === '|upkeep' && lines[i + 1]?.startsWith('|faint|')) {
+      const who = lines[i + 1].slice(7);
+      const recoil = stamp * 1000 < Date.UTC(2024, 11, 2) &&
+        lines[i - 1] === `|-damage|${who}|0 fnt|[from] item: Life Orb` &&
+        hitEnd === i - 1;
+      if (recoil || lines[i - 1] === `|-start|${who}|perish0`) pairs.push([i, i + 1, afterFaint(i + 1, who)]);
+      continue;
+    }
     // Between 7bb2fd186 and 0f663cd46 an item copying a boost from
     // Terastallization waited until the first move ended. Never move
     // it past another boost, and require Showdown to print the same copy.
     if (grouped) {
+      if (stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58)) continue;
       const [, foe] = /^\|-terastallize\|(p[12]a: [^|]+)\|/.exec(lines[i]) || [];
       if (!foe) continue;
       const boost = from(lines, i + 1, l => l.startsWith(`|detailschange|${foe}|`) || l.startsWith(`|-ability|${foe}|`));
@@ -1125,6 +1167,7 @@ export function delayedOrder(header, lines) {
     }
     if (heals ? !lines[i].startsWith('|-heal|') : !/^\|-(?:end|hint)\|/.test(lines[i])) continue;
     const a = effect(i), b = a && effect(a.end);
+    hitEnd = b?.end ?? a?.end;
     if (!b || a.who[1] === b.who[1]) continue;
     pairs.push([i, a.end, b.end]);
     i = b.end - 1;
@@ -1430,10 +1473,20 @@ function unheld(lines) {
       const tera = /, tera:(\w+)/.exec(what)?.[1];
       const passed = /\|\[from\] (?:Baton Pass|Shed Tail)/.test(line);
       field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (came ? undefined : was?.tera), held: !came && was?.held, behind: (!came || passed) && was?.behind });
-      if (came) for (const [other, foe] of field) if (other[1] !== at[1]) foe.held = false;
-    } else if (kind === 'faint') field.delete(at);
-    else if (was && kind === '-activate' && what === 'trapped') was.held = true;
-    else if (was && ['-start', '-end'].includes(kind) && what === 'Substitute') was.behind = kind === '-start';
+      if (came) for (const [other, foe] of field) {
+        if (foe.held === at || foe.held === true && other[1] !== at[1]) foe.held = false;
+      }
+    } else if (kind === 'faint') {
+      field.delete(at);
+      for (const foe of field.values()) if (foe.held === at) foe.held = false;
+    } else if (was && kind === '-activate' && what === 'trapped') {
+      // A replacement in the trapper's other slot leaves the hold
+      // intact. Keep its source when the move names both participants.
+      const move = lines[i - 1]?.split('|');
+      was.held = move?.[1] === 'move' && move[4] === who ? move[2].slice(0, 3) : true;
+    } else if (kind === 'swap') {
+      for (const foe of field.values()) if (foe.held) foe.held = true;
+    } else if (was && ['-start', '-end'].includes(kind) && what === 'Substitute') was.behind = kind === '-start';
     else if (was && kind === '-terastallize') was.tera = what;
     else if (was && kind === '-transform') was.types = field.get(what.slice(0, 3))?.types || was.types;
     else if (was && kind === '-start' && what === 'typechange') was.types = to.split('/');
@@ -1442,7 +1495,8 @@ function unheld(lines) {
       const foe = field.get(to.slice(0, 3));
       if (!foe || foe.who !== to || foe.held || foe.behind || canTrap(foe)) continue;
       const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l) ||
-        l.startsWith(`|-enditem|${to}|`));
+        l.startsWith(`|-enditem|${to}|`) ||
+        l.startsWith(`|-activate|${to}|ability: `) && Dex.abilities.get(l.split('|')[3].slice(9)).onDamage);
       const trap = `|-activate|${to}|trapped`;
       if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
           !lines[hit + 1]?.startsWith('|replace|')) {
@@ -1789,5 +1843,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

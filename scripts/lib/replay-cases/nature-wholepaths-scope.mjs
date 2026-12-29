@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { inferSpreads } from '../inference/infer.mjs';
 import { evidencePass } from '../inference/evidence.mjs';
 import {
-  KEYS, SPAN, containsSpread, freshKnowledge, intersectKnowledge, orderSpeeds, speedOrderKey, spreadsLeft,
+  KEYS, SPAN, containsSpread, freshKnowledge, intersectKnowledge, orderSpeeds, speedOrderKey, spreadsLeft, uniteKnowledge,
 } from '../inference/knowledge.mjs';
 
 export default async ({ played, bench }) => {
@@ -230,6 +230,30 @@ export default async ({ played, bench }) => {
   assert.equal(intersectKnowledge(knMulti, [0, 1, 2], fullFlat, {}), true, 'prebuilt INTERSECT_KEEP across 25 natures must narrow keys');
   assert.equal(containsSpread(knMulti, { hp: 32, atk: 32, def: 0, spa: 0, spd: 2, spe: 0 }, 'Adamant'), false);
   assert.equal(containsSpread(knMulti, { hp: 0, atk: 32, def: 0, spa: 0, spd: 0, spe: 0 }, 'Adamant'), true);
+
+  // Include a partial word, an offset view and a non-binary filter.
+  const mask = new Uint8Array(KEYS + 1).subarray(1);
+  const left = freshKnowledge(null, false), right = freshKnowledge(null, false);
+  for (let k = 0; k < KEYS; k++) mask[k] = k % 5 === 0 ? 1 : 0;
+  left.keys.fill(1);
+  assert(intersectKnowledge(left, mask, left.dom));
+  assert.deepEqual(left.keys, mask);
+  mask[5] = 2;
+  assert(!intersectKnowledge(left, mask, left.dom));
+  right.keys = mask.map(on => Number(!on));
+  uniteKnowledge(left, right);
+  assert(left.keys.every(on => on === 1));
+
+  // Equal natures count separately. Later changes to any one
+  // nature's keys, budget or ties must affect the very next count.
+  const counted = freshKnowledge(null, false, false, dex);
+  const individual = () => [...counted.natures.values()].reduce((sum, sub) => sum + spreadsLeft(sub), 0);
+  assert.equal(spreadsLeft(counted), individual());
+  const [first, second, third] = counted.natures.values();
+  first.keys[0] = 0;
+  second.spent = true;
+  third.ties['atk|spe'] = new Uint8Array(SPAN * SPAN);
+  assert.equal(spreadsLeft(counted), individual());
 
   // 5. `orderSpeeds` slice-cache invalidation across a 3-way chain where
   // intermediate natures die mid-fixpoint, plus `speedOrderKey` parity across

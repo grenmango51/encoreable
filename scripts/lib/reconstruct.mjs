@@ -2266,7 +2266,7 @@ function compareTurn({ segments, exact, channel, lenientFrom = Infinity }, k, sl
     observedTurns.set(seen, lines);
     const abilities = [...publishedAbilities(seen)];
     if (abilities.length) abilityTurns.set(seen, abilities);
-    const order = lines.some(l => l.startsWith('|-end|') || l.includes('|[wisher] ') || l.startsWith('|-terastallize|')) && delayedOrder(segments[0], lines);
+    const order = lines.some(l => l.startsWith('|-end|') || l.includes('|[wisher] ') || l.startsWith('|-terastallize|') || l.endsWith('|perish0')) && delayedOrder(segments[0], lines);
     if (order) delayedTurns.set(seen, order);
     if (lines.some(l => l.endsWith('|[unplaced]'))) looseTurns.add(seen);
   }

@@ -390,6 +390,31 @@ function cloneSingle(kn) {
   };
 }
 
+// The HP/defence masks are one byte per key. Join or intersect four
+// independent 0/1 flags at once, leaving the tail and any non-binary
+// filter to the byte loop. A view can start partway into a buffer.
+function combineKeys(dst, src, union) {
+  let k = 0, moved = false;
+  if (dst instanceof Uint8Array && src instanceof Uint8Array && dst.buffer !== src.buffer &&
+      dst.length === KEYS && src.length === KEYS) {
+    const a = new DataView(dst.buffer, dst.byteOffset, KEYS);
+    const b = new DataView(src.buffer, src.byteOffset, KEYS);
+    for (; k + 4 <= KEYS; k += 4) {
+      const was = a.getUint32(k), mask = b.getUint32(k);
+      if ((was | mask) & 0xfefefefe) break;
+      const next = union ? was | mask : was & mask;
+      if (next !== was) { a.setUint32(k, next); moved = true; }
+    }
+  }
+  for (; k < KEYS; k++) {
+    if (union ? src[k] && dst[k] !== 1 : dst[k] && !src[k]) {
+      dst[k] = union ? 1 : 0;
+      moved = true;
+    }
+  }
+  return moved;
+}
+
 /** Keep `kn`'s flat and key summary equal to the union of its surviving natures. */
 export function syncKnowledge(kn) {
   if (!kn?.natures) return;
@@ -409,8 +434,7 @@ export function syncKnowledge(kn) {
       summaryHasTies = hasTies(kn.ties);
       first = false;
     } else if (!summaryHasTies && !hasTies(sub.ties)) {
-      const dst = kn.keys, src = sub.keys;
-      for (let k = 0; k < KEYS; k++) if (src[k]) dst[k] = 1;
+      combineKeys(kn.keys, sub.keys, true);
       for (const s of FLAT) {
         const dd = kn.dom[s], sd = sub.dom[s];
         for (let v = 0; v < SPAN; v++) if (sd[v]) dd[v] = 1;
@@ -480,7 +504,7 @@ function intersectSingle(kn, keys, flat, ties = {}, support = null, keepBuilt = 
           }
         }
       } else {
-        for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !keys[k]) { kn.keys[k] = 0; moved = true; }
+        moved = combineKeys(kn.keys, keys, false);
       }
     } else if (!fullKeys) {
       if (!keepBuilt) {
@@ -497,7 +521,7 @@ function intersectSingle(kn, keys, flat, ties = {}, support = null, keepBuilt = 
           for (const k of keys) INTERSECT_KEEP[k] = 1;
         }
       }
-      for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !INTERSECT_KEEP[k]) { kn.keys[k] = 0; moved = true; }
+      moved = combineKeys(kn.keys, INTERSECT_KEEP, false);
     }
   }
   for (const s of FLAT) {
@@ -979,7 +1003,7 @@ function uniteSingleKnowledge(kn, other, link = true) {
     }
     if (Object.keys(outKeyed).length) ties[KEYED] = outKeyed;
   }
-  for (let k = 0; k < KEYS; k++) if (other.keys[k]) kn.keys[k] = 1;
+  combineKeys(kn.keys, other.keys, true);
   for (const s of FLAT) for (let v = 0; v < SPAN; v++) if (other.dom[s][v]) kn.dom[s][v] = 1;
   kn.ties = ties;
 }
@@ -1516,11 +1540,39 @@ function pairedCount(keys, dom, ties) {
   return { total, spent };
 }
 
+/** Whether two natures' knowledge of one Pokemon leaves the same spreads.
+ * Pair ties held by key are not compared: two with any count as different. */
+export function sameNatureKnowledge(a, b) {
+  const same = (x, y) => {
+    if (x.length !== y.length) return false;
+    let i = 0;
+    if (x instanceof Uint8Array && y instanceof Uint8Array && x.length >= KEYS) {
+      const a = new DataView(x.buffer, x.byteOffset, x.length);
+      const b = new DataView(y.buffer, y.byteOffset, y.length);
+      for (; i + 4 <= x.length; i += 4) if (a.getUint32(i) !== b.getUint32(i)) return false;
+    }
+    for (; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  };
+  const ta = a.ties || {};
+  const tb = b.ties || {};
+  if (!!a.known !== !!b.known || !!a.spent !== !!b.spent || ta[KEYED] || tb[KEYED]) return false;
+  const names = Object.keys(ta);
+  return names.length === Object.keys(tb).length && FLAT.every(s => same(a.dom[s], b.dom[s]))
+    && same(a.keys, b.keys) && names.every(n => tb[n] && same(ta[n], tb[n]));
+}
+
 /** The whole spreads left for one Pokemon, counted the way it is assumed to spend. */
 export function spreadsLeft(kn, keys, dom) {
   if (kn.natures && keys === undefined && dom === undefined) {
-    let sum = 0;
-    for (const sub of kn.natures.values()) sum += spreadsLeft(sub);
+    // Neighbouring natures often have identical inputs. Reuse a
+    // count only inside this call, before any mask can change.
+    let sum = 0, last, count;
+    for (const sub of kn.natures.values()) {
+      if (!last || !sameNatureKnowledge(last, sub)) count = spreadsLeft(sub);
+      sum += count;
+      last = sub;
+    }
     return sum;
   }
   if (keys === undefined && !hasTies(kn.ties)) {

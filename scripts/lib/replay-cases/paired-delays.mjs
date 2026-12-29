@@ -47,6 +47,21 @@ export default async ({ played, searchReplay }) => {
   assert(swapped.built.report.complete);
   assert.equal(swapped.built.report.reorderedSlots, 3);
 
+  // A faint can also end a volatile belonging to the target.
+  // Its announcement travels with that hit and must still match.
+  const boosted = { species: 'Great Tusk', level: 60, ability: 'Protosynthesis', item: 'Booster Energy', moves: ['Bulk Up'] };
+  const last = played('gen9ou', [[...team(0), boosted], [...team(252), safe]], ['team 12', 'team 12'],
+    [['move 1', 'move 1'], ['switch 2', 'switch 2'], ['move 1', 'move 1']], 0);
+  const ended = last.observed.map(l => l.startsWith('|t:|') ? '|t:|1708267708' : l);
+  const first = ended.indexOf('|-immune|p2a: Weavile') - 1;
+  assert.equal(ended[first + 6], '|-end|p1a: Great Tusk|Protosynthesis|[silent]');
+  ended.splice(first, 0, ...ended.splice(first + 2, 5));
+  assert(verifiedReplay(ended, last.observed).match);
+  assert(!verifiedReplay(ended.toSpliced(first + 4, 1), last.observed).match);
+  const delayed = await searchReplay({ ...last, observed: ended, known: [true, true], maxTrials: 1 });
+  assert(delayed.built.report.complete);
+  assert.equal(delayed.built.report.reorderedSlots, 3);
+
   // The target of one attack has already fainted. Only the hint moves.
   const failed = played('gen9ou', [[...team(0), { ...safe, moves: ['Ice Spinner'] }], [...team(252), { ...target, level: 1 }]],
     ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'switch 2'], ['move 1', 'move 1']], 0);
