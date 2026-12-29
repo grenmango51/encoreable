@@ -5407,9 +5407,24 @@ function putBackNow({ obj, keys, vals, subs }) {
         const k = keys[j];
         if (obj[k] !== vals[j] || !Object.hasOwn(obj, k)) obj[k] = vals[j];
       }
+      if (!same && i + 1 < nKeys && isPlain(obj)) restoreKeyOrder(obj, keys, i);
     }
   }
   if (subs) for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
+}
+
+// Showdown visits effect dictionaries in insertion order. A removed
+// volatile added back above can now follow its peers. Reinsert just
+// the displaced suffix, preserving objects and property watchers.
+function restoreKeyOrder(obj, keys, i) {
+  const now = Object.keys(obj);
+  while (i < keys.length && now[i] === keys[i]) i++;
+  if (i === keys.length) return;
+  const moved = keys.slice(i).map(k => [k, Object.getOwnPropertyDescriptor(obj, k)]);
+  if (moved.some(([, d]) => !d?.configurable)) return;
+  for (const [k] of moved) delete obj[k];
+  for (const [k, d] of moved) Object.defineProperty(obj, k, d);
+  count('dry runs restoring key order');
 }
 
 // The battle's own fields an event can move: what is acting, the last damage,
@@ -5466,6 +5481,7 @@ function snapshotDiff(a, b) {
       const ys = new Map(y.keys.map((k, i) => [k, y.vals[i]]));
       for (const k of xs.keys()) if (!ys.has(k)) return `${path}.${k}: gone`;
       for (const k of ys.keys()) if (!xs.has(k)) return `${path}.${k}: new`;
+      if (x.keys.some((k, i) => k !== y.keys[i])) return `${path}: changed key order`;
       for (const [k, v] of xs) {
         const w = ys.get(k);
         if (v !== w && !(Number.isNaN(v) && Number.isNaN(w))) return `${path}.${k}: ${String(v).slice(0, 40)} / ${String(w).slice(0, 40)}`;
