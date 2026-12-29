@@ -7417,9 +7417,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (paced) bare = paced.trial;
             }
             if (bare && readable(bare)) {
-              const fitted = await solveHits(bare);
-              if (!further()) await solveSwapped(fitted);
-            } else if (bare && !before && !further()) await bared(bare, `${now}|`);
+              bare = await solveHits(bare);
+              if (!further()) await solveSwapped(bare);
+            }
+            // Only after refitting the first holder's hit can a
+            // different holder be named at the same announcement.
+            if (bare && !before && !further() && !readable(bare)) await bared(bare, `${now}|`);
             if (further()) return true;
           }
         }
