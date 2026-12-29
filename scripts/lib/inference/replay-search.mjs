@@ -7148,6 +7148,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         });
         if (further() || done()) break experiments;
       }
+      // A guessed item can build up over earlier attacks. If removing
+      // it spoils a previous hit, fit the new history through this one.
+      if (want[1] === '-damage' && diff.turn > 1 && Number.isFinite(best.score[2])) {
+        for (const slot of relevant) {
+          if (slot.pinned || !slot.items.length || !validator.dex.items.get(best.sets[slot.s][slot.i].item).condition?.onTryMove) continue;
+          const { hits } = await hitsOf(best, diff);
+          if (!hits.some(h => h.turn === diff.turn && h.index === diff.index && h.raises?.slot === slot)) continue;
+          const bare = await test(replace(best.sets, slot, { item: '' }), best);
+          if (bare && better(bare.score, next.score)) next = bare;
+          if (bare && behind(bare) && !done()) {
+            const model = new Battle({ formatid });
+            try {
+              await refitBare(model, best, { ...withItems(best, [slot], ''), sources: [slot] }, { near: true });
+            } finally { model.destroy(); }
+          }
+          if (further() || done()) break experiments;
+        }
+      }
       if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
