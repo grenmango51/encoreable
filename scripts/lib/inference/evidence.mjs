@@ -12985,6 +12985,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
+    // Once the table would have stopped on its old HP allowance,
+    // its extra rows must not consume the share of a later hit.
+    let saved = false;
     let standing = null;
     if (!ev && !fixedDamage) {
       if (target.kn.known) {
@@ -13050,11 +13053,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           abilityRows--;
         } else if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
-          if (!budget.rows) {
+          const room = saved ? forDiscount : budget;
+          if (!room.rows) {
             count('EV preparations over the row budget');
             throw UNRESOLVED_DRY;
           }
-          budget.rows--;
+          room.rows--;
         }
         const row = ask([value], verifying ? undefined : enough);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
@@ -13089,6 +13093,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const probe = row => verifying || !knockout || !row.some(n => n >= enough);
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
+      if (!verifying && budget.reused > budget.probes) saved = true;
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
