@@ -9851,9 +9851,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function keepAbilities(owner, ids, fits) {
     // A single supporting assignment suffices, including an inert
     // default shared by several abilities. An unasked id stays open.
-    const supported = id => fits.get(id) ?? fits.get('');
+    const supported = id => (fits.get(id) ?? fits.get(''))?.size;
     if (supported(toID(owner.pokemon.set.ability))) {
-      for (const id of ids) if (supported(id) === false) (owner.refusedAbilities ||= new Set()).add(id);
+      for (const id of ids) if (supported(id) === 0) (owner.refusedAbilities ||= new Set()).add(id);
     }
   }
 
@@ -10214,11 +10214,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const axis = first.natureAxis;
       let natureAxis = null;
       if (sameAxes && axis && changes.every(c => sameStat(axis, c.natureAxis))) {
-        const ability = ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
-          changes.every(c => c.natureAxis.support.size) ? abilityIndex(original.S, prep) : -1;
-        const support = changes.flatMap((c, i) => ability < 0 ? [...c.natureAxis.support] :
-          Array.from(c.natureAxis.support, ([g, row]) => [g, row, runs[i][0][ability][1]]));
-        natureAxis = { ...axis, support, abilities: prep.slots[ability]?.ids };
+        // A completed assignment supports exactly the attack values
+        // whose Damage outcomes fit the known target's HP. Only read
+        // original slots on the same attacker as the stored stat.
+        const slots = [];
+        const record = ev && !natureHits.covered?.has(ctx.startAt) && natureHits.holdDamage;
+        if (ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
+            changes.every(c => c.natureAxis.support.size)) {
+          const ability = abilityIndex(original.S, prep);
+          if (ability >= 0) slots.push(ability);
+          if (record && !changedItems.has(original.S.pokemon)) {
+            const item = prep.slots.findIndex(slot => slot.rec === original.S && slot.kind === 'item');
+            if (item >= 0) slots.push(item);
+          }
+        }
+        const support = changes.flatMap((c, i) => !slots.length ? [...c.natureAxis.support] :
+          Array.from(c.natureAxis.support, ([g, row]) => [g, row, runs[i][0]]));
+        natureAxis = { ...axis, support, slots, record };
       }
       count('hits read under alternate move preparations');
       original.supported = true;
@@ -12045,11 +12057,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support, held, abilities }, token) {
-    const byHp = new Map(), losses = held && new Map();
-    const fits = abilities && new Map();
-    for (const [g, row, ability] of support) {
-      if (fits && !fits.has(ability)) fits.set(ability, false);
+  function readNatureAxis(rec, { dep, attack, support, equipment, slots, record }, token) {
+    const byHp = new Map(), losses = equipment?.length && new Map();
+    const assigned = slots?.length ? new Map() : null;
+    for (const [g, row, assignment] of support) {
+      const sets = assigned && slots.map(i => {
+        const [slot, id] = assignment[i];
+        if (!assigned.has(slot)) assigned.set(slot, new Map());
+        const fits = assigned.get(slot);
+        if (!fits.has(id)) fits.set(id, new Set());
+        return fits.get(id);
+      });
       const hp = Math.floor(g / (SPAN * HP_BITS));
       const range = allowed(rec, maxHp(rec, hp), token, false);
       if (!range) continue;
@@ -12059,15 +12077,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const [left, values, amount] of row) {
         if (left < range[0] || left > range[1]) continue;
         for (const value of values) stats.add(value);
-        if (fits && values.size) fits.set(ability, true);
+        if (sets) for (const set of sets) for (const value of values) set.add(value);
         if (losses) {
           if (!losses.has(amount)) losses.set(amount, new Set());
           losses.get(amount).add(maxHp(rec, hp));
         }
       }
     }
-    if (losses?.size) natureHits.holdDamage(battle, dep, held, losses, attack);
-    if (fits) keepAbilities(dep.owner, abilities, fits);
+    if (losses?.size) for (const table of equipment) natureHits.holdDamage(battle, dep, table, losses, attack);
+    if (assigned) for (const [slot, fits] of assigned) {
+      if (slot.kind === 'ability') keepAbilities(dep.owner, slot.ids, fits);
+      // The first pass already linked covered hits to the holder.
+      if (record && fits.size > 1) record(battle, dep, { slot, fits }, null, true);
+    }
     const masks = dep.owner.natureSupport ||= new Map();
     for (const nature of dep.owner.kn.natures.keys()) {
       if (!masks.has(nature)) masks.set(nature, {});
@@ -12800,7 +12822,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!dep?.variants || dep.owner !== rec || dep.stat !== stat) throw UNRESOLVED_DRY;
       return { values: [...dep.variants(0)] };
     };
-    const damage = (_, [input], ask, items) => {
+    const damage = (_, [input], ask, items, separate, ability) => {
       const byAmount = new Map();
       for (const value of spaceOf(input.rec, input.stat).values) for (const amount of ask([value])) {
         if (!Number.isInteger(amount) || amount <= 0) throw UNRESOLVED_DRY;
@@ -12813,10 +12835,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats, amount]));
       }
       count('EV prepared stat unions');
-      // Read item support only after comparing every possible start
-      // with the observed display. A partial batch never reaches it.
-      const held = items && (!attack || groups.size === 1) ? items : null;
-      return { ...band('down', hit.what), natureAxis: { dep, attack, support, held } };
+      // Keep outcomes by each starting slot only after every
+      // preparation has answered. Match the displayed HP later.
+      const equipment = !attack || groups.size === 1 ? [items, ability].filter(Boolean) : [];
+      return { ...band('down', hit.what), natureAxis: { dep, attack, support, equipment } };
     };
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
   }
@@ -12908,15 +12930,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Every prepared branch already contains the possible losses.
     // Keep their union by initial item and stat, across all other
     // gear and starting states. The empty id covers inert choices.
-    const holder = ((training && !training.proposing) || (ev && natureHits.holdDamage)) &&
-      !fixedDamage && !changedItems.has(participant.pokemon)
+    const track = !fixedDamage && ((training && !training.proposing) || (ev && natureHits.holdDamage));
+    const holder = track && !changedItems.has(participant.pokemon)
       ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
     const amounts = new Map();
     // With an exact recipient there is only one printed loss to meet.
     // Once some assignment covers it, another can add no support to
     // this stat value. A knockout can cover every possible start too.
     const loss = !knockout && reader.exactLoss?.(target);
-    const ability = training && !reader.proposing && !fixedDamage ? abilityIndex(participant, prep) : -1;
+    const ability = track ? abilityIndex(participant, prep) : -1;
     const byAbility = ability < 0 ? null : new Map();
     // When keeping the item too, only an assignment with that
     // same item can cover its row.
