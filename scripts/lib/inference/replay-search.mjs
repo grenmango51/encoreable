@@ -4779,6 +4779,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const linked = order === 'guided' && from === 'drain' && guessedHeal(donor, best.sets);
       const fixed = !slot || slot.pinned;
       if (linked && fixed && await chase()) return true;
+      // When a transfer already gave too much, fit both maxima before
+      // trying an item that can increase the heal even further.
+      if (!fixed && slot.items.length && gained && parseInt(got[3]) > parseInt(want[3]) &&
+          drained(turns[diff.turn][diff.index - 1], diff.expected)) {
+        await solveHits(best, [[true, true], [true, false]]);
+        if (further()) return true;
+      }
       const items = fixed || !slot.items.length ? [] :
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
@@ -5254,11 +5261,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Giving up Speed can expose a partner's guessed equipment
         // before this boost. Keep the spread while changing that guess.
         const d = difference(trial);
-        if (now === 'spe' && d.turn === diff.turn && d.index < diff.index &&
-            d.actual?.startsWith('|-') && !isLater(d) && await tryAnnouncement(trial)) return [];
-        // A newly dominant stat can reverse the order of entry effects.
-        // Keep that spread and try moving the other entrant.
-        if ((diff.turn === 0 || arriving(d)) && await tryOrder(trial, false, [slot])) return [];
+        const earlier = d.turn === diff.turn && d.index < diff.index && d.actual?.startsWith('|-');
+        if (now === 'spe' && earlier && !isLater(d) && await tryAnnouncement(trial)) return [];
+        // A field change can activate both abilities just as an entrance
+        // can. Keep the new spread and try moving the other participant.
+        if ((diff.turn === 0 || arriving(d) || earlier && isLater(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
         // Giving up Speed can reverse the order of two entrances
