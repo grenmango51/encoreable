@@ -42,7 +42,7 @@ import {
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
-import { itemEquivMap } from './equipment.mjs';
+import { groundingItemReads, itemEquivMap } from './equipment.mjs';
 import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -6340,13 +6340,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     let checkingIgnore = false;
     // A read made by this program's own code (a snapshot, a slot's id) is
     // bookkeeping, told by where it was made; one that cannot be placed counts.
-    const readHere = (getter) => {
+    const readHere = (getter, holder) => {
       if (!OWN_DIR || typeof Error.captureStackTrace !== 'function') return false;
       const limit = Error.stackTraceLimit;
       const at = {};
       Error.stackTraceLimit = 1;
       try { Error.captureStackTrace(at, getter); } finally { Error.stackTraceLimit = limit; }
       const frame = typeof at.stack === 'string' ? at.stack.split('\n')[1] || '' : '';
+      if (holder && checkingTypes && groundingItemReads && holder.isGrounded === Pokemon.prototype.isGrounded &&
+          /^\s*at Pokemon\.isGrounded \(.*[\\/]sim[\\/]pokemon\.js:\d+:\d+\)$/.test(frame)) {
+        for (const key of groundingItemReads) asked(holder, key);
+        count('EV prepared grounding reads');
+        return true;
+      }
       return OWN_DIR.some(dir => frame.includes(dir));
     };
     const dispatch0 = fn => function () {
@@ -6413,7 +6419,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             get: function get() {
               if (!dispatching && !ownReads) {
                 const into = lookupsNow();
-                if (into && !into.get(this)?.has(wild) && !readHere(get)) asked(this, wild);
+                if (into && !into.get(this)?.has(wild) && !readHere(get, kind === 'item' && this)) asked(this, wild);
               }
               return cur;
             },
@@ -6668,7 +6674,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const parent = reading;
       reading = { event, move, handlers: null };
       finding = name;
-      try { return run.apply(this, arguments); }
+      let delivered;
+      try {
+        delivered = run.apply(this, arguments);
+        return delivered;
+      }
       finally {
         const { handlers } = reading;
         reading = parent;
@@ -6678,7 +6688,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // just the ability and field effects that were found first.
         const seen = types.get(name);
         const defence = name === 'onSourceModifyDamage';
-        if (!handlers || (handlers.length && !defence && name !== 'onBasePower')) seen.add(null);
+        // ModifyMove passes the move as the relay value too. Its
+        // input and output cover both possible positions around a
+        // single other callback only if it returned the same move.
+        const relay = name === 'onModifyMove' && delivered === move && handlers?.length === 1;
+        if (!handlers || (handlers.length && !defence && !relay && name !== 'onBasePower')) seen.add(null);
         else if (handlers.length && !seen.has(null)) {
           for (const h of handlers) {
             if (h.effectHolder === battle.field) continue;
@@ -6808,6 +6822,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const defence = others && name === 'onSourceModifyDamage';
             if (!others || others.every(h => (defence || h.effectHolder === battle.field ||
                 (h.effectHolder === p && h.speed === item.speed)) && apart(h, item))) {
+              if (name === 'onModifyMove' && others) count('EV inactive move relay listeners');
               if (defence) count('EV inactive defence listeners');
               else if (others?.length > 1) count('EV intermediate listener inputs');
               else if (others && (others[0].effectHolder === battle.field || others[0].effect.effectType === 'Move')) {
@@ -7176,9 +7191,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         count('dry questions an unshown item or ability was asked on and answered alike');
         return;
       }
-      for (const c of fresh) {
+      for (const [i, c] of fresh.entries()) {
         tried.add(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/'));
-        const res = again(bear.map((b, k) => [b.slot, c[k]]));
+        const res = again(bear.map((b, k) => [b.slot, c[k]]), i === 0);
         for (const [p, n] of res.looked) { let s0 = seen.get(p); if (!s0) seen.set(p, s0 = new Set()); for (const x of n) s0.add(x); }
         if (!res.same) { alike = false; break; }
       }
@@ -7230,8 +7245,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const printed = battle.log.slice(from);
       // The same question from the same start under an assignment: the same
       // answer and the same lines. Its own dry state is handed back after.
-      const again = (assign) => {
-        restore();
+      const again = (assign, first) => {
+        // Between assignments of one batch we only collect lookup names.
+        // The previous finally already restored the whole battle.
+        if (first) restore();
+        else {
+          count('hidden assignments sharing a restore');
+          const moved = VERIFY_ROWS && snapshotDiff(restore.taken, snapshot(battle, extra).taken);
+          if (moved) throw new Error(`state changed between hidden assignments (${moved}) at raw line ${from}`);
+        }
         st.dry.roll = roll;
         hiddenSafe++;
         checkingHidden++;
@@ -10021,6 +10043,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         prep.run();
         if (missed()) return;
+        // A completed preparation that makes no draw and never even
+        // enters getDamage can prove this assignment printed an
+        // immunity instead of the observed first hit. Keep watching
+        // unknown inputs through the end of useMove. A mere absence
+        // of damage or a different choice of dice proves nothing.
+        if (original.readImmunity && !draw && !start && reading === 'preparation' && !branch &&
+            battle.log.slice(prep.logAt).some(l => l === '|-immune|' + target)) {
+          count('EV prepared immunities');
+          return readBranch({ assign, immune: true });
+        }
         throw UNRESOLVED_DRY;
       } catch (error) {
         if (error !== end) throw error;
@@ -13284,8 +13316,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const ctx = context || { startAt: battle.log.length, drawAt: st.draws };
     const fixedCrit = target.kn.known && !hit.suppress && hit.draws.length === 2 &&
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
-    const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit }, ctx, ({ branch, effect, hasEvent, watchEvent, assign }) => {
-      if (effect !== branch.move) throw UNRESOLVED_DRY;
+    const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
+    const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit, readImmunity }, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune }) => {
       if (!verifying) {
         const room = spare || budget;
         if (!room.branches) {
@@ -13300,6 +13332,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
       const id = byAbility && assign[ability][1];
       if (byAbility && !verifying && !byAbility.has(id)) byAbility.set(id, new Map());
+      // Charge and register the assignment as usual, with no
+      // losses. Another ability or item can still fill either row.
+      if (immune) return;
+      if (effect !== branch.move) throw UNRESOLVED_DRY;
       const support = !verifying && byAbility?.get(id);
       const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, support, hasEvent), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;

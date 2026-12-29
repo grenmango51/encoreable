@@ -521,7 +521,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const by = line.now - last.now, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const earlier = hits.filter(h => h.maker === broken.maker && h.at < broken.at);
         const previous = spent && earlier.some(h => h.source === broken.source && h.amount === spent);
-        if (part && earlier.length && shown && line.cover) {
+        // A fresh Substitute can break in one hit after a worn one.
+        // Its full size then has to agree with the earlier remainder.
+        if (part && shown && line.cover && (earlier.length ||
+            lines.some(l => l.remainder && l.who === line.who && l.cover.maker.who === broken.maker.who))) {
           const step = stepOf(broken.behind, Math.abs(line.by), { share: part / of }, true);
           line.remainder = { earlier, size, sharesOf: hp => [step(hp)].flat().map(Math.abs) };
         }
@@ -1143,7 +1146,12 @@ export function coveredHistory(lines, who) {
 export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const last = lines.at(-1), live = last?.cover && last.cover.amount < last.cover.behind;
   if (live && !last.shared) lines = lines.with(-1, sharedCover(last));
-  else if (!under && last?.remainder) lines = withCover(lines);
+  else if (!under && last) {
+    // The share on breaking a Substitute can leave several exact HP
+    // values behind the same display. A later hit can separate them.
+    const end = lines.findLast(line => line.who === last.who && (line.remainder || line.now === line.max || !line.last));
+    if (end?.remainder) lines = withCover(lines, end);
+  }
   // Long replays try many spreads against the same history. Look up
   // only the rolls at this hit, keeping the draw order for repeated hits.
   const draws = Map.groupBy((dice || []).filter(d => !d.chance && d.from === ROLLS && d.to === -1), d => d.at);
@@ -1809,14 +1817,29 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   const apartBy = ({ parts, chains, count }) => {
     if (count) return count();
-    const [one, other] = chains.map((chain, i) => chain.rolls?.get(parts[i]) || []);
-    return one.length && other.length && !one.some(roll => other.includes(roll)) ? 1 : 0;
+    const one = chains[0].rolls?.get(parts[0]), other = chains[1].rolls?.get(parts[1]);
+    return one && other && !(one & other) ? 1 : 0;
   };
   // The backward pass only needs to reach the earliest shared roll.
   for (const chain of linked) if (chain.ties.length) {
     chain.tied = new Set(chain.ties.flatMap(tie => tie.parts));
     chain.firstTie = chain.lines.findIndex(line => chain.tied.has(line.part));
   }
+  // Keep the faces behind each distinct amount. On the way back,
+  // a pair of surviving HP values then gives every roll at once.
+  const masks = new WeakMap();
+  const facesAt = part => {
+    const own = windowOf(part), row = amounts(own);
+    if (!masks.has(row)) {
+      const faces = new Map();
+      byRoll(own).forEach((values, i) => {
+        const bit = 1n << BigInt(i);
+        for (const n of values) faces.set(n, (faces.get(n) || 0n) | bit);
+      });
+      masks.set(row, faces);
+    }
+    return masks.get(row);
+  };
   // The rolls of each tied hit that some HP goes through all lines by, where `reached` holds
   // what each line can leave.
   const rollsAlong = (chain, reached, whole) => {
@@ -1826,14 +1849,26 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const { part, gain, portion } = chain.lines[i], [hps, after] = [reached[i - 1], live || reached[i]];
       live = null;
       if (!after?.goes || !hps) continue;
-      const by = part && byRoll(windowOf(part));
-      const leads = (was, amount) => { const hp = gain ? was + amount : was - amount; return after.includes(hp) || gain && hp > whole && after.includes(whole); };
-      if (part && chain.tied.has(part)) {
-        rolls.set(part, by.flatMap((amounts, roll) => (hps.some(was => amounts.some(amount => leads(was, amount))) ? [roll] : [])));
-      }
-      if (i === chain.firstTie) break;
       const span = chain.wholes.get(whole)[i].by;
-      live = hps.filter(was => (portion ? after.includes(was + portion(was)) : part ? by.some(amounts => amounts.some(amount => leads(was, amount))) :
+      if (part) {
+        const faces = facesAt(part);
+        let mask = 0n;
+        live = hps.filter(was => {
+          let fits = 0n;
+          for (const hp of after) {
+            if (gain && hp === whole) {
+              for (const [amount, bits] of faces) if (was + amount >= whole) fits |= bits;
+            } else fits |= faces.get(gain ? hp - was : was - hp) || 0n;
+          }
+          mask |= fits;
+          return portion ? after.includes(was + portion(was)) : fits;
+        });
+        if (verify) byRoll(windowOf(part)).forEach((row, i) => {
+          const fits = hps.some(was => row.some(n => after.includes(gain ? Math.min(whole, was + n) : was - n)));
+          if (fits !== Boolean(mask & (1n << BigInt(i)))) throw new Error('VERIFY_FITS changed a backward roll');
+        });
+        if (chain.tied.has(part)) rolls.set(part, mask);
+      } else live = hps.filter(was => (portion ? after.includes(was + portion(was)) :
         !span || after.some(hp => hp - was >= span[0] && hp - was <= span.at(-1) || span.at(-1) > 0 && hp === whole && was + span.at(-1) >= whole)));
       live.goes = hps.goes;
     }
