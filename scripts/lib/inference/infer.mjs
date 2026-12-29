@@ -5713,7 +5713,25 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           if (!union) continue;
           tighten(union);
           const bound = clampTo(union, base), remaining = spreadsLeft(bound);
-          if (remaining >= before) continue;
+          if (remaining >= before) {
+            // A split can leave one or two items accounting for most
+            // of the uncertainty. Read those with fixed items, keeping
+            // every other class in the cover, including unread ones.
+            if (task.retry && next.left * 2 >= before && withinGroups()) {
+              const classes = equipClasses.get(pid) || [];
+              const broad = classes.filter(c => spreadsLeft(c.knowledge) * 2 >= before);
+              const items = new Set(broad.flatMap(c => c.items));
+              if (items.size && items.size <= 2) {
+                let rest;
+                for (const c of classes) if (!broad.includes(c)) {
+                  if (!rest) rest = cloneOneKn(c.knowledge);
+                  else uniteKnowledge(rest, c.knowledge);
+                }
+                extra.push({ s, i, pid, abilities, groups: [...items].map(item => ({ item })), union: rest });
+              }
+            }
+            continue;
+          }
           prunedBaseKn.set(pid, bound);
           for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
           count('closed grouped item reads narrowed');
