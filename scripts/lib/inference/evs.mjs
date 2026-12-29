@@ -1058,6 +1058,12 @@ function jointInputs(maximum, first, second, prior, partners) {
   return prior;
 }
 
+function rememberLoss(ends, hp, loss, bit) {
+  if (!ends.has(hp)) ends.set(hp, new Map());
+  const from = ends.get(hp);
+  from.set(loss, (from.get(loss) || 0n) | bit);
+}
+
 // Each compatible HP value remembers which values of one stored
 // stat could reach it. A later hit on the same stat must follow one
 // of those paths, even with a recovery or other observed callback in
@@ -1065,6 +1071,10 @@ function jointInputs(maximum, first, second, prior, partners) {
 // exact endpoints when a different input follows immediately.
 function healthPath(chains, rec, maximum, previous, at, input, roll) {
   const prior = chains.get(rec);
+  // A callback between hits can carry each earlier loss to a new
+  // exact HP. Publish the new endpoints only with its completed path.
+  const pair = !input && rec.lastPair;
+  const ends = pair && pair.line === previous && pair.link.maximum === maximum ? new Map() : null;
   const same = !input || prior?.axis?.space === input.space;
   const axis = input || prior?.axis;
   const next = new Map(), union = new Map();
@@ -1095,6 +1105,12 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       const max = maximum.values[i];
       if (same && prior) mask &= (adjacent ? prior.next.get(max)?.get(first) : prior.union.get(max)) ?? 0n;
       if (!mask) return;
+      if (ends) {
+        const bit = storedBit(i);
+        for (const [loss, bits] of pair.ends.get(first) || []) {
+          if (bits & bit) rememberLoss(ends, last, loss, bit);
+        }
+      }
       if (reached) reached[i] |= prior.next.get(max)?.get(first) ?? -1n;
       if (pairs) {
         if (!pairs[i].has(last)) pairs[i].set(last, new Map());
@@ -1136,6 +1152,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
         else rec.endpoints = atEndpoint(maximum, partner, axis, pairs, rec.endpoints);
       }
       remember();
+      if (ends) rec.lastPair = { ...pair, line: at, ends };
       if (axis) {
         const links = (rec.links ??= new Map());
         const old = links.get(axis.stat);
@@ -1577,7 +1594,8 @@ function damageLinks() {
     // Two hits reading the same pair can each match a display but
     // disagree on the exact HP between them. Join losses once per
     // display, then reuse the result for every tested pair of stats.
-    const before = prior?.line === previous ? prior?.ends : null;
+    const old = target.lastPair;
+    const before = old && old.link === prior && old.line === previous ? old.ends : null;
     const joins = new Map(), ends = faint ? null : new Map();
     for (const [loss, paths] of exits) {
       const pairs = new Map();
@@ -1586,10 +1604,7 @@ function damageLinks() {
         for (const [n, bits] of before?.get(first) || []) {
           if (bits & bit) pairs.set(n, (pairs.get(n) || 0n) | bit);
         }
-        if (!ends) continue;
-        if (!ends.has(last)) ends.set(last, new Map());
-        const from = ends.get(last);
-        from.set(loss, (from.get(loss) || 0n) | bit);
+        if (ends) rememberLoss(ends, last, loss, bit);
       }
       if (before) joins.set(loss, pairs);
     }
@@ -1599,7 +1614,7 @@ function damageLinks() {
       note(i, j, row) {
         asked++;
         const pos = at(i, j);
-        const earlier = before && prior.rolls[pos];
+        const earlier = before && old.rolls[pos];
         let support = 0n;
         // An unasked row has no history. A row without a matching
         // roll already rules out every maximum in its own table.
@@ -1611,7 +1626,7 @@ function damageLinks() {
         cells[pos] = support;
       },
       verify(i, j, k, loss) {
-        const pos = at(i, j), earlier = before && prior.rolls[pos];
+        const pos = at(i, j), earlier = before && old.rolls[pos];
         if (earlier && !exits.get(loss).some(([h, first]) => h === k &&
             earlier.some(n => (before.get(first)?.get(n) ?? 0n) & storedBit(h)))) return;
         if (!((cells[pos] ?? -1n) & storedBit(k))) throw new Error('VERIFY_ROWS lost a compatible maximum');
@@ -1620,15 +1635,16 @@ function damageLinks() {
         const witness = cells[other.own * width + own.own] ?? -1n;
         if (!(witness & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
         count('EV stat pair rows retained', asked);
+        const link = prior || { maximum, own, other, cells };
         if (prior) {
           count('EV hits joined on both stats');
           cells.forEach((bits, i) => { prior.cells[i] = (prior.cells[i] ?? -1n) & bits; });
-          Object.assign(prior, { ends, rolls, line });
         } else {
-          links.push({ maximum, own, other, cells, ends, rolls, line });
+          links.push(link);
           if (faint) knockouts -= size;
           else room -= size;
         }
+        target.lastPair = ends && { link, ends, rolls, line };
       },
     };
   }

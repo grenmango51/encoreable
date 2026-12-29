@@ -2477,12 +2477,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       });
       // Try removing the foe's matching guess before stripping the
       // user's alternatives. A later knockout can hide one of those.
-      return [...slots.filter(x => x !== slot), slot].map(x => {
-        if (x === slot) return { slot: x, moves: !validator.dex.items.get(set.item).isChoice && withoutFillers(set) };
-        const seals = x.side !== slot.side && trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove);
-        const owner = seals && copiedBy(x, turn), { moves = [], boxes } = owner ? trial.sets[owner.s][owner.i] : {}, guessed = boxes?.standIns || [];
-        return { slot: owner, moves: owner !== slot && guessed.some(m => shown.includes(m)) && moves.filter(m => !guessed.includes(m) || !shown.includes(m)) };
-      }).filter(({ slot: x, moves }) => x && !x.pinned && moves?.length);
+      const edits = [];
+      for (const x of slots) {
+        if (x.side === slot.side || !trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove)) continue;
+        const owner = copiedBy(x, turn);
+        if (!owner || owner === slot || owner.pinned) continue;
+        const set = trial.sets[owner.s][owner.i], guessed = set.boxes?.standIns || [];
+        const moves = set.moves.filter(m => !guessed.includes(m) || !shown.includes(m));
+        if (moves.length && moves.length < set.moves.length) edits.push({ slot: owner, patch: { moves } });
+      }
+      // Dropping the user's other moves can turn a refused choice
+      // into Struggle and leave only a priority move for a later turn.
+      // First try keeping those moves without the item that disables one.
+      const item = validator.dex.items.get(set.item);
+      const moves = !slot.pinned && !item.isChoice && withoutFillers(set);
+      if (moves && slot.items.length && item.onDisableMove) edits.push({ slot, patch: { item: '' } });
+      if (moves) edits.push({ slot, patch: { moves } });
+      return edits;
     });
   };
   const unhelped = new Map();
@@ -2618,8 +2629,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     // A choice Showdown refused for a guess says nothing about what was asked here: ask it
     // again without that guess.
-    for (const { slot, moves } of base && !drawn.built.report.complete ? refusedFor(drawn) : []) {
-      const bare = await test(replace(drawn.sets, slot, { moves }), drawn);
+    for (const { slot, patch } of base && !drawn.built.report.complete ? refusedFor(drawn) : []) {
+      const bare = await test(replace(drawn.sets, slot, patch), drawn);
       if (bare && better(bare.score, drawn.score)) return bare;
     }
     if (drawn !== trial) return drawn;
@@ -3230,8 +3241,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Both choices can be hidden. The one shown second may
       // need a later move even when the first set is known.
       for (const [i, l] of lines.entries()) {
+        // A recovery can open the action before a second condition
+        // prevents the user from revealing its move.
+        const stopped = i === 0 && turns[d.turn][d.index + 1]?.startsWith(`|cant|${l[2]}|`);
         const hidden = l[1] === 'cant' && (!l[4] || replaced(l[2], l[4])) ||
-          i === 0 && l[1] === '-activate' && unsaid(d.turn, l[2]) ||
+          (stopped || i === 0 && l[1] === '-activate') && unsaid(d.turn, l[2]) ||
           l[1] === 'move' && plan?.actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]);
         if (hidden && await tryPriority(base, actors[i], i, l)) return true;
       }
@@ -4199,19 +4213,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const compare = async (slot, patch) => {
             const same = [];
             const advanced = await tryChange(slot, patch, best, null, same);
-            if (same.length) tied.push({ slot, patch: same[0].sets[slot.s][slot.i] });
+            if (same.length) {
+              const set = same[0].sets[slot.s][slot.i];
+              // Pair the spreads before trying to replace either item.
+              if (!advanced) for (const other of tied) {
+                if (other.slot !== slot && await tryChange(slot, set, best, other)) return true;
+              }
+              tied.push({ slot, patch: set });
+            }
             return advanced;
           };
-          for (const { slot, stat } of reads.amounts) {
+          // A fast guess can leave no points for a defence. Keep all
+          // Speeds first, then let the replay check a slower spread.
+          for (const keepSpeed of [true, false]) for (const { slot, stat } of reads.amounts) {
+            if (!keepSpeed && further()) return true;
             const set = best.sets[slot.s][slot.i];
+            if (!keepSpeed && (!set.evs.spe || !tied.some(t => t.slot !== slot))) continue;
             const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
             const free = unread(slot, diff);
+            if (!keepSpeed) free.add('spe');
             // Two changes can both fix the animation. Prefer the one
             // that also fits the damage that follows.
             for (const most of [true, false]) {
               if (done() || next.built.report.complete) return further();
               const patch = heldEnd(model, set, stat, most, natures, training, free);
-              if (!most && patch) lowered.push({ slot, stat, low: patch, natures, free });
+              if (!most && patch && keepSpeed) lowered.push({ slot, stat, low: patch, natures, free });
               if (patch) await compare(slot, patch);
             }
           }
@@ -4232,11 +4258,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (other.slot !== slot || other.stat === stat || done()) continue;
               const high = heldEnd(model, { ...best.sets[slot.s][slot.i], ...low }, other.stat, true, natures, training, free);
               if (high && await compare(slot, high)) return true;
-            }
-          }
-          if (!further()) for (const [i, { slot, patch }] of tied.entries()) {
-            for (const other of tied.slice(0, i)) {
-              if (other.slot !== slot && await tryChange(slot, patch, best, other)) return further();
             }
           }
         } finally { model.destroy(); }
@@ -4815,6 +4836,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
           const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
           if (further()) return made;
+          // A guessed Speed item can force every ordinary choice ahead
+          // of the hit. Keep the flinch source and let the simulator
+          // choose again without speeding up the recipient.
+          if (held && !target.pinned && target.items.length && got[1] === 'move' && got[2] !== want[2] &&
+              dex.items.get(held.item).onModifySpe && await tryChange(target, { item: '' }, trial)) return made;
           // A guessed late move can put the flinch after a knockout.
           // Refit Speed for the moves actually shown with this item.
           const moves = held && !target.pinned && got[1] === 'move' && got[2] !== want[2] && withoutFillers(held);
@@ -5583,7 +5609,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // disturb a previous turn. Repair that earlier order or hit while
     // the new item is still in place. None of this is an exclusion.
     const mendRefused = async () => {
-      for (const { slot, moves } of refusedFor(best)) if (await tryChange(slot, { moves })) return true;
+      for (const { slot, patch } of refusedFor(best)) if (await tryChange(slot, patch)) return true;
       // A forced Struggle can also hide a transformation: Showdown
       // omits the option, and the user may faint before showing a move.
       const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' ? shownBy(got[2]) :
@@ -6021,7 +6047,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const spent = earlierDonor(last);
       const dealt = spent ? last.left : shared?.dealt;
       if (!dealt?.slot || !dealt.hit || !last.slot) return;
-      const pair = [last, dealt];
+      const holders = spent ? [last, dealt, spent] : [last, dealt];
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
@@ -6040,7 +6066,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (trial && ++trials >= 3) break;
         }
       };
-      for (const { slot, who } of pair) {
+      for (const { slot, who } of holders) {
         if (slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);

@@ -54,21 +54,21 @@ export default async ({ played }) => {
       nature: 'Timid', ivs: { atk: 0 }, evs: { spa: 252, spe: 252 } }],
     [{ species: 'Snorlax', gender: 'M', level: 47, item, ability: 'Immunity', moves: ['Amnesia'], nature: 'Bold', evs: { hp, def } }],
   ], ['move 1', 'move 1'], [['move 1', 'move 1']], 0, '1,2,3,' + seed);
-  const two = twice(252, 252, 23);
-  const both = await inferSpreads({ ...two, known: [false, false] });
-  assert(both.complete);
-  assert.deepEqual(both.warnings, []);
-  const linked = JSON.parse(JSON.stringify(both.knowledge.get('p2:0')));
-  for (const witness of [two, twice(0, 252, 147), twice(252, 200, 28)]) {
-    assert(verifiedReplay(two.observed, witness.observed).match);
-    assert(acceptsEVs(linked, witness.sets[1][0].evs, 'Bold', {}));
+  // With a heal between hits the second must start at the exact
+  // result of the callback, not just anywhere on the new HP bar.
+  for (const [item, hp, def, first, second] of [
+    ['', 0, 200, 147, 28],
+    ['Leftovers', 52, 176, 31, 40],
+  ]) {
+    const two = twice(252, 252, 23, item);
+    const both = await inferSpreads({ ...two, known: [false, false] });
+    assert(both.complete);
+    assert.deepEqual(both.warnings, []);
+    const linked = JSON.parse(JSON.stringify(both.knowledge.get('p2:0')));
+    for (const witness of [two, twice(hp, 252, first, item), twice(252, def, second, item)]) {
+      assert(verifiedReplay(two.observed, witness.observed).match);
+      assert(acceptsEVs(linked, witness.sets[1][0].evs, 'Bold', {}));
+    }
+    assert(!acceptsEVs(linked, { hp, def }, 'Bold', {}));
   }
-  assert(!acceptsEVs(linked, { hp: 0, def: 200 }, 'Bold', {}));
-
-  // An intervening heal changes HP. The second hit can still read
-  // both stats, but must start from the heal's display.
-  const gap = twice(252, 252, 23, 'Leftovers');
-  const healed = await inferSpreads({ ...gap, known: [false, false] });
-  assert(healed.complete);
-  assert(acceptsEVs(healed.knowledge.get('p2:0'), gap.sets[1][0].evs, 'Bold', {}));
 };
