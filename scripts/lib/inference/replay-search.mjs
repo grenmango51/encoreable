@@ -2960,6 +2960,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Dropping a late guessed move can also undo an earlier order.
       const shorter = patch.moves && patch.moves.length < base.sets[slot.s][slot.i].moves.length;
       if (trial && (shorter || patch.item) && base === best && !other && !trial.built.report.complete) {
+        // A promising item can fall short even when moving the stats
+        // alone came closer. Fit them together before weaker items.
+        if (training.evs && patch.item && patch.item === hitItems.get(slot)?.[0] &&
+            trial.score[0] === best.score[0] && trial.score[1] === best.score[1] &&
+            trial.score[2] > best.score[2] && !done()) {
+          await solveHits(trial, [[false, true]]);
+          if (further() || done()) return true;
+        }
         // A damage item can put its holder behind the target. Removing
         // an unexpected transfer can also uncover a race between two
         // other actors. Fit each newly exposed order once.
