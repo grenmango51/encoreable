@@ -1346,7 +1346,7 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
           if (narrowed.apply()) chains.get(target).rows = rows;
         } else if (drain) {
           (context.responses ??= new Map()).set(taken.at, losses);
-        }
+        } else target.lastPair?.restrict(taken.at, losses);
       }
       if (!target.kn.known && support.size < foe.values.length) {
         project(target, 'hp', foe, foe.values.map(max => support.has(max)));
@@ -1631,7 +1631,7 @@ function damageLinks() {
             earlier.some(n => (before.get(first)?.get(n) ?? 0n) & storedBit(h)))) return;
         if (!((cells[pos] ?? -1n) & storedBit(k))) throw new Error('VERIFY_ROWS lost a compatible maximum');
       },
-      apply() {
+      apply(allowed) {
         const witness = cells[other.own * width + own.own] ?? -1n;
         if (!(witness & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
         count('EV stat pair rows retained', asked);
@@ -1644,7 +1644,18 @@ function damageLinks() {
           if (faint) knockouts -= size;
           else room -= size;
         }
-        target.lastPair = ends && { link, ends, rolls, line };
+        // The second HP display limits the same total, whether the
+        // response runs inside the hit or just after it. Only tested
+        // pairs have rows. Every other pair keeps its former support.
+        const restrict = (at, allowed) => {
+          if (at !== line) return;
+          const fits = row => row.reduce((bits, n) => allowed.has(n) ? bits | masks.get(n) : bits, 0n);
+          const control = rolls[other.own * width + own.own];
+          if (control && !(fits(control) & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
+          rolls.forEach((row, i) => { link.cells[i] &= fits(row); });
+        };
+        target.lastPair = ends && { link, ends, rolls, line, restrict };
+        if (allowed && ends) restrict(line, allowed);
       },
     };
   }
@@ -1973,7 +1984,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
-        link?.apply();
+        link?.apply(context.responses?.get(lineAt));
       }
       if (held) {
         // Only a completed projection and a damage line inside this
