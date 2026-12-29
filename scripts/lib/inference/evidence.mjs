@@ -6523,15 +6523,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return false;
   };
-  // A listener can be inert even when consulted. Its entire callback
-  // is inside a test on the move's type. Track every possible type at
-  // that listener across the stored-stat rows of this assignment.
-  function isolatedTypes(fn) {
+  // A listener can be inert even when consulted. Record every type
+  // seen by a type guard, and whether a critical ratio is read only
+  // after fixing the observed result. A further listener can make
+  // the order matter, even if the answer does not.
+  function isolatedListeners(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
-    const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()]]);
+    const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()], ['onModifyCritRatio', new Set()]]);
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
-      const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' : null;
+      const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' :
+        event === 'ModifyCritRatio' && typeof move?.willCrit === 'boolean' ? 'onModifyCritRatio' : null;
       if (!name || fastExit || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
         return run.apply(this, arguments);
       }
@@ -6554,7 +6556,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (seen.listener && (seen.listener.effect !== only.effect || seen.listener.effectHolder !== only.effectHolder ||
               seen.listener.speed !== only.speed)) seen.add(null);
           seen.listener = only;
-        } else if (handlers.length || args[1] !== (finding === 'onBasePower' ? 'BasePower' : 'ModifyDamage')) seen.add(null);
+        } else if (handlers.length || args[1] !== (finding === 'onSourceModifyDamage' ? 'ModifyDamage' : finding.slice(2))) seen.add(null);
         finding = null;
       }
       return handlers;
@@ -6635,6 +6637,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const meta = typeof fn === 'function' ? getFnMeta(fn) : null;
         const seen = types?.get(name);
         if (slot.kind === 'item' && !conds.length && seen?.size && !seen.has(null)) {
+          // A pure change to the ratio cannot change the result the
+          // simulator was already given. A direct item lookup or any
+          // other callback still brings this assignment into the table.
+          if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && meta?.pureRatio) {
+            count('EV isolated ratio listeners skipped');
+            return 0;
+          }
           if (meta?.typeGuard && !seen.has(meta.typeGuard)) {
             const other = seen.listener;
             if (!other) return 0;
@@ -6861,7 +6870,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (seen.has(sig)) continue;
           seen.add(sig);
           const record = checkTypes && slots.some((s, i) => s.kind === 'item' && !combo[i])
-            ? isolatedTypes : recording;
+            ? isolatedListeners : recording;
           const { looked, types } = record(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
           // Price the first expansion before discounting power items.
           // An ability can still bring every one of them back into play.
