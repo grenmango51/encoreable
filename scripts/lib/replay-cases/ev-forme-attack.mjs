@@ -10,10 +10,10 @@ export default async ({ played }) => {
     ['Scizor', 'Technician', 'Scizorite', 'Bullet Punch', 'atk', 'Adamant', 248, 224],
     ['Latias', 'Levitate', 'Latiasite', 'Dragon Pulse', 'spa', 'Modest', 252, 248],
   ]) {
-    const play = value => played('gen9nationaldex', [
+    const play = (value, n = nature, seed = 4) => played('gen9nationaldex', [
       [{ species: 'Slowbro', ability: 'Regenerator', moves: ['Slack Off'], evs: { hp: 252, def: 252 }, nature: 'Bold' }],
-      [{ species, ability, item, moves: [move], evs: { hp: 4, [stat]: value }, nature }],
-    ], ['team 1', 'team 1'], [['move 1', 'move 1 mega']], 1);
+      [{ species, ability, item, moves: [move], evs: { hp: 4, [stat]: value }, nature: n }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1 mega']], 1, '1,2,3,' + seed);
     const game = play(high), other = play(alternate);
     assert(verifiedReplay(game.observed, other.observed).match);
     const r = await inferSpreads({ ...game, known: [true, false] });
@@ -26,5 +26,15 @@ export default async ({ played }) => {
       assert(attacker.contains(s.evs, s.nature, s.ivs));
     }
     assert(!attacker.contains({ hp: 4, [stat]: 0 }, nature, { [stat]: 0 }));
+    if (stat === 'spa') {
+      // Both give Latias 319 on entry. Only the first can produce
+      // this exact loss after evolving, even with a different roll.
+      const tied = play(136, 'Modest', 3);
+      const result = await inferSpreads({ ...tied, known: [true, false] });
+      assert(result.complete && !result.warnings.length);
+      const p = result.pokemon.find(p => p.id === 'p2:0');
+      assert(p.contains({ hp: 4, spa: 136 }, 'Modest', { spa: 31 }));
+      assert(!p.contains({ hp: 4, spa: 252 }, 'Serious', { spa: 31 }));
+    }
   }
 };
