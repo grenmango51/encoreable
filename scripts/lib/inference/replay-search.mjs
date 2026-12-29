@@ -1569,9 +1569,15 @@ function drained(before, heal) {
   if (kind === '-damage' && heal.startsWith('|-heal|') && !tagsOf(heal).from && tagsOf(before).of === heal.split('|')[2]) return who;
 }
 // Whom, and what HP it was shown with before that took the last of it.
-function drainedBy(before, heal, tokens) {
-  const who = drained(before, heal), key = who && `${identSide(who)} ${identName(who)}`;
-  return who && { who: key, last: /\|0 fnt/.test(before) && tokens.get(key) };
+function drainedBy(before, heal, tokens, shares) {
+  const donor = drained(before, heal);
+  if (!donor) return;
+  const who = `${identSide(donor)} ${identName(donor)}`;
+  if (/\|0 fnt/.test(before)) return { who, last: tokens.get(who) };
+  // When fitting one donor, keep the others' amounts where the
+  // simulator always lost the same HP. A knockout can give less.
+  const amount = shares.get(constant(`${shareName(before)} ${who}`));
+  return { who, other: amount && { amount } };
 }
 
 const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
@@ -1773,7 +1779,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       shown.push(line);
       names.push(shareName(line, acted, battle.dex));
       times.push(count(p, names.at(-1)));
-      gifts.push(drainedBy(before, line, tokens));
+      gifts.push(drainedBy(before, line, tokens, shares));
     }
     if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
     before = line;
@@ -1826,7 +1832,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (!all.length && parseFloat(token) > 0) wrong++;
       if (!held?.length || !all.length) continue;
       const simple = fractions.get(names[i]), sign = p[1] === '-heal' ? 1 : -1;
-      const gift = gifts[i] && given?.get(gifts[i].who);
+      const gift = gifts[i] && given && (given.get(gifts[i].who) || gifts[i].other);
       if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
