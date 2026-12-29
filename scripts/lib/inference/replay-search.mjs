@@ -3005,6 +3005,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (!itemFallback || better(next.score, itemFallback.score)) itemFallback = next;
               hitItems.get(slot).shift();
               next = prior;
+              // A prior change may have explained more of this hit
+              // without the unwanted announcement.
+              if (prior.score[2] > trial.score[2] && !done()) await solveHits(prior, [[false, true]]);
             }
           }
           if (further() || done()) return true;
@@ -8319,7 +8322,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of list.slice(16)) if (await tryChange(slot, { item })) break experiments;
       }
     }
-    if (next === best && itemFallback) next = itemFallback;
+    if (!further() && itemFallback) next = itemFallback;
     if (next === best && !done()) {
       const full = await test(best.sets, best, 'full');
       if (better(full.score, best.score)) next = full;
