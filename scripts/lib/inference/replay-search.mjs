@@ -4070,6 +4070,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A failed move can omit the target whose ability it checked.
       // A side-wide callback can also check any active member.
       const move = validator.dex.moves.get(want[3]);
+      // A move that checks for an item can fail on an empty slot.
+      // An exchange can require both slots empty.
+      const exchange = /\.takeItem\(/.test(String(move.onHit));
+      if (failedOnlyIn(want, got) && got[4] && (exchange || /\.item\b/.test(String(move.onTry)))) {
+        const holders = (exchange ? [got[4], got[2]] : [got[4]]).map(shownBy)
+          .filter(x => x && !x.pinned && x.items.includes('') && best.sets[x.s][x.i].item);
+        if (holders.length) {
+          const bare = holders.reduce((sets, slot) => replace(sets, slot, { item: '' }), best.sets);
+          const trial = await test(bare, best);
+          if (trial && better(trial.score, next.score)) next = trial;
+          // The missing item can change the power of an earlier hit.
+          if (!further() && trial && readable(trial)) {
+            const model = new Battle({ formatid });
+            try { await refitBare(model, best, { ...withItems(best, holders, ''), sources: holders }); }
+            finally { model.destroy(); }
+          }
+          if (further()) return true;
+        }
+      }
       if (/\.hasAbility\b/.test(String(move.onHitSide)) || /\.getAbility\b/.test(String(move.onTryHit))) {
         for (const by of standing(diff, turns, slots).values()) {
           if (!by || by.pinned || move.target === 'allySide' && by.side !== identSide(want[2])) continue;
