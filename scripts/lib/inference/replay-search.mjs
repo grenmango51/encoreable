@@ -2976,6 +2976,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return trial;
     };
     const hitItems = new Map();
+    let itemFallback;
     // A damage item can undo an order that both guessed items
     // slowed down or sped up together. Drop the other one too
     // before spending either holder's investment on Speed.
@@ -3016,7 +3017,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (training.evs && patch.item && patch.item === hitItems.get(slot)?.[0] &&
             trial.score[0] === best.score[0] && trial.score[1] === best.score[1] &&
             trial.score[2] > best.score[2] && !done()) {
+          const prior = next;
           await solveHits(trial, [[false, true]]);
+          // A match can expose the guessed item immediately or cost
+          // its holder the very next choice. Fit the next item instead.
+          if (further() && !next.built.report.complete) {
+            const d = difference(next);
+            if (d.turn === diff.turn && d.index === diff.index + 1 && d.actual?.includes(patch.item) ||
+                d.turn === diff.turn + 1 && d.refused?.includes(`${slot.side}:${slot.i}`)) {
+              if (!itemFallback || better(next.score, itemFallback.score)) itemFallback = next;
+              hitItems.get(slot).shift();
+              next = prior;
+              // A prior change may have explained more of this hit
+              // without the unwanted announcement.
+              if (prior.score[2] > trial.score[2] && !done()) await solveHits(prior, [[false, true]]);
+            }
+          }
           if (further() || done()) return true;
         }
         // A damage item can put its holder behind the target. Removing
@@ -8330,6 +8346,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of list.slice(16)) if (await tryChange(slot, { item })) break experiments;
       }
     }
+    if (!further() && itemFallback) next = itemFallback;
     if (next === best && !done()) {
       const full = await test(best.sets, best, 'full');
       if (better(full.score, best.score)) next = full;
