@@ -9856,7 +9856,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!prep?.start || prep.hits !== 1 || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
     const source = original.source;
     const target = original.target;
-    const end = {};
+    const end = {}, miss = {};
     const realLines = shownLines(battle.log.slice(prep.logAt, ctx.startAt));
     const expectedDice = prep.dice().filter(d => d.i < ctx.drawAt);
     const run = (assign, read, assignments, start, test, verifyTarget = null) => guarded(() => {
@@ -9912,7 +9912,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // lands. Trust the hit only after replaying the other outcome
       // under this assignment and seeing a miss with no further draw.
       let chances = 0, chanceAt;
-      const missed = () => test?.flip && draw === chanceAt + 1 &&
+      const missed = () => chanceAt !== undefined && draw === chanceAt + 1 &&
         battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'));
       if (test) {
         const chance = battle.prng.randomChance;
@@ -10008,7 +10008,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const from = draw;
         // A hidden choice of face before the calculation must not
         // supply an unobserved variable to a stored-stat proof.
-        if (test && (test.flip || from !== chances)) throw UNRESOLVED_DRY;
+        if (test && (test.expectMiss || from !== chances)) throw UNRESOLVED_DRY;
         // A different critical-hit probability can change the range of
         // this draw. Use the same observed result as the stored-stat
         // rows, only when no handler can change it after the draw.
@@ -10067,7 +10067,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         }
         prep.run();
-        if (missed()) return;
+        if (missed()) return miss;
         // A completed preparation that makes no draw and never even
         // enters getDamage can prove this assignment printed an
         // immunity instead of the observed first hit. Keep watching
@@ -10092,8 +10092,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return (assign, read, assignments, start = null, verifyTarget = null) => {
       const test = training || original.stored ? {} : null;
       const result = run(assign, read, assignments, start, test, verifyTarget);
-      if (test?.check) run(assign, read, assignments, start, { flip: true }, verifyTarget);
-      return result;
+      if (!test?.check) return result;
+      // Changing equipment may make the original draw miss. Accept
+      // either orientation only after the simulator has supplied
+      // exactly one observed hit and one completed miss.
+      const other = run(assign, read, assignments, start, { flip: true, expectMiss: result !== miss }, verifyTarget);
+      if ((result === miss) === (other === miss)) throw UNRESOLVED_DRY;
+      if (result !== miss) return result;
+      count('EV prepared hits after a missed draw');
+      return other;
     };
   }
 
