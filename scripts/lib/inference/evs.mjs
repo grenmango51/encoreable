@@ -1297,7 +1297,7 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
     const original = foe.values.indexOf(target.pokemon.maxhp);
     if (!possible.get(total)?.has(original)) return;
     const path = user.kn.known ? null : healthPath(chains, user, own, after.previous, after.at);
-    const support = new Map(), losses = new Set();
+    const support = new Map(), losses = new Map();
     const inputs = [];
     for (const [i, max] of own.values.entries()) {
       if (own.allowed && !own.allowed[i]) continue;
@@ -1318,7 +1318,7 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
       for (const [k, possibleHP] of answers.entries()) for (const last of possibleHP) {
         const dealt = totals[k];
         if (!exits.includes(last)) continue;
-        losses.add(dealt);
+        losses.set(dealt, (losses.get(dealt) || 0n) | storedBit(i));
         if (hp === p.hp && max === p.maxhp && dealt === total && last === possibleHP[0]) control = last;
         for (const [j, mask] of possible.get(dealt)) {
           pair?.note(i, j);
@@ -1338,15 +1338,15 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
       // A drain runs inside the hit, a recoil or contact response
       // after it. In either order the same loss must explain both
       // displays and the defender's stored stat at this maximum.
-      if (!target.kn.known && losses.size < totals.length) {
+      if (!target.kn.known && (losses.size < totals.length || !user.kn.known && !prior?.rows)) {
         if (prior?.rows && chains.get(target) === prior) {
           const narrowed = healthPath(chains, target, foe, taken.at, taken.at);
           const rows = prior.rows.filter(([loss]) => losses.has(loss));
           for (const [, i, last, mask] of rows) narrowed.keep(i, last, last, mask);
           if (narrowed.apply()) chains.get(target).rows = rows;
         } else if (drain) {
-          (context.responses ??= new Map()).set(taken.at, losses);
-        } else target.lastPair?.restrict(taken.at, losses);
+          (context.responses ??= new Map()).set(taken.at, { losses, user, own });
+        } else target.lastPair?.restrict(taken.at, { losses, user, own });
       }
       if (!target.kn.known && support.size < foe.values.length) {
         project(target, 'hp', foe, foe.values.map(max => support.has(max)));
@@ -1578,7 +1578,7 @@ function damageLinks() {
   }
   // A knockout uses the starts at or below a simulated roll. Keep
   // its table on a separate allowance just like its row probes.
-  let room = DAMAGE_ROWS, knockouts = DAMAGE_ROWS;
+  let room = DAMAGE_ROWS, knockouts = DAMAGE_ROWS, replies = DAMAGE_ROWS;
   function collect(axes, target, maximum, { losses, faint, exits, previous, line }) {
     if (!maximum || axes.length !== 2) return;
     const side = axes.findIndex(a => a.rec === target);
@@ -1647,12 +1647,25 @@ function damageLinks() {
         // The second HP display limits the same total, whether the
         // response runs inside the hit or just after it. Only tested
         // pairs have rows. Every other pair keeps its former support.
-        const restrict = (at, allowed) => {
+        const restrict = (at, { losses: allowed, user, own: hp }) => {
           if (at !== line) return;
           const fits = row => row.reduce((bits, n) => allowed.has(n) ? bits | masks.get(n) : bits, 0n);
           const control = rolls[other.own * width + own.own];
           if (control && !(fits(control) & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
           rolls.forEach((row, i) => { link.cells[i] &= fits(row); });
+          // The same total must also explain the attacker's HP.
+          // Read the tested pairs the other way round, leaving holes
+          // for every pair we never asked the simulator about.
+          if (other.rec !== user || user.kn.known || size > replies) return;
+          const back = new Array(size), stride = other.alive.length;
+          cells.forEach((bits, i) => {
+            const pos = (i % width) * stride + Math.floor(i / width);
+            back[pos] = bits && rolls[i].reduce((mask, n) => mask | (allowed.get(n) || 0n), 0n);
+          });
+          const held = back[own.own * stride + other.own] ?? -1n;
+          if (!(held & storedBit(hp.values.indexOf(user.pokemon.maxhp)))) return;
+          replies -= size;
+          links.push({ maximum: hp, own: other, other: own, cells: back });
         };
         target.lastPair = ends && { link, ends, rolls, line, restrict };
         if (allowed && ends) restrict(line, allowed);
@@ -1947,7 +1960,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
           context.suggest.history.set(lineAt, { axis: axes[0], roll });
           return;
         }
-        const allowed = context.responses?.get(lineAt);
+        const allowed = context.responses?.get(lineAt)?.losses;
         for (const [loss, mask] of rolled) {
           if (allowed && !allowed.has(loss)) continue;
           for (const [i, first, last] of exits.get(loss) || []) {
