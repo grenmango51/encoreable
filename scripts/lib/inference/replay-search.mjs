@@ -58,6 +58,9 @@ function score(built, channel) {
   // The right Pokemon using the right move is nearer than another one's turn, even
   // where it hits and the replay shows a miss.
   if (sameMove(want, got)) at[1] += 0.25;
+  // Hitting a Substitute without breaking it is closer to breaking
+  // it than bypassing it altogether, and conversely when it held.
+  if (missedCover({ expected, actual })) at[1] += 0.25;
   // The HP a Rocky Helmet left is no nearer to what recoil should have.
   if (want[2] && want[2] === got[2] && want[1] === got[1] && tagsOf(expected || '').from === tagsOf(actual || '').from) {
     const exact = channel === -1 || want[2].startsWith(`p${channel}`);
@@ -4138,12 +4141,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      if (!slot || slot.pinned) return false;
-      if (want.includes('[still]') && !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
+      if (slot && !slot.pinned && want.includes('[still]') && !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
           line.startsWith(`|move|${want[2]}|`) && line.split('|')[3] !== want[3]) && await tryLocked(slot)) return true;
-      const moves = withoutFillers(best.sets[slot.s][slot.i]);
-      return moves && [move.onTry, move.onTryHit, move.onHit].some(fn => /\.moveSlots\b/.test(String(fn))) &&
-        await tryChange(slot, { moves });
+      if (![move.onTry, move.onTryHit, move.onHit].some(fn => /\.moveSlots\b/.test(String(fn)))) return false;
+      // Transform copied the guesses too, even if the user itself is known.
+      const source = pacedBy(want[2], diff, turns, slots);
+      const moves = source && !source.pinned && withoutFillers(best.sets[source.s][source.i]);
+      if (!moves) return false;
+      if (await tryChange(source, { moves })) return true;
+      // A call can check for its own slot without occupying a chosen one.
+      return failedOnlyIn(got, want) && !moves.includes(move.name) && await tryChange(source, { moves: [...moves, move.name] });
     };
     // Some moves are told of before anybody acts (Focus Punch). Where only the trial tells of
     // one, for a Pokemon that was stopped or knocked out before it showed its choice, it had
@@ -5336,7 +5343,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // can. Keep the new spread and try moving the other participant.
         if ((diff.turn === 0 || arriving(d) || earlier && isLater(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
-        if (readable(trial)) made.push(step);
+        if (readable(trial)) {
+          // A spread that wins the comparison can lose an earlier hit.
+          // Refit both together from the last trial that saw the comparison.
+          if (!made.length && behind(trial) && d.expected?.startsWith('|-damage|')) {
+            await solveSwapped(best);
+            if (further()) return [];
+          }
+          made.push(step);
+        }
         // Giving up Speed can reverse the order of two entrances
         // before the best stat is announced.
         if (now === 'spe' && arriving(d)) {

@@ -24,7 +24,7 @@ import fs from 'fs';
 import { createRequire } from 'module';
 
 import { expandedFormat } from './formats.mjs';
-import { abilitiesByStatus, broughtForward, completeRoster, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
+import { abilitiesByStatus, broughtForward, completeRoster, eventIVsWhenPlayed, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { blockedCopy, delayedEnergy, delayedTarget, inTodaysLines } from './older-logs.mjs';
 import { EXIT_NAME, revealedLeaving, BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
@@ -307,7 +307,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
       formatid += (formatid.includes('@@@') ? ',' : '@@@') + rule;
     }
   }
-  return formatid;
+  return eventIVsWhenPlayed(formatid, date, lines);
 }
 
 /** The `|player|pN|name|...` names, in slot order. */
