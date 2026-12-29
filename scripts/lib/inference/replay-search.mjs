@@ -4730,10 +4730,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        // A worse amount at this heal is no help. If the item
-        // disturbed an earlier hit, refit it even on a prior turn.
-        if (!trial || trial.score[0] === diff.turn && trial.score[1] === diff.index &&
-            better(best.score, trial.score)) continue;
+        // A changed item can undo the hit behind the heal or a hit
+        // on an earlier turn. Leave an earlier recovery for the
+        // paired transfer fit below, and skip a worse heal here.
+        if (!trial || better(best.score, trial.score) &&
+            !(trial.score[0] === diff.turn && trial.score[1] < diff.index) &&
+            !(trial.score[0] < diff.turn && difference(trial).expected?.startsWith('|-damage|'))) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
