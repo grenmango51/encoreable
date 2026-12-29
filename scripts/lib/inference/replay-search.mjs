@@ -7710,10 +7710,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
-      // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
+      // A guessed item can add a hit on someone else or an extra
+      // recovery. Try removing it before changing the order.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
-      if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
+      const extraHeal = got[1] === '-heal' && (want[1] !== '-heal' || want[2] !== got[2]);
+      if (/^item: /.test(cause) && (giver && giver !== got[2] || extraHeal) && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause)) {
         // A silent alternative may change a hit before the first
