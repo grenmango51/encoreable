@@ -6647,7 +6647,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // simulator was already given. A direct item lookup or any
           // other callback still brings this assignment into the table.
           if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && meta?.pureRatio) {
-            discount?.();
+            discount?.add(id);
             count('EV isolated ratio listeners skipped');
             return 0;
           }
@@ -6659,7 +6659,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             // order. Ask Showdown with both listeners on the same holder.
             const item = other && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
             if (!other || (other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item))) {
-              if (guard.field === 'category') discount?.();
+              if (guard.field === 'category') discount?.add(id);
               return 0;
             }
           }
@@ -6863,6 +6863,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const checkTypes = forPrepared?.canFit && (training || (ev && forPrepared.source));
     const pending = checkTypes && slots.some(s => s.kind === 'ability')
       ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
+    // Count items, not callback visits. The same item can be inert
+    // for several abilities but active for the last one.
+    const discounts = checkTypes && slots.map(s => s.kind === 'item' ? new Set() : null);
+    let priced = 0;
     const seen = new Set();
     hiddenSafe++;
     try {
@@ -6872,7 +6876,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (forPrepared?.canFit) {
           // Each larger product still includes every assignment visited.
           const legal = hasItemClause ? combos.filter(c => itemClauseOk(slots, c)) : combos;
-          if (!forPrepared.canFit(legal.length - seen.size)) return false;
+          let saved = 0;
+          if (discounts && discounts.some((d, k) => d && rel[k].size)) {
+            const full = rel.reduce((n, ids, k) => n * (1 + ids.size + (discounts[k]?.size || 0)), 1);
+            saved = full - combos.length - priced;
+            priced += saved;
+          }
+          if (!forPrepared.canFit(legal.length - seen.size, saved)) return false;
         }
         let grew = false;
         for (const combo of combos) {
@@ -6889,6 +6899,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (broad?.size && !broad.has(null) && forPrepared.reserve) {
             const all = new Map(types);
             all.delete('onBasePower');
+            all.delete('onModifyCritRatio');
             const sizes = slots.map(sl => 1 + sl.ids.filter(id => id && bearing(sl, id, looked, forPrepared, all)).length);
             if (sizes.some((n, k) => n > 1 && slots[k].kind === 'ability')) {
               forPrepared.reserve(sizes.reduce((a, b) => a * b, 1) - 1);
@@ -6900,7 +6911,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
-              const b = bearing(slots[k], id, looked, forPrepared, types, forPrepared?.discount);
+              const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
               if (b === 2) {
                 // A later reading can try items with their real state from
                 // the start. Only a hint for partitioning: the original
@@ -6913,6 +6924,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 return false;
               }
               if (b !== 1) continue;
+              discounts?.[k]?.delete(id);
               if (pending?.[k]) pending[k].add(id);
               else { rel[k].add(id); grew = true; }
             }
@@ -6921,7 +6933,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!grew && pending) {
           for (const [k, items] of pending.entries()) {
             if (!items?.size) continue;
-            for (const id of items) rel[k].add(id);
+            for (const id of items) { rel[k].add(id); discounts[k].delete(id); }
             items.clear();
             grew = true;
           }
@@ -9871,9 +9883,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function keepAbilities(owner, ids, fits) {
     // A single supporting assignment suffices, including an inert
     // default shared by several abilities. An unasked id stays open.
-    const supported = id => fits.get(id) ?? fits.get('');
+    const supported = id => (fits.get(id) ?? fits.get(''))?.size;
     if (supported(toID(owner.pokemon.set.ability))) {
-      for (const id of ids) if (supported(id) === false) (owner.refusedAbilities ||= new Set()).add(id);
+      for (const id of ids) if (supported(id) === 0) (owner.refusedAbilities ||= new Set()).add(id);
     }
   }
 
@@ -10234,11 +10246,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const axis = first.natureAxis;
       let natureAxis = null;
       if (sameAxes && axis && changes.every(c => sameStat(axis, c.natureAxis))) {
-        const ability = ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
-          changes.every(c => c.natureAxis.support.size) ? abilityIndex(original.S, prep) : -1;
-        const support = changes.flatMap((c, i) => ability < 0 ? [...c.natureAxis.support] :
-          Array.from(c.natureAxis.support, ([g, row]) => [g, row, runs[i][0][ability][1]]));
-        natureAxis = { ...axis, support, abilities: prep.slots[ability]?.ids };
+        // A completed assignment supports exactly the attack values
+        // whose Damage outcomes fit the known target's HP. Only read
+        // original slots on the same attacker as the stored stat.
+        const slots = [];
+        const record = ev && !natureHits.covered?.has(ctx.startAt) && natureHits.holdDamage;
+        if (ev && axis.attack && T.kn.known && T.exact && runs.length > 1 && axis.dep.owner === original.S &&
+            changes.every(c => c.natureAxis.support.size)) {
+          const ability = abilityIndex(original.S, prep);
+          if (ability >= 0) slots.push(ability);
+          if (record && !changedItems.has(original.S.pokemon)) {
+            const item = prep.slots.findIndex(slot => slot.rec === original.S && slot.kind === 'item');
+            if (item >= 0) slots.push(item);
+          }
+        }
+        const support = changes.flatMap((c, i) => !slots.length ? [...c.natureAxis.support] :
+          Array.from(c.natureAxis.support, ([g, row]) => [g, row, runs[i][0]]));
+        natureAxis = { ...axis, support, slots, record };
       }
       count('hits read under alternate move preparations');
       original.supported = true;
@@ -12065,11 +12089,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support, held, abilities }, token) {
-    const byHp = new Map(), losses = held && new Map();
-    const fits = abilities && new Map();
-    for (const [g, row, ability] of support) {
-      if (fits && !fits.has(ability)) fits.set(ability, false);
+  function readNatureAxis(rec, { dep, attack, support, equipment, slots, record }, token) {
+    const byHp = new Map(), losses = equipment?.length && new Map();
+    const assigned = slots?.length ? new Map() : null;
+    for (const [g, row, assignment] of support) {
+      const sets = assigned && slots.map(i => {
+        const [slot, id] = assignment[i];
+        if (!assigned.has(slot)) assigned.set(slot, new Map());
+        const fits = assigned.get(slot);
+        if (!fits.has(id)) fits.set(id, new Set());
+        return fits.get(id);
+      });
       const hp = Math.floor(g / (SPAN * HP_BITS));
       const range = allowed(rec, maxHp(rec, hp), token, false);
       if (!range) continue;
@@ -12079,15 +12109,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const [left, values, amount] of row) {
         if (left < range[0] || left > range[1]) continue;
         for (const value of values) stats.add(value);
-        if (fits && values.size) fits.set(ability, true);
+        if (sets) for (const set of sets) for (const value of values) set.add(value);
         if (losses) {
           if (!losses.has(amount)) losses.set(amount, new Set());
           losses.get(amount).add(maxHp(rec, hp));
         }
       }
     }
-    if (losses?.size) natureHits.holdDamage(battle, dep, held, losses, attack);
-    if (fits) keepAbilities(dep.owner, abilities, fits);
+    if (losses?.size) for (const table of equipment) natureHits.holdDamage(battle, dep, table, losses, attack);
+    if (assigned) for (const [slot, fits] of assigned) {
+      if (slot.kind === 'ability') keepAbilities(dep.owner, slot.ids, fits);
+      // The first pass already linked covered hits to the holder.
+      if (record && fits.size > 1) record(battle, dep, { slot, fits }, null, true);
+    }
     const masks = dep.owner.natureSupport ||= new Map();
     for (const nature of dep.owner.kn.natures.keys()) {
       if (!masks.has(nature)) masks.set(nature, {});
@@ -12827,7 +12861,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!dep?.variants || dep.owner !== rec || dep.stat !== stat) throw UNRESOLVED_DRY;
       return { values: [...dep.variants(0)] };
     };
-    const damage = (_, [input], ask, items) => {
+    const damage = (_, [input], ask, items, separate, ability) => {
       const byAmount = new Map();
       for (const value of spaceOf(input.rec, input.stat).values) for (const amount of ask([value])) {
         if (!Number.isInteger(amount) || amount <= 0) throw UNRESOLVED_DRY;
@@ -12840,10 +12874,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         support.set(g, Array.from(byAmount, ([amount, stats]) => [Math.max(0, h - amount), stats, amount]));
       }
       count('EV prepared stat unions');
-      // Read item support only after comparing every possible start
-      // with the observed display. A partial batch never reaches it.
-      const held = items && (!attack || groups.size === 1) ? items : null;
-      return { ...band('down', hit.what), natureAxis: { dep, attack, support, held } };
+      // Keep outcomes by each starting slot only after every
+      // preparation has answered. Match the displayed HP later.
+      const equipment = !attack || groups.size === 1 ? [items, ability].filter(Boolean) : [];
+      return { ...band('down', hit.what), natureAxis: { dep, attack, support, equipment } };
     };
     return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
   }
@@ -12936,15 +12970,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Every prepared branch already contains the possible losses.
     // Keep their union by initial item and stat, across all other
     // gear and starting states. The empty id covers inert choices.
-    const holder = ((training && !training.proposing) || (ev && natureHits.holdDamage)) &&
-      !fixedDamage && !changedItems.has(participant.pokemon)
+    const track = !fixedDamage && ((training && !training.proposing) || (ev && natureHits.holdDamage));
+    const holder = track && !changedItems.has(participant.pokemon)
       ? prep.slots.findIndex(slot => slot.rec === participant && slot.kind === 'item') : -1;
     const amounts = new Map();
     // With an exact recipient there is only one printed loss to meet.
     // Once some assignment covers it, another can add no support to
     // this stat value. A knockout can cover every possible start too.
     const loss = !knockout && reader.exactLoss?.(target);
-    const ability = training && !reader.proposing && !fixedDamage ? abilityIndex(participant, prep) : -1;
+    const ability = track ? abilityIndex(participant, prep) : -1;
     const byAbility = ability < 0 ? null : new Map();
     // When keeping the item too, only an assignment with that
     // same item can cover its row.
@@ -12970,13 +13004,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // or knockout shortcut the same input space is read in full on
     // every branch. Leave the budget for later hits if this table
     // already needs more than remains.
-    const canFit = (pending, pricing = false) => {
+    const canFit = (pending, saved) => {
       // Skipping inert listeners can make a large table fit by a
       // few branches. Charge that table separately so it cannot use
       // the last ordinary branches needed by a later, cheaper hit.
       // Discounts are a scheduling estimate only, never evidence.
-      if (!pricing && pending > 1 && pending <= budget.branches && pending <= forDiscount.branches &&
-          pending + budget.discount > budget.branches) budget = forDiscount;
+      if (saved > 0 && pending <= budget.branches && budget !== forDiscount) {
+        if (pending + budget.discount + saved > budget.branches) budget = forDiscount;
+        else budget.discount += saved;
+      }
       if (pending > budget.branches) count('EV preparations over the branch budget before a batch');
       else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > budget.rows) {
         count('EV preparations over the row budget before a batch');
@@ -13081,15 +13117,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }, !ev && target.kn.known && (() => { if (!verifying && !hit.modifiedMove) budget = forMiss; }));
     if (!replay) return;
     const reserve = !ev && target.kn.known && !hit.modifiedMove && (size => {
-      if (!canFit(size, true)) budget = forTyped;
+      if (!canFit(size)) budget = forTyped;
     });
     // A table that needs the other listener to be checked used to
     // exhaust this allowance before touching any item rows. Preserve
     // it for later hits that needed only the move type.
     const listener = () => { if (budget === forTyped) budget = forListener; };
-    const discount = () => { budget.discount++; };
     const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null,
-      moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener, discount };
+      moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener };
     const ask = assign => {
       replay(assign, true, 1);
       if (mode.source) for (const [slot, id] of assign) {
