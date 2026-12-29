@@ -4213,22 +4213,28 @@ const stage2Question = (best, least = 1) => {
 // more narrowed for the events than reading fewer classes to the end.
 const QUICK_READ = { maxPasses: 1, naturePasses: false };
 
-function groupedItems(dex, items, separate) {
+function groupedItems(dex, items, separate, inert = null) {
   const groups = [];
   // Spread similar callbacks across groups so that the product
   // of relevant alternatives is likelier to fit for each hit.
   const signature = item => Object.keys(dex.items.get(item)).filter(k => k.startsWith('on')).sort().join();
+  const inertPool = [];
   const rest = [];
   for (const item of items) {
     if (separate.has(toID(item))) groups.push({ item });
+    else if (inert?.has(toID(item))) inertPool.push(item);
     else rest.push({ item, key: signature(item) });
   }
+  if (inertPool.length) groups.push({ pool: inertPool });
   rest.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   // The number of groups only orders the work. Each prepared hit
   // still checks its entire product of relevant answers or declines.
-  const pools = Array.from({ length: Math.min(7, rest.length) }, () => []);
-  for (const [k, { item }] of rest.entries()) pools[k % pools.length].push(item);
-  for (const pool of pools) groups.push({ pool });
+  const nPools = Math.min(inertPool.length ? 6 : 7, rest.length);
+  if (nPools > 0) {
+    const pools = Array.from({ length: nPools }, () => []);
+    for (const [k, { item }] of rest.entries()) pools[k % pools.length].push(item);
+    for (const pool of pools) groups.push({ pool });
+  }
   return groups;
 }
 
@@ -5591,7 +5597,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           const { items, statefulItems, abilities } = scout[pid];
-          return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
+          return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems, provedInertItems.get(pid)) };
         });
         const split = pool => [0, 1].map(parity => ({ pool: pool.filter((_, n) => n % 2 === parity) }));
         const refine = [], extra = [];
