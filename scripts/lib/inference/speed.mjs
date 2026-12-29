@@ -115,7 +115,7 @@ export function attachSpeed(battle, {
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
-  hidden = null, speedInputs = null, sideSlots = false, speedCache = null, checkRow = fn => fn(),
+  hidden = null, speedInputs = null, originalAbilities = false, sideSlots = false, speedCache = null, checkRow = fn => fn(),
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -1642,24 +1642,36 @@ export function attachSpeed(battle, {
         // priority table we need a tie even at the favourable extremes.
         const read = speeds.get(rec);
         const { ability, held } = read || {};
+        let innate;
         const priorityRows = actor?.moves?.ability;
         const best = fast ? read?.hi || read : read?.lo || read;
         if (priorityRows && priorityRows.id === actor.action.move.id && best?.owner === rec.id &&
             (!ability || ability.state === priorityRows.state)) {
           // A priority effect need not change Speed. Give an
           // unobserved ability the most favourable Speed at this sort.
-          remember(ability || { ...priorityRows, groups: new Map([['', [best]]]) }, priorityRows);
-        } else if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) remember(ability);
+          innate = remember(ability || { ...priorityRows, groups: new Map([['', [best]]]) }, priorityRows);
+        } else if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) innate = remember(ability);
         const queue = actor?.moves?.held;
-        if (!held || actor && (!queue || queue.id !== actor.action.move.id || queue.state !== held.state)) return;
-        return remember(held, queue);
+        const item = held && (!actor || queue && queue.id === actor.action.move.id && queue.state === held.state)
+          ? remember(held, queue) : null;
+        return { item, ability: innate, priority, bound };
       };
-      const a = keep(X, Y, true, u, pv), b = keep(Y, X, false, v, pu);
-      if (X.kn.known || Y.kn.known || !(a || b)) return;
-      const key = [X.id, Y.id].sort().join();
-      if (!pairedOrders.has(key)) pairedOrders.set(key, []);
-      const pair = [a || { rec: X, fast: true, other: b }, b || { rec: Y, fast: false, other: a }];
-      pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
+      const left = keep(X, Y, true, u, pv), right = keep(Y, X, false, v, pu);
+      if (X.kn.known || Y.kn.known) return;
+      // Use the same two stored Speeds throughout. Each pass holds
+      // one kind of equipment fixed and leaves the other free.
+      const add = kind => {
+        const a = left?.[kind], b = right?.[kind];
+        const key = kind + ':' + [X.id, Y.id].sort().join();
+        if (!pairedOrders.has(key)) pairedOrders.set(key, []);
+        const pair = [a || { rec: X, fast: true, other: right }, b || { rec: Y, fast: false, other: left }];
+        pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
+      };
+      if (left?.item || right?.item) add('item');
+      if (originalAbilities && (left?.ability || right?.ability)) add('ability');
+      // Even fixed equipment can leave gaps between attainable
+      // Speeds. Comparing only the two extremes misses those gaps.
+      if (left && right && !left.item && !right.item && !left.ability && !right.ability) add('plain');
     };
     const pushPairRule = ({ u, v, S }) => {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
@@ -2141,7 +2153,7 @@ export function attachSpeed(battle, {
         domain.byItem.set(id, supported);
         changed = true;
       }
-      if (changed) for (const item of held.ids) {
+      if (changed && held.kind !== 'ability') for (const item of held.ids) {
         const profile = byItem.get(domain.classOf(item));
         if (!profile || profile.supported.some(Boolean)) continue;
         if (!refused.has(rec.id)) refused.set(rec.id, new Set());
@@ -2202,7 +2214,7 @@ export function attachSpeed(battle, {
       const lost = new Set(speed.ids.filter(id => impossible.has(classOf(id))));
       if (!supported.some(Boolean) || lost.has(speed.actual)) continue;
       if (speed.kind === 'ability') {
-        keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)), 'ability');
+        if (originalAbilities) domains.set(speed.state, { byItem, classOf, rec, speed });
         continue;
       }
       if (lost.size) {
@@ -2235,7 +2247,7 @@ export function attachSpeed(battle, {
       if (retry) remaining -= cost || 0;
     }
     for (const { rec, speed, byItem, classOf } of domains.values()) {
-      keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)));
+      keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)), speed.kind);
     }
     // `rec.kn.natures` is immutable during applySpeed; cache each Pokemon's
     // live nature list and per-table speed extrema across all rules.
