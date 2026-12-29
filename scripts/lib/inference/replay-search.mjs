@@ -4503,10 +4503,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const spared = [];
       const abilities = slot.abilities.filter(ability => ability !== set.ability && spares(ability, ''));
       const edits = [...items.map(item => ({ item })), ...abilities.map(ability => ({ ability }))];
-      // The new item can uncover an earlier secondary effect that the
-      // previous item blocked. Try an ability in its place.
-      if (SPARING.some(event => validator.dex.items.get(set.item)[`on${event}`])) {
-        for (const item of items) for (const ability of abilities) edits.push({ item, ability });
+      // The replay can show one secondary but not another on the same
+      // recipient. The ability that blocks the recorded one may need to
+      // go while an item keeps the other one out, or vice versa.
+      const exchange = want[2] === got[2] && spares(set.ability, '') &&
+        (possibleSecondary(want, d) || want[1] === 'cant' && want[3] === 'flinch');
+      if (exchange || SPARING.some(event => validator.dex.items.get(set.item)[`on${event}`])) {
+        const choices = exchange ? slot.abilities.filter(a => a !== set.ability) : abilities;
+        for (const item of items) for (const ability of choices) edits.push({ item, ability });
       }
       for (const { by, patch } of [...edits.map(patch => ({ by: slot, patch })), ...allies]) {
         const trial = !done() && await test(replace(base.sets, by, patch), furtherOf(base, prior));
