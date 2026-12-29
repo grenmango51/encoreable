@@ -1153,7 +1153,12 @@ function hosted(lines) {
       // An entrant already in range (for example after being revived)
       // can eat before the first hazard or ability, even today.
       onArrival &&= rank === 4 && !!Dex.items.get(out[i].split('|')[3]).onUpdate;
-      const into = ranks[onArrival || hurt || cured ? 0 : rank];
+      // A copied ability starts inside the copy, even when the
+      // original holder's own announcement now waits. Before
+      // 3a67660d9 the effect came just before the copy message.
+      const copy = rank && COPIED.exec(out[i + 1]);
+      const copied = copy && copy[1] === who && out[i].includes(`|[from] ability: ${copy[2]}`);
+      const into = ranks[onArrival || hurt || cured || copied ? 0 : rank];
       // If the heal now follows the ally's entry status, its HP
       // display carries that status too. An immediate cure cancels it.
       let line = out[i];
