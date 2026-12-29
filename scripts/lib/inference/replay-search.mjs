@@ -2939,6 +2939,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return trial;
     };
     const hitItems = new Map();
+    let itemFallback;
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
       if (done()) return true;
       if (patch.item && !patch.ability && slot.working.length) {
@@ -2971,10 +2972,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             trial.score[2] > best.score[2] && !done()) {
           const prior = next;
           await solveHits(trial, [[false, true]]);
-          // Matching just this hit can expose the guessed item on
-          // the very next line. Give the other items their turn.
-          if (next.score[3] < 0 && next.score[0] === diff.turn && next.score[1] === diff.index + 1 &&
-              difference(next).actual.includes(patch.item)) next = prior;
+          // A match can expose the guessed item immediately or cost
+          // its holder the very next choice. Fit the next item instead.
+          if (further() && !next.built.report.complete) {
+            const d = difference(next);
+            if (d.turn === diff.turn && d.index === diff.index + 1 && d.actual?.includes(patch.item) ||
+                d.turn === diff.turn + 1 && d.refused?.includes(`${slot.side}:${slot.i}`)) {
+              if (!itemFallback || better(next.score, itemFallback.score)) itemFallback = next;
+              hitItems.get(slot).shift();
+              next = prior;
+            }
+          }
           if (further() || done()) return true;
         }
         // A damage item can put its holder behind the target. Removing
@@ -8247,6 +8255,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of list.slice(16)) if (await tryChange(slot, { item })) break experiments;
       }
     }
+    if (!further() && itemFallback) next = itemFallback;
     if (next === best && !done()) {
       const full = await test(best.sets, best, 'full');
       if (better(full.score, best.score)) next = full;
