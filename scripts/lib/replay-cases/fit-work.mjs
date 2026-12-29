@@ -56,7 +56,8 @@ export default async ({ played }) => {
     [{ species: 'Celebi', ability: 'Natural Cure', moves: ['Giga Drain'], evs: { hp: 252 } }],
     [{ species: 'Snorlax', ability: 'Immunity', moves: ['Body Slam'] }],
   ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 1', 'move 1']], 0);
-  const { calls, rows, shared } = await measure(paired, 512);
+  const { calls, rows, shared, counts: linked } = await measure(paired, 512);
+  assert(linked['hit fit repeated HP inputs'] > 0);
   assert(shared > 0 && rows < calls / 2, `${rows} distinct rows for ${calls} queries, ${shared} shared`);
   assert(calls > 0 && calls < 3500, `${calls} damage tables for the linked hits`);
 };

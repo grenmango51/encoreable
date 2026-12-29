@@ -1874,6 +1874,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     // stay on a possible disguiser before filling its slots with guesses
     // from earlier stays. The moves remain optional on every candidate.
     if (others?.length) {
+      // A disclosed user's own choices take priority over moves it
+      // might have made on somebody else's stay. Both remain guesses.
+      if (choice && pools.has(mon)) (mon.preferred ||= new Set()).add(move.name);
       (ms.offered ||= new Set()).add(move.name);
       const pool = ms.pool ||= replayMovePool(dex, formatid, dex.species.get(mon.species).id);
       if (pool?.size && !pool.has(move.id)) ms.borrowed = true;
@@ -2120,9 +2123,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       // move, and the simulator says it does so only when that foe knows it.
       const side = slotOf(p[2])?.slice(0, 2);
       const holders = [...startedAt].filter(([slot, started]) => slot.slice(0, 2) !== side && started.has(p[3]));
-      if (/^move: /.test(p[3] || '') && holders.length === 1
+      if (/^move: /.test(p[3] || '') && holders.length
         && refusalNeedsHolderMove(dex, formatid, p[3], p[4])) {
-        addMove(movesetOf(holders[0][1].get(p[3])), p[4]);
+        // If several foes started the effect, offer the move to each
+        // without requiring it on any particular set.
+        for (const [, started] of holders) addMove(movesetOf(started.get(p[3])), p[4], holders.length > 1);
       }
     }
     if (['switch', 'drag', 'replace', 'faint'].includes(kind)) startedAt.delete(slotOf(p[2]));
@@ -2331,6 +2336,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (mon.calledOne && !mon.calledOne.some(m => mon.moves.includes(m))) {
       mon.assumedMoves.push(mon.calledOne.toSorted((a, b) => dex.moves.get(b).basePower - dex.moves.get(a).basePower)[0]);
     }
+    if (mon.preferred) mon.assumedMoves.sort((a, b) => mon.preferred.has(b) - mon.preferred.has(a));
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species, formatid) : null;
