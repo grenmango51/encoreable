@@ -338,10 +338,11 @@ function rejectedPreview(validator, set, lines, side) {
     return kind === '-mega' && who.slice(0, 2) === side && dex.species.get(name).id === species.id &&
       toID(item) === toID(set.item);
   });
-  // changesFrom also links separately named preview formes. That
-  // alone cannot give one of them the other's tier.
+  // A separately named preview forme does not supply the base
+  // species' tier just because it requires an item. Only allow
+  // alternatives the base species can become in battle.
   const related = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !/Gmax$/.test(sp.forme) &&
-    (sp.isMega || sp.isPrimal || sp.requiredItems && species.name === species.baseSpecies || [sp.battleOnly].flat().includes(species.name)));
+    (sp.isMega || sp.isPrimal || [sp.battleOnly].flat().includes(species.name)));
   let first;
   for (const form of formesShownAs(dex, species.name)) {
     for (const ability of Object.values(form.abilities)) {

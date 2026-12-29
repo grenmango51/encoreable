@@ -248,6 +248,14 @@ function paidLast(lines) {
     const user = COST.exec(out[i])?.[1];
     if (!user) continue;
     const of = line => line.split('|')[2];
+    // Against a Substitute the cost now falls inside the hit,
+    // before items responding to damage to the Substitute.
+    const [, event, holder, item] = out[i - 1]?.split('|') || [];
+    if (event === '-enditem' && Dex.items.get(item).onAfterSubDamage &&
+        (out[i - 2] === `|-end|${holder}|Substitute` || out[i - 2] === `|-activate|${holder}|move: Substitute|[damage]`)) {
+      [out[i - 1], out[i]] = [out[i], out[i - 1]];
+      continue;
+    }
     const own = from(out, i + 1, line => line === `|faint|${user}` || of(line) === user && /^\|-(?:end\|.*\|\[silent\]|enditem\|.*\|\[eat\]|\w+\|.*\|\[from\] item: .*)$/.test(line));
     // After 954c7e8fd the cost is still printed before the target's
     // AfterMoveSecondary boost, but a faint it causes waits until after.
@@ -274,7 +282,8 @@ function paidLast(lines) {
     // When an ability ends on a knockout, other abilities can
     // restart before the user pays the cost of the move.
     if (fell > end && /^\|-end\|[^|]*\|ability: /.test(out[fell - 1])) {
-      fell = from(out, fell, line => /^\|-(?:start|weather|fieldstart)\|.*\|(?:\[from\] )?ability: /.test(line));
+      fell = from(out, fell, line => /^\|-ability\|[^|]+\|[^|]+$/.test(line) ||
+        /^\|-(?:start|weather|fieldstart)\|.*\|(?:\[from\] )?ability: /.test(line));
     }
     if (fell > end) end = from(out, fell, line => line.startsWith(`|-ability|${user}|`) && line.endsWith('|boost') || line.startsWith(`|-boost|${user}|`));
     const last = out[i + 1] === `|faint|${user}` && after(out[end]) ?
