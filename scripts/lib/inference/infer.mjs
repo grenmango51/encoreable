@@ -1365,6 +1365,7 @@ function closedMoveInfo(guardedHealth = null) {
           recordMoveEvent(tInfo, 'attack', effect, dex);
         } else if (eventid === 'DamagingHit') {
           recordMoveEvent(tInfo, 'defend', effect, dex);
+          if (!guardedHealth) tInfo.firstHit ??= battle.turn;
         } else if (eventid === 'AfterMoveSecondarySelf') {
           if (effect.flags?.sound) tInfo.seenSoundMove = true;
         } else if (eventid === 'TryHit') {
@@ -1390,6 +1391,7 @@ function closedMoveInfo(guardedHealth = null) {
       recordField(this.field);
       const sInfo = source?.side ? infoOfMon(source) : null;
       if (sInfo && effect?.effectType === 'Move') {
+        if (!guardedHealth && eventid === 'DamagingHit') sInfo.firstHit ??= battle.turn;
         if (eventid === 'BasePower' || eventid === 'ModifyDamage' || eventid === 'ModifyAtk' || eventid === 'ModifySpA') {
           recordMoveEvent(sInfo, 'defend', effect, dex);
         } else if (eventid === 'TryPrimaryHit') {
@@ -5515,7 +5517,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // A verified prefix can suffice for a single holder. Stop
           // after its last active turn in the rebuild, even if a later
           // interaction might narrow its spread further.
-          const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
+          const { lastTurn: last = Infinity, firstHit = 1 } = refBase.moveInfoByPid.get(pid) || {};
           const end = last + 1 < full ? last + 1 : Infinity;
           const started = groups.length;
           let cost = scoutCost, turnsRead = full;
@@ -5542,7 +5544,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             // between the groups at the observed cost per turn.
             const began = readingEvents();
             const share = (until - began) / (groups.length + 1);
-            const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
+            // A prefix ending before this holder's first hit can make
+            // every group look too broad and pay for pointless splits.
+            const stop = cost ? Math.max(firstHit + 1, Math.floor(share * turnsRead / cost)) : Infinity;
             const beforeTurn = stop < Math.min(end, full) ? stop : end;
             if (beforeTurn < end) count('closed item group prefixes shortened');
             else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
