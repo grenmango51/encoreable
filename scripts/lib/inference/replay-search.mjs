@@ -3915,13 +3915,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const askedItems = (slot, asked) => new Set([...slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)),
       ...slot.extraItems(asked && new Map([[0, asked]]))]);
-    // The item let go can have been what put an earlier order right (Choice Scarf).
-    // With another one, an ability that changes its Speed can.
-    const repaced = async (model, base, trial, slot) => {
+    // Fit the earlier line the change of item disturbed.
+    const restoreEarlier = async (model, base, trial, slot) => {
       if (trial.built.report.complete) return trial;
       const d = difference(trial);
-      // The order the item used to settle can also be the one
-      // between two recoveries at the end of an earlier turn.
+      // The item may have let an earlier move through an immunity.
+      // The attacker can also change the move, leaving this holder
+      // free to use the item needed for the later hit.
+      if (d.actual?.startsWith('|-immune|') && shownBy(d.actual.split('|')[2]) === slot) {
+        const move = turns[d.turn]?.slice(0, d.index).findLast(l => l.startsWith('|move|'));
+        const user = move && shownBy(move.split('|')[2]);
+        if (!user || user.pinned) return trial;
+        for (const ability of user.abilities) {
+          if (done() || ability === trial.sets[user.s][user.i].ability) continue;
+          const again = await test(replace(trial.sets, user, { ability }), base);
+          if (again && better(again.score, trial.score)) return again;
+        }
+      }
+      // The lost item may instead have settled an earlier order,
+      // including between two recoveries at the end of a turn.
       if (closing(d) && [d.expected, d.actual].some(line => pacedBy(holderOf(line), d, turns, slots) === slot)) {
         return (await allInOrder(model, { trial, moved: [] }))?.trial || trial;
       }
@@ -4094,7 +4106,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 if (done() || trials() >= limit) return false;
                 let edited = await test(replace(trial.sets, by, { item }), trial);
                 if (!edited) continue;
-                if (better(trial.score, edited.score)) edited = await repaced(model, trial, edited, by);
+                if (better(trial.score, edited.score)) edited = await restoreEarlier(model, trial, edited, by);
                 // One that takes the amount past what was shown leaves the rest to
                 // the stats it opens again. So does one that undoes an earlier hit.
                 const past = edited.score[0] === trial.score[0] && edited.score[1] === trial.score[1] &&
@@ -4865,15 +4877,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const by = kind === 'move' && shownBy(who);
         if (by && !by.pinned && by.abilities.length) {
           const move = validator.dex.moves.get(name), set = base.sets[by.s][by.i];
-          // The user's ability can change which targets the move
-          // reaches. Try it before replacing the target's item,
-          // which can be needed for that Pokemon's own later hits.
-          if (got[1] === '-immune' && want[1] !== got[1]) {
-            for (const ability of by.abilities) {
-              if (ability !== set.ability && validator.dex.abilities.get(ability).onModifyMove &&
-                  await tryChange(by, { ability })) return true;
-            }
-          }
           // A simple ability change gets its own order refit in
           // swaps. Speed alone cannot undo a guessed priority item.
           if (by.items.length && validator.dex.items.get(set.item).onFractionalPriority) {
