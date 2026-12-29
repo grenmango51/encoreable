@@ -29,7 +29,10 @@ export function evKnowledge(training, known = false) {
 }
 
 export function intersectEVs(kn, other) {
-  if (other.ivClasses) kn.ivClasses = kn.ivClasses ? kn.ivClasses.filter(n => other.ivClasses.includes(n)) : other.ivClasses;
+  if (other.ivClasses && (!kn.ivClasses || kn.ivClassMask === other.ivClassMask)) {
+    kn.ivClasses = kn.ivClasses ? kn.ivClasses.filter(n => other.ivClasses.includes(n)) : other.ivClasses;
+    if (other.ivClassMask) kn.ivClassMask = other.ivClassMask;
+  }
   if (other.axes) {
     // A pin and the original reading each need one complete branch.
     const axes = kn.axes || [];
@@ -177,7 +180,7 @@ function profilesOf(kn) {
     }
   }
   if (!kn.ivClasses) return result;
-  // Within one nature and maximum the type can still couple IVs.
+  // The type or the validator can still couple IVs within one nature and maximum.
   // Merge two disjoint classes differing in just one coordinate.
   // Every assignment has a single profile, so evSets can add them.
   let classes = kn.ivClasses.map(n => STAT_IDS.map((_, j) => n >> j & 1));
@@ -189,12 +192,12 @@ function profilesOf(kn) {
     }
     classes = [...groups.values()];
   }
-  const parities = new Map();
+  const classesFor = new Map(), mask = kn.ivClassMask ?? 0xaaaaaaaa;
   const select = (row, value) => {
     if (value === 2) return row;
-    if (!parities.has(row)) parities.set(row, []);
-    return parities.get(row)[value] ||= Uint32Array.from({ length: kn.cap + 1 },
-      (_, i) => (row?.[i] ?? allIVs) & (value ? 0xaaaaaaaa : 0x55555555));
+    if (!classesFor.has(row)) classesFor.set(row, []);
+    return classesFor.get(row)[value] ||= Uint32Array.from({ length: kn.cap + 1 },
+      (_, i) => (row?.[i] ?? allIVs) & (value ? mask : ~mask));
   };
   return result.flatMap(p => classes.flatMap(group => {
     const row = statsWith((s, j) => select(p.row[s], group[j]));
@@ -344,7 +347,8 @@ export function acceptsEVs(kn, evs, nature = null, ivs = null) {
   // A complete set belongs to exactly one class. Test it directly
   // before asking the existing tables about the exact IVs.
   if (ivs && kn.ivClasses) {
-    const n = STAT_IDS.reduce((n, s, j) => n | (((ivs[s] ?? kn.ivCap) & 1) << j), 0);
+    const mask = kn.ivClassMask ?? 0xaaaaaaaa;
+    const n = STAT_IDS.reduce((n, s, j) => n | ((mask >>> (ivs[s] ?? kn.ivCap) & 1) << j), 0);
     if (!kn.ivClasses.includes(n)) return false;
     kn = { ...kn, ivClasses: null, axes: kn.axes?.length ? kn.axes : null };
   }
@@ -3003,6 +3007,26 @@ function eventInputs(validator, set) {
   if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return masks;
 }
 
+// With no claimed move or type, the pinned Gen 9 validateStats
+// distinguishes IVs only by whether they are maximal. Ask it for
+// every pattern, with the original unrestricted sources and without
+// a shiny requirement. Skip transfers or uncertain starting formes.
+function originClasses(validator, name) {
+  const { dex } = validator;
+  const species = dex.species.get(name);
+  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.prevo || species.battleOnly ||
+      species.gen < 6 || species.changesFrom || species.name !== species.baseSpecies ||
+      dex.species.getPokemonGoData(species.id)) return;
+  const accepts = n => {
+    const set = { species: name, moves: [], level: 100, shiny: false, evs: TeamValidator.fillStats({ hp: 4 }, 0),
+      ivs: statsWith((s, j) => n & bit(j) ? 31 : 0) };
+    return !validator.validateStats(set, species, validator.allSources(species), null).length;
+  };
+  if (accepts(0)) return;
+  const classes = sequence(1 << STAT_IDS.length).filter(accepts);
+  if (classes.length) return classes;
+}
+
 export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
   const { formatid, known, observed, channel, pin } = options;
   const { built, picks, sets, work } = playback;
@@ -3107,7 +3131,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   // Never reuse a summary during the mutable simulator walk.
   const summaries = new Map();
   let events = [];
-  const origins = new Set();
+  const origins = new Set(), patterns = new Map();
   // The validator needs no battle evidence. Let both readers start
   // with every input any legal origin supplies, keeping the replay
   // witness and the original row indices for all later links.
@@ -3120,7 +3144,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       const preview = '|poke|' + side + '|';
       if (!observed.some(l => l.startsWith(preview) && toID(l.slice(preview.length).split(/[,|]/)[0]) === toID(used.species))) continue;
       const masks = eventInputs(validator, used);
-      if (!masks) continue;
+      if (!masks) {
+        const classes = originClasses(validator, used.species);
+        if (classes) patterns.set(rec, classes);
+        continue;
+      }
       origins.add(kn);
       const before = evSummary(kn);
       intersectEVs(kn, { pairs: statsWith(s => Array(kn.cap + 1).fill(masks[s] >>> 0)), conditional: {} });
@@ -3185,6 +3213,16 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
     }
   }
+  // Apply this joint constraint once, after the individual rows.
+  for (const [rec, classes] of patterns) {
+    const { kn, used } = rec;
+    if (kn.ivClasses || kn.axes?.length || kn.link) continue;
+    const joint = { ...kn, axes: [], ivClasses: classes, ivClassMask: bit(kn.ivCap) };
+    if (!acceptsEVs(joint, ...packedSpread(used))) continue;
+    const before = lastSummary(kn, summaries);
+    Object.assign(kn, joint);
+    events.push({ turn: 0, what: `${rec.name}'s possible IV combinations`, cuts: [cut(rec, before, summaries)] });
+  }
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
@@ -3199,6 +3237,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       delete kn.link;
       delete kn.axes;
       delete kn.ivClasses;
+      delete kn.ivClassMask;
       Object.assign(kn, evKnowledge(training, kn.known));
     }
   }
