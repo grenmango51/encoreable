@@ -1811,15 +1811,22 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !(faint ? knockouts : remaining)) return;
     // A changed target needs its own fresh HP display. priorHealth
-    // stops at the last change. Only use an exact known recipient
-    // whose announced forme also agrees with the simulator.
+    // stops at the last change. For an unknown recipient, keep the
+    // original HP indices only with identical simulator HP inputs.
     const changed = !unchanged(target);
-    if (changed && !(target.kn.known && target.exact && currentForme?.(target))) return;
+    if (changed) {
+      if (!currentForme?.(target)) return;
+      const before = target.startSpecies, now = target.pokemon.species;
+      if (target.kn.known ? !target.exact : before.maxHP !== now.maxHP || before.baseStats.hp !== now.baseStats.hp) return;
+    }
     const axes = [];
     for (const { rec, stat } of inputs) {
       const p = rec.pokemon;
       if (rec.unmapped.has(stat) || rec.deps[stat]) return;
-      if (!unchanged(rec) && !(target.kn.known && inputs.length === 1 && hit.source === p && currentForme?.(rec))) return;
+      if (!unchanged(rec)) {
+        const participant = target.kn.known ? hit.source : hit.target;
+        if (inputs.length !== 1 || participant !== p || !currentForme?.(rec)) return;
+      }
       const own = p.storedStats[stat];
       if (own !== battle.statModify(p.species.baseStats, p.set, stat)) return;
       const space = spaceOf(rec, stat);
@@ -1843,7 +1850,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const priorHP = priorHealth(context, target, i);
     if (!priorHP) return;
     const { before: previous, previous: previousAt } = priorHP;
-    if (changed && previous.token !== target.pokemon.hp + '/' + target.pokemon.maxhp) return;
+    if (changed && target.kn.known && previous.token !== target.pokemon.hp + '/' + target.pokemon.maxhp) return;
     let current, lineAt;
     for (let j = i; j < view.length; j++) {
       const hp = hpLine(view[j].line);
@@ -2380,7 +2387,7 @@ function readTraining(context) {
   const spaceOf = (rec, stat) => {
     const key = rec.id + '|' + stat;
     if (!inputs.has(key)) {
-      const formes = ['spe', 'atk', 'spa'].includes(stat) ? changes.get(rec)?.map(x => x.forme).filter(Boolean) : null;
+      const formes = stat !== 'hp' ? changes.get(rec)?.map(x => x.forme).filter(Boolean) : null;
       const space = inputSpace(battle, rec, stat, formes);
       // A pinned investment may leave several IVs. Start with all
       // and only the maxima those pairs produce.
