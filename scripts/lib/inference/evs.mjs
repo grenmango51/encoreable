@@ -1018,6 +1018,18 @@ function supportingRolls(trail, max, k) {
 // when some maximum really needs the distinction, and at most one
 // per holder to bound its cross product with the held item reading.
 function atEndpoint(maximum, first, second, paths, prior) {
+  return jointInputs(maximum, first, second, prior, j => {
+    const pairs = [...paths[j].values()].flatMap(choices => [...choices]);
+    return i => {
+      const bit = storedBit(i);
+      let mask = 0n;
+      for (const [earlier, later] of pairs) if (earlier & bit) mask |= later;
+      return mask;
+    };
+  });
+}
+
+function jointInputs(maximum, first, second, prior, partners) {
   // A later pair of hits can compare the same two stats in reverse.
   // Intersect at the same maximum before grouping, so repeated hits
   // never create a second family of branches.
@@ -1026,13 +1038,11 @@ function atEndpoint(maximum, first, second, paths, prior) {
       prior.axes[1 - left].space !== second.space)) return prior;
   let width = 0;
   const products = [];
-  for (const [j, byHP] of paths.entries()) {
-    const groups = new Map();
-    const pairs = [...byHP.values()].flatMap(choices => [...choices]);
+  for (let j = 0; j < maximum.values.length; j++) {
+    const groups = new Map(), match = partners(j);
     for (let i = 0; i < first.space.values.length; i++) {
       const bit = storedBit(i);
-      let mask = 0n;
-      for (const [earlier, later] of pairs) if (earlier & bit) mask |= later;
+      let mask = match(i);
       if (mask && prior) {
         let support = 0n;
         for (const row of prior.products[j]) if (row[left] & bit) support |= row[1 - left];
@@ -1668,6 +1678,15 @@ function damageLinks() {
           const bit = storedBit(j);
           allowed[j] = old.support.reduce((mask, bits, k) => bits & bit ? mask | storedBit(k) : mask, 0n) & hp;
         }
+        // One holder can supply both stats. Keep them together under
+        // one nature and maximum just as for two consecutive hits.
+        if (!pass && rec === other.rec) {
+          rec.endpoints = jointInputs(maximum, other, own, rec.endpoints, k => {
+            const bit = storedBit(k);
+            return i => !rows[i] ? 0n : allowed.reduce((mask, hp, j) =>
+              cols[j] && (hp & bit & (cells[i * cols.length + j] ?? -1n)) ? mask | storedBit(j) : mask, 0n);
+          });
+        }
         const byColumn = Array(cols.length).fill(0n), live = new Uint8Array(rows.length);
         for (let i = 0; i < rows.length; i++) if (rows[i]) {
           for (let j = 0; j < cols.length; j++) if (cols[j]) {
@@ -1693,7 +1712,7 @@ function damageLinks() {
           changed = true;
         }
         if (before.size) events.push({
-          turn: battle.turn, what: 'Linked hits', shown: `${other.rec.name} and ${rec.name}`,
+          turn: battle.turn, what: 'Linked hits', shown: other.rec === rec ? rec.name : `${other.rec.name} and ${rec.name}`,
           cuts: Array.from(before, ([rec, previous]) => cut(rec, previous)),
         });
       }
@@ -2620,11 +2639,11 @@ function readTraining(context) {
       // maximum. If several stats share a maximum, the shared reader's
       // tables can keep them all, at the same HP input in every row.
       for (const rec of recs) {
-        if (!rec.links?.size) continue;
+        if (!rec.links?.size && !rec.endpoints) continue;
         const { kn } = rec, width = kn.ivCap + 1;
         const before = evSummary(kn);
         const names = [];
-        for (const [stat, { maximum, support, axis }] of rec.links) {
+        for (const [stat, { maximum, support, axis }] of rec.links || []) {
           names.push(battle.dex.stats.names[stat]);
           if (rec.links.size === 1) {
             kn.link = {
@@ -2644,6 +2663,7 @@ function readTraining(context) {
         }
         if (rec.endpoints) {
           const { maximum, axes, products, width } = rec.endpoints;
+          for (const { stat } of axes) if (!names.includes(battle.dex.stats.names[stat])) names.push(battle.dex.stats.names[stat]);
           (kn.axes ||= []).push(...packedBranches(maximum, axes, products, sequence(width)));
         }
         const change = cut(rec, before, context.summaries);

@@ -2904,6 +2904,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trial;
     };
+    const hitItems = new Map();
     const tryChange = async (slot, patch, base = best, other = null, tiedOrders = null) => {
       if (done()) return true;
       if (patch.item && !patch.ability && slot.working.length) {
@@ -2925,6 +2926,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           trial.score[0] < diff.turn && redrawn.get(trial.score.slice(0, 2).join('|')) && !done()) {
         const replayed = await test(trial.sets, trial, 'redraw');
         if (replayed && better(replayed.score, trial.score)) trial = replayed;
+      }
+      // An item that improves the damage can put the attacker
+      // behind its target. Fit their order with that item still on.
+      if (trial && patch.item && base === best && !other && hitItems.get(slot)?.includes(patch.item) &&
+          !trial.built.report.complete && actorsOf(difference(trial)).includes(slot)) {
+        const paced = await placed({ trial, moved: [`${slot.side}:${slot.i}:item`] });
+        if (paced && !further()) await solveHits(paced.trial);
+        if (further()) return true;
       }
       if (tiedOrders && trial && !done() && trial.score[0] < base.score[0]) {
         const pins = rejoinPins(base.built, trial.built);
@@ -3238,6 +3247,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const plan = trialPlan.plain?.plans[d.turn];
       const replaced = (who, move) => plan?.order.some(a => a.kind === 'cant' && !a.chosen &&
         a.side === identSide(who) && a.slot === identSlot(who) && a.tried === toID(move));
+      // A late hidden move can be the only way to get past a
+      // previous action. Speeding that action up lets an ordinary
+      // move land between it and the actor that went ahead here.
+      if (base === best && lines[0][1] === 'cant' && !lines[0][4]) {
+        for (const line of turns[d.turn].slice(0, d.index)) {
+          if (!line.startsWith('|move|')) continue;
+          const by = mover(line, d);
+          if (!by || by.pinned || !by.items.length || actors.includes(by)) continue;
+          for (const [, item] of paceChanges(by, 1, base.sets)) {
+            if (await tryChange(by, { item }, base)) return true;
+            const [fast] = extremes(by, base.sets[by.s][by.i], 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
+            if (fast && await tryChange(by, { ...fast, item }, base)) return true;
+          }
+        }
+      }
       // Both choices can be hidden. The one shown second may
       // need a later move even when the first set is known.
       for (const [i, l] of lines.entries()) {
@@ -4070,6 +4094,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A failed move can omit the target whose ability it checked.
       // A side-wide callback can also check any active member.
       const move = validator.dex.moves.get(want[3]);
+      // A move that checks for an item can fail on an empty slot.
+      // An exchange can require both slots empty.
+      const exchange = /\.takeItem\(/.test(String(move.onHit));
+      if (failedOnlyIn(want, got) && got[4] && (exchange || /\.item\b/.test(String(move.onTry)))) {
+        const holders = (exchange ? [got[4], got[2]] : [got[4]]).map(shownBy)
+          .filter(x => x && !x.pinned && x.items.includes('') && best.sets[x.s][x.i].item);
+        if (holders.length) {
+          const bare = holders.reduce((sets, slot) => replace(sets, slot, { item: '' }), best.sets);
+          const trial = await test(bare, best);
+          if (trial && better(trial.score, next.score)) next = trial;
+          // The missing item can change the power of an earlier hit.
+          if (!further() && trial && readable(trial)) {
+            const model = new Battle({ formatid });
+            try { await refitBare(model, best, { ...withItems(best, holders, ''), sources: holders }); }
+            finally { model.destroy(); }
+          }
+          if (further()) return true;
+        }
+      }
       if (/\.hasAbility\b/.test(String(move.onHitSide)) || /\.getAbility\b/.test(String(move.onTryHit))) {
         for (const by of standing(diff, turns, slots).values()) {
           if (!by || by.pinned || move.target === 'allySide' && by.side !== identSide(want[2])) continue;
@@ -4741,9 +4784,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Recoil takes a share of the HP left after earlier drains.
       // Refit those hits without a guessed healing item on the fallen target.
       const fallen = from === 'Recoil' && felled(diff, turns);
-      if (!gained && !fallen && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
+      // A fixed hit can reveal that an earlier drain left too
+      // little HP. Retry the item on whoever gained from that hit.
+      let prior;
+      if (!from && want[1] === '-damage' && slots.some(slot => guessedHeal(slot, best.sets))) {
+        const acted = turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'));
+        if (shareName(diff.expected, acted, validator.dex)?.startsWith('hit ')) {
+          const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
+          prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
+            guessedHeal(line.slot, best.sets))?.slot;
+        }
+      }
+      const transfer = fallen || prior;
+      if (!gained && !transfer && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
           validator.dex.abilities.get(from.slice(9)).onSourceTryHeal)) return false;
-      const slot = !fallen && shownBy(want[2]), donor = (fallen || of) && shownBy(fallen || of);
+      const slot = !transfer && shownBy(want[2]), donor = prior || (fallen || of) && shownBy(fallen || of);
       // A heal from another stat can be cut at full HP. Scale the stat
       // by what Showdown offered before the cut, not the two percentages.
       if (slot && (!gained || !want[4] && !got[4])) {
@@ -4760,13 +4815,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           } finally { model.destroy(); }
         }
       }
-      if (!gained && !fallen) return false;
+      if (!gained && !transfer) return false;
       // A fixed recipient leaves the donor's maximum to explain the
       // return hit. Try the paired edit first in that case. Otherwise
       // a refit on the recipient can spare the wider search.
       const linked = order === 'guided' && from === 'drain' && guessedHeal(donor, best.sets);
       const fixed = !slot || slot.pinned;
       if (linked && fixed && await chase()) return true;
+      // When a transfer already gave too much, fit both maxima before
+      // trying an item that can increase the heal even further.
+      if (!fixed && slot.items.length && gained && parseInt(got[3]) > parseInt(want[3]) &&
+          drained(turns[diff.turn][diff.index - 1], diff.expected)) {
+        await solveHits(best, [[true, true], [true, false]]);
+        if (further()) return true;
+      }
       const items = fixed || !slot.items.length ? [] :
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
@@ -5242,11 +5304,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Giving up Speed can expose a partner's guessed equipment
         // before this boost. Keep the spread while changing that guess.
         const d = difference(trial);
-        if (now === 'spe' && d.turn === diff.turn && d.index < diff.index &&
-            d.actual?.startsWith('|-') && !isLater(d) && await tryAnnouncement(trial)) return [];
-        // A newly dominant stat can reverse the order of entry effects.
-        // Keep that spread and try moving the other entrant.
-        if ((diff.turn === 0 || arriving(d)) && await tryOrder(trial, false, [slot])) return [];
+        const earlier = d.turn === diff.turn && d.index < diff.index && d.actual?.startsWith('|-');
+        if (now === 'spe' && earlier && !isLater(d) && await tryAnnouncement(trial)) return [];
+        // A field change can activate both abilities just as an entrance
+        // can. Keep the new spread and try moving the other participant.
+        if ((diff.turn === 0 || arriving(d) || earlier && isLater(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) made.push(step);
         // Giving up Speed can reverse the order of two entrances
@@ -6027,7 +6089,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (result === false && ++tried >= 4) break;
           }
         }
-        return;
+        if (!last?.intact?.slot || !last.slot) return;
       }
       const possible = ({ slot, who }) => {
         if (slot.pinned || slot.max) return [{}];
@@ -6038,19 +6100,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return !missed(max) && !wrong(max);
         }).slice(0, 6);
       };
-      const maxima = possible(giver);
+      // Even the first hit can need another maximum on the maker.
+      // It must leave the Substitute up while giving enough recoil.
+      const maker = giver || last.intact;
+      const maxima = possible(maker);
       // A third member can have struck a Substitute before the
       // drain. That attack may need to change with the new maximum.
-      const prior = own.flatMap(line => line.remainder?.earlier || [])
-        .find(hit => hit.source !== last.cover.source)?.reads[0];
+      const prior = giver ? own.flatMap(line => line.remainder?.earlier || [])
+        .find(hit => hit.source !== last.cover.source)?.reads[0] : last.cover.reads[0];
+      const values = giver ? [0, training.cap] : Array.from({ length: 8 }, (_, i) => Math.min((i + 1) * 32, training.cap));
       let tried = 0;
       for (const patch of possible(last)) for (const other of maxima) {
-        const sets = replace(replace(start.sets, last.slot, patch), giver.slot, other);
+        const sets = replace(replace(start.sets, last.slot, patch), maker.slot, other);
         const choices = [sets];
         if (prior?.slot && !prior.slot.pinned) {
           const set = sets[prior.slot.s][prior.slot.i];
-          for (const value of [0, training.cap]) {
-            const evs = invest(set.evs, prior.stat, value, training.budget);
+          for (const value of values) {
+            const evs = invest(set.evs, prior.stat, value, training.budget, undefined, giver ? undefined : 'hp');
             choices.push(replace(sets, prior.slot, { evs }));
           }
         }
@@ -7475,9 +7541,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (paced) bare = paced.trial;
             }
             if (bare && readable(bare)) {
-              const fitted = await solveHits(bare);
-              if (!further()) await solveSwapped(fitted);
-            } else if (bare && !before && !further()) await bared(bare, `${now}|`);
+              bare = await solveHits(bare);
+              if (!further()) await solveSwapped(bare);
+            }
+            // Only after refitting the first holder's hit can a
+            // different holder be named at the same announcement.
+            if (bare && !before && !further() && !readable(bare)) await bared(bare, `${now}|`);
             if (further()) return true;
           }
         }
@@ -7646,6 +7715,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const list = extras.get(by);
         if (list?.length > 1) {
           const fits = await itemsFor(best, read, missedBy, diff.turn, list);
+          hitItems.set(by, fits);
           if (heals && fits.length && await tryChange(by, { item: fits[0] })) break experiments;
           extras.set(by, [...new Set([...fits, ...list])]);
         }

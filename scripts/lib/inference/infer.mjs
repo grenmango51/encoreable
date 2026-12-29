@@ -5586,6 +5586,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
         });
+        const full = refBase.wantTurns.length - 1;
+        const scoutCost = readingEvents() - groupStart;
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           const { items, statefulItems, abilities } = scout[pid];
@@ -5606,8 +5608,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // after its last active turn in the rebuild, even if a later
           // interaction might narrow its spread further.
           const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
-          const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
+          const end = last + 1 < full ? last + 1 : Infinity;
           const started = groups.length;
+          let cost = scoutCost, turnsRead = full;
           let union = task.union;
           const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
@@ -5626,11 +5629,21 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               hidden = prunedHiddenOf(candSets, pid, true);
               if (abilities) hidden[pid] = { abilities };
             }
-            if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
+            // A long battle can exhaust the allowance before the last
+            // group. Starting with the scout, share the remaining events
+            // between the groups at the observed cost per turn.
+            const began = readingEvents();
+            const share = (until - began) / (groups.length + 1);
+            const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
+            const beforeTurn = stop < Math.min(end, full) ? stop : end;
+            if (beforeTurn < end) count('closed item group prefixes shortened');
+            else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
             });
+            cost += readingEvents() - began;
+            turnsRead += Math.min(beforeTurn, full);
             // The limit stops the next group. A final group that
             // crossed it can still finish the cover on this pass.
             // As in the single-class pass, a completed empty prefix

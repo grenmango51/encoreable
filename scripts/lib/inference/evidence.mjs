@@ -265,7 +265,10 @@ const FN_META = new WeakMap();
 const COND_META = new WeakMap();
 const MAXHP_HANDLERS = new WeakMap();
 const HEAL_CALL_HANDLERS = new WeakMap();
-const TYPE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+// The entire body must be behind one truthy field of the move.
+// Recheck the field at the simulator's callback, after preparation.
+const FIELD_GUARD_RE = /^(?:onModifyMove\(|onBasePower\(\w+,\s*\w+,\s*\w+,\s*)(\w+)\)\s*\{\s*if\s*\(\s*\1\.(?:(\w+)|flags\[['"](\w+)['"]\])\s*\)\s*(?:\{[^{}]*\}|delete \1\.[^;{}]+;)\s*\}$/;
+const MOVE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.(type|category)\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const EMPTY_STATE_GUARD_RE = /^on\w+\([^)]*\)\s*\{\s*if\s*\(\s*this\.effectState\.(\w+)\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const STATEFUL_RE = /\b(?:effectState|abilityState|itemState)(?!\.target\b)/;
 const SETS_FLAG_RE = /^\s*onDamage\s*\(\s*\w+\s*,\s*(\w+)(?:\s*,\s*\w+)*\s*\)\s*\{\s*\1\.(?:abilityState|itemState)\.\w+\s*=\s*(?:true|false)\s*;?\s*\}$/;
@@ -279,17 +282,18 @@ const PURE_BEFORE_VETO_RE = /\b(?:chainModify|modify|damage|heal|boost|sethp|set
 // Recognize a single constant modifier guarded only by the holder's
 // displayed HP inputs and the move type. Showdown evaluates the test.
 function hpModifier(src) {
-  const m = /^onModify\w+\(\w+,\s*(\w+)(?:,\s*\w+,\s*(\w+))?\)\s*\{\s*if\s*\(([^(){};]+)\)\s*\{\s*(?:this\.debug\(["'][\w ]+["']\);\s*)?return this\.chainModify\([\d.]+\);\s*\}\s*\}$/.exec(src);
-  if (!m || !m[3].includes('.hp')) return false;
-  const test = m[3].replace(/["']\w+["']/g, '').replace(/(\w+)\.(\w+)/g, (field, obj, key) =>
-    (obj === m[1] && (key === 'hp' || key === 'maxhp') || obj === m[2] && key === 'type') ? '' : field);
+  const m = /^(onModify\w+|onSourceModifyDamage)\(\w+,\s*(\w+)(?:,\s*(\w+),\s*(\w+))?\)\s*\{\s*if\s*\(([^(){};]+)\)\s*\{\s*(?:this\.debug\(["'][\w ]+["']\);\s*)?return this\.chainModify\([\d.]+\);\s*\}\s*\}$/.exec(src);
+  if (!m || !m[5].includes('.hp')) return false;
+  const holder = m[1] === 'onSourceModifyDamage' ? m[3] : m[2];
+  const test = m[5].replace(/["']\w+["']/g, '').replace(/(\w+)\.(\w+)/g, (field, obj, key) =>
+    (obj === holder && (key === 'hp' || key === 'maxhp') || obj === m[4] && key === 'type') ? '' : field);
   return /^[\s\d.<>=!&|*/+-]+$/.test(test);
 }
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
   const src = String(fn);
-  const tg = TYPE_GUARD_RE.exec(src);
+  const tg = MOVE_GUARD_RE.exec(src), field = FIELD_GUARD_RE.exec(src);
   const sg = EMPTY_STATE_GUARD_RE.exec(src);
   const lm = PURE_LOCK_MODIFY_RE.exec(src);
   let ap = false;
@@ -299,7 +303,8 @@ function getFnMeta(fn) {
     ap = !/\breturn\b|\b(?!if\b)\w+\s*\(|=(?!=)|\+\+|--/.test(tests.replace(/===|!==|<=|>=/g, ''));
   }
   meta = {
-    typeGuard: tg ? tg[2] : null,
+    moveGuard: tg ? { field: tg[2], value: tg[3] } :
+      field ? { field: field[2] ? 'fields' : 'flags', value: field[2] || field[3] } : null,
     hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
@@ -349,7 +354,7 @@ function isPublicStartAbilityStatic(effect) {
 }
 function getDexInfoTable(dex, kind) {
   let pair = DEX_EFFECT_INFO.get(dex);
-  if (!pair) DEX_EFFECT_INFO.set(dex, pair = { item: new Map(), ability: new Map() });
+  if (!pair) DEX_EFFECT_INFO.set(dex, pair = { item: new Map(), ability: new Map(), guards: new Map() });
   return pair[kind];
 }
 function getDexEffectInfo(dex, kind, id) {
@@ -6599,38 +6604,81 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return false;
   };
-  // A listener can be inert even when consulted. Its entire callback
-  // is inside a test on the move's type. Track every possible type at
-  // that listener across the stored-stat rows of this assignment.
-  function isolatedTypes(fn) {
+  // Read only the fields that the pinned callbacks actually test.
+  // An unrecognized callback keeps its own assignment.
+  const testsByEvent = getDexInfoTable(battle.dex, 'guards');
+  function moveTests(name) {
+    if (!testsByEvent.has(name)) {
+      const guards = new Set();
+      for (const item of battle.dex.items.all()) {
+        const fn = item[name];
+        const guard = typeof fn === 'function' && getFnMeta(fn).moveGuard;
+        if (guard && (guard.field === 'flags' || guard.field === 'fields')) guards.add(guard);
+      }
+      testsByEvent.set(name, guards);
+    }
+    return testsByEvent.get(name);
+  }
+  // A listener can be inert even when consulted. Record every type
+  // and category at the callback, and whether the critical ratio is read only
+  // after fixing the observed result. A further listener can make
+  // the order matter, even if the answer does not.
+  function isolatedListeners(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
-    const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()]]);
+    const types = new Map(['onSourceModifyDamage', 'onBasePower', 'onModifyCritRatio', 'onModifyMove']
+      .map(name => [name, new Set()]));
+    const observe = (name, move) => {
+      const seen = types.get(name);
+      seen.add(move.type ?? null);
+      // A word used for both a type and a category can only cause
+      // an extra assignment. Keep the guard objects for field tests.
+      seen.add(move.category ?? null);
+      if (name !== 'onModifyMove' && name !== 'onBasePower') return;
+      for (const guard of moveTests(name)) {
+        if (guard.field === 'flags' ? !move.flags || move.flags[guard.value] : move[guard.value]) seen.add(guard);
+      }
+    };
+    let reading;
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
-      const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' : null;
-      if (!name || fastExit || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
+      const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' :
+        event === 'ModifyMove' && amount === move ? 'onModifyMove' :
+        event === 'ModifyCritRatio' && typeof move?.willCrit === 'boolean' ? 'onModifyCritRatio' : null;
+      if (!name || fastExit || (event !== 'ModifyMove' && typeof amount !== 'number') || typeof move?.type !== 'string' || (onEffect && name !== 'onBasePower' && move['on' + event] !== undefined)) {
         return run.apply(this, arguments);
       }
-      types.get(name).add(move.type);
+      observe(name, move);
+      const parent = reading;
+      reading = { event, handlers: null };
       finding = name;
       try { return run.apply(this, arguments); }
       finally {
+        const { handlers } = reading;
+        reading = parent;
         finding = null;
+        // runEvent can prepend the move's own handler to the array
+        // returned by findEventHandlers. Read the final list, never
+        // just the ability and field effects that were found first.
+        const seen = types.get(name), only = handlers?.[0];
+        if (!handlers || handlers.length > 1) seen.add(null);
+        else if (only) {
+          const prior = seen.listener;
+          if (name !== 'onBasePower' ||
+              !(only.effectHolder === battle.field || (only.effectHolder === target &&
+                (only.effect === move || only.effect.effectType === 'Ability'))) ||
+              (prior && (prior.callback !== only.callback || prior.effectHolder !== only.effectHolder ||
+                battle.comparePriority(prior, only)))) seen.add(null);
+          else seen.listener = only;
+        }
         // A single other listener can only leave the item before it
-        // or after it. Include both types even if that listener changed it.
-        types.get(name).add(move.type ?? null);
+        // or after it. Keep the move as seen on both sides of that call.
+        observe(name, move);
       }
     });
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
       const handlers = find.apply(this, args);
       if (finding) {
-        const seen = types.get(finding), [only] = handlers;
-        if (finding === 'onBasePower' && args[1] === 'BasePower' && handlers.length === 1 &&
-            only.effect.effectType === 'Ability' && only.effectHolder === args[0]) {
-          if (seen.listener && (seen.listener.effect !== only.effect || seen.listener.effectHolder !== only.effectHolder ||
-              seen.listener.speed !== only.speed)) seen.add(null);
-          seen.listener = only;
-        } else if (handlers.length || args[1] !== (finding === 'onBasePower' ? 'BasePower' : 'ModifyDamage')) seen.add(null);
+        if (reading.event === args[1]) reading.handlers = handlers;
         finding = null;
       }
       return handlers;
@@ -6693,7 +6741,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   // 0: never asked in the run; 1: asked, and asked again dry it answers as it
   // would have; 2: asked, and it would have answered from a state it builds up.
-  const bearing = (slot, id, looked, mode = false, types) => {
+  const bearing = (slot, id, looked, mode = false, types, discount) => {
     const forPrepared = mode?.unannounced ? false : mode;
     const p = slot.rec.pokemon;
     const names = looked.get(p);
@@ -6712,13 +6760,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const meta = typeof fn === 'function' ? getFnMeta(fn) : null;
         const seen = types?.get(name);
         if (slot.kind === 'item' && !conds.length && seen?.size && !seen.has(null)) {
-          if (meta?.typeGuard && !seen.has(meta.typeGuard)) {
+          // A pure change to the ratio cannot change the result the
+          // simulator was already given. A direct item lookup or any
+          // other callback still brings this assignment into the table.
+          if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && meta?.pureRatio) {
+            discount?.add(id);
+            count('EV isolated ratio listeners skipped');
+            return 0;
+          }
+          const guard = meta?.moveGuard;
+          const field = guard?.field === 'flags' || guard?.field === 'fields';
+          const inactive = guard && (field ? moveTests(name).has(guard) && !seen.has(guard) : !seen.has(guard.value));
+          if (inactive) {
             const other = seen.listener;
-            if (!other) return 0;
             // Do not overlook a new draw to settle a tied handler
             // order. Ask Showdown with both listeners on the same holder.
-            const item = battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
-            if (other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item)) return 0;
+            const item = other && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
+            // A field effect has no holder Speed to compare with
+            // this candidate. Require separation even at equal Speed.
+            const distinct = other && (other.effectHolder === battle.field
+              ? battle.comparePriority({ ...other, speed: 0, effectOrder: 0 }, { ...item, speed: 0, effectOrder: 0 })
+              : other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item));
+            if (!other || distinct) {
+              if (other?.effectHolder === battle.field || other?.effect.effectType === 'Move') count('EV isolated field or move listeners');
+              if (guard.field !== 'type') discount?.add(id);
+              if (field) count('EV inactive move fields');
+              return 0;
+            }
           }
         }
         if (slot.kind === 'item' && name !== 'onTakeItem' && !conds.length && info.effect.itemUser?.length &&
@@ -6926,6 +6994,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const checkTypes = forPrepared?.canFit && (training || (ev && forPrepared.source));
     const pending = checkTypes && slots.some(s => s.kind === 'ability')
       ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
+    // Count items, not callback visits. The same item can be inert
+    // for several abilities but active for the last one.
+    const discounts = checkTypes && slots.map(s => s.kind === 'item' ? new Set() : null);
+    let priced = 0;
     const seen = new Set();
     hiddenSafe++;
     try {
@@ -6935,7 +7007,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (forPrepared?.canFit) {
           // Each larger product still includes every assignment visited.
           const legal = hasItemClause ? combos.filter(c => itemClauseOk(slots, c)) : combos;
-          if (!forPrepared.canFit(legal.length - seen.size)) return false;
+          let saved = 0;
+          if (discounts && discounts.some((d, k) => d && rel[k].size)) {
+            const full = rel.reduce((n, ids, k) => n * (1 + ids.size + (discounts[k]?.size || 0)), 1);
+            saved = full - combos.length - priced;
+            priced += saved;
+          }
+          if (!forPrepared.canFit(legal.length - seen.size, saved)) return false;
         }
         let grew = false;
         for (const combo of combos) {
@@ -6944,7 +7022,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (seen.has(sig)) continue;
           seen.add(sig);
           const record = checkTypes && slots.some((s, i) => s.kind === 'item' && !combo[i])
-            ? isolatedTypes : recording;
+            ? isolatedListeners : recording;
           const { looked, types } = record(() => ask(slots.map((sl, k) => [sl, combo[k]]), run));
           // Price the first expansion before discounting power items.
           // An ability can still bring every one of them back into play.
@@ -6952,6 +7030,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (broad?.size && !broad.has(null) && forPrepared.reserve) {
             const all = new Map(types);
             all.delete('onBasePower');
+            all.delete('onModifyCritRatio');
+            all.delete('onModifyMove');
             const sizes = slots.map(sl => 1 + sl.ids.filter(id => id && bearing(sl, id, looked, forPrepared, all)).length);
             if (sizes.some((n, k) => n > 1 && slots[k].kind === 'ability')) {
               forPrepared.reserve(sizes.reduce((a, b) => a * b, 1) - 1);
@@ -6965,7 +7045,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const wildItem = Boolean(names?.has('#item:*'));
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
-              const b = bearing(slots[k], id, looked, forPrepared, types);
+              const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
               if (b === 2) {
                 // A later reading can try items with their real state from
                 // the start. Only a hint for partitioning: the original
@@ -6978,6 +7058,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 return false;
               }
               if (b !== 1) continue;
+              discounts?.[k]?.delete(id);
               if (dedupItems && slots[k].kind === 'item' && !wildItem && !names?.has(`#item:${id}`)) {
                 const eq = itemEquiv.get(id);
                 if (eq !== undefined) {
@@ -6994,7 +7075,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!grew && pending) {
           for (const [k, items] of pending.entries()) {
             if (!items?.size) continue;
-            for (const id of items) rel[k].add(id);
+            for (const id of items) { rel[k].add(id); discounts[k].delete(id); }
             items.clear();
             grew = true;
           }
@@ -12699,6 +12780,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const atCut = entry.at === prefix.cutoffAt;
       const mine = hpLine(entry.line);
+      // A historical printer can move an HP line ahead of an item
+      // activation after all the entrants act. Until the live battle
+      // prints it, there is no change to settle. Reading it now would
+      // apply the real change again at the next HP line.
+      if (ev && mine?.changes && !battle.log.includes(entry.line, entry.at)) {
+        viewPos--;
+        break;
+      }
       const direct = atCut ? hpLine(prefix.observedLine) : mine;
       const shown = direct || (atCut && mine ? survivedLine(mine) : null);
       if (mine && shown && shown.side === mine.side && shown.slot === mine.slot && shown.name === mine.name && shown.kind === mine.kind
@@ -12818,7 +12907,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // invoking any item callbacks. Only that first HP read is shared
   // across strictly positive starts. The callbacks themselves may
   // depend on the exact value, and must still see the ordinary watch.
-  function watchStanding(p, undo, uncertain, proceed) {
+  function watchStanding(p, undo, uncertain, { proceed, agrees }) {
     let first = false;
     for (const name of ['eatItem', 'useItem']) {
       const original = p[name];
@@ -12833,7 +12922,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       first = false;
       if (calculating && !livenessDepth) {
         if (guard) proceed();
-        else uncertain();
+        else if (!agrees?.()) uncertain();
       }
     }, () => { if (calculating && !ownReads) uncertain(); });
     if (restore) undo.push(restore);
@@ -12842,23 +12931,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // The simulator must choose the same branch at every exact HP that
   // could have printed this bar. Never transfer an answer across hits.
-  function attackHealth(rec, slots, reader, proceed) {
+  function modifierHealth(rec, slots, reader, proceed, defence = null) {
     const holder = rec.pokemon;
     const ids = slots.find(s => s.rec === rec && s.kind === 'ability')?.ids ?? [ownReadAbility(holder)];
     if (!ids.some(id => {
       const effect = battle.dex.abilities.get(id);
-      return [effect.onModifyAtk, effect.onModifySpA].some(fn => typeof fn === 'function' && getFnMeta(fn).hpModifier);
+      const modifiers = defence ? [effect.onSourceModifyDamage] : [effect.onModifyAtk, effect.onModifySpA];
+      return modifiers.some(fn => typeof fn === 'function' && getFnMeta(fn).hpModifier);
     })) return null;
-    const starts = reader.attackerHP?.(rec);
+    const starts = defence ? defence.map(([maxhp, hp]) => ({ hp, maxhp })) : reader.attackerHP?.(rec);
+    if (defence && !starts.some(s => s.hp === holder.hp && s.maxhp === holder.maxhp)) return null;
     if (!starts) return null;
     const checked = new Map();
     function agrees() {
-      const { id, target, effect } = battle.event;
-      if ((id !== 'ModifyAtk' && id !== 'ModifySpA') || target !== holder || battle.effectState?.target !== holder ||
-          battle.effect?.effectType !== 'Ability' || typeof effect?.type !== 'string') return false;
-      const fn = resolveCallback(holder, battle.effect, 'on' + id);
+      const { id, target, source, effect } = battle.event;
+      if (defence) {
+        if (id !== 'ModifyDamage' || source !== holder) return false;
+      } else if ((id !== 'ModifyAtk' && id !== 'ModifySpA') || target !== holder) return false;
+      if (battle.effectState?.target !== holder || battle.effect?.effectType !== 'Ability' || typeof effect?.type !== 'string') return false;
+      const name = defence ? 'onSource' + id : 'on' + id;
+      const fn = resolveCallback(holder, battle.effect, name);
       if (typeof fn !== 'function' || !getFnMeta(fn).hpModifier) return false;
-      if (['onAny', 'onAlly', 'onSource', 'onFoe'].some(prefix => battle.effect[prefix + id])) return false;
+      if (['on', 'onAny', 'onAlly', 'onSource', 'onFoe'].some(prefix => prefix + id !== name && battle.effect[prefix + id])) return false;
       if (!checked.has(fn)) checked.set(fn, new Map());
       const cache = checked.get(fn);
       if (!cache.has(effect.type)) {
@@ -12867,7 +12961,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const answers = new Set();
         for (const p of starts) {
           probe.event = { modifier: 1 };
-          fn.call(probe, 0, p, null, effect);
+          if (defence) fn.call(probe, 0, null, p, effect);
+          else fn.call(probe, 0, p, null, effect);
           answers.add(probe.event.modifier);
           if (answers.size > 1) break;
         }
@@ -12894,14 +12989,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const p = rec.pokemon;
       if (p !== ownHP && (!rec.kn.known || !rec.exact)) {
         for (const k of ['hp', 'maxhp', 'baseMaxhp']) {
-          if (p === standing?.holder && standing.agrees && k !== 'baseMaxhp') {
+          if (p === standing?.holder && standing.proceed && k === 'hp' && p.isActive && p.hp > 0) {
+            watchStanding(p, undo, uncertain, standing);
+          } else if (p === standing?.holder && standing.agrees && k !== 'baseMaxhp') {
             const restore = watchProp(p, k, () => {
               if (calculating && !livenessDepth && !standing.agrees()) uncertain();
             }, () => { if (calculating && !ownReads) uncertain(); });
             if (restore) undo.push(restore);
             else uncertain();
-          } else if (k === 'hp' && p === standing?.holder && p.isActive && p.hp > 0) watchStanding(p, undo, uncertain, standing.proceed);
-          else watch(p, k, () => { if (!livenessDepth) uncertain(); });
+          } else watch(p, k, () => { if (!livenessDepth) uncertain(); });
         }
       }
       if (rec.kn.known) {
@@ -13005,7 +13101,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Never publish the union of a prefix of the assignments or rows.
   // Keep the existing allowance for a hidden defender even in games
   // where several opposing attacks reach their own limit first.
-  const preparationBudget = (branches = 128) => ({ branches, rows: 16_000, probes: 240_000 });
+  const preparationBudget = (branches = 128) => ({ branches, discount: 0, rows: 16_000, probes: 240_000 });
   const forDefender = preparationBudget(), forAttacker = preparationBudget();
   // A fixed hit asks one amount per assignment. Allow a second
   // preparation for the possible opening condition of a held item.
@@ -13018,6 +13114,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A large ability/item product can now fit after discarding inert
   // items. It must not displace a later, cheaper attacker's reading.
   const forTyped = preparationBudget(), forListener = preparationBudget();
+  const forDiscount = preparationBudget(64);
   const forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget(), forFirstHit = preparationBudget();
   let abilityRows = 4000;
@@ -13058,18 +13155,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
     let standing = null;
-    if (!ev && !fixedDamage && !hit.modifiedMove) {
+    if (!ev && !fixedDamage) {
       if (target.kn.known) {
-        standing = attackHealth(participant, prep.slots, reader, () => { if (!verifying) budget = forHealth; });
+        if (!hit.modifiedMove) {
+          standing = modifierHealth(participant, prep.slots, reader, () => { if (!verifying) budget = forHealth; });
+        }
       } else if (starts.every(([, hp]) => hp > 0)) {
-        standing = { holder: hit.target, proceed() { if (!verifying) budget = forStanding; } };
+        // Even a move prepared again or stopped at the first strike
+        // has these same positive starts. Only the initial item-use
+        // check is unconditional. A modifier must agree at all of them.
+        const proceed = () => { if (!verifying) budget = forStanding; };
+        const health = modifierHealth(participant, prep.slots, reader, proceed, starts);
+        standing = { holder: hit.target, proceed, agrees: health?.agrees };
       }
     }
     // Each new assignment needs at least one branch. Without a loss
     // or knockout shortcut the same input space is read in full on
     // every branch. Leave the budget for later hits if this table
     // already needs more than remains.
-    const canFit = pending => {
+    const canFit = (pending, saved) => {
+      // Skipping inert listeners can make a large table fit by a
+      // few branches. Charge that table separately so it cannot use
+      // the last ordinary branches needed by a later, cheaper hit.
+      // Discounts are a scheduling estimate only, never evidence.
+      if (saved > 0 && pending <= budget.branches && budget !== forDiscount) {
+        if (pending + budget.discount + saved > budget.branches) budget = forDiscount;
+        else budget.discount += saved;
+      }
       if (pending > budget.branches) count('EV preparations over the branch budget before a batch');
       else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > budget.rows) {
         count('EV preparations over the row budget before a batch');
@@ -13221,7 +13333,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (fixedDamage) return reader.fixedDamage(hit, aggregate.get(null));
-    const separate = budget.skipped || budget === forStanding || hit.modifiedMove;
+    const separate = budget.skipped || budget === forStanding || budget === forDiscount || hit.modifiedMove;
     const held = amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null;
     const original = byAbility?.size > 1 ? { amounts: byAbility, slot: prep.slots[ability] } : null;
     return reader.damage(hit, [input], ([value]) => {
@@ -13369,7 +13481,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } else if (!collect && !reader.outgoing && handlers().length) return;
     const undo = [];
     let dependent = false;
-    const readers = new Map();
+    const inputs = [];
     let fixed = false;
     const uncertain = () => { dependent = true; };
     // Two rows with equal inputs to modifyDamage can share its roll
@@ -13405,8 +13517,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           share = false;
           cache.clear();
         }
-        if (!fixed && !readers.has(rec)) readers.set(rec, stat);
-        if (readers.get(rec) !== stat) uncertain();
+        // Two stored inputs to the same hit can belong to one holder.
+        // Freeze them after the control row. Equipment alternatives
+        // and trial proposals still expect one stat per holder.
+        for (const input of inputs) if (input.rec === rec && input.stat === stat) return;
+        if (fixed || inputs.length === 2 || ((collect || reader.proposing) && inputs[0]?.rec === rec)) uncertain();
+        else inputs.push({ rec, stat });
       }, null, standing);
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
@@ -13437,16 +13553,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         trainingRoll = uncertain;
         try {
           const row = dryRow(hit, [], new Map());
-          if (!dependent && !readers.size && Number.isInteger(real) && real > 0 && row.every(n => n === real)) {
+          if (!dependent && !inputs.length && Number.isInteger(real) && real > 0 && row.every(n => n === real)) {
             return collect ? collect(hit, [], () => row) : reader.fixedDamage(hit, new Set(row));
           }
           return;
         } finally { trainingRoll = null; }
       }
       const check = rowAt([]);
-      if (!readers.size || check?.[face.value] !== real) return;
+      if (!inputs.length || check?.[face.value] !== real) return;
       fixed = true;
-      const inputs = Array.from(readers, ([rec, stat]) => ({ rec, stat }));
       if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
       return (collect || reader.damage)(hit, inputs, (values, enough) => {
         const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
