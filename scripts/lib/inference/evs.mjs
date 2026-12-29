@@ -886,6 +886,29 @@ export function healthDisplays(mon, exact, max) {
   } finally { Object.assign(mon, saved); }
 }
 
+// Did the announced ability's TryHit callback even get past its
+// checks on the move? Only a silent return using the move ID and type
+// alone rules a type out. Any read of battle state or attempt to emit
+// an effect leaves it possible.
+function reaction(dex, line, target, id) {
+  const [, kind, who, detail] = line?.split('|') || [];
+  if (who !== target) return;
+  const effect = kind === '-start' ? detail : kind === '-immune' || kind === '-heal' ? tagsOf(line).from : '';
+  if (!effect?.startsWith('ability: ')) return;
+  const ability = dex.abilities.get(effect.slice(9));
+  // Leave the source open if another callback could have announced it.
+  if (!ability.onTryHit || Object.keys(ability).some(k => k.startsWith('on') && k !== 'onTryHit' && k !== 'onEnd')) return;
+  const unknown = () => { throw new Error('unknown TryHit input'); };
+  const blank = () => new Proxy({}, { get: unknown });
+  const battle = blank(), foe = blank(), user = blank();
+  return ({ type }) => {
+    try {
+      const move = new Proxy({ id, type }, { get: (obj, key) => Object.hasOwn(obj, key) ? obj[key] : unknown() });
+      return ability.onTryHit.call(battle, foe, user, move) !== undefined;
+    } catch { return true; }
+  };
+}
+
 // In Gen 3 the validator requires the IV-derived type. The attack's
 // printed effectiveness can constrain it even when its power, category,
 // item and the damage roll are all unknown. Read only hits on
@@ -921,7 +944,8 @@ function readTypes({ battle, view, byIdent }) {
     // A bare immunity is Showdown's runImmunity result here. TryHit
     // callbacks that print an immunity name the ability on that line.
     const immune = next === '|-immune|' + target;
-    if (effect === null && !immune) continue;
+    const reacts = effect === null && !immune && reaction(dex, next, target, move.id);
+    if (effect === null && !immune && !reacts) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
       // The type input is the parity of each IV. Ask Showdown for
@@ -930,7 +954,9 @@ function readTypes({ battle, view, byIdent }) {
       return { n, type: dex.getHiddenPower(ivs).type };
     });
     let rows;
-    if (immune) {
+    if (reacts) {
+      rows = all.filter(reacts);
+    } else if (immune) {
       // The target may have acquired an ability. Keep the union over
       // all Gen 3 abilities, asking Showdown once per distinct type.
       const probe = Object.create(foe.pokemon), possible = new Map();
