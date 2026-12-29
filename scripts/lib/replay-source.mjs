@@ -972,6 +972,26 @@ function callerBeforeRefusal(dex, previous, who) {
   if (p?.[1] === 'move' && p[2] === who && dex.moves.get(p[3]).callsMove) return p[3];
 }
 
+// A refused release loses its [from] tag. The preparation still
+// identifies a move called on the previous turn.
+function calledRelease(dex, lines, i, parts) {
+  const [, , who, name, target] = parts;
+  if (target || !parts.includes('[still]') || !dex.moves.get(name).flags?.charge) return false;
+  let previous = false, prepared = false;
+  for (let j = i - 1; j >= 0; j--) {
+    const [, kind, actor, move] = lines[j].split('|');
+    if (kind === 'turn') {
+      if (previous) break;
+      previous = true;
+    }
+    if (actor !== who) continue;
+    if (kind === '-prepare' && move === name) prepared = true;
+    if (kind === 'move') return previous && prepared && move === name && /\|\[from\] ?move: /.test(lines[j]);
+    if (kind === 'switch' || kind === 'drag' || kind === 'faint') break;
+  }
+  return false;
+}
+
 const callerMoveTests = new Map();
 
 // Try the caller with and without the move in its user's slots, or
@@ -2095,7 +2115,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       } else if (!from || broughtForward(from)) {
         // A locked release can be the continuation of a called move.
         // Count the original choice on the line where it was made.
-        addMove(movesetOf(sKey), p[3], false, !from && lines[idx]);
+        if (!calledRelease(dex, unmasked, idx, p)) addMove(movesetOf(sKey), p[3], false, !from && lines[idx]);
         // A called move may have locked the user between choosing and
         // acting. A failure before naming a target need not set a lock.
         if (!from && sKey && binding.length && (p[4] || tags.still === undefined)) choseWith(sKey, dex.moves.get(p[3]));
@@ -2507,7 +2527,7 @@ export function chosenMovesMissing(lines, side, real, read, dex, asRead = read) 
     if (!shown || transformed.has(pos)) continue;
     if (p[1] === 'cant' && callerBeforeRefusal(dex, lines[i - 1], who)) continue;
     const from = /\|\[from\]\s*([^|]*)/.exec(line)?.[1] || '';
-    if (from) continue;
+    if (from || p[1] === 'move' && calledRelease(dex, lines, i, p)) continue;
     const move = toID(shown);
     if (move === 'struggle' || !realMoves.has(move) || have.has(move)) continue;
     if (!pending.has(pos)) pending.set(pos, []);

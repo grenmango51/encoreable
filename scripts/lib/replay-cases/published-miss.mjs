@@ -43,15 +43,17 @@ export default async ({ played, searchReplay }) => {
   await check(game, updates);
   // The earlier move can have succeeded, or already have its own
   // [still]. Both its published target and its own failure tag matter.
-  for (const move of ['Amnesia', 'Belly Drum']) {
+  for (const move of ['Amnesia', 'Belly Drum', 'Recover']) {
     const actions = [['team 1', 'team 1'], ...Array(3).fill(['move 1', 'move 1'])];
+    const user = move === 'Recover' ? { species: 'Porygon2', ability: 'Analytic' } :
+      { species: 'Snorlax', ability: 'Immunity' };
     const g = played('gen9nationaldex', [
       [{ species: 'Shuckle', ability: 'Sturdy', moves: ['Bide'] }],
-      [{ species: 'Snorlax', ability: 'Immunity', moves: [move] }],
+      [{ ...user, moves: [move] }],
     ], actions[0], actions.slice(1), 0, seed);
     const sent = published(g, seed, actions);
     const i = sent.findIndex((l, n) => n > sent.indexOf('|turn|2') && l.startsWith('|move|'));
-    assert.equal(g.observed[i], sent[i].replace('|p2a: Snorlax|' + move + '|p2a: Snorlax', '|p2a: Snorlax|' + move + '|') + '|[still]');
+    assert.equal(g.observed[i], sent[i].replace(`|p2a: ${user.species}|${move}|p2a: ${user.species}`, `|p2a: ${user.species}|${move}|`) + '|[still]');
     assert(verifiedReplay(sent, g.observed).match);
     assert(!verifiedReplay(sent.with(i, sent[i] + '|[miss]'), g.observed).match);
     await check(g, sent);

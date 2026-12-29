@@ -57,7 +57,7 @@ function caught(lines) {
     if (target && !told.has(target)) {
       const user = line.split('|')[2], since = out.findLastIndex(line => NEXT_ACTION.test(line)) + 1;
       const evolved = out.findIndex((line, i) => i >= since && EVOLVED.test(line) && line.split('|')[2] === user);
-      out.splice(evolved < 0 ? out.length : evolved, 0, `|-activate|${target}|move: Pursuit`);
+      out.splice(evolved < 0 ? beforeMoving(out, out.length, user) : evolved, 0, `|-activate|${target}|move: Pursuit`);
     }
     const pokemon = target || /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(line)?.[1];
     if (pokemon) told.add(pokemon);
@@ -1682,6 +1682,31 @@ function thrown(lines) {
   });
 }
 
+// Before 924917ba7 a gender immunity printed as a failed move.
+// In singles the active foe restores the missing target. Ask the
+// simulator about the two genders the entrances actually disclosed.
+function genderImmunity(lines) {
+  if (!lines.includes('|gametype|singles') || !playedBefore(lines, Date.UTC(2023, 0, 16, 2, 16, 34))) return lines;
+  const active = new Map(), out = lines.slice();
+  for (const [i, line] of lines.entries()) {
+    const [, kind, who, name, target] = line.split('|');
+    if (kind === 'poke' && name && Object.values(Dex.species.get(name.split(',')[0]).abilities).includes('Illusion')) return lines;
+    if (kind === 'switch' || kind === 'drag' || kind === 'replace') {
+      const [species, ...details] = name.split(', ');
+      const gender = details.find(s => s === 'M' || s === 'F') || Dex.species.get(species).gender;
+      active.set(who[1], { who, gender });
+    } else if (kind === 'faint') active.delete(who[1]);
+    if (kind !== 'move' || target || !line.endsWith('|[still]') || lines[i + 1] !== `|-fail|${who}`) continue;
+    const test = Dex.moves.get(name).onTryImmunity;
+    if (!/\.gender\b/.test(String(test))) continue;
+    const user = active.get(who[1]), foe = active.get(who[1] === '1' ? '2' : '1');
+    if (user?.who !== who || !user.gender || !foe?.gender || test(foe, user) !== false) continue;
+    out[i] = line.replace('||', () => `|${foe.who}|`).slice(0, -'|[still]'.length);
+    out[i + 1] = `|-immune|${foe.who}`;
+  }
+  return out;
+}
+
 // A replacement request can publish a move before a delayed miss
 // annotates it. In Gen 3 the search also follows the annotation
 // across a turn boundary when no newer move was made.
@@ -1738,5 +1763,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
