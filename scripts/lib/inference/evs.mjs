@@ -2098,32 +2098,47 @@ function keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, atMaximu
 // try every nature at every surviving maximum. The cheapest allowed
 // pair per simulator value suffices: we leave unrelated links free.
 function affordableEquipment(axes, kn) {
-  const costs = axes.map(({ stat, space }) => space.sets.map(({ byPair }) => {
+  // The same nature has to cover the announced highest stat too.
+  // Leave the wider damage products and IV links out of this check.
+  const highest = kn.axes?.filter(a => a.width);
+  const rows = profilesOf({ ...kn, axes: highest?.length ? highest : null, link: null, ivClasses: null });
+  const costs = new Map(), hp = axes.findIndex(a => a.stat === 'hp');
+  const prices = (space, group, pairs) => {
+    if (!costs.has(group)) costs.set(group, new Map());
+    const cache = costs.get(group);
+    if (cache.has(pairs)) return cache.get(pairs);
     const seen = new Uint8Array(space.values.length), values = [];
     let at = 0;
     for (let ev = 0; ev <= kn.cap; ev++) {
-      const mask = kn.pairs[stat]?.[ev] ?? allIVs;
+      const mask = pairs?.[ev] ?? allIVs;
       for (let iv = 0; iv <= kn.ivCap; iv++, at++) {
-        const i = byPair[at];
+        const i = group.byPair[at];
         if (seen[i] || !(mask & bit(iv))) continue;
         seen[i] = 1;
         values.push({ ev, i, bit: storedBit(i) });
       }
     }
+    cache.set(pairs, values);
     return values;
-  }));
-  const profiles = new Map(), hp = axes.findIndex(a => a.stat === 'hp');
-  for (const name of axes[0].space.sets.flatMap(g => g.natures)) {
-    const indices = axes.map(a => a.space.sets.findIndex(g => g.natures.includes(name)));
-    profiles.set(indices.join(), indices.map((j, i) => costs[i][j]));
+  };
+  const profiles = [];
+  for (const { names, row, min, cost } of rows) {
+    const reserve = cost - axes.reduce((v, a) => v + min[a.stat], 0);
+    const seen = new Set();
+    for (const name of names[0] ? names : axes[0].space.sets.flatMap(g => g.natures)) {
+      const indices = axes.map(a => a.space.sets.findIndex(g => g.natures.includes(name)));
+      if (seen.has(indices.join())) continue;
+      seen.add(indices.join());
+      profiles.push({ reserve, row: axes.map((a, i) => prices(a.space, a.space.sets[indices[i]], row[a.stat])) });
+    }
   }
   return id => {
     const masks = axes.map(a => a.possible.get(id) ?? -1n);
     const links = axes.map(a => a.links?.get(id));
-    for (const row of profiles.values()) {
+    for (const { reserve, row } of profiles) {
       starts: for (const h of row[hp] || [{ ev: 0, bit: 1n }]) {
         if (hp >= 0 && !(masks[hp] & h.bit)) continue;
-        let spent = h.ev;
+        let spent = reserve + h.ev;
         for (let i = 0; i < axes.length; i++) {
           if (i === hp) continue;
           const best = row[i].find(v => (masks[i] & v.bit) && (!links[i] || (links[i][v.i] & h.bit)));
