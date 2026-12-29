@@ -92,6 +92,21 @@ export default async ({ played, readOff }) => {
     assert.equal(acceptsEVs(kept, user.evs, user.nature, floating.sets[0][0].ivs), copied);
   }
 
+  // Two types give the same effectiveness against the original
+  // species. One can connect only after removing its ability.
+  for (const [first, type] of [['Calm Mind', 'Psychic'], ['Skill Swap', 'Ground']]) {
+    const hit = played('gen3ou', [
+      [{ species: 'Alakazam', ability: 'Synchronize', moves: [first, 'Hidden Power ' + type] }],
+      [{ species: 'Gengar', ability: 'Levitate', moves: ['Mean Look'] }],
+    ], ['move 1', 'move 1'], [['move 2', 'move 1']], 2);
+    assert(hit.observed.includes('|-supereffective|p2a: Gengar'));
+    const reading = await inferSpreads({ ...hit, known: [false, true] });
+    assert(reading.complete);
+    const kept = reading.knowledge.get('p1:0'), user = hit.sets[0][0];
+    assert(acceptsEVs(kept, user.evs, user.nature, user.ivs));
+    assert.equal(acceptsEVs(kept, user.evs, user.nature, floating.sets[0][0].ivs), type === 'Ground');
+  }
+
   // The spectator's equipment tracking installs an ability setter.
   // Probing the first immunity must leave the real Levitate for the next.
   const twice = played('gen3ou', [
