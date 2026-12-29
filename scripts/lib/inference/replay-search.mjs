@@ -6278,19 +6278,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // can leave it too few points to survive a later hit.
             if (start === best && !round && !health && !paced) {
               const hit = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`), hurt = hit?.target;
-              const attacker = hit?.raises?.slot;
               // The comparison can be the line that failed. In that case
               // a hit can give way before the order does on a faster spread.
               const highest = read.turned?.first?.stat === 'spe' && read.turned.slot;
-              const ranked = attacker && read.ranks.some(rank => rank.slot === attacker && rank.first.stat === 'spe' &&
-                rank.others.some(other => other.stat === hit.raises.stat));
+              // Raising the defence here can force the same change on
+              // an earlier attacker that hit this target through it.
+              const ranked = new Set();
+              if (hit) for (const other of read.hits) {
+                if (other !== hit && (!hurt || other.target !== hurt || other.against?.stat !== hit.against?.stat)) continue;
+                const raised = other.raises;
+                if (raised && read.ranks.some(rank => rank.slot === raised.slot && rank.first.stat === 'spe' &&
+                    rank.others.some(r => r.stat === raised.stat))) ranked.add(raised.slot);
+              }
               for (const { fast, slow: { slot } } of read.paces) {
                 if (hurt && fast.slot === hurt && slot?.items.length && !slot.pinned &&
                     validator.dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) tryPaceItem(slot, '');
                 // An announced highest Speed also caps the attack that
                 // fits below it. An earlier faster rival can hold the
                 // item that leaves room for both to rise.
-                if ((ranked && slot === attacker || highest && highest === slot) && fast.slot?.items.length && !fast.slot.pinned) {
+                if ((ranked.has(slot) || highest && highest === slot) && fast.slot?.items.length && !fast.slot.pinned) {
                   for (const [, item] of paceChanges(fast.slot, 1, trial.sets)) tryPaceItem(fast.slot, item);
                 }
               }
