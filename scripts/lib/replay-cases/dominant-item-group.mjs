@@ -30,7 +30,7 @@ export default async ({ played, bench, spare }) => {
       assert(result.equipment.get(p.id).classes.some(c => c.items.includes(item) && c.abilities.includes(ability) &&
         containsSpread(c.knowledge, evs, nature)));
     }
-    assert(p.spreads < p.from * (quiet ? 2 : 1) / 3, String(p.spreads));
+    assert(p.spreads < p.from / 3, String(p.spreads));
     if (quiet) assert(result.census.counts['closed item group prefixes shortened'] > 0);
   }
 };
