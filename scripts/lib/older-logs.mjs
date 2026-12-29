@@ -1460,10 +1460,20 @@ function unheld(lines) {
       const tera = /, tera:(\w+)/.exec(what)?.[1];
       const passed = /\|\[from\] (?:Baton Pass|Shed Tail)/.test(line);
       field.set(at, { who, types: typesOf(what.split(',')[0]), tera: tera || (came ? undefined : was?.tera), held: !came && was?.held, behind: (!came || passed) && was?.behind });
-      if (came) for (const [other, foe] of field) if (other[1] !== at[1]) foe.held = false;
-    } else if (kind === 'faint') field.delete(at);
-    else if (was && kind === '-activate' && what === 'trapped') was.held = true;
-    else if (was && ['-start', '-end'].includes(kind) && what === 'Substitute') was.behind = kind === '-start';
+      if (came) for (const [other, foe] of field) {
+        if (foe.held === at || foe.held === true && other[1] !== at[1]) foe.held = false;
+      }
+    } else if (kind === 'faint') {
+      field.delete(at);
+      for (const foe of field.values()) if (foe.held === at) foe.held = false;
+    } else if (was && kind === '-activate' && what === 'trapped') {
+      // A replacement in the trapper's other slot leaves the hold
+      // intact. Keep its source when the move names both participants.
+      const move = lines[i - 1]?.split('|');
+      was.held = move?.[1] === 'move' && move[4] === who ? move[2].slice(0, 3) : true;
+    } else if (kind === 'swap') {
+      for (const foe of field.values()) if (foe.held) foe.held = true;
+    } else if (was && ['-start', '-end'].includes(kind) && what === 'Substitute') was.behind = kind === '-start';
     else if (was && kind === '-terastallize') was.tera = what;
     else if (was && kind === '-transform') was.types = field.get(what.slice(0, 3))?.types || was.types;
     else if (was && kind === '-start' && what === 'typechange') was.types = to.split('/');
