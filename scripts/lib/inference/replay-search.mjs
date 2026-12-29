@@ -1906,13 +1906,14 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
           if (!found || far < found.far || far === found.far && v < found.v) found = { v, iv, far };
         }
       }
-      // With the EV budget spent on other stats, the two end IVs
-      // can straddle the goal with no points left to get there.
-      if (!found && training.evs && s === stat) {
+      // The end IVs can straddle the goal at zero EVs. This also
+      // happens on a stat we're preserving when the new nature no
+      // longer lowers it.
+      if (!found && training.evs) {
         for (const iv of training.ivsOf(set, s)) {
           const now = value(s, nature, 0, iv);
           if (now < least || now > most) continue;
-          const far = Math.abs(now - wanted);
+          const far = s === stat ? Math.abs(now - wanted) : 0;
           if (!found || far < found.far) found = { v: 0, iv, far };
         }
       }
@@ -6135,6 +6136,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = await testFit(model, both, start, sets);
         return Boolean(trial && reach(trial) || done());
       };
+      const around = value => Array.from({ length: 17 }, (_, n) => Math.min(n * 16, training.cap))
+        .sort((a, b) => Math.abs(a - value) - Math.abs(b - value));
       // Preserve the maxima while changing the hit. After a joint
       // fit try even lower attack values through the legal IVs.
       if (!giver) {
@@ -6142,8 +6145,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const [i, read] of (hit?.reads || []).entries()) {
           if (!read?.slot || read.slot.pinned) continue;
           const { slot, stat } = read, set = start.sets[slot.s][slot.i];
-          const patches = i || live ? Array.from({ length: 17 }, (_, n) => Math.min(n * 16, training.cap))
-            .sort((a, b) => Math.abs(a - set.evs[stat]) - Math.abs(b - set.evs[stat]))
+          const patches = i || live ? around(set.evs[stat])
             .map(value => ({ evs: invest(set.evs, stat, value, training.budget, undefined, 'hp') })) :
             training.ivsOf(set, stat, true).map(iv => ({ evs: { ...set.evs, [stat]: 0 }, ivs: { [stat]: iv } }));
           let tried = 0;
@@ -6156,13 +6158,38 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!last?.intact?.slot || !last.slot) return;
       }
       const possible = ({ slot, who }) => {
-        if (slot.pinned || slot.max) return [{}];
+        if (slot.pinned || slot.max) return [sets => sets];
         const set = start.sets[slot.s][slot.i], missed = read.missedHP(who);
         const wrong = unshownBy(formatid, set, shares, slot, turns);
+        // A new maximum can undo a hit from well before the Substitute.
+        // Fit that hit on either participant before pairing the maxima.
+        const lines = !giver && read.lines.filter(line => line !== last && line.slot === slot);
+        const hit = lines && lines.findLast(line => line.hit?.reads[1]?.slot === slot)?.hit;
+        const refit = patch => {
+          const edit = sets => replace(sets, slot, patch);
+          if (!hit) return edit;
+          const fits = sets => rollsFor(model, { lines, jointRolls: true }, start.built.dice, sets, start.sets, training);
+          const changed = edit(start.sets);
+          if (fits(changed)) return edit;
+          for (const by of hit.reads.toReversed()) {
+            if (!by?.slot || by.slot.pinned) continue;
+            const { slot: other, stat } = by, base = changed[other.s][other.i].evs;
+            for (const value of around(base[stat])) {
+              const adjust = sets => replace(sets, other, {
+                evs: invest(sets[other.s][other.i].evs, stat, value, training.budget, undefined, 'hp'),
+              });
+              if (fits(adjust(changed))) return sets => adjust(edit(sets));
+            }
+          }
+          return edit;
+        };
+        // The smallest maximum at these IVs can fit the recoil even
+        // when all the nearby ones leave too much HP.
+        const low = !giver && fullHp({ ...set, evs: { ...set.evs, hp: 0 } });
         return [{}, ...nearbyHp(formatid, set, training, Infinity)].filter(patch => {
           const max = fullHp({ ...set, ...patch });
           return !missed(max) && !wrong(max);
-        }).slice(0, 6);
+        }).filter((patch, i) => i < 6 || low && fullHp({ ...set, ...patch }) === low).map(refit);
       };
       // Even the first hit can need another maximum on the maker.
       // It must leave the Substitute up while giving enough recoil.
@@ -6174,8 +6201,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         .find(hit => hit.source !== last.cover.source)?.reads[0] : last.cover.reads[0];
       const values = giver ? [0, training.cap] : Array.from({ length: 8 }, (_, i) => Math.min((i + 1) * 32, training.cap));
       let tried = 0;
-      for (const patch of possible(last)) for (const other of maxima) {
-        const sets = replace(replace(start.sets, last.slot, patch), maker.slot, other);
+      for (const change of possible(last)) for (const other of maxima) {
+        const sets = other(change(start.sets));
         const choices = [sets];
         if (prior?.slot && !prior.slot.pinned) {
           const set = sets[prior.slot.s][prior.slot.i];
@@ -6246,12 +6273,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // A knockout gives what an earlier hit left. The same display
         // can hide one more HP under another defence, distinguishable
         // only at a different maximum on the recipient.
-        const defence = slot === last.slot && previous && dealt.last?.hit?.reads[1];
-        if (dealt.slot && defence?.slot === dealt.slot && !dealt.slot.pinned) {
-          const target = start.sets[dealt.slot.s][dealt.slot.i];
+        if (slot === last.slot && previous) for (const donor of holders.values()) {
+          const defence = donor.last?.hit?.reads[1], other = donor.slot;
+          if (donor.now || !other || other.pinned || defence?.slot !== other) continue;
+          const target = start.sets[other.s][other.i];
           for (const delta of [-1, 1]) {
             const patch = heldSpread(model, target, defence.stat, defence.value + delta, [target.nature], training);
-            if (patch && await tryPair(slot, maxima, replace(start.sets, dealt.slot, patch))) return true;
+            if (patch && await tryPair(slot, maxima, replace(start.sets, other, patch))) return true;
           }
         }
         // A small recoil can need both the lowest attack and a
@@ -6271,8 +6299,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const input of (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
+        // An uninvested attack can already have its lowest IV.
+        // Try a nature that lowers it while retaining the other stats.
+        const natures = [set.nature];
+        if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
+          for (const nature of model.dex.natures.all()) if (nature.minus === stat && nature.name !== set.nature) natures.push(nature.name);
+        }
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
-          heldSpread(model, set, stat, value + delta, [set.nature], training));
+          heldSpread(model, set, stat, value + delta, natures, training));
         if (await tryPair(slot, patches)) return true;
       }
     };
@@ -7008,6 +7042,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // An optional move can make Showdown lower an IV used on this
+      // hit. Try the opening spread without that move before changing it.
+      if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
+        const set = teams[slot.s][slot.i], moves = !slot.pinned && withoutFillers(set);
+        const ivs = moves && training.settled(set).ivs;
+        if (!ivs || ivs === set.ivs) continue;
+        const hit = (await hitsOf(best, diff)).hits.find(hit => hit.key === position);
+        if (![hit?.raises, hit?.against].some(read => read?.slot === slot && ivs[read.stat] < training.ivCap)) continue;
+        const patch = { moves, hpType: undefined }, shorter = { ...set, ...patch };
+        if (training.settled(shorter) === shorter && await tryChange(slot, patch)) break experiments;
+      }
       // A hit can knock out a target whose percentage stayed the same
       // in the recording. Leave it more HP on the earlier hit and find
       // rolls for both, including when it switched out between them.
