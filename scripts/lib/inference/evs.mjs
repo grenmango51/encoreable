@@ -8,7 +8,7 @@ import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
 import { oldDamageTurn, SWITCHES_TOGETHER } from '../older-logs.mjs';
 import { GIVES_ABILITY, unmaskIllusion } from '../protocol.mjs';
-import { trainingFor } from '../replay-teams.mjs';
+import { eventIVsWhenPlayed, trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { attachSpeed } from './speed.mjs';
 import { EV_INPUTS, evEvidence, trainingEvidence } from './evidence.mjs';
@@ -886,27 +886,43 @@ export function healthDisplays(mon, exact, max) {
   } finally { Object.assign(mon, saved); }
 }
 
-// Did the announced ability's TryHit callback even get past its
-// checks on the move? Only a silent return using the move ID and type
-// alone rules a type out. Any read of battle state or attempt to emit
-// an effect leaves it possible.
-function reaction(dex, line, target, id) {
+// A named reaction has to reach the ability's TryHit callback.
+// Leave it open if another callback could have announced it.
+function reaction(dex, line, target) {
   const [, kind, who, detail] = line?.split('|') || [];
   if (who !== target) return;
   const effect = kind === '-start' ? detail : kind === '-immune' || kind === '-heal' ? tagsOf(line).from : '';
   if (!effect?.startsWith('ability: ')) return;
   const ability = dex.abilities.get(effect.slice(9));
-  // Leave the source open if another callback could have announced it.
-  if (!ability.onTryHit || Object.keys(ability).some(k => k.startsWith('on') && k !== 'onTryHit' && k !== 'onEnd')) return;
-  const unknown = () => { throw new Error('unknown TryHit input'); };
-  const blank = () => new Proxy({}, { get: unknown });
-  const battle = blank(), foe = blank(), user = blank();
-  return ({ type }) => {
-    try {
-      const move = new Proxy({ id, type }, { get: (obj, key) => Object.hasOwn(obj, key) ? obj[key] : unknown() });
-      return ability.onTryHit.call(battle, foe, user, move) !== undefined;
-    } catch { return true; }
-  };
+  if (ability.onTryHit && !Object.keys(ability).some(k => k.startsWith('on') && k !== 'onTryHit' && k !== 'onEnd')) return ability;
+}
+
+// A hit also says an ability didn't stop it. Ask the same callback
+// for both observations. In this generation the callbacks use
+// baseMaxhp only for the amount offered to heal, and test only
+// whether it succeeded. Try both answers. Never write to the battle,
+// and leave any other hidden input undecided.
+function possibleHit(ability, probe, move, type, announced) {
+  if (!ability.onTryHit) return true;
+  const guard = fields => new Proxy(fields, { get(obj, key) {
+    if (Object.hasOwn(obj, key)) return obj[key];
+    throw new Error('unknown TryHit input');
+  } });
+  try {
+    const source = guard({ hpType: type }), attack = { ...move };
+    move.onModifyMove.call(guard({}), attack, source);
+    const target = guard(probe ? {
+      baseMaxhp: probe.baseMaxhp,
+      runEffectiveness: () => probe.runEffectiveness(attack),
+      runImmunity: () => probe.runImmunity(attack),
+    } : {});
+    for (const healed of [0, 1]) {
+      const battle = guard({ debug() {}, add() {}, heal: () => healed });
+      const result = ability.onTryHit.call(battle, target, source, attack);
+      if (announced ? result !== undefined : result !== null) return true;
+    }
+    return false;
+  } catch { return true; }
 }
 
 // In Gen 3 the validator requires the IV-derived type. The attack's
@@ -948,7 +964,7 @@ function readTypes({ battle, view, byIdent }) {
     // A bare immunity is Showdown's runImmunity result here. TryHit
     // callbacks that print an immunity name the ability on that line.
     const immune = next === '|-immune|' + target;
-    const reacts = effect === null && !immune && reaction(dex, next, target, move.id);
+    const reacts = effect === null && !immune && reaction(dex, next, target);
     if (!reacts && (changed.has(identSide(target)) || effect === null && !immune)) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
@@ -957,30 +973,22 @@ function readTypes({ battle, view, byIdent }) {
       const ivs = statsWith((s, j) => n >> j & 1);
       return { n, type: dex.getHiddenPower(ivs).type };
     });
-    let rows;
-    if (reacts) {
-      rows = all.filter(reacts);
-    } else {
-      // Even a hit with the right effectiveness must pass the same
-      // immunity check that would otherwise announce a bare immunity.
-      // Use every ability of the original species. Once a copy or
-      // exchange could have occurred, allow all Gen 3 abilities.
-      // The live ability can have a setter that writes through even
-      // when inherited. Give the probe its own field before trying IDs.
-      const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
-      const original = battle.ruleTable.has('obtainableabilities') && !exchanged && !acquired.has(identSide(target));
-      const abilities = original ? Object.values(foe.startSpecies.abilities).map(a => dex.abilities.get(a)) :
-        dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
-      for (const { type } of all) if (!possible.has(type)) {
-        const attack = { ...move, type };
-        const matches = immune || Math.sign(dex.getEffectiveness(type, types)) === effect;
-        possible.set(type, matches && abilities.some(ability => {
-          probe.ability = ability.id;
-          return probe.runImmunity(attack) === !immune;
-        }));
-      }
-      rows = all.filter(row => possible.get(row.type));
+    // Before any possible ability change, use only abilities of the
+    // original species. Give the probe its own field so an inherited
+    // setter cannot write through to the live Pokémon.
+    const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
+    const original = battle.ruleTable.has('obtainableabilities') && !exchanged && !acquired.has(identSide(target));
+    const abilities = reacts ? [reacts] : original ? Object.values(foe.startSpecies.abilities).map(a => dex.abilities.get(a)) :
+      dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
+    for (const { type } of all) if (!possible.has(type)) {
+      const matches = reacts || immune || Math.sign(dex.getEffectiveness(type, types)) === effect;
+      possible.set(type, matches && abilities.some(ability => {
+        probe.ability = ability.id;
+        if (!reacts && probe.runImmunity({ ...move, type }) !== !immune) return false;
+        return immune || possibleHit(ability, changed.has(identSide(target)) ? null : probe, move, type, !!reacts);
+      }));
     }
+    const rows = all.filter(row => possible.get(row.type));
     possibilities.set(user, { rows, turn, name });
   }
   return possibilities;
@@ -2935,6 +2943,38 @@ function intersectHits(kn, rec) {
   }
 }
 
+// A current-generation species with no earlier evolution, transfer
+// or other move source can require an event even with no moves known.
+// Ask the validator about each IV separately on every such event.
+// A union per stat deliberately allows mixes of different events.
+function eventInputs(validator, set) {
+  const { dex } = validator;
+  const species = dex.species.get(set.species);
+  if (species.gen !== dex.gen || species.prevo || species.battleOnly) return;
+  const data = validator.getEventOnlyData(species);
+  if (!data || data.species.prevo || data.species.gen !== dex.gen) return;
+  for (const form of new Set([species, data.species])) {
+    const sources = dex.species.getLearnsetData(form.id);
+    if (sources.pokemonGoData || sources.encounters?.length ||
+        Object.values(sources.learnset || {}).some(list => list.some(s => !/^9[MLS]/.test(s)))) return;
+  }
+  // Use the most permissive level, no claimed Hidden Power type
+  // and a fresh set for each call. validateEvent may fill fields.
+  const masks = statsWith(() => 0);
+  for (const event of data.eventData) {
+    if (event.generation !== dex.gen || !STAT_IDS.every(s => valid(event.ivs?.[s], 31))) return;
+    const accepts = ivs => !validator.validateEvent({
+      species: species.name, ability: species.abilities[0], moves: [], ivs,
+      gender: event.gender, shiny: event.shiny === true, level: 100,
+    }, validator.allSources(species), event, data.species);
+    if (!accepts({ ...event.ivs })) return;
+    for (const s of STAT_IDS) {
+      for (let iv = 0; iv <= 31; iv++) if (accepts({ ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
+    }
+  }
+  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return masks;
+}
+
 export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
   const { formatid, known, observed, channel, pin } = options;
   const { built, picks, sets, work } = playback;
@@ -3005,6 +3045,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   }
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && beforeTurn > 0;
+  const date = Date.parse(options.battleDate ?? battleDateOf(observed));
   // Only trainingEvidence follows public replacements. A refutation
   // also needs every entrance settled through the end of the replay.
   if (read && fielded.length && beforeTurn === Infinity && !replaced.length) {
@@ -3040,7 +3081,6 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
     const covered = new Set();
-    const date = Date.parse(options.battleDate ?? battleDateOf(observed));
     const sideSlots = date < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
       readTraining: context => readTraining({ ...context, covered, sideSlots, date, summaries,
@@ -3092,6 +3132,24 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       }
     } else {
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
+    }
+  }
+  if (read && !issues.length && beforeTurn === Infinity && !possible.size && !replaced.length && !pin &&
+      dex.gen === 9 && Number.isFinite(date) && validator.ruleTable.has('obtainablemisc') &&
+      eventIVsWhenPlayed(formatid, date, observed) === formatid) {
+    for (const rec of units) {
+      const { id, kn, used, set, side } = rec;
+      if (kn.known || !seen.has(id) || set.boxes?.species === 'assumed') continue;
+      const preview = '|poke|' + side + '|';
+      if (!observed.some(l => l.startsWith(preview) && toID(l.slice(preview.length).split(/[,|]/)[0]) === toID(used.species))) continue;
+      const masks = eventInputs(validator, used);
+      if (!masks) continue;
+      const before = lastSummary(kn, summaries);
+      intersectEVs(kn, { pairs: statsWith(s => Array(kn.cap + 1).fill(masks[s] >>> 0)), conditional: {} });
+      const change = cut(rec, before, summaries);
+      if (STAT_IDS.some(s => change.ivs[s]?.count !== before.ivs[s]?.count)) {
+        events.push({ turn: 0, what: `${rec.name}'s event IVs`, cuts: [change] });
+      }
     }
   }
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {

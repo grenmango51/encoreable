@@ -190,7 +190,7 @@ function publishedMoves(lines) {
     const [, user, move, tag] = /^\|move\|([^|]+)\|([^|]+)\|(\|\[(?:miss|still)\])?\|\[still\]$/.exec(lines[last]) || [];
     if (!user) continue;
     if (tag === '|[miss]' && lines[last + 1] === `|-miss|${user}|${who}`) lines[last] = `|move|${user}|${move}|${who}${tag}`;
-    else if (tag === '|[still]' && lines[last + 1] === `|-fail|${user}`) lines[last] = lines[last].slice(0, -tag.length);
+    else if (tag === '|[still]' && lines[last + 1]?.split('|', 3).join('|') === `|-fail|${user}`) lines[last] = lines[last].slice(0, -tag.length);
     else if (!tag) {
       const { target, status } = Dex.moves.get(move), next = lines[last + 1];
       if (['self', 'all', 'allySide', 'allyTeam'].includes(target) && !next.startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
@@ -198,7 +198,7 @@ function publishedMoves(lines) {
       else if (lines.includes('|gametype|singles') && identSide(user) !== identSide(who)) {
         // A direct effect identifies the target. For an effect
         // on the opposing side, only one slot can represent it.
-        const direct = target === 'normal' && /^\|-(?:damage|sethp|start|unboost)\|/.test(next) && next.split('|')[2] === who;
+        const direct = target === 'normal' && /^\|-(?:damage|sethp|start|unboost|supereffective|resisted|crit)\|/.test(next) && next.split('|')[2] === who;
         const side = target === 'foeSide' && next.startsWith(`|-sidestart|${identSide(who)}: `);
         if (direct || side) lines[last] = `|move|${user}|${move}|${who}`;
       }

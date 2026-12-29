@@ -71,7 +71,21 @@ export default async ({ played, searchReplay }) => {
     ['move 1', 'move 2'], ['move 1', 'move 2']], 0, '1,2,3,1');
   for (const set of later.sets.flat()) set.level = 100;
   later.sets[0][0].evs.def = 96;
-  for (const [game, line, limit] of [[healed, /-damage\|p1a: Skarmory/, 4], [later, /-heal\|p1a: Celebi\|87\/100/, 3]]) {
+  // With the attacker pinned and exact HP visible, only an intermediate
+  // Defence preserves the earlier hit and recoil without a full fit.
+  const exact = played('gen3ou', [
+    [{ species: 'Espeon', gender: 'F', ability: 'Synchronize', item: 'Leftovers', nature: 'Impish',
+      moves: ['Calm Mind'], evs: { hp: 252, def: 240 } }],
+    [healed.sets[1][0]],
+  ], ['move 1', 'move 1'], [...Array(15).fill(['move 1', 'move 2']), ['move 1', 'move 1']], -1, '1,2,3,1');
+  for (const set of exact.sets.flat()) set.level = 100;
+  exact.sets[0][0].evs.def = 252;
+  exact.sets[1][0].boxes = {};
+  exact.pin = { id: 'p2:0', evs: exact.sets[1][0].evs };
+  for (const [game, line, limit] of [
+    [healed, /-damage\|p1a: Skarmory/, 4], [later, /-heal\|p1a: Celebi\|87\/100/, 3],
+    [exact, /-damage\|p1a: Espeon\|213\/334/, 3],
+  ]) {
     clearCensus();
     const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
     assert.equal(start.built.report.diffs[0].turn, 17);
