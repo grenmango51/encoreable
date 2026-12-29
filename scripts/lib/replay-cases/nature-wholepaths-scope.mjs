@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { inferSpreads } from '../inference/infer.mjs';
 import { evidencePass } from '../inference/evidence.mjs';
 import {
-  KEYS, SPAN, containsSpread, freshKnowledge, intersectKnowledge, orderSpeeds, spreadsLeft,
+  KEYS, SPAN, containsSpread, freshKnowledge, intersectKnowledge, orderSpeeds, speedOrderKey, spreadsLeft,
 } from '../inference/knowledge.mjs';
 
 export default async ({ played, bench }) => {
@@ -162,6 +162,11 @@ export default async ({ played, bench }) => {
     assert(spreadsLeft(knModest.get('p2:0')) < spreadsLeft(makeBKn('Modest').get('p2:0')),
       'Drampa Berserk threshold gate must narrow');
     assert(b1.recs.find(r => r.id === 'p2:0'), 'base pass must return Drampa record');
+    for (const o of [...b1.orders, ...b1.scaffoldOrders, ...b2.orders, ...b2.scaffoldOrders]) {
+      assert(Array.isArray(o.tf) && Array.isArray(o.ts), 'packed order tables must be plain Arrays');
+      if (o.tfByNature) assert(Array.isArray(o.tfByNature.Serious), 'packed nature tables must contain plain Arrays');
+      if (o.tsByNature) assert(Array.isArray(o.tsByNature.Serious), 'packed nature tables must contain plain Arrays');
+    }
   } finally {
     if (prevRows === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
     else process.env.ENCOREABLE_VERIFY_ROWS = prevRows;
@@ -225,4 +230,35 @@ export default async ({ played, bench }) => {
   assert.equal(intersectKnowledge(knMulti, [0, 1, 2], fullFlat, {}), true, 'prebuilt INTERSECT_KEEP across 25 natures must narrow keys');
   assert.equal(containsSpread(knMulti, { hp: 32, atk: 32, def: 0, spa: 0, spd: 2, spe: 0 }, 'Adamant'), false);
   assert.equal(containsSpread(knMulti, { hp: 0, atk: 32, def: 0, spa: 0, spd: 0, spe: 0 }, 'Adamant'), true);
+
+  // 5. `orderSpeeds` slice-cache invalidation across a 3-way chain where
+  // intermediate natures die mid-fixpoint, plus `speedOrderKey` parity across
+  // typed and plain speed tables and plain-Array packing from `evidencePass`.
+  const knX = freshKnowledge(null, false, false, dex);
+  const knY = freshKnowledge(null, false, false, dex);
+  const knZ = freshKnowledge({ nature: 'Jolly' }, false);
+  knZ.nature = 'Jolly';
+  knZ.dom.spe.fill(0);
+  knZ.dom.spe[32] = 1;
+  const tX = byNat(105), tY = byNat(105), tZ = byNat(100);
+  orderSpeeds(new Map([['x', knX], ['y', knY], ['z', knZ]]), [
+    { fast: 'x', slow: 'y', tf: tX.Serious, ts: tY.Serious, tfByNature: tX, tsByNature: tY, strict: true },
+    { fast: 'y', slow: 'z', tf: tY.Serious, ts: tZ.Serious, tfByNature: tY, tsByNature: tZ, strict: false },
+  ]);
+  // z has Jolly 32 -> speed floor((100+32)*1.1) = 145, which exceeds every
+  // minus/neutral Speed nature of y (max 137), leaving only +Spe natures on y
+  // (min live speed = 145), so x must strictly exceed 145 (no -Spe/neutral,
+  // and +Spe only for v >= 28).
+  assert.equal(knY.natures.get('Serious').dom.spe.includes(1), false, 'neutral nature on y must die against z');
+  assert.equal(knY.natures.get('Jolly').dom.spe.includes(1), true, '+Spe nature on y must survive against z');
+  assert.equal(knX.natures.get('Serious').dom.spe.includes(1), false, 'dead neutral nature on y must not rescue neutral nature on x');
+  assert.equal(knX.natures.get('Jolly').dom.spe[27], 0, 'x at +Spe 27 (145) cannot strictly outspeed y >= 145');
+  assert.equal(knX.natures.get('Jolly').dom.spe[28], 1, 'x at +Spe 28 (146) must survive against y >= 145');
+  const f64A = Float64Array.from(tA.Serious);
+  const f64B = Float64Array.from(tB.Serious);
+  assert.equal(
+    speedOrderKey({ fast: 'a', slow: 'b', tf: f64A, ts: f64B, tfByNature: { Serious: f64A }, tsByNature: { Serious: f64B }, strict: true }),
+    speedOrderKey({ fast: 'a', slow: 'b', tf: tA.Serious, ts: tB.Serious, tfByNature: { Serious: tA.Serious }, tsByNature: { Serious: tB.Serious }, strict: true }),
+    'speedOrderKey must agree between Float64Array and plain Array tables',
+  );
 };

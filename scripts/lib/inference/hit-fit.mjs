@@ -786,7 +786,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           row.exact = { room: max => [1, size(max) - 1], amounts: amountsOf(hit) };
           exact.of = row.key;
           exact.amounts = amountsOf(hit, x => [change(x)].flat().map(Math.abs));
-          line.intact = { slot: row.target, max: hit.max, body: hit.target.species.name, size, change };
+          line.intact = { who, slot: row.target, max: hit.max, body: hit.target.species.name, size, change };
         }
         // If this hit broke it too soon, make room by shrinking the
         // earlier hits on the same Substitute in proportion as well.
@@ -1245,19 +1245,30 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           // From any HP before it, to any that prints the line.
           for (const before of any()) for (let hp = from; hp <= Math.max(from, Math.floor((room?.[1] ?? 0) * max + 1e-6)); hp++) add(hp, before?.changes || 0, before);
         }
+        // Under one spread a rolled hit or its share has the same
+        // amounts at every starting HP. An unrolled change may instead
+        // ask for the current HP, so keep those separate.
+        const die = change?.[0], ranges = [];
+        const range = (face, hp) => {
+          const values = [change[1](face, hp)].flat();
+          return [Math.min(...values), Math.max(...values)];
+        };
         // The rolls that knock it out are those that take all that is left.
         for (const state of change ? states?.values() || [] : []) {
           const hp = state.hps[k];
           if (hp === null) continue;
-          for (let face = 0; face < (change[0] ? ROLLS : 1); face++) {
-            if (change[0] && !free(state, change[0], face)) continue;
-            const changes = state.changes + (change[0] ? more(state, change[0], face) : 0), [least, most] = [change[1](face, hp)].flat().sort((a, b) => a - b).reduce(([low], x) => [low ?? x, x], []);
+          const fixed = die && state.open?.find(x => x[0] === die)?.[1];
+          const end = !die ? 1 : fixed == null ? ROLLS : fixed + 1;
+          for (let face = fixed ?? 0; face < end; face++) {
+            if (die && !free(state, die, face)) continue;
+            const changes = state.changes + (die ? more(state, die, face) : 0);
+            const [least, most] = die ? (ranges[face] ??= range(face, hp)) : range(face, hp);
             if (!now && hp + least <= 0) {
-              if (together) share(state, changes, change[0], face);
-              else add(0, changes, state, change[0], face);
+              if (together) share(state, changes, die, face);
+              else add(0, changes, state, die, face);
             }
             for (let by = least; by <= most; by++) {
-              if ((now || survives) && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, change[0], face);
+              if ((now || survives) && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, die, face);
             }
           }
         }

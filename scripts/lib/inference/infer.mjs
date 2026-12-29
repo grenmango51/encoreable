@@ -40,7 +40,7 @@ import {
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
-import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
+import { effectMatchesLooked, installClosedLookups, itemEquivMap, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
 import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
@@ -3795,21 +3795,53 @@ function refuteClosedEquipment({
 
     const refutedIds = new Set();
     const comboBlocked = [];
+    const itemEquiv = field === 'item' && !itemClause ? itemEquivMap(dex) : null;
+    const equivOutcome = itemEquiv ? new Map() : null;
+    const canShareEquiv = (id) => {
+      if (!itemEquiv || !id) return undefined;
+      const eq = itemEquiv.get(id);
+      if (eq === undefined) return undefined;
+      if (looked?.has('#item:*') || looked?.has(`#item:${id}`)) return undefined;
+      for (const abil of holderAbilities) {
+        if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) continue;
+        const rb = baseRun(abil);
+        if (!rb || rb.contradicted || rb.divIdx < base.visLines.length
+          || rb.targetLooked?.has('#item:*') || rb.targetLooked?.has(`#item:${id}`)) return undefined;
+      }
+      return eq;
+    };
     const runValues = (values, capOverride = null) => {
       if (capOverride !== null) curCap = capOverride;
       activeStart = eventsNow();
       try {
       for (const val of values) {
-        if (toID(val) === toID(baseVal) || refutedIds.has(toID(val))) continue;
+        const valId = toID(val);
+        if (valId === toID(baseVal) || refutedIds.has(valId)) continue;
         if (val && unasked(val)) {
-          inertSet.add(toID(val));
+          inertSet.add(valId);
           debug(pid, field, val, 'never looked at');
           continue;
         }
         if (val && staticInert(val, baseIsInert)) {
-          inertSet.add(toID(val));
+          inertSet.add(valId);
           count('closed items statically inert by guard');
           debug(pid, field, val, 'statically inert by guard');
+          continue;
+        }
+        const eq = equivOutcome && val ? canShareEquiv(valId) : undefined;
+        if (eq !== undefined && equivOutcome.has(eq)) {
+          const cached = equivOutcome.get(eq);
+          count('closed 2A mechanically identical items reused');
+          if (cached.inert) inertSet.add(valId);
+          if (cached.allRefuted) {
+            refutedCount++;
+            refutedIds.add(valId);
+            count(`closed ${field} refuted by simulator`);
+            debug(pid, field, val, 'refuted via mechanically identical peer');
+          } else {
+            for (const abilId of cached.refutedAbils) markPairRefuted(pid, valId, abilId);
+            debug(pid, field, val, `kept via mechanically identical peer${cached.inert ? ' (inert)' : ''}`);
+          }
           continue;
         }
         if (val && staticActivePure(val, baseIsInert)) {
@@ -3874,19 +3906,27 @@ function refuteClosedEquipment({
         // A run that stopped early proves nothing of what the value would do
         // after: it does nothing only if its run reached the replay's end.
         if (val && !bearsAny && ranOut) {
-          inertSet.add(toID(val));
+          inertSet.add(valId);
           debug(pid, field, val, `plays as inert (acted ${r0.effectActed})`);
         }
         const refutedOutcomes = outcomes.filter(o => o.refuted);
+        const capped = outcomes.some(o => o.why === 'budget' || /budget|pre-dice>|post-dice>|combos /.test(o.why || ''));
+        if (eq !== undefined && !capped && !r0.targetLooked?.has('#item:*') && !r0.targetLooked?.has(`#item:${valId}`)) {
+          equivOutcome.set(eq, {
+            inert: Boolean(val && !bearsAny && ranOut),
+            allRefuted: refutedOutcomes.length === outcomes.length,
+            refutedAbils: refutedOutcomes.map(o => toID(o.abil)),
+          });
+        }
         if (refutedOutcomes.length === outcomes.length) {
           debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${ownAbilities.length} abilities` : ''})`);
           refutedCount++;
-          refutedIds.add(toID(val));
+          refutedIds.add(valId);
           count(`closed ${field} refuted by simulator`);
           count('closed 2A value runs, refuted events', eventsNow() - valEv);
           continue;
         }
-        count(`closed 2A value runs, kept${outcomes.some(o => o.why === 'budget' || /budget|pre-dice>|post-dice>|combos /.test(o.why || '')) ? ' at a cap' : ''} events`, eventsNow() - valEv);
+        count(`closed 2A value runs, kept${capped ? ' at a cap' : ''} events`, eventsNow() - valEv);
         for (const o of refutedOutcomes) markPairRefuted(pid, toID(val), toID(o.abil));
         const keptOutcomes = outcomes.filter(o => !o.refuted);
         if (field === 'item' && keptOutcomes.length && keptOutcomes.every(o => typeof o.why === 'string' && o.why.startsWith('combo') && !o.why.includes('budget'))) {
@@ -4977,8 +5017,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const clampTo = (kn, bound) => {
       if (!kn || isEmptiedKn(kn)) return cloneOneKn(bound);
       const out = cloneOneKn(bound);
-      intersectKnowledge(out, maskKeys(kn.keys), kn.dom, kn.ties, kn.natures);
-      tighten(out);
+      if (intersectKnowledge(out, kn.keys, kn.dom, kn.ties, kn.natures)) tighten(out);
       return isEmptiedKn(out) ? cloneOneKn(bound) : out;
     };
 
@@ -5051,7 +5090,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       if (settled.orders?.length) best.orders = settled.orders;
     }
-    const prunedBaseHiddenSig = JSON.stringify(prunedBaseHidden);
+    // Order-independent signature of a hidden equipment map so reordering a
+    // slot's surviving list without removing any item/ability does not trigger
+    // redundant Stage 2B rereads or break `sameHiddenAsFinal`.
+    const hiddenSig = h => JSON.stringify(Object.keys(h).sort().map(id => [
+      id,
+      h[id].items ? [...h[id].items].map(toID).sort() : null,
+      h[id].abilities ? [...h[id].abilities].map(toID).sort() : null,
+    ]));
+    const prunedBaseHiddenSig = hiddenSig(prunedBaseHidden);
     const preStage2BSpreads = new Map([...prunedBaseKn].filter(([, k]) => !k.known).map(([id, k]) => [id, spreadsLeft(k)]));
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
@@ -5115,13 +5162,37 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       if (items.length <= 1 && abilities.length <= 1) return { pid, items, abilities, trivial: true };
 
-      // Collapse ONLY equipment proved inert on the full replay into one inert class;
-      // any bearing or untested item/ability stays separate so budget cuts stay 100% sound.
+      // Collapse ONLY equipment proved inert on the full replay into one inert class,
+      // and mechanically identical bearing items (not asked by ID) into one class;
+      // any distinct or untested item/ability stays separate so budget cuts stay 100% sound.
       const inertItems = items.filter(it => it && inertI.has(toID(it)));
       const bearingItems = items.filter(it => !it || !inertI.has(toID(it)));
+      const itemEquiv = itemEquivMap(dex);
+      const lookedPid = refBase.lookedByPid.get(pid);
+      const wildItemPid = Boolean(lookedPid?.has('#item:*'));
+      const teamHeld = new Set(bestSets[s].filter((_, ti) => ti !== i).map(set => toID(set.item)).filter(Boolean));
+      const bearingItemGroups = [];
+      const equivBuckets = new Map();
+      for (const it of bearingItems) {
+        const id = toID(it);
+        const eq = id && !wildItemPid && !lookedPid?.has(`#item:${id}`) ? itemEquiv.get(id) : undefined;
+        if (eq !== undefined) {
+          // Only collapse peers that share the exact same Stage 2A pair refutations.
+          const pairSig = abilities.map(a => (rPairs.has(`${id}|${toID(a)}`) ? '0' : '1')).join('');
+          const bKey = `${eq}|${pairSig}`;
+          let bucket = equivBuckets.get(bKey);
+          if (!bucket) { bucket = []; equivBuckets.set(bKey, bucket); bearingItemGroups.push(bucket); }
+          bucket.push(it);
+        } else {
+          bearingItemGroups.push([it]);
+        }
+      }
       const itemGroups = [
         ...(inertItems.length ? [{ list: inertItems, rep: inertItems.find(x => toID(x) === toID(baseItem)) ?? inertItems[0] }] : []),
-        ...bearingItems.map(it => ({ list: [it], rep: it })),
+        ...bearingItemGroups.map(list => ({
+          list,
+          rep: list.find(x => toID(x) === toID(baseItem)) ?? list.find(x => !teamHeld.has(toID(x))) ?? list[0],
+        })),
       ];
       const inertAbils = abilities.filter(a => a && inertA.has(toID(a)));
       const bearingAbils = abilities.filter(a => !a || !inertA.has(toID(a)));
@@ -5265,7 +5336,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             count('closed 2B classes kept unread at the budget');
           }
           entry.budgetHit = true;
-          surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)) });
+          surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)), wide: true });
           continue;
         }
         const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: cls.repItem, ability: cls.repAbil } : {})), s, i);
@@ -5321,6 +5392,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         }
         count(`closed 2B class probes, ${complete ? 'replayed whole' : 'kept'} events`, eventsNow() - probeEv);
         entry.events += eventsNow() - probeEv;
+        // `pre.focusKn` was freshly cloned from `prunedBaseKn` and tightened
+        // inside `settleClosedFocus`, so it is already a tightened subset of
+        // `prunedBaseKn.get(pid)` whenever non-empty.
+        const classKn = pre.focusKn && !pre.empty && !isEmptiedKn(pre.focusKn)
+          ? pre.focusKn : cloneOneKn(prunedBaseKn.get(pid));
+        const isWide = preOutcome === 'as wide' || pre.empty || !pre.focusKn || isEmptiedKn(pre.focusKn);
         if (complete) {
           if (dbg2) {
             const { natures } = pre.focusKn;
@@ -5328,9 +5405,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             dbg2(cls, `swapped log reproduces (${spreadsLeft(pre.focusKn)} spreads, natures ${names}${pre.cutShort ? ', nature passes cut short' : ''})`);
           }
           surviving.push({
-            items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)),
+            items: cls.items, abilities: cls.abilities, knowledge: classKn, wide: isWide,
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
-            reread: { inputLog: swapLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) },
+            reread: { inputLog: swapLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: hiddenSig(classHidden) },
           });
           continue;
         }
@@ -5339,24 +5416,36 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         // nothing, so the class keeps what its read left.
         dbg2?.(cls, 'diverges, kept on its read');
         entry.budgetHit = true;
-        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: clampTo(pre.focusKn, prunedBaseKn.get(pid)) });
+        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: classKn, wide: isWide });
       }
     }
 
     for (const entry of splitPokemon) {
       const { pid, items, abilities, surviving } = entry;
       if (surviving.length) {
-        const unionKn = cloneOneKn(surviving[0].knowledge);
-        for (let k = 1; k < surviving.length; k++) uniteKnowledge(unionKn, surviving[k].knowledge);
-        tighten(unionKn);
-        if (!isEmptiedKn(unionKn)) {
-          const bkn = prunedBaseKn.get(pid);
-          intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures);
-          tighten(bkn);
-          for (const c of surviving) c.knowledge = clampTo(c.knowledge, bkn);
+        const bkn = prunedBaseKn.get(pid);
+        let spreadNarrowed = false;
+        let validUnion = true;
+        // Every surviving class is already a subset of `bkn`; if any surviving
+        // class is as wide as `bkn`, their union equals `bkn` without uniting.
+        if (!surviving.some(c => c.wide)) {
+          const unionKn = cloneOneKn(surviving[0].knowledge);
+          for (let k = 1; k < surviving.length; k++) uniteKnowledge(unionKn, surviving[k].knowledge);
+          tighten(unionKn);
+          if (isEmptiedKn(unionKn)) {
+            validUnion = false;
+          } else {
+            if (intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures)) tighten(bkn);
+            spreadNarrowed = spreadsLeft(bkn) < entry.beforeSp;
+            if (spreadNarrowed) {
+              for (const c of surviving) c.knowledge = clampTo(c.knowledge, bkn);
+            }
+          }
+        }
+        if (validUnion) {
           const nextItems = [...new Set(surviving.flatMap(c => c.items))];
           const nextAbils = [...new Set(surviving.flatMap(c => c.abilities))];
-          const narrowed = spreadsLeft(bkn) < entry.beforeSp || nextItems.length < items.length || nextAbils.length < abilities.length;
+          const narrowed = spreadNarrowed || nextItems.length < items.length || nextAbils.length < abilities.length;
           if (narrowed) stage2bChanged = true;
           count(`closed 2B split Pokemon, ${narrowed ? 'narrowed' : 'as wide'}`);
           count(`closed 2B split Pokemon, ${narrowed ? 'narrowed' : 'as wide'} events`, entry.events);
@@ -5387,9 +5476,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         tighten(unionKn);
         if (isEmptiedKn(unionKn)) continue;
         const bkn = prunedBaseKn.get(pid);
-        intersectKnowledge(bkn, maskKeys(unionKn.keys), unionKn.dom, unionKn.ties, unionKn.natures);
-        tighten(bkn);
-        for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
+        if (intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures)) {
+          tighten(bkn);
+          for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
+        }
       }
       equipClasses.set(pid, kept);
     }
@@ -5401,7 +5491,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const c of classes) {
         if (!c.reread || !withinStage2()) continue;
         const hidden = prunedHiddenOf(c.reread.candSets, pid, c.reread.holdsOne);
-        if (JSON.stringify(hidden) === c.reread.hiddenKey) continue;
+        if (hiddenSig(hidden) === c.reread.hiddenKey) continue;
         const rrEv = eventsNow();
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
@@ -5411,9 +5501,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         count('closed classes read again on narrower hidden lists');
         count('closed 2B rereads events', eventsNow() - rrEv);
         if (res.empty || !res.focusKn) continue;
-        c.knowledge = clampTo(res.focusKn, c.knowledge);
+        const beforeC = spreadsLeft(c.knowledge);
+        const nextC = clampTo(res.focusKn, c.knowledge);
+        if (spreadsLeft(nextC) < beforeC) {
+          c.knowledge = nextC;
+          c.wide = false;
+          reread = true;
+        }
         if (res.orders?.length) c.orders = res.orders;
-        reread = true;
       }
       if (reread) {
         const unionKn = cloneOneKn(classes[0].knowledge);
@@ -5421,20 +5516,21 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         tighten(unionKn);
         if (!isEmptiedKn(unionKn)) {
           const bkn = prunedBaseKn.get(pid);
-          intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures);
-          tighten(bkn);
-          for (const c of classes) c.knowledge = clampTo(c.knowledge, bkn);
+          if (intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures)) {
+            tighten(bkn);
+            for (const c of classes) c.knowledge = clampTo(c.knowledge, bkn);
+          }
           stage2bChanged = true;
         }
       }
     }
-    for (const classes of equipClasses.values()) for (const c of classes) delete c.reread;
+    for (const classes of equipClasses.values()) for (const c of classes) { delete c.reread; delete c.wide; }
 
     // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
     const finalHidden = prunedHiddenOf(bestSets);
     const tfEv = eventsNow();
     if (stage2bChanged && withinStage2()) {
-      const sameHiddenAsFinal = JSON.stringify(finalHidden) === prunedBaseHiddenSig;
+      const sameHiddenAsFinal = hiddenSig(finalHidden) === prunedBaseHiddenSig;
       let unchangedSkipIds = null;
       if (sameHiddenAsFinal) {
         if (best.orders?.length) {
@@ -5494,6 +5590,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
         });
+        const full = refBase.wantTurns.length - 1;
+        const scoutCost = readingEvents() - groupStart;
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           const { items, statefulItems, abilities } = scout[pid];
@@ -5514,8 +5612,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // after its last active turn in the rebuild, even if a later
           // interaction might narrow its spread further.
           const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
-          const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
+          const end = last + 1 < full ? last + 1 : Infinity;
           const started = groups.length;
+          let cost = scoutCost, turnsRead = full;
           let union = task.union;
           const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
@@ -5534,11 +5633,21 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               hidden = prunedHiddenOf(candSets, pid, true);
               if (abilities) hidden[pid] = { abilities };
             }
-            if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
+            // A long battle can exhaust the allowance before the last
+            // group. Starting with the scout, share the remaining events
+            // between the groups at the observed cost per turn.
+            const began = readingEvents();
+            const share = (until - began) / (groups.length + 1);
+            const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
+            const beforeTurn = stop < Math.min(end, full) ? stop : end;
+            if (beforeTurn < end) count('closed item group prefixes shortened');
+            else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
             });
+            cost += readingEvents() - began;
+            turnsRead += Math.min(beforeTurn, full);
             // The limit stops the next group. A final group that
             // crossed it can still finish the cover on this pass.
             // As in the single-class pass, a completed empty prefix
