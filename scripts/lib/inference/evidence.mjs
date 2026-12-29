@@ -237,7 +237,7 @@ const FN_META = new WeakMap();
 const COND_META = new WeakMap();
 const MAXHP_HANDLERS = new WeakMap();
 const HEAL_CALL_HANDLERS = new WeakMap();
-const TYPE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.type\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+const MOVE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.(type|category)\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const EMPTY_STATE_GUARD_RE = /^on\w+\([^)]*\)\s*\{\s*if\s*\(\s*this\.effectState\.(\w+)\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const STATEFUL_RE = /\b(?:effectState|abilityState|itemState)(?!\.target\b)/;
 const SETS_FLAG_RE = /^\s*onDamage\s*\(\s*\w+\s*,\s*(\w+)(?:\s*,\s*\w+)*\s*\)\s*\{\s*\1\.(?:abilityState|itemState)\.\w+\s*=\s*(?:true|false)\s*;?\s*\}$/;
@@ -261,7 +261,7 @@ function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
   const src = String(fn);
-  const tg = TYPE_GUARD_RE.exec(src);
+  const tg = MOVE_GUARD_RE.exec(src);
   const sg = EMPTY_STATE_GUARD_RE.exec(src);
   const lm = PURE_LOCK_MODIFY_RE.exec(src);
   let ap = false;
@@ -271,7 +271,7 @@ function getFnMeta(fn) {
     ap = !/\breturn\b|\b(?!if\b)\w+\s*\(|=(?!=)|\+\+|--/.test(tests.replace(/===|!==|<=|>=/g, ''));
   }
   meta = {
-    typeGuard: tg ? tg[2] : null,
+    moveGuard: tg ? { field: tg[2], value: tg[3] } : null,
     hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
@@ -6524,12 +6524,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return false;
   };
   // A listener can be inert even when consulted. Record every type
-  // seen by a type guard, and whether a critical ratio is read only
+  // and category at the callback, and whether the critical ratio is read only
   // after fixing the observed result. A further listener can make
   // the order matter, even if the answer does not.
   function isolatedListeners(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
     const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()], ['onModifyCritRatio', new Set()]]);
+    const observe = (name, move) => {
+      const seen = types.get(name);
+      seen.add(move.type ?? null);
+      (seen.categories ||= new Set()).add(move.category ?? null);
+    };
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
       const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' :
@@ -6537,14 +6542,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!name || fastExit || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
         return run.apply(this, arguments);
       }
-      types.get(name).add(move.type);
+      observe(name, move);
       finding = name;
       try { return run.apply(this, arguments); }
       finally {
         finding = null;
         // A single other listener can only leave the item before it
-        // or after it. Include both types even if that listener changed it.
-        types.get(name).add(move.type ?? null);
+        // or after it. Keep the move as seen on both sides of that call.
+        observe(name, move);
       }
     });
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
@@ -6644,7 +6649,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             count('EV isolated ratio listeners skipped');
             return 0;
           }
-          if (meta?.typeGuard && !seen.has(meta.typeGuard)) {
+          const guard = meta?.moveGuard;
+          const values = guard?.field === 'category' ? seen.categories : seen;
+          if (guard && values?.size && !values.has(null) && !values.has(guard.value)) {
             const other = seen.listener;
             if (!other) return 0;
             // Do not overlook a new draw to settle a tied handler
