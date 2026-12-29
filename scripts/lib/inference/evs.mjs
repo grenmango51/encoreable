@@ -3216,8 +3216,16 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   // Apply this joint constraint once, after the individual rows.
   for (const [rec, classes] of patterns) {
     const { kn, used } = rec;
-    if (kn.ivClasses || kn.axes?.length || kn.link) continue;
-    const joint = { ...kn, axes: [], ivClasses: classes, ivClassMask: bit(kn.ivCap) };
+    if (kn.ivClasses) continue;
+    // Keep the expansion to at most one varying partner per HP.
+    // Leave larger products open instead of multiplying every
+    // branch or independent axis by all the validator patterns.
+    const axes = kn.axes || [];
+    if (axes.some(a => a.branch > 0 || a.by)) continue;
+    const linked = new Set(axes.filter(a => a.groups.some(g => g.support.length > 1)).map(a => a.stat));
+    if (kn.link) linked.add(kn.link.stat);
+    if (linked.size > 1) continue;
+    const joint = { ...kn, axes, ivClasses: classes, ivClassMask: bit(kn.ivCap) };
     if (!acceptsEVs(joint, ...packedSpread(used))) continue;
     const before = lastSummary(kn, summaries);
     Object.assign(kn, joint);
