@@ -5656,10 +5656,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty || !read.focusKn) continue targets;
             const left = spreadsLeft(read.focusKn);
             if (left >= before) {
-              // This prefix may simply end before the useful hit. Read
-              // the same group through the holder's last turn before
-              // paying for two more groups with even shorter prefixes.
-              if (beforeTurn < end) {
+              // A shortened prefix can stop before the useful hit.
+              // Spend another reading to finish an initial cover, but
+              // leave room for the other holders and their refinements.
+              if (beforeTurn < end && !task.retry && !agenda.length) {
                 groups.unshift({ item, pool, throughLast: true });
                 continue;
               }
