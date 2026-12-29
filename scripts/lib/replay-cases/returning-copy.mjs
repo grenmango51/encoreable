@@ -31,6 +31,28 @@ export default async ({ played }) => {
     assert.deepEqual(inTodaysLines(lines), lines);
   }
 
+  // Entry conditions also include an announced stat drop. An ability
+  // with a silent start could announce both lines twice across a heal.
+  for (const heal of [false, true]) {
+    const { observed } = played('gen9ou', [
+      [{ species: 'Porygon2', ability: 'Trace', moves: ['Recover'] },
+        { species: 'Cresselia', ability: 'Levitate', moves: ['Lunar Dance', 'Calm Mind'] }],
+      [{ species: 'Sandy Shocks', ability: 'Protosynthesis', moves: ['Earth Power', 'Stealth Rock'] },
+        heal ? { species: 'Kingambit', ability: 'Supreme Overlord', moves: ['Swords Dance'] } :
+          { species: 'Ribombee', ability: 'Shield Dust', moves: ['Sticky Web'] }],
+    ], ['team 12', 'team 12'], heal ?
+      [['move 1', 'move 1'], ['switch 2', 'move 2'], ['move 1', 'switch 2'], ['switch 2', '']] :
+      [['switch 2', 'switch 2'], ['move 2', 'move 1'], ['switch 2', 'move 1']], 0);
+    const lines = observed.map(l => l.startsWith('|t:|') ? '|t:|1740676396' : l);
+    const at = lines.findLastIndex(l => l.includes('|[from] ability: Trace|'));
+    assert(lines[at - 2].startsWith(heal ? '|-heal|' : '|-activate|'));
+    const repeat = heal ? lines.slice(at + 1, at + 3) : [];
+    const old = lines.toSpliced(at - 2, 3, ...repeat, lines[at], ...lines.slice(at - 2, at));
+    assert.deepEqual(inTodaysLines(old), lines);
+    assert.deepEqual(inTodaysLines(lines), lines);
+    assert.deepEqual(inTodaysLines(observed), observed);
+  }
+
   // Both entrants start the same ability. Only the original waits
   // until after the copy and its effect have both been announced.
   const leads = played('gen9doublesou', [

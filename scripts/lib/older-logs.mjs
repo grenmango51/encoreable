@@ -249,11 +249,20 @@ function replaced(lines) {
     // On returning, the ability then spoke before the entry conditions.
     const entered = line => line?.startsWith(`|switch|${copier}|`) || line?.startsWith(`|drag|${copier}|`);
     if (!entered(out[first - 1]) || !playedBefore(lines, Date.UTC(2025, 9, 7)) || !out.slice(0, first - 1).some(entered)) continue;
-    const end = from(out, i + 1, line => {
+    let end = from(out, i + 1, line => {
       if (!HAS_HP.test(line) || line.split('|')[2] !== copier) return false;
       const cause = line.split('|[from] ')[1]?.replace(/^move: /, '');
       return cause && Dex.conditions.get(cause).onSwitchIn;
     });
+    // An entry condition can announce itself and drop a stat.
+    const [, kind, who, source] = out[end]?.split('|') || [];
+    if (kind === '-activate' && who === copier && source?.startsWith('move: ') &&
+        Dex.conditions.get(source.slice(6)).onSwitchIn && out[end + 1]?.startsWith(`|-unboost|${copier}|`)) end += 2;
+    // Some copies announced the activation and its silent start
+    // twice, with the entry effects between the identical pairs.
+    if (i === first + 2 && out[first + 1] === `|-activate|${copier}|ability: ${ability}` &&
+        out[i].startsWith(`|-start|${copier}|`) && out[i].endsWith('|[silent]') &&
+        out[end] === out[first + 1] && out[end + 1] === out[i]) out.splice(end, 2);
     if (end > i + 1) out.splice(first, 0, ...out.splice(i + 1, end - i - 1));
     i = end - 1;
   }
