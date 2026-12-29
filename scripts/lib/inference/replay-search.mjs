@@ -7678,10 +7678,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
           }
         }
-        // The first hit can fit either category until a stat changes.
-        // On a repeat try the other category with its power adjusted too.
-        const repeated = `|move|${who}|${name}|${want[2]}`;
-        if (selected && !weatherAt(diff, turns, validator.dex) && turns.slice(0, diff.turn).some(lines => lines.some(line => line === repeated || line.startsWith(repeated + '|')))) {
+        // A stat change or a new target can distinguish two categories
+        // that fit the first hit. Adjust the power with the category.
+        const repeated = `|move|${who}|${name}|`;
+        if (selected && !weatherAt(diff, turns, validator.dex) && turns.slice(0, diff.turn).some(lines => lines.some(line => line.startsWith(repeated)))) {
           const index = set.moves.indexOf(selected);
           for (const patch of typed(slot)) {
             if (!patch.moves || validator.dex.moves.get(patch.moves[index]).category === validator.dex.moves.get(selected).category) continue;
