@@ -490,12 +490,14 @@ async function* fitSpreads(trial, targets, options, work, finished, forOrder = f
 // The first clue to an earlier draw can be an announcement between
 // actions, with no HP change for the ordinary backtrack to follow.
 // Try short draws in reverse order and keep the other pins as guesses.
-function* priorDraws({ dice, pins }, turn) {
+function* priorDraws({ dice, pins }, turn, duration = false) {
   if (!dice || !pins) return;
   let left = 8;
   for (let j = dice.length - 1; j >= 0; j--) {
     const { i, mark, from, to, chance, value } = dice[j];
-    if (chance || mark >= turn || mark < 1 || from < 0) continue;
+    // For a duration, try draws with an explicit range before spending
+    // the whole budget on target choices and ties.
+    if (chance || mark >= turn || mark < 1 || from < 0 || duration && to < 0) continue;
     const low = to < 0 ? 0 : from, high = to < 0 ? from : to;
     if (high - low > 8) continue;
     for (let face = low; face < high; face++) {
@@ -2796,11 +2798,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const returning = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] &&
       turns[diff.turn].slice(0, diff.index).some(line => line.startsWith('|switch|' + want[2] + '|'));
     const earlierHit = (returning || order === 'repair') && best.score[2] >= -2 && best.score[2] < 0;
-    if (options.maxTrials == null && diff.turn > 1 && (earlierHit || announcement(want[1]) !== announcement(got[1]))) {
-      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn);
+    const lock = sameEffect && want[1] === 'move' && got[1] === 'move';
+    if (diff.turn > 1 && (lock || options.maxTrials == null && (earlierHit || announcement(want[1]) !== announcement(got[1])))) {
+      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn, lock);
       for (const pins of guesses) {
         if (done()) break;
-        let trial = await test(best.sets, { built: { ...best.built, pins } }, returning ? 'rolls' : 'prior');
+        const base = { built: { ...best.built, pins } };
+        let trial = await test(best.sets, base, returning ? 'rolls' : 'prior');
+        // Ending a lock sooner can expose a condition the holder's
+        // real ability prevented. Keep the new duration for that trial.
+        if (lock && trial && !trial.built.report.complete && difference(trial).actual?.startsWith('|-start|' + want[2] + '|')) {
+          const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+          for (const ability of slot && !slot.pinned ? slot.abilities : []) {
+            if (done()) break;
+            if (ability === best.sets[slot.s][slot.i].ability || !validator.dex.abilities.get(ability).onTryAddVolatile) continue;
+            const spared = await test(replace(best.sets, slot, { ability }), base, 'prior');
+            if (spared && better(spared.score, best.score)) { trial = spared; break; }
+          }
+        }
         // A roll that leaves the right HP for a later heal can upset
         // recoil. An earlier recoil can depend on the HP of whoever
         // made the Substitute that broke, even after it was passed.
