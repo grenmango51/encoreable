@@ -7148,14 +7148,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
       // A type immunity can also be the reason a spread move skipped
       // a recipient. Ask Showdown with other items at the original check.
-      // Groundedness also matters for hazards and reads the item directly.
-      const onEntry = want[1] === '-activate' ? want[3]?.replace(/^move: /, '') :
-        want[1] === '-damage' && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
-      const effect = onEntry && validator.dex.conditions.get(onEntry);
-      const entrant = effect?.onSwitchIn && shownBy(want[2]);
+      // Entry hazards and terrain can read the holder's item
+      // directly when checking groundedness.
+      const conditionName = want[1] === '-activate' ? want[3]?.replace(/^move: /, '') :
+        ['-damage', '-heal'].includes(want[1]) && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
+      const effect = conditionName && validator.dex.conditions.get(conditionName);
+      const affected = (effect?.onSwitchIn || effect?.effectType === 'Terrain' && effect.onResidual) && shownBy(want[2]);
       const immune = got[1] === '-immune' && got[2] === want[2] && want[1] !== got[1] && shownBy(got[2]);
       const move = immune ? turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|')[3] : want[3];
-      const target = entrant || immune;
+      const target = affected || immune;
       for (const slot of target ? [target] : spreadParticipants(diff, turns, slots)) {
         if (slot.pinned || !slot.items.length) continue;
         let items;
@@ -7163,12 +7164,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const side = b.sides[slot.s], mon = side.pokemon.find(p => p.set === side.team[slot.i]);
           if (!mon) return;
           const { isGrounded, runImmunity } = mon;
-          const probing = () => b.turn === diff.turn && (entrant ? b.effect?.id === effect.id : b.activeMove?.name === move);
+          const probing = () => b.turn === diff.turn && (affected ? b.effect?.id === effect.id : b.activeMove?.name === move);
           const changed = (ask, now, names) => {
             const answers = withEach(b, mon, names, ask);
             items = names.filter((_, i) => answers[i] !== now);
           };
-          if (!entrant) mon.runImmunity = function (source, message) {
+          if (!affected) mon.runImmunity = function (source, message) {
             const hit = runImmunity.call(this, source, message);
             if (!hit && !items?.length && probing()) {
               // A constant false handler is still a handler.
@@ -7189,7 +7190,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // A guessed item can prevent a hazard without changing
         // groundedness. On simultaneous entry the hazard can also
         // need to run before the other announcement.
-        if (entrant && !items?.includes('') && best.sets[slot.s][slot.i].item && arriving(diff)) items = ['', ...(items || [])];
+        if (affected && !items?.includes('') && best.sets[slot.s][slot.i].item && arriving(diff)) items = ['', ...(items || [])];
         for (const item of items || []) {
           if (done()) break experiments;
           const trial = await test(replace(best.sets, slot, { item }), best);
