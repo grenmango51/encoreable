@@ -1315,16 +1315,6 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
       for (const full of permutations([...known, ...chosen, ...last])) addOrder(full, chosen, []);
     }
   }
-  if (state.sheets?.[sideId]?.members?.some(m => m.illusion) && state.unmaskedLines) {
-    const fits = [];
-    const rest = [];
-    for (const opt of options) {
-      const names = [...front, ...opt.back, ...opt.ends].slice(0, state.sizes[sideId]).map(at => bench[at]);
-      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId], true)) fits.push(opt);
-      else rest.push(opt);
-    }
-    options.splice(0, options.length, ...fits, ...rest);
-  }
   // So does a cure of the whole team, which names them in the order they stand in.
   if (options.length > 1 && state.rawLines?.some(line => line.startsWith(`|-curestatus|${sideId}: `))) {
     const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
@@ -1339,6 +1329,18 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
       return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
+  }
+  // Prefer a party that can show the later disguises. The hit
+  // estimates still order the parties within each group.
+  if (state.sheets?.[sideId]?.members?.some(m => m.illusion) && state.unmaskedLines) {
+    const fits = [];
+    const rest = [];
+    for (const opt of options) {
+      const names = [...front, ...opt.back, ...opt.ends].slice(0, state.sizes[sideId]).map(at => bench[at]);
+      if (partyMatchesDisguises(names, state.unmaskedLines, state.rawLines, sideId, state.sheets[sideId], true)) fits.push(opt);
+      else rest.push(opt);
+    }
+    options.splice(0, options.length, ...fits, ...rest);
   }
   const result = { options, front };
   state.previews?.set(key, result);

@@ -13055,6 +13055,33 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     else uncertain();
   }
 
+  // The pinned method compares the two HP fields directly. Equal
+  // ordering of the inputs suffices for any comparison. The simulator
+  // still decides whether to compare them and what to do with the result.
+  // Never apply this to a read by a nested effect or any other method.
+  function healthComparison(rec, starts, proceed, agrees) {
+    const holder = rec.pokemon;
+    if (!rec.startSpecies || holder.species === rec.startSpecies || holder.transformed) return agrees;
+    const method = Pokemon.prototype.runEffectiveness;
+    if (!OWN_DIR || holder.runEffectiveness !== method || !method) return agrees;
+    const source = String(method);
+    const rest = source.replace(/(?:\(|&&|\|\|)\s*this\.hp\s*(?:[<>]=?|===|!==)\s*this\.maxhp\s*(?:\)|&&|\|\|)/, '');
+    if (source === rest || /\b(?:hp|maxhp)\b/.test(rest)) return agrees;
+    if (!starts.some(([max, hp]) => max === holder.maxhp && hp === holder.hp)) return agrees;
+    const order = Math.sign(holder.hp - holder.maxhp);
+    if (!starts.every(([max, hp]) => Math.sign(hp - max) === order)) return agrees;
+    return () => {
+      if (agrees?.()) return true;
+      const stack = new Error().stack;
+      if (typeof stack !== 'string') return false;
+      const frame = stack.split('\n')[4];
+      if (!/^\s*at Pokemon\.runEffectiveness \(.*[\\/]sim[\\/]pokemon\.js:\d+:\d+\)$/.test(frame)) return false;
+      proceed();
+      count('EV equivalent HP comparison reads');
+      return true;
+    };
+  }
+
   // The simulator must choose the same branch at every exact HP that
   // could have printed this bar. Never transfer an answer across hits.
   function modifierHealth(rec, slots, reader, proceed, defence = null) {
@@ -13309,7 +13336,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // check is unconditional. A modifier must agree at all of them.
         const proceed = () => { if (!verifying) budget = forStanding; };
         const health = modifierHealth(participant, prep.slots, reader, proceed, starts);
-        standing = { holder: hit.target, proceed, agrees: health?.agrees };
+        standing = { holder: hit.target, proceed, agrees: healthComparison(target, starts, proceed, health?.agrees) };
       }
     }
     // Each new assignment needs at least one branch. Without a loss
