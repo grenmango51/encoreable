@@ -5173,7 +5173,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if (!optional.length) return false;
+      // Removing every unusable filler still leaves an empty move slot.
+      if (required.length >= 4) return false;
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
         if (place(move) < lowest && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
