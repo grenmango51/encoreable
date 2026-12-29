@@ -5497,7 +5497,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
         });
         const full = refBase.wantTurns.length - 1;
-        const scoutCost = readingEvents() - groupStart;
+        // A focused pass can cost much less than the team reading.
+        // Keep its estimate across splits and the other holders.
+        let cost = readingEvents() - groupStart, turnsRead = full;
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           const { items, statefulItems, abilities } = scout[pid];
@@ -5520,7 +5522,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           const { lastTurn: last = Infinity, firstHit = 1 } = refBase.moveInfoByPid.get(pid) || {};
           const end = last + 1 < full ? last + 1 : Infinity;
           const started = groups.length;
-          let cost = scoutCost, turnsRead = full;
           let union = task.union;
           const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
