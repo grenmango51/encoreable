@@ -6030,7 +6030,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        const maxima = nearbyHp(formatid, set, training, slot === spent?.slot ? Infinity : 12).filter(patch => {
+        const maxima = nearbyHp(formatid, set, training, 12).filter(patch => {
           const changed = { ...set, ...patch };
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
