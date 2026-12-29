@@ -12946,6 +12946,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // items. It must not displace a later, cheaper attacker's reading.
   const forTyped = preparationBudget(), forListener = preparationBudget();
   const forDiscount = preparationBudget(64);
+  // Cached Damage answers can finish more of a table than the
+  // original allowance. Reserve the later hits' branches and rows
+  // while charging all new simulator calls to the same probe cap.
+  const forCached = { branches: 64, rows: 16_000 };
   const forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget(), forFirstHit = preparationBudget();
   let abilityRows = 4000;
@@ -12985,9 +12989,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
-    // Once the table would have stopped on its old HP allowance,
-    // its extra rows must not consume the share of a later hit.
-    let saved = false;
+    let extended = false;
     let standing = null;
     if (!ev && !fixedDamage) {
       if (target.kn.known) {
@@ -13012,12 +13014,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // few branches. Charge that table separately so it cannot use
       // the last ordinary branches needed by a later, cheaper hit.
       // Discounts are a scheduling estimate only, never evidence.
-      if (saved > 0 && pending <= budget.branches && budget !== forDiscount) {
+      if (!extended && saved > 0 && pending <= budget.branches && budget !== forDiscount) {
         if (pending + budget.discount + saved > budget.branches) budget = forDiscount;
         else budget.discount += saved;
       }
-      if (pending > budget.branches) count('EV preparations over the branch budget before a batch');
-      else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > budget.rows) {
+      const room = extended ? forCached : budget;
+      if (pending > room.branches) count('EV preparations over the branch budget before a batch');
+      else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > room.rows) {
         count('EV preparations over the row budget before a batch');
       } else return true;
       budget.skipped = true;
@@ -13053,7 +13056,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           abilityRows--;
         } else if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
-          const room = saved ? forDiscount : budget;
+          const room = extended ? forCached : budget;
           if (!room.rows) {
             count('EV preparations over the row budget');
             throw UNRESOLVED_DRY;
@@ -13073,11 +13076,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit }, ctx, ({ branch, effect, hasEvent, watchEvent, assign }) => {
       if (effect !== branch.move) throw UNRESOLVED_DRY;
       if (!verifying) {
-        if (!budget.branches) {
+        const room = extended ? forCached : budget;
+        if (!room.branches) {
           count('EV preparations over the branch budget');
           throw UNRESOLVED_DRY;
         }
-        budget.branches--;
+        room.branches--;
         if (seen) for (const [j, [, id]] of assign.entries()) seen[j].add(id);
       }
       const item = holder >= 0 ? assign[holder][1] : null;
@@ -13093,7 +13097,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const probe = row => verifying || !knockout || !row.some(n => n >= enough);
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
-      if (!verifying && budget.reused > budget.probes) saved = true;
+      if (hasEvent && !verifying && budget.reused > budget.probes) extended = true;
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
@@ -13169,7 +13173,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (fixedDamage) return reader.fixedDamage(hit, aggregate.get(null));
-    const separate = budget.skipped || budget === forStanding || budget === forDiscount || hit.modifiedMove;
+    const separate = extended || budget.skipped || budget === forStanding || budget === forDiscount || hit.modifiedMove;
     const held = amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null;
     const original = byAbility?.size > 1 ? { amounts: byAbility, slot: prep.slots[ability] } : null;
     return reader.damage(hit, [input], ([value]) => {
