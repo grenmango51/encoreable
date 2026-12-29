@@ -4797,9 +4797,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        // Changing the item may undo the hit that gave the heal.
-        // Refit that hit before judging the new amount.
-        if (!trial || better(best.score, trial.score) && !(trial.score[0] === diff.turn && trial.score[1] < diff.index)) continue;
+        // A changed item can undo the hit behind the heal or a hit
+        // on an earlier turn. Leave an earlier recovery for the
+        // paired transfer fit below, and skip a worse heal here.
+        if (!trial || better(best.score, trial.score) &&
+            !(trial.score[0] === diff.turn && trial.score[1] < diff.index) &&
+            !(trial.score[0] < diff.turn && difference(trial).expected?.startsWith('|-damage|'))) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
@@ -7089,6 +7092,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             else lo = happiness + 1;
           }
         }
+      }
+      // A repeated hit can need an earlier roll to fit the last
+      // display. Try those dice before changing the teams.
+      if (guided && want[1] === '-damage' && !tagsOf(diff.expected).from && Number.isFinite(best.score[2]) &&
+          turns.slice(0, diff.turn).filter(lines => lines.some(l => l.startsWith(`|-damage|${want[2]}|`))).length >= 2) {
+        await otherRolls(best, trial => {
+          if (better(trial.score, next.score)) next = trial;
+          return further();
+        });
+        if (further() || done()) break experiments;
       }
       if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
