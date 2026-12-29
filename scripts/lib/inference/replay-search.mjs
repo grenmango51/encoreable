@@ -114,6 +114,14 @@ function searchContext(observed, unmasked) {
   // What one says as it leaves is as much of the order as the switch it belongs to.
   const difference = trial => {
     const d = unlike(trial), entry = d.index >= 0 && switchAfter(turns[d.turn] || [], d.index);
+    // Revealing a disguise just before announcing Z-Power is
+    // already the user's turn to move.
+    if (d.expected?.startsWith('|replace|') && opensMoveAct(d.actual)) {
+      const who = d.expected.split('|')[2], lines = turns[d.turn];
+      if (lines[d.index + 1] === `|-end|${who}|Illusion` && lines[d.index + 2] === `|-zpower|${who}`) {
+        return { ...d, expected: lines[d.index + 2] };
+      }
+    }
     if (!entry && !d.entry) return d;
     const [expected, actual] = [entry || d.expected, d.entry || d.actual];
     // Of one and the same switch, only one of the two was announced (a Natural Cure).
