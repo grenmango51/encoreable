@@ -6424,27 +6424,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         line.equal.now === line.equal.max && !lines.includes(line));
       const restore = async (trial, sets) => {
         let together = lines;
-        for (let i = 0; i < earlier.length && !done(); i++) {
+        const tried = new Set();
+        while (!done()) {
           const d = difference(trial), hit = read.lines.find(line => line.turn === d.turn && line.index === d.index);
-          const target = hit && earlier.find(line => line.slot === hit.slot);
-          if (!target || together.includes(target)) break;
+          // The changed maximum can also move an earlier recovery.
+          // In that case adjust the donor that supplied it.
+          const target = hit && (hit.slot === last.slot ? hit.shared?.dealt : earlier.find(line => line.slot === hit.slot));
+          if (!target?.slot || target === dealt || tried.has(target.slot)) break;
           const { slot } = target;
+          tried.add(slot);
           together = read.lines.filter(line => line.slot === slot || together.includes(line));
-          const candidates = [{}, ...nearby(target)];
-          if (!slot.pinned) {
-            const def = hit.hit?.reads[1], set = sets[slot.s][slot.i];
-            if (def?.slot === slot) for (const delta of [-1, 1, -2, 2, -4, 4]) {
-              candidates.push(heldSpread(model, set, def.stat, def.value + delta, [set.nature], training));
-            }
-          }
           let restored;
-          for (const patch of candidates) {
-            if (!patch || done()) continue;
-            const both = replace(sets, slot, patch);
+          for (const patch of [null, ...nearby(target)]) {
+            const both = patch ? replace(sets, slot, patch) : sets;
             restored = await testFit(model, { lines: together, jointRolls: true }, start, both, 'rolls');
             if (!restored) continue;
             if (reach(restored)) return true;
             if (better(restored.score, trial.score)) { sets = both; break; }
+            if (done()) break;
           }
           if (!restored || !better(restored.score, trial.score)) break;
           trial = restored;
