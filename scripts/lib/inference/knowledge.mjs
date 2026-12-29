@@ -1028,7 +1028,7 @@ const natureTableKey = tables => {
   if (!tables) return '';
   let key = natureTableKeys.get(tables);
   if (key === undefined) {
-    key = Object.keys(tables).sort().map(n => `${n}:${tables[n]}`).join(';');
+    key = Object.keys(tables).sort().map(n => `${n}:${tableSig(tables[n])}`).join(';');
     natureTableKeys.set(tables, key);
   }
   return key;
@@ -1047,7 +1047,7 @@ function tableSig(t) {
 
 export function speedOrderKey(o, byTurn = false) {
   const nature = o.tfByNature || o.tsByNature ? `|${natureTableKey(o.tfByNature)}|${natureTableKey(o.tsByNature)}` : '';
-  return `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${o.tf}|${o.ts}${nature}${byTurn ? `|${o.turn}` : ''}`;
+  return `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${tableSig(o.tf)}|${tableSig(o.ts)}${nature}${byTurn ? `|${o.turn}` : ''}`;
 }
 
 /**
@@ -1061,13 +1061,20 @@ export function speedOrderKey(o, byTurn = false) {
  * two lines that prove it. Returns whether anything went.
  */
 export function orderSpeeds(map, orders) {
+  const slicesCache = new Map();
   const slicesFor = (kn) => {
     if (!kn) return null;
-    if (!kn.natures) return kn.dom?.spe ? [{ sub: null, dom: kn.dom.spe, nat: kn.nature ? canonicalNatureName(kn.nature) : null }] : null;
-    const out = [];
-    for (const [nat, sub] of kn.natures) {
-      if (sub.keys.includes(1) && sub.dom.spe.includes(1)) out.push({ sub, dom: sub.dom.spe, nat });
+    if (slicesCache.has(kn)) return slicesCache.get(kn);
+    let out;
+    if (!kn.natures) {
+      out = kn.dom?.spe ? [{ sub: null, dom: kn.dom.spe, nat: kn.nature ? canonicalNatureName(kn.nature) : null }] : null;
+    } else {
+      out = [];
+      for (const [nat, sub] of kn.natures) {
+        if (sub.dom.spe.includes(1) && sub.keys.includes(1)) out.push({ sub, dom: sub.dom.spe, nat });
+      }
     }
+    slicesCache.set(kn, out);
     return out;
   };
   const tableFor = (nat, table, byNature) => (nat && byNature?.[nat]) || table;
@@ -1098,7 +1105,7 @@ export function orderSpeeds(map, orders) {
       for (let v = 0; v < SPAN; v++) {
         if (dom[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) { dom[v] = 0; any = true; subMoved = true; }
       }
-      if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); }
+      if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); slicesCache.delete(fKn); }
     }
   }
   for (let moved = true; moved;) {
@@ -1128,7 +1135,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] <= minSlow : t[v] < minSlow)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); }
+          if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); slicesCache.delete(fKn); }
         }
         for (const { sub, dom, nat } of sList) {
           const t = tableFor(nat, ts, tsByNature);
@@ -1136,7 +1143,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] >= maxFast : t[v] > maxFast)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(sKn); }
+          if (subMoved && sub) { tightenSingle(sub); touched.add(sKn); slicesCache.delete(sKn); }
         }
         continue;
       }
@@ -1211,7 +1218,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(aKn); }
+          if (subMoved && sub) { tightenSingle(sub); touched.add(aKn); slicesCache.delete(aKn); }
         }
       }
       for (let gb = 0; gb < groupsB.length; gb++) {
@@ -1222,7 +1229,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(bKn); }
+          if (subMoved && sub) { tightenSingle(sub); touched.add(bKn); slicesCache.delete(bKn); }
         }
       }
     }
