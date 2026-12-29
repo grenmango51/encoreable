@@ -772,7 +772,7 @@ function cut(rec, before, summaries) {
  * modifier in the Dex. Always use the actual level and starting forme. */
 function inputSpace(battle, rec, stat, formes = null) {
   const { pokemon: p, kn } = rec;
-  const species = p.species;
+  const species = formes && rec.startSpecies || p.species;
   const groups = new Map();
   for (const n of battle.dex.natures.all()) {
     const key = stat === n.plus ? '+' : stat === n.minus ? '-' : '=';
@@ -799,8 +799,8 @@ function inputSpace(battle, rec, stat, formes = null) {
         const input = iv + steps;
         if (byInput[input] === undefined || verify) {
           set.ivs[stat] = iv;
-          // Two natures can have identical Speed before a change and
-          // different Speeds afterwards. Group only equal whole rows.
+          // Two natures can have the same stat before a change and
+          // different values afterwards. Group only equal whole rows.
           const row = byForme && Array.from(byForme.keys(), valueFor);
           const key = row ? row.join() : valueFor(species);
           if (!values.has(key)) {
@@ -1747,7 +1747,7 @@ function supportDamage(axes, hpAlive, losses, link, ask) {
     const pos = i * width + j;
     if (tested[pos]) return true;
     tested[pos] = 1;
-    const row = ask([left.space.values[i], right?.space.values[j] ?? null], i);
+    const row = ask([left.values[i], right?.values[j] ?? null], i);
     if (!row) return false;
     link?.note(i, j, row);
     for (const n of row) {
@@ -1796,7 +1796,7 @@ function supportDamage(axes, hpAlive, losses, link, ask) {
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
-function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats, prepared = false }) {
+function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats, currentForme, prepared = false }) {
   const { battle, view, byPokemon, hpLine, events, tainted } = context;
   const unchanged = rec => !rec.pokemon.transformed && rec.pokemon.species === rec.startSpecies;
   // Knockouts have their own allowance so a new proof never displaces
@@ -1812,11 +1812,18 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
     const axes = [];
     for (const { rec, stat } of inputs) {
-      if (!unchanged(rec) || rec.unmapped.has(stat) || rec.deps[stat]) return;
-      const own = rec.pokemon.storedStats[stat];
-      if (own !== battle.statModify(rec.startSpecies.baseStats, rec.pokemon.set, stat)) return;
+      const p = rec.pokemon;
+      if (rec.unmapped.has(stat) || rec.deps[stat]) return;
+      if (!unchanged(rec) && !(target.kn.known && inputs.length === 1 && hit.source === p && currentForme?.(rec))) return;
+      const own = p.storedStats[stat];
+      if (own !== battle.statModify(p.species.baseStats, p.set, stat)) return;
       const space = spaceOf(rec, stat);
-      axes.push({ rec, stat, space, own: space.own ?? space.values.indexOf(own), alive: new Uint8Array(space.values.length) });
+      // The row index always describes the same starting investment.
+      // Only the value supplied to the hit follows the announced forme.
+      const values = p.species === space.species ? space.values : space.byForme?.get(p.species);
+      const index = space.own ?? values?.indexOf(own);
+      if (values?.[index] !== own) return;
+      axes.push({ rec, stat, space, values, own: index, alive: new Uint8Array(values.length) });
     }
     const size = axes.reduce((n, axis) => n * axis.alive.length, 1);
     if (!faint) {
@@ -1918,7 +1925,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
         for (let i = 0; i < size; i++) {
           const a = Math.floor(i / width), b = i % width;
           if ((axes[0].space.allowed && !axes[0].space.allowed[a]) || (axes[1]?.space.allowed && !axes[1].space.allowed[b])) continue;
-          const row = ask([axes[0].space.values[a], axes[1]?.space.values[b] ?? null]);
+          const row = ask([axes[0].values[a], axes[1]?.values[b] ?? null]);
           if (!row?.length) throw new Error('VERIFY_ROWS could not read a stored stat pair');
           for (const n of faint ? starts : row) {
             if (!losses.has(n) || faint && !row.some(amount => amount >= n)) continue;
@@ -2009,7 +2016,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
 
 // The live and shared readers express compatible losses in the same
 // coordinates: a simulator amount and all maximum indices that fit it.
-function keepDamageSupport(byStatSpace, { rec, stat, space, own }, { amounts, slot }, losses, starts, maxHP, ownHP) {
+function keepDamageSupport(byStatSpace, { rec, stat, space, own, values = space.values }, { amounts, slot }, losses, starts, maxHP, ownHP) {
   // A hit on the hidden holder also ties its item to every
   // maximum that can display this loss. The rolls in a Damage
   // event are already a union across all starting HP values.
@@ -2020,7 +2027,7 @@ function keepDamageSupport(byStatSpace, { rec, stat, space, own }, { amounts, sl
   for (const [id, rows] of amounts) {
     let mask = 0n, hp = 0n;
     const byStat = hpMasks && space.values.map(() => 0n);
-    for (const [i, value] of space.values.entries()) {
+    for (const [i, value] of values.entries()) {
       if (space.allowed && !space.allowed[i]) continue;
       for (const n of rows.get(value) || []) {
         if (starts ? n < min : !losses.has(n)) continue;
@@ -2324,7 +2331,7 @@ function equipmentReading(rec, axes, omitted, kind) {
   if (reading.link || reading.axes.length) return { ...reading, pairs: {} };
 }
 
-// A changed Speed needs an identified forme on this stay. On a
+// A changed stat needs an identified forme on this stay. On a
 // return, use only what the entrance itself shows. Never borrow the
 // last announcement for a transformation or an ambiguous replacement.
 function announcedFormes({ battle, view, byIdent, suggest }) {
@@ -2367,7 +2374,7 @@ function readTraining(context) {
   const spaceOf = (rec, stat) => {
     const key = rec.id + '|' + stat;
     if (!inputs.has(key)) {
-      const formes = stat === 'spe' ? changes.get(rec)?.map(x => x.forme).filter(Boolean) : null;
+      const formes = ['spe', 'atk', 'spa'].includes(stat) ? changes.get(rec)?.map(x => x.forme).filter(Boolean) : null;
       const space = inputSpace(battle, rec, stat, formes);
       // A pinned investment may leave several IVs. Start with all
       // and only the maxima those pairs produce.
@@ -2386,10 +2393,11 @@ function readTraining(context) {
   const links = context.suggest ? null : damageLinks();
   readHP(context, spaceOf, displaysFor);
   const spaces = new Map();
+  const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
+    changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
   const speedInputs = (rec, read, real) => {
     const p = rec.pokemon;
-    if (rec.unmapped.has('spe') || rec.deps.spe || p.transformed) return null;
-    if (p.species !== rec.startSpecies && changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme !== p.species) return null;
+    if (rec.unmapped.has('spe') || rec.deps.spe || !currentForme(rec)) return null;
     if (p.storedStats.spe !== battle.statModify(p.species.baseStats, p.set, 'spe')) return null;
     if (rec.kn.known) return { owner: rec.id, table: Float64Array.of(real), ownSpeed: real };
     if (!spaces.has(rec)) {
@@ -2438,7 +2446,11 @@ function readTraining(context) {
   });
   return {
     state,
-    spaceOf,
+    spaceOf(rec, stat) {
+      const space = spaceOf(rec, stat);
+      const values = space.byForme?.get(rec.pokemon.species);
+      return values && values !== space.values ? { ...space, values } : space;
+    },
     // getBestStat with unmodified=true reads each stat separately.
     // Sort each input by the simulator's getStat under each nature,
     // giving the winner the weakest possible untested competitors.
@@ -2599,7 +2611,7 @@ function readTraining(context) {
     repeatHit: context.suggest?.repeatHit,
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
-    damage: damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats }),
+    damage: damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats, currentForme }),
     preparedPair: !context.suggest && damageReader(context, spaceOf, displaysFor, chains, null, { prepared: true }),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),
