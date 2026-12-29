@@ -2803,6 +2803,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // before the next action on a turn whose move is still locked.
     const previousMove = got[1] === '-start' && turns[diff.turn]?.slice(0, diff.index).findLast(l => l.startsWith('|move|'));
     const duration = lock || previousMove && previousMove.startsWith('|move|' + got[2] + '|') && previousMove.endsWith('|[from] lockedmove');
+    let reordered;
     const changed = earlierHit || announcement(want[1]) !== announcement(got[1]);
     if (diff.turn > 1 && (duration || options.maxTrials == null && changed)) {
       const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn, duration);
@@ -2821,6 +2822,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (spared && better(spared.score, best.score)) { trial = spared; break; }
           }
         }
+        if (!reordered && trial && !opensMoveAct(diff.actual) && opensMoveAct(diff.expected) &&
+            level(trial.score, best.score) && opensMoveAct(difference(trial).actual)) reordered = trial;
         // A roll that leaves the right HP for a later heal can upset
         // recoil. An earlier recoil can depend on the HP of whoever
         // made the Substitute that broke, even after it was passed.
@@ -7229,6 +7232,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // Removing an early effect can uncover an order problem at
+      // the very same line. Keep the draw that restored the actions.
+      if (reordered && await tryOrder(reordered, true)) break experiments;
       // An optional move can make Showdown lower an IV used on this
       // hit. Try the opening spread without that move before changing it.
       if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
