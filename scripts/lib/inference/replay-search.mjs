@@ -21,7 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
-import { coveredHistory, fitHits, fittingRolls, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
+import { coveredHistory, fitHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -992,7 +992,9 @@ export async function statHints(trial, slots, channel, d) {
             else striking?.stats.push(read);
             const previous = readingSpeed;
             if (stat === 'spe') readingSpeed = true;
-            try { return base.call(this, stat, ...args); } finally { readingSpeed = previous; }
+            try {
+              return calculation ? readCalculation(this, base, read, args) : base.call(this, stat, ...args);
+            } finally { readingSpeed = previous; }
           };
         }
       }
@@ -4583,6 +4585,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return hit?.startsWith('|-damage|') && !tagsOf(hit).from;
     };
     const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
+    // A missing item announcement can follow a hit already matched
+    // without that item. Keep the item while fitting the hit again.
+    const fitItem = async (slot, item, base = best) => {
+      const trial = item && !done() && await test(replace(base.sets, slot, { item }), base);
+      if (!trial) return false;
+      if (better(trial.score, next.score)) next = trial;
+      if (!further() && readable(trial)) await solveHits(trial);
+      return further();
+    };
+    const occupy = async (base, slot, keep) => {
+      if (!slot || slot.pinned || !slot.items.length) return false;
+      const set = base.sets[slot.s][slot.i];
+      if (set.item) return false;
+      const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
+        !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+      return fitItem(slot, item, base);
+    };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
     // what its item or its ability spares it. Without the one it had, the hits before it
     // can need other stats. It can then uncover the same on the next one that move hit, or
@@ -4650,6 +4669,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         spared.push({ by, patch, trial });
       }
       for (const { by, patch, trial } of spared) {
+        // A protective item can be taken on an earlier hit. Keep it
+        // on the donor by filling the recipient's guessed empty slot.
+        const { expected, actual } = difference(trial);
+        if (patch.item && actual?.startsWith('|-item|') && !expected?.startsWith('|-item|') &&
+            shownBy(tagsOf(actual).of) === by && await occupy(trial, shownBy(actual.split('|')[2]), true)) return true;
         // The item that fitted an earlier order may be the one we
         // just replaced. Refit that order with the protection in place.
         let solved = trial;
@@ -4726,6 +4750,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // when the target's item is in plain view.
     const tryModified = async (base = best) => {
       const d = difference(base), got = String(d.actual).split('|');
+      // The move user's ability can suppress the user's item after
+      // the hit. Another holder's guessed item can hide the same line.
+      const user = base === best && want[1] === '-damage' && shownBy(want[2]);
+      if (user && !user.pinned && user.abilities.length) {
+        const set = base.sets[user.s][user.i], { dex } = validator;
+        if (set.item && tagsOf(d.expected).from === `item: ${set.item}` && dex.items.get(set.item).onAfterMoveSecondarySelf &&
+            dex.abilities.get(set.ability).onModifyMove) {
+          const other = got[1] === '-enditem' && shownBy(got[2]);
+          const sets = other && !other.pinned && other.items.length && base.sets[other.s][other.i].item === got[3] ?
+            replace(base.sets, other, { item: '' }) : base.sets;
+          const edits = user.abilities.filter(a => a !== set.ability).map(ability => replace(sets, user, { ability }));
+          if (await trySecondaries(base, edits)) return true;
+        }
+      }
       // A modifier of the move's priority can also change which
       // targets it reaches. An immunity may start with a hint.
       if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
@@ -4970,6 +5008,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return further();
     };
     const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
+    // A hit that left both participants on the same HP can tie
+    // their maxima together even before the first transfer.
+    const sharedEarlier = (lines, end) => {
+      const donor = end.last?.shared?.dealt;
+      return donor && lines.some(line => line.who === donor.who && line.equal?.who === end.who);
+    };
     // The first drain of a spread hit has no preceding donor. Fit its
     // roll on both holders before the later gains depend on that HP.
     const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
@@ -4977,6 +5021,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       line.startsWith('|move|') || line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).from === 'drain')?.startsWith('|-heal|');
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
+      // A later recovery can separate maxima that agreed on
+      // both the hit and its share.
+      if (want[1] === '-heal' && Number.isFinite(best.score[2]) && !done() &&
+          (tagsOf(diff.expected).of || lines.slice(0, diff.index).some(line => line.startsWith('|faint|') ||
+            line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).of))) {
+        const read = await hitsOf(best, diff), end = read.lines.at(-1);
+        if (end?.shared?.dealt?.equal || end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
+          await solveHits(best);
+          if (further() || done()) return true;
+        }
+      }
       if (!(giver || drain) || done()) return false;
       if (readable(best) && (moreDonors || lines[diff.index - 1]?.includes('|0 fnt') &&
           donorOf((await hitsOf(best, diff)).lines.at(-1)?.last)?.who)) {
@@ -6353,7 +6408,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // when each hit fits. Keep one roll for both HP changes before changing
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
-      const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
+      const end = read.lines.at(-1), after = end?.step && end.last?.ofRest;
+      const last = after ? end.last : end, shared = last?.shared || last?.step && last.last?.shared;
       // The preceding donor may have paid with all its remaining HP
       // too. Keep each of the gains on one recipient maximum.
       const previous = last?.ofRest && donorOf(last.last);
@@ -6366,11 +6422,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // the recipient heals again. Keep the rolls on both histories.
       const strike = last?.hit ? last : last?.step && read.lines.findLast(line =>
         line.slot === last.slot && (line.hit || line.shared || line.now === line.max));
-      const direct = !spent && !shared && !returned && strike?.hit?.roll &&
+      const direct = !after && !spent && !shared && !returned && strike?.hit?.roll &&
         (strike === last ? strike.last?.now === strike.max : strike.turn < last.turn) && strike.hit.reads[0]?.slot;
       const source = direct && read.lines.findLast(line => line.slot === direct &&
         (strike === last ? line.shared?.dealt?.slot === last.slot : line.shared?.dealt === strike));
-      const dealt = returned ? last.gift : spent ? last.left : source ? strike : shared?.dealt;
+      const dealt = returned ? last.gift : spent || after ? last.left : source ? strike : shared?.dealt;
       if (!dealt?.who || !last.slot) return;
       const holder = source || last;
       const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);
@@ -6388,7 +6444,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // both the damage shown and the HP the attacker carried on.
       const prior = source || spent || returned || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
-      if (!prior?.who && !moreDonors) return;
+      const equal = end.shared?.dealt?.equal || end.step && sharedEarlier(read.lines, end);
+      if (!prior?.who && !after && !equal && !moreDonors) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
       // A recovery between a hit and the knockout can obscure the
       // hit that set the donor's remaining HP. Follow the same HP
@@ -6405,31 +6462,52 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const sets = replace(from, slot, patch);
           const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
           if (trial && reach(trial) || done()) return true;
-          if (trial && ++trials >= 3) break;
+          if (trial && ++trials >= (after ? 6 : 3)) break;
         }
       };
-      if (!source) for (const { slot, who } of holders.values()) {
-        if (!slot || slot.pinned || slot.max) continue;
+      // A knockout gives what remained on the donor. The recipient
+      // can put every nearby donor maximum outside the observed
+      // recovery. Use the same amount table as the hit fit to skip
+      // directly to the nearest maxima that can print it.
+      const transfer = !after && spent && dealt.slot && read.hits.find(hit =>
+        hit.turn === last.turn && hit.index === last.index && hit.given?.slot === dealt.slot && hit.exact);
+      const available = transfer && transfer.exact.room(last.max);
+      const nearby = ({ slot, who }, limit = 12) => {
+        if (!slot || slot.pinned || slot.max) return [];
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        // A knockout gives what remained on the donor. The recipient
-        // can put every nearby donor maximum outside the observed
-        // recovery. Use the same amount table as the hit fit to skip
-        // directly to the nearest maxima that can print it.
-        const transfer = spent && slot === dealt.slot && read.hits.find(hit =>
-          hit.turn === last.turn && hit.index === last.index && hit.given?.slot === slot && hit.exact);
-        const room = transfer && transfer.exact.room(last.max);
-        const maxima = nearbyHp(formatid, set, training, room ? Infinity : 12).filter(patch => {
+        const room = slot === dealt.slot && available;
+        return nearbyHp(formatid, set, training, room ? Infinity : limit).filter(patch => {
           const changed = { ...set, ...patch }, max = hpAt(model, species, changed, changed.evs.hp);
           if (room && !transfer.exact.amounts(max / transfer.given.value).flat().some(n => n >= room[0] && n <= room[1])) return false;
           return !missed(max);
         });
+      };
+      // The final hit may have taken the donor's full HP. Try both
+      // maxima with the earlier rolls that still fit the recovery.
+      if ((after || equal) && dealt.slot) {
+        // Even a small difference in the share can put the donor
+        // well outside the nearest few maxima. Screen all of them
+        // against the rolls before sending a team to the simulator.
+        const donors = nearby(dealt, Infinity), self = nearby(last);
+        // The earlier equality can require a large simultaneous
+        // change. Start at the far end of the compatible interval.
+        if (equal && end.step) donors.reverse();
+        if (await tryPair(last.slot, self) || await tryPair(dealt.slot, donors)) return true;
+        for (const patch of self.slice(0, 3)) {
+          if (await tryPair(dealt.slot, donors, replace(start.sets, last.slot, patch))) return true;
+        }
+        return false;
+      }
+      for (const { slot, who } of holders.values()) {
+        if (!slot || slot.pinned || slot.max) continue;
+        const set = training.settled(start.sets[slot.s][slot.i]), maxima = nearby({ slot, who });
         if (await tryPair(slot, maxima.slice(0, 12))) return true;
         // The fit for the earlier hit can have lowered the donor's
         // defensive IV to match the display at the old maximum. With
         // less HP the same display can need the higher IV again.
         // Try it across the full range allowed by the transfer.
-        const defence = room && training.evs && defenceBefore(dealt);
+        const defence = available && slot === dealt.slot && training.evs && defenceBefore(dealt);
         if (defence?.slot === slot) {
           const { stat } = defence, iv = topIv(training, set, stat);
           if (iv > (set.ivs?.[stat] ?? training.ivCap) && await tryPair(slot, maxima.map(patch => ({
@@ -6445,7 +6523,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const target = start.sets[other.s][other.i];
           for (const delta of [-1, 1]) {
             const patch = heldSpread(model, target, defence.stat, defence.value + delta, [target.nature], training);
-            if (patch && await tryPair(slot, maxima, replace(start.sets, other, patch))) return true;
+            if (patch && await tryPair(slot, maxima.slice(0, 12), replace(start.sets, other, patch))) return true;
           }
         }
         // A small recoil can need both the lowest attack and a
@@ -7294,15 +7372,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (moves && moves.includes(got[4]) && moves.indexOf(want[4]) > 0 &&
             await tryChange(slot, { moves: [want[4], ...moves.filter(m => m !== want[4])] })) break experiments;
       }
-      // A missing item announcement can follow a hit already matched
-      // without that item. Keep the item while fitting the hit again.
-      const fitItem = async (slot, item) => {
-        const trial = item && !done() && await test(replace(best.sets, slot, { item }), best);
-        if (!trial) return false;
-        if (better(trial.score, next.score)) next = trial;
-        if (!further() && readable(trial)) await solveHits(trial);
-        return further();
-      };
       const source = tagsOf(String(diff.expected));
       const named = /^item: (.+)$/.exec(source.from)?.[1];
       if (named) {
@@ -7327,6 +7396,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (last?.hit?.reads[0]?.slot !== by) continue;
             const lines = read.lines.filter(line => line.who === last.who);
             if (await lowerForHits(trial, lines, last.hit.reads[1], Array.from({ length: 48 }, (_, i) => i + 1), true)) break experiments;
+            // An ally can reduce only the later hit. Try the restored
+            // item with each ally ability that changes this hit.
+            if (validator.format.gameType !== 'doubles' || !last.slot) continue;
+            const allies = slots.filter(slot => !slot.pinned && slot.s === last.slot.s && slot !== last.slot)
+              .map(slot => ({ slot, field: 'ability', names: slot.abilities.filter(a => a !== trial.sets[slot.s][slot.i].ability) }))
+              .filter(({ names }) => names.length);
+            if (!allies.length) continue;
+            const times = await timesOf(trial, allies, last.turn, at => at === last.hit.at);
+            for (const [k, rows] of times.entries()) for (const { weights } of rows) for (const ability of weights.keys()) {
+              if (await tryChange(allies[k].slot, { ability }, trial)) break experiments;
+            }
           }
         }
       }
@@ -7339,14 +7419,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const donor = got[1] === '-item' && want[1] !== '-item' && shownBy(tagsOf(diff.actual).of);
       const keep = donor && best.sets[donor.s][donor.i].boxes?.assumedItems?.includes(got[3]);
       const recipients = missing ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
-      for (const slot of recipients) {
-        if (!slot || slot.pinned || !slot.items.length) continue;
-        const set = best.sets[slot.s][slot.i];
-        if (set.item) continue;
-        const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
-          !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
-        if (await fitItem(slot, item)) break experiments;
-      }
+      for (const slot of recipients) if (await occupy(best, slot, keep)) break experiments;
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
@@ -7608,10 +7681,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
           }
         }
-        // The first hit can fit either category until a stat changes.
-        // On a repeat try the other category with its power adjusted too.
-        const repeated = `|move|${who}|${name}|${want[2]}`;
-        if (selected && !weatherAt(diff, turns, validator.dex) && turns.slice(0, diff.turn).some(lines => lines.some(line => line === repeated || line.startsWith(repeated + '|')))) {
+        // A stat change or a new target can distinguish two categories
+        // that fit the first hit. Adjust the power with the category.
+        const repeated = `|move|${who}|${name}|`;
+        if (selected && !weatherAt(diff, turns, validator.dex) && turns.slice(0, diff.turn).some(lines => lines.some(line => line.startsWith(repeated)))) {
           const index = set.moves.indexOf(selected);
           for (const patch of typed(slot)) {
             if (!patch.moves || validator.dex.moves.get(patch.moves[index]).category === validator.dex.moves.get(selected).category) continue;

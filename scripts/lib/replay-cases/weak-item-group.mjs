@@ -6,9 +6,10 @@ import { setsFromLog } from '../replay-source.mjs';
 
 export default async ({ played }) => {
   // A single broad group hides much of what the two hits say.
-  // Three very different Attack investments still give the same log.
-  const play = (item, atk, seed = 4) => played('gen9championsnationaldex', [
-    [{ species: 'Garchomp', ability: 'Rough Skin', item, nature: 'Jolly', evs: { def: 6, atk, spe: 32 }, moves: ['Outrage'] }],
+  // Both of the last two items to dominate the reading really do
+  // play, even with no Speed investment for one of them.
+  const play = (item, atk, seed = 4, spe = 32) => played('gen9championsnationaldex', [
+    [{ species: 'Garchomp', ability: 'Rough Skin', item, nature: 'Jolly', evs: { def: 6, atk, spe }, moves: ['Outrage'] }],
     [{ species: 'Mew', ability: 'Synchronize', item: 'Light Clay', nature: 'Jolly', evs: { hp: 32, def: 2, spe: 32 }, moves: ['Psyshock', 'Calm Mind'] }],
   ], ['team 1', 'team 1'], [['move 1', 'move 1']], 2, '1,2,3,' + seed);
   const game = play('Chesto Berry', 28);
@@ -18,7 +19,10 @@ export default async ({ played }) => {
   const p = result.pokemon.find(p => p.id === 'p1:0');
   const { items, classes } = result.equipment.get(p.id);
   assert.deepEqual(new Set(classes.flatMap(c => c.items)), new Set(items));
-  for (const other of [game, play('Dragon Fang', 0), play('Muscle Band', 13), play('Muscle Band', 28, 160)]) {
+  for (const other of [
+    game, play('Dragon Fang', 0), play('Muscle Band', 13), play('Muscle Band', 28, 160),
+    play('Shell Bell', 28), play('Choice Scarf', 28, 4, 0),
+  ]) {
     assert.deepEqual(battleLines(other.observed), battleLines(game.observed));
     const { evs, nature, item, ability } = other.sets[0][0];
     assert(p.contains(evs, nature));
@@ -32,5 +36,5 @@ export default async ({ played }) => {
   for (const item of ['Chesto Berry', 'Muscle Band']) {
     assert(!classes.some(c => c.items.includes(item) && containsSpread(c.knowledge, unguarded, 'Hasty')), item);
   }
-  assert(p.spreads < p.from / 4, String(p.spreads));
+  assert(p.spreads < 200_000_000, String(p.spreads));
 };
