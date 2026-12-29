@@ -5578,6 +5578,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     if (expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
       const open = fielded.filter(({ s, i }) => {
         const id = `p${s + 1}:${i}`;
+        // With both teams hidden, splitting one holder's items
+        // rarely suffices while the hit partner's items remain open.
+        if (!channel && !best.hitPartners?.get(id)?.some(other => !finalHidden[other]?.items)) return false;
         return finalHidden[id]?.items?.length > 8 && !stage2bComplete.has(id);
       }).sort((a, b) => {
         const spA = spreadsLeft(prunedBaseKn.get(`p${a.s + 1}:${a.i}`));
@@ -5587,7 +5590,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         return fullA - fullB || spB - spA;
       });
       const groupEvents = eventsNow(), groupStart = readingEvents();
-      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
+      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 2_500_000 : 400_000) * budgetScale);
       const withinGroups = () => Date.now() < deadline && readingEvents() < until;
       if (open.length && withinGroups()) {
         // Find stateful items the dry alternatives couldn't read. Missing
