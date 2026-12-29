@@ -5575,7 +5575,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // class leaves the whole spread domain open. Ask the same question
     // over groups instead, keeping the other hidden slots open. Only
     // intersect after a complete cover, including every ability.
-    if (expandedFormat(formatid) && channel && known?.[channel - 1]) {
+    if (expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
       const open = fielded.filter(({ s, i }) => {
         const id = `p${s + 1}:${i}`;
         return finalHidden[id]?.items?.length > 8 && !stage2bComplete.has(id);
