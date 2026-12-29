@@ -1147,7 +1147,7 @@ function withItems(trial, slots, item) {
     for (const { i } of own) team[i].item = item;
     return prefix + JSON.stringify({ ...player, team: Teams.pack(team) });
   });
-  return { built: { inputLog } };
+  return { built: { inputLog }, sources: slots, item };
 }
 
 // A new maximum can leave only one or two amounts for each earlier
@@ -1156,7 +1156,7 @@ function withItems(trial, slots, item) {
 export function withoutAttackingItems(trial, hits, maxima) {
   const sources = [...new Set(hits.filter(hit => maxima.has(hit.target)).map(hit => hit.raises?.slot))]
     .filter(slot => slot && !slot.pinned && slot.items.length && trial.sets[slot.s][slot.i].item);
-  if (sources.length > 1) return { ...withItems(trial, sources, ''), sources };
+  if (sources.length > 1) return withItems(trial, sources, '');
 }
 
 // The same for each of its hits, up to a turn or in that one alone.
@@ -4125,11 +4125,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = await test(bare, best);
           if (trial && better(trial.score, next.score)) next = trial;
           // The missing item can change the power of an earlier hit.
-          if (!further() && trial && readable(trial)) {
-            const model = new Battle({ formatid });
-            try { await refitBare(model, best, { ...withItems(best, holders, ''), sources: holders }); }
-            finally { model.destroy(); }
-          }
+          if (!further() && trial && readable(trial)) await refitHeld(holders, '');
           if (further()) return true;
         }
       }
@@ -4866,6 +4862,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
+        // A healing item that fits here can change how much the
+        // same recipient got from a different opponent earlier.
+        if (trial && trial.score[0] < diff.turn && from === 'drain') {
+          const earlier = difference(trial).expected;
+          if (earlier?.startsWith('|-heal|') && tagsOf(earlier).from === from && shownBy(earlier.split('|')[2]) === slot) {
+            if (await refitHeld([slot], item)) return true;
+            continue;
+          }
+        }
         // A changed item can undo the hit behind the heal or a hit
         // on an earlier turn. Leave an earlier recovery for the
         // paired transfer fit below, and skip a worse heal here.
@@ -4910,12 +4915,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // hit, so reread all the transfers before fitting their maxima.
       if (parseInt(got[3]) < parseInt(want[3])) {
         const holders = [...others.keys()].filter(slot => guessedHeal(slot, best.sets));
-        if (!holders.length) return false;
-        const model = new Battle({ formatid });
-        try {
-          await refitBare(model, best, { ...withItems(best, holders, ''), sources: holders });
-          return further();
-        } finally { model.destroy(); }
+        return holders.length ? refitHeld(holders, '') : false;
       }
       if (!(parseInt(got[3]) > parseInt(want[3]))) return false;
       for (const [slot, turn] of others) {
@@ -6047,14 +6047,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
     };
     // A guessed item can tie several HP changes together. Replay the
-    // same choices without it before refitting the hits and their rolls.
-    const refitBare = async (model, start, again, settings) => {
-      const bare = again.sources.reduce((sets, slot) => replace(sets, slot, { item: '' }), start.sets);
+    // same choices with the new items before fitting the hits and rolls.
+    const refitHeld = async (holders, item) => {
+      const model = new Battle({ formatid });
+      try {
+        await refitItems(model, best, withItems(best, holders, item));
+        return further();
+      } finally { model.destroy(); }
+    };
+    const refitItems = async (model, start, again, settings) => {
+      const changed = again.sources.reduce((sets, slot) => replace(sets, slot, { item: again.item }), start.sets);
       const other = await readHits(again, slots, turns, channel, difference(start));
-      const patches = fitHits(model, other.hits, bare, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+      const patches = fitHits(model, other.hits, changed, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
         health: true, ...settings, paces: other.paces, ranks: other.ranks, chains: other.chains, splits: other.splits });
-      const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), bare);
-      const played = await testFit(model, other, { ...start, sets: bare }, sets);
+      const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), changed);
+      const played = await testFit(model, other, { ...start, sets: changed }, sets);
       if (played && better(played.score, next.score)) next = played;
     };
     // `by` says how many times larger each hit gets with each of them.
@@ -6578,7 +6585,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         const again = options.solveFirst && !found.length && maxima.size && !done() && withoutAttackingItems(start, read.hits, maxima);
         if (again) {
-          await refitBare(model, start, again, { near: true, unshown, maxima });
+          await refitItems(model, start, again, { near: true, unshown, maxima });
           if (further() || done()) return;
         }
         // What each other item would have made of the hits. Those that do the same to every
