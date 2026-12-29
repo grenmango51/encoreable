@@ -8,7 +8,7 @@ import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
 import { oldDamageTurn, SWITCHES_TOGETHER } from '../older-logs.mjs';
 import { GIVES_ABILITY, unmaskIllusion } from '../protocol.mjs';
-import { trainingFor } from '../replay-teams.mjs';
+import { eventIVsWhenPlayed, trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { attachSpeed } from './speed.mjs';
 import { EV_INPUTS, evEvidence, trainingEvidence } from './evidence.mjs';
@@ -2935,6 +2935,38 @@ function intersectHits(kn, rec) {
   }
 }
 
+// A current-generation species with no earlier evolution, transfer
+// or other move source can require an event even with no moves known.
+// Ask the validator about each IV separately on every such event.
+// A union per stat deliberately allows mixes of different events.
+function eventInputs(validator, set) {
+  const { dex } = validator;
+  const species = dex.species.get(set.species);
+  if (species.gen !== dex.gen || species.prevo || species.battleOnly) return;
+  const data = validator.getEventOnlyData(species);
+  if (!data || data.species.prevo || data.species.gen !== dex.gen) return;
+  for (const form of new Set([species, data.species])) {
+    const sources = dex.species.getLearnsetData(form.id);
+    if (sources.pokemonGoData || sources.encounters?.length ||
+        Object.values(sources.learnset || {}).some(list => list.some(s => !/^9[MLS]/.test(s)))) return;
+  }
+  // Use the most permissive level, no claimed Hidden Power type
+  // and a fresh set for each call. validateEvent may fill fields.
+  const masks = statsWith(() => 0);
+  for (const event of data.eventData) {
+    if (event.generation !== dex.gen || !STAT_IDS.every(s => valid(event.ivs?.[s], 31))) return;
+    const accepts = ivs => !validator.validateEvent({
+      species: species.name, ability: species.abilities[0], moves: [], ivs,
+      gender: event.gender, shiny: event.shiny === true, level: 100,
+    }, validator.allSources(species), event, data.species);
+    if (!accepts({ ...event.ivs })) return;
+    for (const s of STAT_IDS) {
+      for (let iv = 0; iv <= 31; iv++) if (accepts({ ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
+    }
+  }
+  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return masks;
+}
+
 export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
   const { formatid, known, observed, channel, pin } = options;
   const { built, picks, sets, work } = playback;
@@ -3005,6 +3037,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   }
   if (!complete) uncertain(0, 'Stat evidence', 'the replay was only partially reconstructed');
   const read = complete && beforeTurn > 0;
+  const date = Date.parse(options.battleDate ?? battleDateOf(observed));
   // Only trainingEvidence follows public replacements. A refutation
   // also needs every entrance settled through the end of the replay.
   if (read && fielded.length && beforeTurn === Infinity && !replaced.length) {
@@ -3040,7 +3073,6 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   let events = [];
   if (read && !issues.length && built.inputLog.some(line => /^>p[12] /.test(line))) {
     const covered = new Set();
-    const date = Date.parse(options.battleDate ?? battleDateOf(observed));
     const sideSlots = date < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
       readTraining: context => readTraining({ ...context, covered, sideSlots, date, summaries,
@@ -3092,6 +3124,24 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       }
     } else {
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
+    }
+  }
+  if (read && !issues.length && beforeTurn === Infinity && !possible.size && !replaced.length && !pin &&
+      dex.gen === 9 && Number.isFinite(date) && validator.ruleTable.has('obtainablemisc') &&
+      eventIVsWhenPlayed(formatid, date, observed) === formatid) {
+    for (const rec of units) {
+      const { id, kn, used, set, side } = rec;
+      if (kn.known || !seen.has(id) || set.boxes?.species === 'assumed') continue;
+      const preview = '|poke|' + side + '|';
+      if (!observed.some(l => l.startsWith(preview) && toID(l.slice(preview.length).split(/[,|]/)[0]) === toID(used.species))) continue;
+      const masks = eventInputs(validator, used);
+      if (!masks) continue;
+      const before = lastSummary(kn, summaries);
+      intersectEVs(kn, { pairs: statsWith(s => Array(kn.cap + 1).fill(masks[s] >>> 0)), conditional: {} });
+      const change = cut(rec, before, summaries);
+      if (STAT_IDS.some(s => change.ivs[s]?.count !== before.ivs[s]?.count)) {
+        events.push({ turn: 0, what: `${rec.name}'s event IVs`, cuts: [change] });
+      }
     }
   }
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {
