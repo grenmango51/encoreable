@@ -13190,16 +13190,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const fail = () => { throw UNRESOLVED_DRY; };
     // A handler need not read either HP field on every branch. Within
     // this assignment, amount and chance face, vary only inputs the
-    // event actually used. Charge every start to the original budget.
+    // event actually used. A cached answer costs no new Damage event.
+    // Keep the full preflight price and the shared reader's event cap.
     let chance, flipped, readsHP, readsMax, probing;
     const restore = snapshot(battle);
     const query = (amount, max, hp, face, cache) => {
-      if (!verifying) {
+      const prior = hp > 0 && (cache.get(null) || cache.get(hp));
+      if (!verifying && (ev || !prior)) {
         if (!budget.probes) exhausted();
         if (ev && state.overBudget()) fail();
         budget.probes--;
       }
-      const prior = hp > 0 && (cache.get(null) || cache.get(hp));
       if (prior) {
         count('EV Damage events reused');
         if (!VERIFY_ROWS && !verifying) return prior.flipped;
