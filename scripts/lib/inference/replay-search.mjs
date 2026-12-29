@@ -7315,10 +7315,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A guessed item can change what weather the user sees when
       // preparing a move, or reactivate its ability as it leaves.
-      const preparing = want[1] === '-anim' && got[1] !== '-anim' &&
+      const missedPreparation = want[1] === '-anim' && got[1] !== '-anim' &&
         turns[diff.turn][diff.index - 1]?.startsWith(`|-prepare|${want[2]}|`);
       const leaving = want[1] === 'switch' && got[1] === '-activate' && want[2].slice(0, 3) === got[2].slice(0, 3);
-      if (preparing || leaving) {
+      if (missedPreparation || leaving) {
         const user = shownBy(leaving ? got[2] : want[2]);
         const item = user?.items.length && !user.pinned && best.sets[user.s][user.i].item;
         if (item && (!leaving || validator.dex.items.get(item).onEnd)) {
