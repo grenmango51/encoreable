@@ -6763,7 +6763,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // A pure change to the ratio cannot change the result the
           // simulator was already given. A direct item lookup or any
           // other callback still brings this assignment into the table.
-          if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && meta?.pureRatio) {
+          if (name === 'onModifyCritRatio' && meta?.pureRatio) {
             discount?.add(id);
             count('EV isolated ratio listeners skipped');
             return 0;
@@ -6809,7 +6809,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (conds.length && conds.some(c => {
         const cfn = c?.[name];
         if (cfn == null) return false;
-        if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && typeof cfn === 'function' && getFnMeta(cfn).pureRatio) return false;
+        // A move can already carry its critical result before the
+        // draw would be made. isolatedListeners accepts this callback
+        // only with a boolean willCrit on every path and no other listener.
+        if (name === 'onModifyCritRatio' && typeof cfn === 'function' && getFnMeta(cfn).pureRatio) {
+          const seen = types?.get(name);
+          if (forPrepared?.fixedCrit || (seen?.size && !seen.has(null))) return false;
+        }
         const cm = getCondMeta(c);
         if (forPrepared && name === 'onBeforeMove' && cm.pureBeforeMoveVeto) return false;
         if (cm.publicStart && !p.volatiles?.[c.id]) return false;
