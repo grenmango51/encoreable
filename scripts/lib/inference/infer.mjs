@@ -5606,13 +5606,32 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
         const split = pool => [0, 1].map(parity => ({ pool: pool.filter((_, n) => n % 2 === parity) }));
-        const refine = [], extra = [];
-        targets: while (agenda.length || refine.length || extra.length) {
+        const refine = [], extra = [], unfinished = agenda.slice();
+        // Keep the classes already narrower than half the holder's
+        // spreads. Ask about each remaining item with every ability,
+        // reading individual natures only after the faster passes.
+        const finish = ({ s, i, pid, abilities }, natures = false) => {
+          const cutoff = spreadsLeft(prunedBaseKn.get(pid)) / 2;
+          const classes = equipClasses.get(pid) || [];
+          const broad = classes.filter(c => spreadsLeft(c.knowledge) >= cutoff);
+          const items = new Set(broad.flatMap(c => c.items));
+          if (!items.size || items.size > (natures ? MAX_EQUIP_CLASSES : 2)) return;
+          if (natures && broad.length === classes.length) return;
+          let union;
+          for (const c of classes) if (!broad.includes(c)) {
+            if (!union) union = cloneOneKn(c.knowledge);
+            else uniteKnowledge(union, c.knowledge);
+          }
+          const groups = [...items].map(item => ({ item }));
+          return { s, i, pid, abilities, groups, union, natures };
+        };
+        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length)) {
           // A holder can enter and leave without taking or dealing a
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift();
+          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), true);
+          if (!task) continue;
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
@@ -5652,7 +5671,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
-              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
+              hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ, naturePasses: !!task.natures,
             });
             cost += readingEvents() - began;
             turnsRead += Math.min(beforeTurn, full);
@@ -5718,17 +5737,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             // of the uncertainty. Read those with fixed items, keeping
             // every other class in the cover, including unread ones.
             if (task.retry && next.left * 2 >= before && withinGroups()) {
-              const classes = equipClasses.get(pid) || [];
-              const broad = classes.filter(c => spreadsLeft(c.knowledge) * 2 >= before);
-              const items = new Set(broad.flatMap(c => c.items));
-              if (items.size && items.size <= 2) {
-                let rest;
-                for (const c of classes) if (!broad.includes(c)) {
-                  if (!rest) rest = cloneOneKn(c.knowledge);
-                  else uniteKnowledge(rest, c.knowledge);
-                }
-                extra.push({ s, i, pid, abilities, groups: [...items].map(item => ({ item })), union: rest });
-              }
+              const last = finish(task);
+              if (last) extra.push(last);
             }
             continue;
           }
