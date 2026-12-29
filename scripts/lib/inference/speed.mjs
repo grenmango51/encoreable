@@ -1779,7 +1779,7 @@ export function attachSpeed(battle, {
    * simulator's speeds at that sort, so Trick Room's reversal, Tailwind,
    * paralysis and boosts are already in them. Returns whether anything went.
    */
-  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }, beforeChange) {
+  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }, beforeChange, natureCache = null) {
     let moved = false;
     const drop = (rec, v) => {
       if (!moved) beforeChange?.();
@@ -1801,38 +1801,78 @@ export function attachSpeed(battle, {
     }
     const multiFast = fast.kn.natures && !fast.kn.nature && tfByNature;
     const multiSlow = slow.kn.natures && !slow.kn.nature && tsByNature;
+    // Both sides multi-nature: neither flat domain can be narrowed here
+    // (orderSpeeds narrows each nature slice afterward).
+    if (multiFast && multiSlow) return false;
     const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);
     const slowNat = slow.kn.nature && canonicalNatureName(slow.kn.nature);
     const tFast = (fastNat && tfByNature?.[fastNat]) || tf;
     const tSlow = (slowNat && tsByNature?.[slowNat]) || ts;
-    let maxFast = -Infinity;
-    let minSlow = Infinity;
-    if (multiFast) {
-      for (const [n, sub] of fast.kn.natures) {
-        if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
-        const t = tfByNature[n];
-        if (!t) continue;
-        for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) maxFast = Math.max(maxFast, t[v]);
+    const liveNaturesOf = (rec) => {
+      if (natureCache) {
+        let list = natureCache.live.get(rec);
+        if (list) return list;
+        list = [];
+        for (const [n, sub] of rec.kn.natures) {
+          if (sub.dom.spe.includes(1) && sub.keys.includes(1)) list.push([n, sub.dom.spe]);
+        }
+        natureCache.live.set(rec, list);
+        return list;
       }
-    } else {
-      for (let v = 0; v < fast.flat.spe.length; v++) if (fast.flat.spe[v]) maxFast = Math.max(maxFast, tFast[v]);
-    }
-    if (multiSlow) {
-      for (const [n, sub] of slow.kn.natures) {
-        if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
-        const t = tsByNature[n];
-        if (!t) continue;
-        for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) minSlow = Math.min(minSlow, t[v]);
+      const list = [];
+      for (const [n, sub] of rec.kn.natures) {
+        if (sub.dom.spe.includes(1) && sub.keys.includes(1)) list.push([n, sub.dom.spe]);
       }
-    } else {
-      for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v]) minSlow = Math.min(minSlow, tSlow[v]);
-    }
+      return list;
+    };
     if (!multiFast) {
+      let minSlow = Infinity;
+      if (multiSlow) {
+        let byTable = natureCache?.min.get(slow);
+        if (byTable?.has(tsByNature)) {
+          minSlow = byTable.get(tsByNature);
+        } else {
+          const live = liveNaturesOf(slow);
+          for (let i = 0; i < live.length; i++) {
+            const t = tsByNature[live[i][0]];
+            if (!t) continue;
+            const dom = live[i][1];
+            for (let v = 0; v < SPAN; v++) if (dom[v] && t[v] < minSlow) minSlow = t[v];
+          }
+          if (natureCache) {
+            if (!byTable) { byTable = new Map(); natureCache.min.set(slow, byTable); }
+            byTable.set(tsByNature, minSlow);
+          }
+        }
+      } else {
+        for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v] && tSlow[v] < minSlow) minSlow = tSlow[v];
+      }
       for (let v = 0; v < fast.flat.spe.length; v++) {
         if (fast.flat.spe[v] && outOfOrder(tFast[v], minSlow, strict)) drop(fast, v);
       }
     }
     if (!multiSlow) {
+      let maxFast = -Infinity;
+      if (multiFast) {
+        let byTable = natureCache?.max.get(fast);
+        if (byTable?.has(tfByNature)) {
+          maxFast = byTable.get(tfByNature);
+        } else {
+          const live = liveNaturesOf(fast);
+          for (let i = 0; i < live.length; i++) {
+            const t = tfByNature[live[i][0]];
+            if (!t) continue;
+            const dom = live[i][1];
+            for (let v = 0; v < SPAN; v++) if (dom[v] && t[v] > maxFast) maxFast = t[v];
+          }
+          if (natureCache) {
+            if (!byTable) { byTable = new Map(); natureCache.max.set(fast, byTable); }
+            byTable.set(tfByNature, maxFast);
+          }
+        }
+      } else {
+        for (let v = 0; v < fast.flat.spe.length; v++) if (fast.flat.spe[v] && tFast[v] > maxFast) maxFast = tFast[v];
+      }
       for (let v = 0; v < slow.flat.spe.length; v++) {
         if (slow.flat.spe[v] && outOfOrder(maxFast, tSlow[v], strict)) drop(slow, v);
       }
@@ -2008,12 +2048,15 @@ export function attachSpeed(battle, {
     for (const { rec, speed, byItem, classOf } of domains.values()) {
       keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)));
     }
+    // `rec.kn.natures` is immutable during applySpeed; cache each Pokemon's
+    // live nature list and per-table speed extrema across all rules.
+    const natureCache = { live: new Map(), max: new Map(), min: new Map() };
     for (const rule of rules) {
       // Counting all spreads and collecting the two grids costs far
       // more than applying an order. Only measure when the rule drops a
       // Speed, immediately before its first change to either participant.
       let before;
-      bound(rule, record ? () => { before = [measure(rule.fast), measure(rule.slow)]; } : null);
+      bound(rule, record ? () => { before = [measure(rule.fast), measure(rule.slow)]; } : null, natureCache);
       state.watchReal?.(`the order ${rule.what || ''} (turn ${rule.turn})`);
       if (before) {
         const cuts = [cutOf(rule.fast, before[0]), cutOf(rule.slow, before[1])].filter(Boolean);
@@ -2025,7 +2068,7 @@ export function attachSpeed(battle, {
     if (speedInputs) {
       // These indices are distinct stored Speed values. No Champion-style
       // nature or budget table is involved in propagating their bounds.
-      while (rules.some(rule => bound(rule))) { /* each pass drops at least one value */ }
+      while (rules.some(rule => bound(rule, null, natureCache))) { /* each pass drops at least one value */ }
       if (before) {
         const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
         if (cuts.length) events.push({ turn: battle.turn, what: 'the speed orders together', cuts });

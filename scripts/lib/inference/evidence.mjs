@@ -192,6 +192,33 @@ const hiddenInForce = [];
 // Reads of a Pokemon's item or ability made here, not by the simulator: never
 // counted as the simulator asking it (`attachInference`'s read watch).
 let ownReads = 0;
+const ownReadItem = p => { ownReads++; try { return p.item; } finally { ownReads--; } };
+const ownReadAbility = p => { ownReads++; try { return p.ability; } finally { ownReads--; } };
+// Speed tables from speed.mjs are immutable Float64Arrays shared across
+// natures that have the same Speed modifier. Convert each table to a plain
+// Array once and reuse the packed nature map so result() avoids allocating
+// 25 fresh copies per speed order and downstream WeakMap caches stay warm.
+const PACKED_SPEED_TABLE = new WeakMap();
+const packSpeedTable = t => {
+  if (!t || typeof t !== 'object') return t;
+  let arr = PACKED_SPEED_TABLE.get(t);
+  if (!arr) {
+    arr = Array.from(t);
+    PACKED_SPEED_TABLE.set(t, arr);
+  }
+  return arr;
+};
+const PACKED_NATURE_TABLES = new WeakMap();
+const packNatureTables = by => {
+  if (!by) return undefined;
+  let packed = PACKED_NATURE_TABLES.get(by);
+  if (!packed) {
+    packed = {};
+    for (const n in by) packed[n] = packSpeedTable(by[n]);
+    PACKED_NATURE_TABLES.set(by, packed);
+  }
+  return packed;
+};
 // Where this program's own modules are (`scripts/lib/`): a read made there is
 // not the simulator's. Null unless this module's own stack frames name it
 // there (a bundle names another place, or a made-up one).
@@ -3292,6 +3319,17 @@ function precedingGroups(rec, aliveGroups, { change, token, survived, track, ful
       if (seenHi) seen[32] = 1;
     }
   } else {
+    let allowLo = 0xffffffff >>> 0;
+    let allowHi = 1;
+    if (viaAllow) {
+      allowLo = 0;
+      allowHi = 0;
+      for (let v = 0; v < 32; v++) if (viaAllow[v]) allowLo |= (1 << v);
+      if (viaAllow[32]) allowHi = 1;
+    }
+    let seenLo = 0;
+    let seenHi = 0;
+    const useGroups = !change.dealtOk && !follows && !byKey;
     for (let gi = 0; gi < aliveGroups.length; gi++) {
       const a = aliveGroups[gi];
       const p = a.src.parent;
@@ -3362,20 +3400,44 @@ function precedingGroups(rec, aliveGroups, { change, token, survived, track, ful
             const g = gk * HP_BITS + h;
             const fatal = fatalOf?.get(g);
             const row = rowOf(g);
-            const { after, at } = row.pairs(fatal);
-            for (let j = 0; j < after.length; j++) {
-              if (fatal && !fatal[j]) continue;
-              const h2 = fatal ? 1 : after[j];
-              const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
-              if (!mx) continue;
-              const v = at[j];
-              if (viaAllow && !viaAllow[v]) continue;
-              if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
-              if (follows && !maskHas(mx, v)) continue;
-              m = maskOr(m, follows ? maskBit(v) : mx);
-              if (vs) vs.add(v);
-              if (seen) seen[v] = 1;
-              else if (!vs && m === full) break;
+            if (!fatal && useGroups) {
+              const words = row.groups;
+              if (seen) {
+                for (let j = 0; j < words.length; j += 2) {
+                  const h2 = words[j] >>> 1;
+                  const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                  if (!mx) continue;
+                  const lo = words[j + 1] & allowLo;
+                  const hi = words[j] & 1 & allowHi;
+                  if (lo | hi) { m = maskOr(m, mx); seenLo |= lo; seenHi |= hi; }
+                }
+              } else {
+                for (let j = 0; j < words.length; j += 2) {
+                  const h2 = words[j] >>> 1;
+                  const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                  if (!mx) continue;
+                  if ((words[j + 1] & allowLo) | (words[j] & 1 & allowHi)) {
+                    m = maskOr(m, mx);
+                    if (m === full) break;
+                  }
+                }
+              }
+            } else {
+              const { after, at } = row.pairs(fatal);
+              for (let j = 0; j < after.length; j++) {
+                if (fatal && !fatal[j]) continue;
+                const h2 = fatal ? 1 : after[j];
+                const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                if (!mx) continue;
+                const v = at[j];
+                if (viaAllow && !viaAllow[v]) continue;
+                if (change.dealtOk && !change.dealtOk.has(v * HP_BITS + h - h2)) continue;
+                if (follows && !maskHas(mx, v)) continue;
+                m = maskOr(m, follows ? maskBit(v) : mx);
+                if (vs) vs.add(v);
+                if (seen) seen[v] = 1;
+                else if (!vs && m === full) break;
+              }
             }
           }
           if (m) keep.set(h, m);
@@ -3391,6 +3453,10 @@ function precedingGroups(rec, aliveGroups, { change, token, survived, track, ful
           for (let j = 0; j < ks.length; j++) byKey.set(ks[j], had.vs);
         }
       }
+    }
+    if (seen) {
+      if (seenLo) for (let v = 0; v < 32; v++) if (seenLo & (1 << v)) seen[v] = 1;
+      if (seenHi) seen[32] = 1;
     }
   }
   return prevGroups;
@@ -4041,6 +4107,17 @@ function backward(recs, options) {
           alive = expandBackward(aliveGroups, track, full);
           aliveGroups = null;
         }
+        const useGroups = !change.dealtOk && !held && !follows && !byKey;
+        let aLo = 0xffffffff >>> 0;
+        let aHi = 1;
+        if (useGroups && viaAllow) {
+          aLo = 0;
+          aHi = 0;
+          for (let v = 0; v < 32; v++) if (viaAllow[v]) aLo |= (1 << v);
+          if (viaAllow[32]) aHi = 1;
+        }
+        let seenLo = 0;
+        let seenHi = 0;
         for (const [k, hs] of pre) {
           const later = alive.get(k);
           if (!later || !dimAllowed(change, k)) continue;
@@ -4174,32 +4251,26 @@ function backward(recs, options) {
               const g = gk * HP_BITS + h;
               const fatal = fatalOf?.get(g);
               const row = rowOf(g);
-              if (replay && !fatal && !change.dealtOk && !held && !follows && !vs && !track) {
+              if (!fatal && useGroups) {
                 const words = row.groups;
-                let aLo = 0xffffffff >>> 0;
-                let aHi = 1;
-                if (viaAllow) {
-                  aLo = 0; aHi = 0;
-                  for (let v = 0; v < 32; v++) if (viaAllow[v]) aLo |= (1 << v);
-                  if (viaAllow[32]) aHi = 1;
-                }
                 if (seen) {
-                  let sLo = 0;
-                  let sHi = 0;
                   for (let j = 0; j < words.length; j += 2) {
                     const h2 = words[j] >>> 1;
-                    if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
+                    const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                    if (!mx) continue;
                     const lo = words[j + 1] & aLo;
                     const hi = words[j] & 1 & aHi;
-                    if (lo | hi) { m = full; sLo |= lo; sHi |= hi; }
+                    if (lo | hi) { m = maskOr(m, mx); seenLo |= lo; seenHi |= hi; }
                   }
-                  if (sLo) for (let v = 0; v < 32; v++) if (sLo & (1 << v)) seen[v] = 1;
-                  if (sHi) seen[32] = 1;
                 } else {
                   for (let j = 0; j < words.length; j += 2) {
                     const h2 = words[j] >>> 1;
-                    if (!(h2 <= M + 1 ? byHp[h2] : later.get(h2))) continue;
-                    if ((words[j + 1] & aLo) | (words[j] & 1 & aHi)) { m = full; break; }
+                    const mx = h2 <= M + 1 ? byHp[h2] : later.get(h2);
+                    if (!mx) continue;
+                    if ((words[j + 1] & aLo) | (words[j] & 1 & aHi)) {
+                      m = maskOr(m, mx);
+                      if (m === full) break;
+                    }
                   }
                 }
               } else {
@@ -4230,6 +4301,10 @@ function backward(recs, options) {
             if (byKey) byKey.set(k, vs);
             if (extraByKey) extraByKey.set(k, extraVs);
           }
+        }
+        if (seen) {
+          if (seenLo) for (let v = 0; v < 32; v++) if (seenLo & (1 << v)) seen[v] = 1;
+          if (seenHi) seen[32] = 1;
         }
       }
       if (byKey && tie(rec, tied, byKey)) moved = true;
@@ -6366,7 +6441,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (watching) {
             const active = battle.getAllActive();
             for (const q of active) asked(q, '#ability:neutralizinggas');
-            own = !!(this.transformed || this.volatiles['gastroacid'] || active.some(q => q.ability === 'neutralizinggas'));
+            own = !!(this.transformed || this.volatiles['gastroacid'] || active.some(q => ownReadAbility(q) === 'neutralizinggas'));
             if (own) asked(this, '#ability:*');
           }
           dispatching++;
@@ -6593,9 +6668,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const freshVolatile = (slot, id, mode) => {
     const actor = mode?.source;
     if (!actor || slot.kind !== 'item' || slot.rec.pokemon !== actor || !id) return;
-    if (actor.volatiles[id] && actor.item !== id) return;
+    const curItem = ownReadItem(actor);
+    if (actor.volatiles[id] && curItem !== id) return;
     const { effect, conds, unknownCond } = infoOf(slot.kind, id);
-    if (unknownCond || conds.length !== 1 || (actor.volatiles[conds[0].id] && actor.item !== conds[0].id)) return;
+    if (unknownCond || conds.length !== 1 || (actor.volatiles[conds[0].id] && curItem !== conds[0].id)) return;
     // The item's only handler can add this condition during this hit.
     // Replaying the whole move reaches that handler under the item.
     const primary = /^\s*onSourceTryPrimaryHit\s*\(\s*\w+\s*,\s*(\w+)\b[^)]*\)\s*\{[^{}]*\{\s*\1\.addVolatile\(\s*['"]([^'"]+)['"]\s*\)\s*;?\s*\}\s*\}$/;
@@ -7501,13 +7577,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return out;
   }
 
-  const sameSnap = items => items.every(([p, s]) => p.item === s.item
-    && p.lastItem === s.lastItem
-    && p.usedItemThisTurn === s.usedItemThisTurn
-    && p.ateBerry === s.ateBerry
-    && serState(p.itemState) === serState(s.itemState)
-    && serState(p.volatiles) === serState(s.volatiles)
-    && serState(p.abilityState) === serState(s.abilityState));
+  const sameSnap = items => {
+    ownReads++;
+    try {
+      return items.every(([p, s]) => p.item === s.item
+        && p.lastItem === s.lastItem
+        && p.usedItemThisTurn === s.usedItemThisTurn
+        && p.ateBerry === s.ateBerry
+        && serState(p.itemState) === serState(s.itemState)
+        && serState(p.volatiles) === serState(s.volatiles)
+        && serState(p.abilityState) === serState(s.abilityState));
+    } finally {
+      ownReads--;
+    }
+  };
 
   function buildHitSig(source, target, hit, maskedSlots = null) {
     const post = snapItems([source, target]);
@@ -8124,7 +8207,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Any Pokemon's, not only the user's or the target's: a third one's
       // ability can decide the weather Weather Ball is readied in.
       // Also the one that the move used up before it hit (Natural Gift): nobody holds it any more.
-      const preparedBy = [...prepLooked?.unshown || [], ...liveSlots()].find(slot => [...slot.ids, toID(slot.kind === 'item' ? slot.rec.pokemon.item : slot.rec.pokemon.ability)]
+      const preparedBy = [...prepLooked?.unshown || [], ...liveSlots()].find(slot => [...slot.ids, toID(slot.kind === 'item' ? ownReadItem(slot.rec.pokemon) : ownReadAbility(slot.rec.pokemon))]
         .some(id => bearing(slot, id, readied, true)));
       if (preparedBy) {
         hit.supported = false;
@@ -8135,7 +8218,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         count(`hits an unshown ${preparedBy.kind} could have readied otherwise`);
         if (HIDDEN_DEBUG) {
           const names = [...(readied.get(preparedBy.rec.pokemon) || [])];
-          const by = [...preparedBy.ids, toID(preparedBy.kind === 'item' ? preparedBy.rec.pokemon.item : preparedBy.rec.pokemon.ability)]
+          const by = [...preparedBy.ids, toID(preparedBy.kind === 'item' ? ownReadItem(preparedBy.rec.pokemon) : ownReadAbility(preparedBy.rec.pokemon))]
             .filter(id => id && bearing(preparedBy, id, readied, true))
             .map(id => `${id}(${names.filter(n => infoOf(preparedBy.kind, id).effect[n] != null).join(',')})`);
           process.stderr.write(`[readied] ${hit.clone?.name} ${preparedBy.rec.id} ${preparedBy.kind}: ${by.join(' ')}\n`);
@@ -8333,7 +8416,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const slot of hit.liveAt) {
           for (const id of slot.ids) {
             if (hasItemClause && slot.kind === 'item' && id
-              && hit.liveAt.some(s2 => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && s2.rec.pokemon.item === id)) continue;
+              && hit.liveAt.some(s2 => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && ownReadItem(s2.rec.pokemon) === id)) continue;
             const got = verifyAlternatives(() => withHidden([[slot, id]], () => dryRow(hit, patches, new Map())));
             const miss = got.find(x => !have.has(x));
             if (miss !== undefined) throw new Error(`${what}: ${slot.rec.id}'s ${slot.kind} ${id || 'none'} deals ${miss}, outside the rows read under the hidden alternatives`);
@@ -8368,7 +8451,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const slot of hit.liveAt) {
           for (const id of slot.ids) {
             if (hasItemClause && slot.kind === 'item' && id
-              && hit.liveAt.some(s2 => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && s2.rec.pokemon.item === id)) continue;
+              && hit.liveAt.some(s2 => s2 !== slot && s2.kind === 'item' && s2.rec.side === slot.rec.side && ownReadItem(s2.rec.pokemon) === id)) continue;
             withHidden([[slot, id]], () => {
               const prevRun = rowRun;
               rowRun = { restore: null, depth: state.dry + 1 };
@@ -9621,7 +9704,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       battle.log = log.slice(0, prep.logAt);
       battle.hints = new Set(hints);
       prep.start();
-      const origItems = assign.filter(([sl]) => sl.kind === 'item' && sl.rec.pokemon === source).map(([sl]) => sl.rec.pokemon.item);
+      const origItems = assign.filter(([sl]) => sl.kind === 'item' && sl.rec.pokemon === source).map(([sl]) => ownReadItem(sl.rec.pokemon));
       const undo = assign.map(([slot, id]) => slot.rec.pokemon[slot.kind] === id ? () => {} : swapHidden(slot, id, false));
       // Never borrow a fresh-volatile counter from the provisional team's own item.
       for (const vid of [...origItems, start?.effect?.id]) {
@@ -12772,7 +12855,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // could have printed this bar. Never transfer an answer across hits.
   function modifierHealth(rec, slots, reader, proceed, defence = null) {
     const holder = rec.pokemon;
-    const ids = slots.find(s => s.rec === rec && s.kind === 'ability')?.ids ?? [holder.ability];
+    const ids = slots.find(s => s.rec === rec && s.kind === 'ability')?.ids ?? [ownReadAbility(holder)];
     if (!ids.some(id => {
       const effect = battle.dex.abilities.get(id);
       const modifiers = defence ? [effect.onSourceModifyDamage] : [effect.onModifyAtk, effect.onModifySpA];
@@ -12903,7 +12986,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Visit the rebuilt set first so its witnesses can spare questions
     // of later branches. Still require every possible assignment.
     const choices = product(prep.slots.map(s => {
-      const current = s.rec.pokemon.ability;
+      const current = ownReadAbility(s.rec.pokemon);
       return [...s.ids].sort((a, b) => (b === current) - (a === current));
     }));
     if (!choices?.length || choices.length > 6) return;
@@ -13893,7 +13976,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // the slot. Require the public consumption and the same holder
       // and item. Only a single matching HP change can supply evidence.
       if (name === 'Eat' && !state.dry && !state.ended && effect?.effectType === 'Item' &&
-          byPokemon.has(p) && slot === p.itemState && effect.id === p.item) {
+          byPokemon.has(p) && slot === p.itemState && effect.id === ownReadItem(p)) {
         const rec = byPokemon.get(p);
         const [, command, actor, item, tag] = battle.log.at(-1)?.split('|') || [];
         if (command !== '-enditem' || tag !== '[eat]' || actor !== String(p) || item !== effect.name ||
@@ -14179,7 +14262,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    */
   const snapForme = p => ({
     species: p.species, baseSpecies: p.baseSpecies, details: p.details,
-    types: p.types.slice(), formeRegression: p.formeRegression, ability: p.ability,
+    types: p.types.slice(), formeRegression: p.formeRegression, ability: ownReadAbility(p),
   });
   const restoreForme = (p, f) => {
     p.species = f.species;
@@ -14187,7 +14270,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     p.details = f.details;
     p.types = f.types.slice();
     p.formeRegression = f.formeRegression;
-    p.ability = f.ability;
+    ownReads++;
+    try { p.ability = f.ability; } finally { ownReads--; }
   };
   const frames = [];
   function framed(frame, run) {
@@ -14918,11 +15002,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const itemProbe = (rec, M, h) => guarded(() => {
     const p = rec.pokemon;
     const undo = patchAll([{ pokemon: p, maxhp: M, hp: h }]);
-    const held = p.item;
+    const held = ownReadItem(p);
     const from = battle.log.length;
     try {
       battle.singleEvent('Update', p.getItem(), p.itemState, p);
-      return p.item !== held ? (shownLines(battle.log.slice(from))[0] || '') : null;
+      return ownReadItem(p) !== held ? (shownLines(battle.log.slice(from))[0] || '') : null;
     } finally {
       undo();
     }
@@ -15000,16 +15084,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const origUpdate = battle.runEvent;
   battle.runEvent = function (eventid, target, ...rest) {
     const rec = eventid === 'Update' && !state.dry && !state.ended ? byPokemon.get(target) : null;
-    if (!rec || rec.exact || !rec.moved || rec.checked === rec.moved || !target.item || !target.getItem().onUpdate) {
+    const targetItem = rec ? ownReadItem(target) : '';
+    if (!rec || rec.exact || !rec.moved || rec.checked === rec.moved || !targetItem || !target.getItem().onUpdate) {
       return origUpdate.call(this, eventid, target, ...rest);
     }
     if (activeFocus && !rec.kn.known && !activeFocus.has(rec.id)) return origUpdate.call(this, eventid, target, ...rest);
     const itemHidden = liveSlots().some(slot => slot.rec === rec && slot.kind === 'item');
-    const hiddenKey = itemHidden ? `${rec.moved}|${target.item}` : null;
+    const hiddenKey = itemHidden ? `${rec.moved}|${targetItem}` : null;
     if (itemHidden && rec.checkedHidden === hiddenKey) return origUpdate.call(this, eventid, target, ...rest);
     sync();
     if (state.ended || awaited || critAwait) return origUpdate.call(this, eventid, target, ...rest);
-    const edgeAt = `${battle.log.length}|${target.item}`;
+    const edgeAt = `${battle.log.length}|${ownReadItem(target)}`;
     // The edge is found between 1 HP and the whole bar. A Pokemon knocked out
     // is on neither side of it: what its item does at no HP is asked as well.
     const probes = independent(() => sameStart(() => {
@@ -15047,12 +15132,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     gate.allow = (M, h) => gate.fired === null || !edge.has(M) || (h > 0 ? h <= edge.get(M) : out.get(M)) === gate.fired;
     if (!rec.chain) initChain(rec);
     rec.pending.push(gate);
-    const held = target.item;
+    const held = ownReadItem(target);
     const from = battle.log.length;
     try {
       return origUpdate.call(this, eventid, target, ...rest);
     } finally {
-      const entry = { rec, gate, name, ate: target.item !== held, from, to: battle.log.length, sampleLine };
+      const entry = { rec, gate, name, ate: ownReadItem(target) !== held, from, to: battle.log.length, sampleLine };
       if (updateBatch) updateBatch.push(entry);
       else settleUpdateGate(entry, battle.log.length);
     }
@@ -16833,14 +16918,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     },
     result() {
       state.watchReal('the result');
-      // The order reader already shares each Speed table among natures
-      // and sorts. Keep that sharing in this pass's read-only result.
-      const packed = new Map();
-      const pack = table => {
-        if (!packed.has(table)) packed.set(table, Array.from(table));
-        return packed.get(table);
-      };
-      const packTables = by => Object.fromEntries(Object.entries(by).map(([n, t]) => [n, pack(t)]));
       // An unresolved question outside a registered proof leaves its
       // dependencies unknown, so there is no evidence to return.
       if (hiddenTaint) {
@@ -16884,17 +16961,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // In the order they were applied: every HP event as the battle ran, then
         // the whole-path check, then speed order, which needs every turn's sort.
         orders: speedOrders.map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: pack(r.tf), ts: pack(r.ts),
+          fast: r.fast.id, slow: r.slow.id, tf: packSpeedTable(r.tf), ts: packSpeedTable(r.ts),
           ...(r.actors ? { actors: r.actors } : {}),
-          ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
-          ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
+          ...(r.tfByNature ? { tfByNature: packNatureTables(r.tfByNature) } : {}),
+          ...(r.tsByNature ? { tsByNature: packNatureTables(r.tsByNature) } : {}),
           ...(r.strict ? { strict: true } : {}), turn: r.turn, ...unmark(r.what || ''),
         })),
         // The order the rebuild itself ran in: no evidence, only what a guess must keep for its dice to play again.
         scaffoldOrders: (speed?.scaffold() || []).map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: pack(r.tf), ts: pack(r.ts),
-          ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
-          ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
+          fast: r.fast.id, slow: r.slow.id, tf: packSpeedTable(r.tf), ts: packSpeedTable(r.ts),
+          ...(r.tfByNature ? { tfByNature: packNatureTables(r.tfByNature) } : {}),
+          ...(r.tsByNature ? { tsByNature: packNatureTables(r.tsByNature) } : {}),
           ...(r.strict ? { strict: true } : {}), turn: r.turn,
         })),
         cutoffSpeeds: speed?.cutoff() || [],

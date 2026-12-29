@@ -87,7 +87,7 @@ function prepared(lines) {
 // to 2026.
 const ALLIES = /^\|-activate\|(p[1-4])[a-d]: [^|]*\|(?:move: )?Skill Swap\|\|\|\[of\] \1[a-d]: /;
 const SWAP_HINT = '|-hint|Skill Swap does not announce the abilities of the Pokémon when used between allies.';
-const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|Supreme Overlord\|/;
+const INHERITED = /^\|-activate\|((p[1-4])[a-d]: [^|]*)\|ability: Wandering Spirit\|(Supreme Overlord|Pressure)\|/;
 const TOLD_AGAIN = /^\|-ability\|.*\|\[from\] ability: (Mummy|Lingering Aroma|Wandering Spirit)(?:\||$)/;
 function announced(lines) {
   let failedAt;
@@ -138,10 +138,13 @@ function announced(lines) {
     // For a time in 2025, a Mummy was told of twice, and a swap by Wandering Spirit three times.
     const by = TOLD_AGAIN.exec(line)?.[1];
     if (by && [lines[i - 1], lines[i + 1]].some(near => near?.startsWith('|-activate|') && near.includes(`|ability: ${by}|`))) return [];
-    // One that the hit knocked out got no word of what its new ability counts.
-    const [, heir, side] = INHERITED.exec(line) || [], fallen = heir && Math.min(5, lines.slice(0, i).filter(line => line.startsWith(`|faint|${side}`)).length);
-    if (fallen && lines.slice(0, i).findLast(line => line.startsWith(`|-damage|${heir}|`))?.split('|')[3] === '0 fnt') {
-      return [line, `|-activate|${heir}|ability: Supreme Overlord`, `|-start|${heir}|fallen${fallen}|[silent]`];
+    // Before df367633b a knocked-out recipient did not announce
+    // its new ability. Restore only what the swap already tells us.
+    const [, heir, side, gained] = INHERITED.exec(line) || [];
+    if (heir && lines.slice(0, i).findLast(line => line.startsWith(`|-damage|${heir}|`))?.split('|')[3] === '0 fnt') {
+      if (gained === 'Pressure') return [line, `|-ability|${heir}|${gained}`];
+      const fallen = Math.min(5, lines.slice(0, i).filter(line => line.startsWith(`|faint|${side}`)).length);
+      if (fallen) return [line, `|-activate|${heir}|ability: Supreme Overlord`, `|-start|${heir}|fallen${fallen}|[silent]`];
     }
     const stays = /^\|-start\|([^|]*)\|move: No Retreat$/.exec(line)?.[1], trapped = `|-activate|${stays}|trapped`;
     if (stays && lines[i - 1] !== trapped) return [trapped, line];

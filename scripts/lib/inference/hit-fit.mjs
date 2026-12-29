@@ -786,7 +786,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           row.exact = { room: max => [1, size(max) - 1], amounts: amountsOf(hit) };
           exact.of = row.key;
           exact.amounts = amountsOf(hit, x => [change(x)].flat().map(Math.abs));
-          line.intact = { slot: row.target, max: hit.max, body: hit.target.species.name, size, change };
+          line.intact = { who, slot: row.target, max: hit.max, body: hit.target.species.name, size, change };
         }
         // If this hit broke it too soon, make room by shrinking the
         // earlier hits on the same Substitute in proportion as well.
