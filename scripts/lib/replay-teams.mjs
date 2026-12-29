@@ -323,6 +323,14 @@ function rejectedPreview(validator, set, lines, side) {
       dex.species.get(name.split(',')[0]).id === species.id;
   });
   if (!preview) return;
+  // National Dex can reject a named forme in its set callback even
+  // when checkSpecies accepts it. Ask without any guessed equipment
+  // or moves, and restore only the forme the preview names.
+  if (validator.ruleTable.has('natdexmod')) {
+    const rule = dex.formats.get('natdexmod');
+    const [reason] = rule.onValidateSet?.call(validator, { species: species.name, moves: [], item: '' }, validator.format, {}, {}) || [];
+    if (reason) return { line: preview, species: species.name, reason };
+  }
   // A base species is sometimes allowed with one of its items. Require
   // the actual form change or check even the tier tags of the forms it can take.
   const evolution = set.boxes.item === 'read' && lines.find(line => {

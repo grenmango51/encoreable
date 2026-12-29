@@ -17,4 +17,20 @@ export default async ({ played, readOff, searchReplay }) => {
   }
   const { built } = await searchReplay({ ...game, sets: [sets[0], game.sets[1]], known: [false, true], maxTrials: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+
+  // The guessed empty slot would steal the item. Removing the
+  // donor's item instead ends its screen too soon on turn five.
+  const swapped = played('gen9ou', [
+    [{ species: 'Delphox', ability: 'Magician', item: 'Light Clay', evs: { hp: 252, spa: 252, spe: 4 },
+      moves: ['Light Screen', 'Skill Swap', 'Calm Mind'] }],
+    [{ species: 'Corviknight', ability: 'Mirror Armor', item: 'Covert Cloak', evs: { hp: 252, atk: 252, spe: 4 },
+      moves: ['Iron Defense', 'U-turn'] }],
+  ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2'], ...Array(3).fill(['move 3', 'move 1'])], 0);
+  for (const set of swapped.sets.flat()) set.level = 100;
+  const [[donor], [recipient]] = swapped.sets;
+  donor.boxes = readOff(swapped)[0][0].boxes;
+  Object.assign(recipient, { item: '', boxes: { item: 'assumed' } });
+  const result = await searchReplay({ ...swapped, known: [false, false], maxTrials: 2 });
+  assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
+  assert(result.sets[1][0].item);
 };

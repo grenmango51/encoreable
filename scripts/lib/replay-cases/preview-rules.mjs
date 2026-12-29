@@ -32,6 +32,22 @@ export default async ({ played, readOff, searchReplay, bench }) => {
     assert.equal(formatWhenPlayed('gen9nationaldex', preview).includes(rule), !tier.endsWith('mega'));
   }
 
+  // Only the named forme is disallowed by the National Dex set
+  // callback. The other species and the rest of the rules stay put.
+  for (const species of ['Vikavolt', 'Vikavolt-Totem']) {
+    const format = species === 'Vikavolt' ? 'gen9nationaldex' : 'gen9nationaldex@@@+pokemon:vikavolttotem';
+    const battle = played(format, [
+      [{ species, ability: 'Levitate', moves: ['Protect'] }],
+      [{ species: 'Slowbro', ability: 'Own Tempo', moves: ['Calm Mind'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0);
+    battle.formatid = formatWhenPlayed('gen9nationaldex', battle.observed);
+    assert.equal(battle.formatid, format);
+    const sets = readOff(battle);
+    assert.equal(sets[0][0].species, species);
+    const { built } = await searchReplay({ ...battle, sets, known: [false, false], maxTrials: 2 });
+    assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  }
+
   for (const [species, ability, format] of [
     ['Landorus', 'Sand Force', 'gen9ou@@@+pokemon:landorus'],
     ['Landorus-Therian', 'Intimidate', 'gen9ou'],

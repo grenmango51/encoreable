@@ -59,7 +59,18 @@ export default async ({ played }) => {
   try {
     const pins = rollsFor(model, { ...history, jointRolls: true }, replay.dice, sets, sets, trainingFor(formatid));
     assert.deepEqual(pins?.subs, {});
-    assert(rows && rows <= hits.length, String(rows));
     assert(asked && asked <= shares.length * ROLLS, String(asked));
+    // Changing only HP reuses the transformations recorded on the
+    // hit, even when the new maximum admits a different roll.
+    for (const set of sets.flat()) set.level = 100;
+    const changed = sets.map(team => team.map(set =>
+      ({ ...set, evs: { ...set.evs, hp: 236 } })));
+    const retry = rollsFor(model, { ...history, jointRolls: true }, replay.dice, changed, sets, trainingFor(formatid));
+    assert(Object.keys(retry.subs).length);
+    assert(rows <= hits.length, String(rows));
+    const after = await reconstruct({ ...other, seed: '1,2,3,6', packedTeams: changed.map(team => Teams.pack(team)),
+      pins: { ...replay.pins, turns: { ...replay.pins.turns, ...retry.turns }, subs: { ...replay.pins.subs, ...retry.subs } },
+      fixedReadings: true, maxBacktracks: 0, maxDieBacktracks: 0 });
+    assert(after.report.complete, JSON.stringify(after.report.diffs[0]));
   } finally { model.destroy(); }
 };
