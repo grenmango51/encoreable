@@ -300,14 +300,17 @@ function publicPower(src) {
   const [, user, target, move, body] = match;
   const rest = body.replace(/\b(\w+)\.(\w+)(\(\)|\(["']\w+["']\))?/g, (expr, actor, key, call) => {
     if (actor === 'this' && key === 'debug') return '';
-    if (actor === move && key === 'basePower') return '';
+    if (actor === move && key === 'basePower' && !call) return '';
     if (actor !== user && actor !== target) return expr;
-    if (key === 'item' || key === 'status') return '';
+    if ((key === 'item' || key === 'status') && !call) return '';
     if (key === 'hasAbility' && call || (key === 'getWeight' || key === 'positiveBoosts') && call === '()') return '';
     return expr;
   });
-  const blocked = new Set([user, target, move, 'this', 'arguments']);
-  return !rest.match(/\b\w+\b/g)?.some(word => blocked.has(word));
+  const locals = new Set(Array.from(body.matchAll(/\b(?:let|const) (\w+)\b/g), m => m[1]));
+  const expression = rest.replace(/`[\w :]*\$\{(\w+)\}`/g, ' $1 ').replace(/["'][\w ]*["']/g, '')
+    .replace(/\b(?:let|const|if|else|return)\b/g, '').replace(/\b\d+e\d+\b/g, '')
+    .replace(/\b[a-zA-Z_]\w*\b/g, id => locals.has(id) ? '' : id);
+  return /^[\s\d<>=!&|*/+();{}-]+$/.test(expression);
 }
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
