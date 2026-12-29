@@ -13603,7 +13603,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
         if (hit.tryPair) return;
-        return storedAlternatives(hit, knockout);
+        // A variable power table spends the move preparation allowance,
+        // leaving ordinary rows available for later hits on this holder.
+        return storedAlternatives(move.basePowerCallback ? { ...hit, modifiedMove: true } : hit, knockout);
       }
       // A lookup made only inside getDamage can still distinguish
       // the assignments. Retry that unanswered row from preparation
