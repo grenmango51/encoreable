@@ -4982,6 +4982,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           (tagsOf(diff.expected).of || lines.slice(0, diff.index).some(line => line.startsWith('|faint|') ||
             line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).of))) {
         const read = await hitsOf(best, diff), end = read.lines.at(-1);
+        if (end?.shared?.dealt?.equal) console.error('EQUALSTOP', String(diff.expected), JSON.stringify(read.lines.map(x=>[x.turn,x.index,x.who,x.max,x.now,x.by,x.equal?.who,x.shared?.dealt?.who,x.held,x.shown,x.hit?.amount,x.hit?.die?.value,x.part?.(x.shared?.hit.amount)])), JSON.stringify(best.sets.flat().map(x=>[x.species,x.nature,x.evs,x.ivs])));
         if (end?.shared?.dealt?.equal || end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
           await solveHits(best);
           if (further() || done()) return true;
@@ -6396,6 +6397,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // The earlier equality can require a large simultaneous
         // change. Start at the far end of the compatible interval.
         if (equal && end.step) donors.reverse();
+        console.error('TRYMAX', after,!!equal, donors.length,self.length,lines.map(x=>x.who).join());
+
         if (await tryPair(last.slot, self) || await tryPair(dealt.slot, donors)) return true;
         for (const patch of self.slice(0, 3)) {
           if (await tryPair(dealt.slot, donors, replace(start.sets, last.slot, patch))) return true;
