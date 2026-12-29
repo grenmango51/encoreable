@@ -1992,29 +1992,30 @@ function keepDamageSupport(byStatSpace, { rec, stat, space, own }, { amounts, sl
     hpMasks?.set(id, hp);
     if (byStat) atMaximum.set(id, byStat);
   }
-  // Which ids are inert can differ between moves, so expand
-  // their common row before intersecting with an earlier one.
-  const keep = (space, stat, own, masks, conditional) => {
-    const prior = byStatSpace.get(space), earlier = prior?.possible;
-    const links = conditional ? new Map() : prior?.links;
-    const possible = new Map();
-    for (const id of slot.ids) {
-      const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
-      possible.set(id, fits);
-      if (conditional) {
-        const next = atMaximum.get(id) || atMaximum.get('');
-        const old = prior?.links?.get(id);
-        links.set(id, !old ? next : !next ? old : next.map((m, j) => m & old[j]));
-      }
-    }
-    if (own >= 0 && ((possible.get(toID(rec.pokemon.set[slot.kind])) ?? 0n) & storedBit(own))) {
-      byStatSpace.set(space, { rec, stat, own, possible, links });
-      return true;
-    }
-  };
-  const kept = keep(space, stat, own, masks, hpMasks);
-  if (hpMasks) keep(maxHP, 'hp', ownHP, hpMasks);
+  const kept = keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, hpMasks && atMaximum);
+  if (hpMasks) keepEquipment(byStatSpace, rec, slot, maxHP, 'hp', ownHP, hpMasks);
   return kept;
+}
+
+// Which ids are inert can differ between moves, so expand
+// their common row before intersecting with an earlier one.
+function keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, atMaximum) {
+  const prior = byStatSpace.get(space), earlier = prior?.possible;
+  const links = atMaximum ? new Map() : prior?.links;
+  const possible = new Map();
+  for (const id of slot.ids) {
+    const fits = (masks.get(id) ?? masks.get('') ?? -1n) & (earlier?.get(id) ?? -1n);
+    possible.set(id, fits);
+    if (atMaximum) {
+      const next = atMaximum.get(id) || atMaximum.get('');
+      const old = prior?.links?.get(id);
+      links.set(id, !old ? next : !next ? old : next.map((m, j) => m & old[j]));
+    }
+  }
+  if (own >= 0 && ((possible.get(toID(rec.pokemon.set[slot.kind])) ?? 0n) & storedBit(own))) {
+    byStatSpace.set(space, { rec, stat, own, possible, links });
+    return true;
+  }
 }
 
 // An item or ability can fit each stat in isolation but require two
@@ -2660,7 +2661,8 @@ function readTraining(context) {
       readTypes(context);
     },
     result: () => ({ checks, events, refused, refusedAbilities, hiddenTaint: tainted(),
-      held: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
+      item: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
+      ability: [...abilityStats].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
     }),
   };
 }
@@ -2675,9 +2677,11 @@ function possibleTeraTypes(validator, set) {
 }
 
 // The shared pass can resolve another attack after orders and other
-// hits have been read. Retain the same starting item across both passes.
+// hits have been read. Retain the same starting item or ability across both passes.
 // Keep this work private until the entire pass has cleared its taint check.
-function heldDamage(answer, knowledge, equipment) {
+function equipmentDamage(answer, knowledge, equipment, kind) {
+  const field = kind === 'item' ? 'items' : 'abilities';
+  const refused = kind === 'item' ? answer.refused : answer.refusedAbilities;
   const holders = new Map();
   function record(battle, { owner, stat, forme }, held, observed, attack) {
     const { id, pokemon } = owner;
@@ -2685,7 +2689,7 @@ function heldDamage(answer, knowledge, equipment) {
         forme !== battle.dex.species.get(pokemon.set.species)) return;
     if (!holders.has(id)) {
       const rec = { id, name: owner.name, kn: knowledge.get(id), pokemon: { set: pokemon.set } };
-      const axes = new Map(answer.held.filter(a => a.id === id).map(a => [a.space, a]));
+      const axes = new Map(answer[kind].filter(a => a.id === id).map(a => [a.space, a]));
       holders.set(id, { rec, axes });
     }
     const holder = holders.get(id), { rec, axes } = holder;
@@ -2694,6 +2698,14 @@ function heldDamage(answer, knowledge, equipment) {
     const space = spaceFor(stat), maxHP = !attack && spaceFor('hp');
     if (space.species !== forme || (maxHP && maxHP.species !== forme)) return;
     const own = space.own ?? space.values.indexOf(owner.ownStat(stat, forme));
+    if (held.fits) {
+      const masks = new Map();
+      for (const [choice, values] of held.fits) {
+        masks.set(choice, space.values.reduce((mask, value, i) => values.has(value) ? mask | storedBit(i) : mask, 0n));
+      }
+      if (keepEquipment(axes, rec, held.slot, space, stat, own, masks)) holder.changed = true;
+      return;
+    }
     const ownHP = maxHP && maxHP.values.indexOf(owner.ownStat('hp'));
     // A public percentage may fit several starts and maxima. Keep
     // all maxima that allowed this amount from any surviving start.
@@ -2711,15 +2723,15 @@ function heldDamage(answer, knowledge, equipment) {
     const holder = holders.get(id);
     if (!holder?.changed) return;
     const { rec, axes } = holder;
-    const choices = equipment.get(id), omitted = new Set(answer.refused.get(id));
+    const choices = equipment.get(id), omitted = new Set(refused.get(id));
     for (const { possible } of axes.values()) {
-      for (const [item, mask] of possible) if (!mask) omitted.add(item);
+      for (const [value, mask] of possible) if (!mask) omitted.add(value);
     }
-    const reading = equipmentReading(rec, Array.from(axes, ([space, axis]) => ({ ...axis, space })), omitted, 'item');
+    const reading = equipmentReading(rec, Array.from(axes, ([space, axis]) => ({ ...axis, space })), omitted, kind);
     if (reading) intersectEVs(rec.kn, reading);
     for (const [space, axis] of axes) projectEquipment(rec, space, axis, omitted, before);
-    const items = choices.items.filter(item => !omitted.has(toID(item)));
-    if (items.some(item => toID(item) === toID(rec.pokemon.set.item))) choices.items = items;
+    const kept = choices[field].filter(value => !omitted.has(toID(value)));
+    if (kept.some(value => toID(value) === toID(rec.pokemon.set[kind]))) choices[field] = kept;
     return true;
   }
   return { record, finish };
@@ -2873,9 +2885,13 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           const items = choices.items.filter(item => !excluded.has(toID(item)));
           if (items.length) choices.items = items;
         }
-        const damage = possible.size ? null : heldDamage(answer, knowledge, equipment);
+        const damage = possible.size ? null : {
+          item: equipmentDamage(answer, knowledge, equipment, 'item'),
+          ability: equipmentDamage(answer, knowledge, equipment, 'ability'),
+        };
         const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
-          holdDamage: damage?.record, natures: dex.natures.all().map(n => n.name) });
+          holdDamage: damage && ((battle, dep, table, ...args) => damage[table.slot.kind].record(battle, dep, table, ...args)),
+          natures: dex.natures.all().map(n => n.name) });
         const excludeAbilities = (id, refused) => {
           if (!refused.size) return;
           const choices = equipment.get(id);
@@ -2888,14 +2904,16 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           const before = lastSummary(kn, summaries);
           // Count the intersection once. The item and HP projections
           // below both come from the same completed rows.
-          const held = !extra.hiddenTaint && damage?.finish(rec.id, before);
+          const held = !extra.hiddenTaint && damage?.item.finish(rec.id, before);
+          const ability = !extra.hiddenTaint && damage?.ability.finish(rec.id, before);
           if (!extra.hiddenTaint && !possible.size && rec.refusedAbilities) {
             excludeAbilities(rec.id, rec.refusedAbilities);
           }
           intersectHits(kn, rec);
           const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before, summaries);
           if (change.after < change.before) events.push({ turn: extra.reach,
-            what: held ? `${change.pokemon}'s hits and orders with one item` : `${change.pokemon}'s HP history`,
+            what: ability ? `${change.pokemon}'s hits and orders with one ability` :
+              held ? `${change.pokemon}'s hits and orders with one item` : `${change.pokemon}'s HP history`,
             shown: 'Stored stats and HP across observed hits', cuts: [change] });
         }
       }
