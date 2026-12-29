@@ -2779,6 +2779,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         continue;
       }
     }
+    // A drag can bring in a teammate with the same public name.
+    // Retry that draw without the intended entrant's guessed item:
+    // an immediate activation could have hidden the right draw.
+    if (want[1] === 'move' && got[1] === 'move' && want[2] === got[2] && want[3] !== got[3] &&
+        turns[diff.turn - 1]?.some(l => l.startsWith('|drag|' + want[2] + '|'))) {
+      const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+      if (slot && !slot.pinned && slot.items.includes('') && best.sets[slot.s][slot.i].item) {
+        const bare = await test(replace(best.sets, slot, { item: '' }), best, 'redraw');
+        if (bare && better(bare.score, best.score)) {
+          best = bare;
+          continue;
+        }
+      }
+    }
     const redrawHP = !guided && Number.isFinite(best.score[2]);
     // A changed announcement can be a previously drawn duration, or
     // one more outcome of a multi-way draw on this very turn. Let the
