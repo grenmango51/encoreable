@@ -1225,7 +1225,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll, maxima = ma
 // change prints a fresh display for each participant, so each starts
 // a new path at its own line, just as on entry.
 function breaksHealth(line, rec, byIdent) {
-  const change = /^\|(-transform|detailschange|-formechange|replace)\|/.exec(line);
+  const change = /^\|(-transform|detailschange|-formechange|replace|faint)\|/.exec(line);
   if (!change) return false;
   if (change[1] === 'replace') return true;
   const who = line.split('|')[2];
@@ -1243,10 +1243,10 @@ function priorHealth({ view, hpLine, byIdent, battle, suggest }, rec, i) {
     if (before?.side !== rec.side || before.name !== rec.name) continue;
     if (!before.token.includes('/') || prior && prior.before.token !== before.token) break;
     prior = { before, previous: e.at };
-    // Gen 3 has no silent bench heal. A matching entrance repeats
-    // the same exact HP, even if a status changed on switch-out.
-    // Later formats can run HP-changing SwitchOut callbacks.
-    if (battle.gen !== 3 || suggest || before.kind !== 'switch' && before.kind !== 'drag') break;
+    // Gen 3 has no silent bench heal. In the pinned Gen 9 games
+    // the only SwitchOut heal changes the display whenever it
+    // changes HP, even with either historical rounding rule.
+    if (suggest || battle.gen !== 3 && battle.gen !== 9 || before.kind !== 'switch' && before.kind !== 'drag') break;
   }
   return prior;
 }
