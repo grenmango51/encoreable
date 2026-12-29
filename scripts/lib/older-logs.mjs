@@ -924,6 +924,27 @@ function bitten(lines) {
   return told.size ? lines.flatMap((line, i) => told.get(i) || [line]) : lines;
 }
 
+// A published log can rename a player and a matching nickname
+// only in the actor column. A self-target shows both spellings.
+// Never rename a teammate who actually appeared under that name.
+function namedPlayers(lines) {
+  if (!lines.includes('|gametype|singles')) return lines;
+  const pair = lines.find(l => /^\|move\|(p[12]a): [^|]+\|[^|]+\|\1: /.test(l) && l.split('|')[2] !== l.split('|')[4]);
+  if (!pair) return lines;
+  const [, , actor, , target] = pair.split('|');
+  if (!lines.some(l => l.startsWith(`|player|${actor.slice(0, 2)}|${actor.slice(5)}|`)) ||
+      lines.some(l => /^\|(?:switch|drag|replace)\|/.test(l) && l.split('|')[2] === target)) return lines;
+  let active;
+  return lines.map(line => {
+    const p = line.split('|');
+    if (/^(?:switch|drag|replace)$/.test(p[1]) && p[2].slice(0, 3) === actor.slice(0, 3)) active = p[2];
+    if (active !== actor) return line;
+    if (p[2] === actor && p.length === 4 && !p[3] && /^-(?:supereffective|resisted|crit)$/.test(p[1])) p.pop();
+    if (p[1] === 'move' && p[4] === target) p[4] = actor;
+    return p.map(field => field === '[of] ' + target ? '[of] ' + actor : field).join('|');
+  });
+}
+
 // A room given its tournament's name after the battle began prints it there.
 function named(lines) {
   const start = lines.indexOf('|start');
@@ -1695,5 +1716,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
