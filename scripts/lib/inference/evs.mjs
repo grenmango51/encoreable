@@ -888,7 +888,7 @@ export function healthDisplays(mon, exact, max) {
 
 // In Gen 3 the validator requires the IV-derived type. The attack's
 // printed effectiveness can constrain it even when its power, category,
-// item and the damage roll are all unknown. Read only direct hits on
+// item and the damage roll are all unknown. Read only hits on
 // unchanged types and keep every type with the same Dex answer.
 function readTypes({ battle, view, byIdent, events }) {
   const { dex } = battle;
@@ -901,7 +901,9 @@ function readTypes({ battle, view, byIdent, events }) {
     if (kind === 'turn') turn = Number(who);
     // A volatile can waive a natural immunity even at the same types.
     if (kind === '-start' && dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity) return;
-    if (kind !== 'move' || from || !target) continue;
+    // Showdown runs ModifyMove on the acting Pokémon even when
+    // another move called this one from a teammate's move pool.
+    if (kind !== 'move' || !target || from && !from.startsWith('[from] move: ')) continue;
     const move = dex.moves.get(name);
     if (!/\.hpType\b/.test(String(move.onModifyMove))) continue;
     const named = id => byIdent.get(`${identSide(id)}:${identName(id)}`);
