@@ -4728,7 +4728,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
         if (reaction && by.items.length) for (const item of validator.dex.items.all()) {
-          if (item.onModifyMove && item.name !== set.item) others.push(replace(base.sets, by, { item: item.name }));
+          if (item.onModifyMove && item.name !== set.item && canHold(validator, set, item)) {
+            others.push(replace(base.sets, by, { item: item.name }));
+          }
         }
       }
       return trySecondaries(base, others, target);
