@@ -5321,6 +5321,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // everyone of its priority whatever their Speeds (Lagging Tail). None of them prints a line.
     const pacingItems = (slot, set) => {
       const kinds = new Map();
+      // Either actor can be holding a guessed Speed item. Try the
+      // empty slot before introducing another effect on an earlier hit.
+      if (slot.items.length && validator.dex.items.get(set.item).onModifySpe) kinds.set('', '');
       for (const item of slot.items.length ? validator.dex.items.all() : []) {
         const place = typeof item.onFractionalPriority === 'number' ? item.onFractionalPriority : undefined, handler = String(item.onModifySpe ?? place);
         if ((item.onModifySpe || place) && item.name !== set.item && !kinds.has(handler) &&
@@ -5369,7 +5372,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         closing(diff) ? [want, got].map(p => pacedBy(p[2], diff, turns, slots)) : actors;
       const pairs = [];
       for (const slot of new Set([...two, ...crossed])) {
-        const kinds = new Map(), set = slot && best.sets[slot.s][slot.i];
+        const set = slot && best.sets[slot.s][slot.i];
         // One of its abilities can change its Speed as well (Slush Rush), and says more than an
         // item that makes up for it on the other one (Iron Ball).
         for (const ability of slot && !slot.pinned ? slot.abilities : []) {
@@ -5387,14 +5390,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!further() && actors[0] === slot && actorsOf(difference(trial))[0] === slot) await ranked(model, step, 1);
           if (further()) return true;
         }
-        // Or the guess gave it one that it never had (Choice Scarf).
-        if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(set.item).onModifySpe) {
-          // A replacement from usage can add recoil to an earlier hit.
-          // Try removing the guess without introducing another effect.
-          kinds.set('', '');
-        }
-        for (const [handler, item] of slot && !slot.pinned ? pacingItems(slot, set) : []) if (!kinds.has(handler)) kinds.set(handler, item);
-        for (const item of kinds.values()) {
+        if (!slot || slot.pinned) continue;
+        for (const item of pacingItems(slot, set).values()) {
           const trial = !done() && await test(replace(best.sets, slot, { item }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
