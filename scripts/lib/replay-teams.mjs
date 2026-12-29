@@ -426,16 +426,21 @@ function legalFillers(validator, team) {
 /** These abilities, those last with which Showdown would have kept a status off
  * this Pokemon that the log shows it getting (an Immunity takes no poison, not
  * even from its holder's own Toxic Orb). Its ability may have changed by then,
- * so such a one is a last guess, never an impossible one. */
+ * so such a one is a last guess, never an impossible one. A later forme
+ * suggests its required ability for the same reason. */
 export function abilitiesByStatus(formatid, set, abilities, lines, side) {
   if (abilities.length < 2) return abilities;
   const statuses = new Set(), hurt = new Set();
   let current;
   for (const line of lines) {
-    if (!line.startsWith('|-status|') && !line.startsWith('|-damage|')) continue;
+    if (!line.startsWith('|-status|') && !line.startsWith('|-damage|') && !line.startsWith('|-formechange|')) continue;
     const [, kind, who, value, from] = line.split('|');
     if (who.slice(0, 2) !== side || who.slice(who.indexOf(': ') + 2) !== set.name) continue;
-    if (kind === '-status') {
+    if (kind === '-formechange') {
+      const { requiredAbility } = Dex.forFormat(formatid).species.get(value.split(',')[0]);
+      const first = requiredAbility && abilities.findIndex(a => toID(a) === toID(requiredAbility));
+      if (first > 0) abilities = [abilities[first], ...abilities.toSpliced(first, 1)];
+    } else if (kind === '-status') {
       current = value;
       statuses.add(current);
     } else if (current && from?.startsWith('[from] ') &&
