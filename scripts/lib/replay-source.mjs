@@ -2120,9 +2120,11 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       // move, and the simulator says it does so only when that foe knows it.
       const side = slotOf(p[2])?.slice(0, 2);
       const holders = [...startedAt].filter(([slot, started]) => slot.slice(0, 2) !== side && started.has(p[3]));
-      if (/^move: /.test(p[3] || '') && holders.length === 1
+      if (/^move: /.test(p[3] || '') && holders.length
         && refusalNeedsHolderMove(dex, formatid, p[3], p[4])) {
-        addMove(movesetOf(holders[0][1].get(p[3])), p[4]);
+        // If several foes started the effect, offer the move to each
+        // without requiring it on any particular set.
+        for (const [, started] of holders) addMove(movesetOf(started.get(p[3])), p[4], holders.length > 1);
       }
     }
     if (['switch', 'drag', 'replace', 'faint'].includes(kind)) startedAt.delete(slotOf(p[2]));
