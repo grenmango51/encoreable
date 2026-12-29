@@ -4664,13 +4664,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // A changed defence can first miss long before the berry.
           // Fit every hit up to the meal together, with its nature held.
           if (!further() && training.evs && better(best.score, trial.score) && !done()) {
-            const read = await hitsOf(best, diff);
-            const fit = fitHits(model, read.hits, trial.sets, { training, only: slot, fixed: () => true,
-              near: true, health: true, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
-            if (fit.length && !fit.unfit && !fit.unpaced) {
-              const kept = await testFit(model, read, best, replace(trial.sets, slot, fit[0].patch));
+            // The eater may already be at a stat limit. In that case
+            // the other end of the hit can still move.
+            const fixed = other => other === slot || Boolean(options.sets[other.s][other.i].nature);
+            for (const only of [slot, null]) {
+              const read = await hitsOf(best, diff);
+              const fit = fitHits(model, read.hits, trial.sets, { training, only, fixed,
+                near: true, health: true, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
+              if (!fit.length || fit.unfit || fit.unpaced) continue;
+              const sets = fit.reduce((all, { slot, patch }) => replace(all, slot, patch), trial.sets);
+              const kept = await testFit(model, read, best, sets);
               if (kept && better(kept.score, next.score)) next = kept;
-              if (further()) return true;
+              if (further() || done()) return further();
             }
           }
           // Refitting an earlier hit can otherwise give the eater
