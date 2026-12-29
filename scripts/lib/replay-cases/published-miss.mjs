@@ -57,6 +57,24 @@ export default async ({ played, searchReplay }) => {
     await check(g, sent);
   }
 
+  // A later failure can hide the target of an earlier successful
+  // move. A hit can also be followed by an immune release.
+  for (const move of ['Taunt', 'Stealth Rock', 'Pain Split', 'Night Shade', 'Sludge Bomb']) {
+    const user = move === 'Stealth Rock' ? { species: 'Mew', ability: 'Synchronize' } :
+      { species: 'Gengar', ability: 'Cursed Body' };
+    const actions = [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']];
+    const g = played('gen9nationaldex', [
+      [{ species: 'Shuckle', ability: 'Sturdy', moves: ['Bide'] }],
+      [{ ...user, moves: ['Nasty Plot', move] }],
+    ], actions[0], actions.slice(1), 0, seed);
+    const sent = published(g, seed, actions);
+    const line = `|move|p2a: ${user.species}|${move}|`, at = sent.indexOf(line + 'p1a: Shuckle');
+    assert(at >= 0 && g.observed[at] === line + '|[still]');
+    assert(verifiedReplay(sent, g.observed).match);
+    assert(!verifiedReplay(sent.with(at, line + 'p2a: ' + user.species), g.observed).match);
+    await check(g, sent);
+  }
+
   // The target printed for a move affecting the whole side is its user.
   const wind = [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']];
   const field = played('gen9nationaldex', [

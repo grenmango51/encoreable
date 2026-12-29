@@ -51,4 +51,31 @@ export default async ({ played, readOff, searchReplay }) => {
   assert(fixed.built.report.complete, JSON.stringify(fixed.built.report.diffs[0]));
   assert.equal(fixed.sets[0][0].item, 'Light Clay');
   assert(fixed.work.rebuilds <= 3, String(fixed.work.rebuilds));
+
+  // The damage item compensates for a guessed ally ability after
+  // a switch. Restoring the screen item must preserve both attacks.
+  const partner = (species, ability, move = 'Calm Mind') => ({
+    species, ability, moves: ['Protect', move], evs: { hp: 252, def: 252, spe: 6 },
+  });
+  const guarded = played('gen9doublesou', [
+    [{ species: 'Clefable', ability: 'Magic Guard', item: 'Light Clay', moves: ['Light Screen', 'Moonblast', 'Ice Beam', 'Calm Mind'],
+      evs: { hp: 252, spa: 252, spe: 6 } }, partner('Slowbro', 'Own Tempo')],
+    [partner('Blissey', 'Natural Cure', 'Defense Curl'), partner('Slowking', 'Own Tempo'),
+      { species: 'Maushold-Four', ability: 'Cheek Pouch', moves: ['Tidy Up'] }],
+  ], ['team 12', 'team 123'], [
+    ['move 1, move 2', 'move 2, move 2'],
+    ['move 2 1, move 2', 'move 2, move 2'],
+    ['move 3 1, move 2', 'move 2, switch 3'],
+    ...Array(2).fill(['move 4, move 2', 'move 2, move 1']),
+  ], 0, '1,2,3,1');
+  for (const set of guarded.sets.flat()) set.level = 100;
+  Object.assign(guarded.sets[0][0], { item: 'Never-Melt Ice', boxes: readOff(guarded)[0][0].boxes });
+  Object.assign(guarded.sets[1][2], { ability: 'Friend Guard', boxes: { ability: 'assumed' } });
+  const guessed = await searchReplay({ ...guarded, known: [false, false] }, null, { opening: 1 });
+  assert.match(guessed.built.report.diffs[0].actual, /^\|-sideend\|/);
+  const repaired = await guessed.more(() => true);
+  assert(repaired.built.report.complete);
+  assert.equal(repaired.sets[0][0].item, 'Light Clay');
+  assert.notEqual(repaired.sets[1][2].ability, 'Friend Guard');
+  assert(repaired.work.rebuilds <= 11, String(repaired.work.rebuilds));
 };

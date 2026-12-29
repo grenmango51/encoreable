@@ -5407,9 +5407,24 @@ function putBackNow({ obj, keys, vals, subs }) {
         const k = keys[j];
         if (obj[k] !== vals[j] || !Object.hasOwn(obj, k)) obj[k] = vals[j];
       }
+      if (!same && i + 1 < nKeys && isPlain(obj)) restoreKeyOrder(obj, keys, i);
     }
   }
   if (subs) for (let i = 0; i < subs.length; i++) putBackNow(subs[i]);
+}
+
+// Showdown visits effect dictionaries in insertion order. A removed
+// volatile added back above can now follow its peers. Reinsert just
+// the displaced suffix, preserving objects and property watchers.
+function restoreKeyOrder(obj, keys, i) {
+  const now = Object.keys(obj);
+  while (i < keys.length && now[i] === keys[i]) i++;
+  if (i === keys.length) return;
+  const moved = keys.slice(i).map(k => [k, Object.getOwnPropertyDescriptor(obj, k)]);
+  if (moved.some(([, d]) => !d?.configurable)) return;
+  for (const [k] of moved) delete obj[k];
+  for (const [k, d] of moved) Object.defineProperty(obj, k, d);
+  count('dry runs restoring key order');
 }
 
 // The battle's own fields an event can move: what is acting, the last damage,
@@ -5466,6 +5481,7 @@ function snapshotDiff(a, b) {
       const ys = new Map(y.keys.map((k, i) => [k, y.vals[i]]));
       for (const k of xs.keys()) if (!ys.has(k)) return `${path}.${k}: gone`;
       for (const k of ys.keys()) if (!xs.has(k)) return `${path}.${k}: new`;
+      if (x.keys.some((k, i) => k !== y.keys[i])) return `${path}: changed key order`;
       for (const [k, v] of xs) {
         const w = ys.get(k);
         if (v !== w && !(Number.isNaN(v) && Number.isNaN(w))) return `${path}.${k}: ${String(v).slice(0, 40)} / ${String(w).slice(0, 40)}`;
@@ -13227,6 +13243,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget(), forFirstHit = preparationBudget();
   let abilityRows = 4000;
+  let savedAttackRows = 0;
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -13274,6 +13291,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A hit extended by cached answers or by observing an
     // intermediate callback uses spare branches and stat rows.
     let spare = null;
+    let spendingSaved = false;
     let standing = null;
     if (!ev && !fixedDamage) {
       if (target.kn.known) {
@@ -13293,7 +13311,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // or knockout shortcut the same input space is read in full on
     // every branch. Leave the budget for later hits if this table
     // already needs more than remains.
-    const canFit = (pending, saved) => {
+    const canFit = (pending, saved, estimate = false) => {
       // Skipping inert listeners can make a large table fit by a
       // few branches. Charge that table separately so it cannot use
       // the last ordinary branches needed by a later, cheaper hit.
@@ -13301,6 +13319,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!spare && saved > 0 && pending <= budget.branches && budget !== forDiscount) {
         if (pending + budget.discount + saved > budget.branches) budget = forDiscount;
         else budget.discount += saved;
+      }
+      // Each skipped stat row can fund one later row. Only switch
+      // to the existing spare allowance for a real batch that would
+      // otherwise stop. Leave the ordinary branches for later hits.
+      if (!estimate && !spare && loss > 0 && pending > budget.branches &&
+          pending <= forCached.branches && aggregate.size && pending * aggregate.size <= savedAttackRows) {
+        spare = forCached;
+        spendingSaved = true;
+        count('EV preparations funded by earlier stat rows');
       }
       const room = spare || budget;
       if (pending > room.branches) count('EV preparations over the branch budget before a batch');
@@ -13329,6 +13356,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
         if (earlier && !earlier(j)) {
+          if (loss > 0 && !spare && !covered(previous?.get(value))) savedAttackRows++;
           count('EV stat rows already excluded by equipment');
           continue;
         }
@@ -13346,10 +13374,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         } else if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
           const room = spare || budget;
-          if (!room.rows) {
+          if (!room.rows || (spendingSaved && !savedAttackRows)) {
             count('EV preparations over the row budget');
             throw UNRESOLVED_DRY;
           }
+          if (spendingSaved) savedAttackRows--;
           room.rows--;
         }
         // Raw damage stays possible alongside every Damage event
@@ -13425,7 +13454,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }, !ev && target.kn.known && (() => { if (!verifying && !hit.modifiedMove) budget = forMiss; }));
     if (!replay) return;
     const reserve = !ev && target.kn.known && !hit.modifiedMove && (size => {
-      if (!canFit(size)) budget = forTyped;
+      if (!canFit(size, 0, true)) budget = forTyped;
     });
     // A table that needs the other listener to be checked used to
     // exhaust this allowance before touching any item rows. Preserve
