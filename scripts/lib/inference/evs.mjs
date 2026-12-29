@@ -960,7 +960,9 @@ function readTypes({ battle, view, byIdent }) {
     let rows;
     if (reacts) {
       rows = all.filter(reacts);
-    } else if (immune) {
+    } else {
+      // Even a hit with the right effectiveness must pass the same
+      // immunity check that would otherwise announce a bare immunity.
       // Use every ability of the original species. Once a copy or
       // exchange could have occurred, allow all Gen 3 abilities.
       // The live ability can have a setter that writes through even
@@ -971,15 +973,13 @@ function readTypes({ battle, view, byIdent }) {
         dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
       for (const { type } of all) if (!possible.has(type)) {
         const attack = { ...move, type };
-        possible.set(type, abilities.some(ability => {
+        const matches = immune || Math.sign(dex.getEffectiveness(type, types)) === effect;
+        possible.set(type, matches && abilities.some(ability => {
           probe.ability = ability.id;
-          return !probe.runImmunity(attack);
+          return probe.runImmunity(attack) === !immune;
         }));
       }
       rows = all.filter(row => possible.get(row.type));
-    } else {
-      rows = all.filter(({ type }) => (move.ignoreImmunity || dex.getImmunity(type, types)) &&
-        Math.sign(dex.getEffectiveness(type, types)) === effect);
     }
     possibilities.set(user, { rows, turn, name });
   }

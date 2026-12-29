@@ -180,9 +180,11 @@ function publishedMoves(lines) {
       last = i;
       later = false;
     }
-    if (!later || last < 0 || !line.startsWith('|-end|') || lines[i + 2] !== line + '|[silent]') continue;
+    if (!later || last < 0 || !line.startsWith('|-end|')) continue;
     const [, who, name] = /^\|-end\|([^|]+)\|move: ([^|]+)$/.exec(line) || [];
-    if (!who || lines[i + 1] !== `|-fail|${who}`) continue;
+    // The release can also fail against an immune target.
+    const fail = i + (lines[i + 1]?.startsWith('|-immune|') ? 2 : 1);
+    if (!who || lines[fail] !== `|-fail|${who}` || lines[fail + 1] !== line + '|[silent]') continue;
     const condition = Dex.moves.get(name).condition;
     if (!condition?.onLockMove || !condition.onBeforeMove) continue;
     const [, user, move, tag] = /^\|move\|([^|]+)\|([^|]+)\|(\|\[(?:miss|still)\])?\|\[still\]$/.exec(lines[last]) || [];
@@ -193,6 +195,13 @@ function publishedMoves(lines) {
       const { target, status } = Dex.moves.get(move), next = lines[last + 1];
       if (['self', 'all', 'allySide', 'allyTeam'].includes(target) && !next.startsWith('|-fail|')) lines[last] = `|move|${user}|${move}|${user}`;
       else if (status && next === `|-status|${who}|${status}`) lines[last] = `|move|${user}|${move}|${who}`;
+      else if (lines.includes('|gametype|singles') && identSide(user) !== identSide(who)) {
+        // A direct effect identifies the target. For an effect
+        // on the opposing side, only one slot can represent it.
+        const direct = target === 'normal' && /^\|-(?:damage|sethp|start|unboost|supereffective|resisted|crit)\|/.test(next) && next.split('|')[2] === who;
+        const side = target === 'foeSide' && next.startsWith(`|-sidestart|${identSide(who)}: `);
+        if (direct || side) lines[last] = `|move|${user}|${move}|${who}`;
+      }
     }
   }
   return lines;
@@ -4542,11 +4551,18 @@ function prober(common, t) {
 
 // A Pokemon that changes forme, is cured or loses what its ability raised as it leaves
 // (Zero to Hero, Natural Cure, Protosynthesis) says so before the switch that sends another one in.
-const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-(?:end|heal)\|p[12][a-d]: .*\|\[silent\]$)/;
+const LEAVES = /^\|(?:-end\|p[12][a-d]: [^|]+\|ability: |(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-(?:end|heal)\|p[12][a-d]: .*\|\[silent\]$)/;
 
 /** The switch that the line at this place belongs to, if one leaves with it. */
 export function switchAfter(lines, i) {
-  const next = LEAVES.test(lines[i] || '') && lines[i + 1];
+  if (!LEAVES.test(lines[i] || '')) return null;
+  // Ending an ability can let other abilities announce themselves
+  // before the replacement arrives. Stay within that one action.
+  let at = i + 1;
+  if (lines[i].startsWith('|-end|') && lines[i].includes('|ability: ')) {
+    while (lines[at]?.startsWith('|-')) at++;
+  }
+  const next = lines[at];
   return next && next.startsWith(`|switch|${lines[i].split('|')[2].slice(0, 3)}: `) ? next : null;
 }
 

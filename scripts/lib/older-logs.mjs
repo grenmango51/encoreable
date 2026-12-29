@@ -788,8 +788,8 @@ function allOut(lines) {
   return out;
 }
 
-// From 9 to 14 March 2025, when a residual drain could not heal, Showdown
-// called it a refused move by the one losing HP and erased the last move's
+// From 9 to 14 March 2025, when an item or residual drain could not heal,
+// Showdown called it a refused move by the source and erased the last move's
 // target. Restore only a successful move at the sole foe still on the field.
 function blockedDrain(lines) {
   if (!lines.includes('|gametype|singles') || !playedBefore(lines, Date.UTC(2025, 3, 1))) return lines;
@@ -800,13 +800,29 @@ function blockedDrain(lines) {
     const [, foe, effect] = /^\|cant\|([^|]+)\|move: Heal Block\|([^|]+)$/.exec(line) || [];
     if (foe && at != null) {
       const [, , user, name] = out[at].split('|');
-      const move = Dex.moves.get(name), result = out[at + 1];
-      if (user[1] !== foe[1] && move.target === 'normal' && out[at] === `|move|${user}|${name}||[still]` &&
-          out.at(-1).startsWith(`|-damage|${foe}|`) && out.at(-1).endsWith(`|[from] ${effect}|[of] ${user}`) &&
-          (move.status && result === `|-status|${foe}|${move.status}` ||
-           move.flags?.futuremove && result === `|-start|${user}|move: ${name}`)) {
-        out[at] = `|move|${user}|${name}|${foe}`;
-        continue;
+      const move = Dex.moves.get(name), result = out[at + 1], cost = out.at(-1);
+      if (move.target === 'normal' && out[at] === `|move|${user}|${name}||[still]`) {
+        const hit = /^\|-damage\|([^|]+)\|[^|]+$/.exec(result)?.[1];
+        const drain = (from, to) => cost.startsWith(`|-damage|${from}|`) && cost.endsWith(`|[from] ${effect}|[of] ${to}`);
+        if (user[1] !== foe[1] && drain(foe, user) &&
+            (move.status && result === `|-status|${foe}|${move.status}` ||
+             move.flags?.futuremove && result === `|-start|${user}|move: ${name}`)) {
+          out[at] = `|move|${user}|${name}|${foe}`;
+          continue;
+        }
+        // The successful hit itself can have blocked the drain.
+        if (hit && hit[1] !== user[1] && foe === user && drain(user, hit) && out[at + 2] === `|-start|${hit}|move: Heal Block`) {
+          out[at] = `|move|${user}|${name}|${hit}`;
+          continue;
+        }
+        // The refusal names the victim even when the attacker's
+        // item tried to heal it. Keep the disclosed item.
+        if (hit === foe && user[1] !== foe[1] && cost === result && /\bthis\.heal\(/.test(Dex.items.get(effect).onAfterMoveSecondarySelf) &&
+            !playedBefore(lines, Date.UTC(2025, 2, 9)) && playedBefore(lines, Date.UTC(2025, 2, 15))) {
+          out[at] = `|move|${user}|${name}|${foe}`;
+          out.push(`|-activate|${user}|item: ${effect}|[blocked]`);
+          continue;
+        }
       }
     }
     if (!line.startsWith('|move|') && line !== '|' && NEXT_ACTION.test(line)) at = null;
@@ -1290,10 +1306,16 @@ function freed(lines) {
 
 function fallen(lines) {
   // A Destiny Bond used to announce itself even when the attacker
-  // had already fainted. In singles both combatants are accounted for.
-  if (lines.includes('|gen|9') && lines.includes('|gametype|singles')) {
+  // had already fainted. In doubles the preceding faint can instead
+  // be a partner. Check that the Pokémon using the move fell first.
+  if (lines.includes('|gen|9')) {
+    const singles = lines.includes('|gametype|singles');
     for (let i = 2; i < lines.length; i++) {
       if (!lines[i].endsWith('|move: Destiny Bond') || !lines[i - 2].startsWith('|faint|')) continue;
+      if (!singles) {
+        const move = lines.slice(0, i - 2).findLast(l => /^\|(?:move|turn|switch)\|/.test(l));
+        if (!move?.startsWith('|move|') || lines[i - 2] !== `|faint|${move.split('|')[2]}`) continue;
+      }
       const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
       if (holder && lines[i] === `|-activate|${holder}|move: Destiny Bond`) lines = lines.toSpliced(i--, 1);
     }
