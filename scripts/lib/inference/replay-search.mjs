@@ -5126,9 +5126,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Two HP displays agreeing on a single amount can expose a
       // guessed healing item that fit the earlier transfers.
       if (want[1] === '-sethp' && got[1] === '-sethp' && Number.isFinite(best.score[2])) {
-        const { splits } = await hitsOf(best, diff);
-        for (const { slot } of splits.at(-1) || []) {
-          if (guessedHeal(slot, best.sets) && !done() && await refitHeld([slot], '')) return true;
+        const pair = splitOff(best, diff, turns, channel);
+        for (const name of pair?.times.keys() || []) {
+          const slot = shownBy(name);
+          if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
         }
       }
       // A later recovery can separate maxima that agreed on
