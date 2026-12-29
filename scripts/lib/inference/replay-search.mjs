@@ -3518,7 +3518,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const step = await fitOrder(model, { trial: base, moved: [], tie: true });
             // Meeting at one Speed can disturb the very hit that
             // triggered the transfer. Refit it with the tie in place.
-            if (step && Number.isFinite(step.trial.score[2]) && readable(step.trial)) await solveHits(step.trial);
+            if (step && Number.isFinite(step.trial.score[2])) await solveHits(step.trial);
             if (step && better(step.trial.score, next.score)) next = step.trial;
             if (further()) return true;
           } finally { model.destroy(); }
