@@ -4851,6 +4851,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             guessedHeal(line.slot, best.sets))?.slot;
         }
       }
+      // Before moving either maximum on its own, fit the drain on a
+      // fresh Substitute together with one that had already taken a hit.
+      if (from === 'drain' && turns[diff.turn][diff.index - 1]?.startsWith('|-end|') &&
+          (await hitsOf(best, diff)).lines.at(-1)?.remainder?.earlier.length === 0) {
+        await solveHits(best, [[true, true]]);
+        if (further() || done()) return true;
+      }
       const transfer = fallen || prior;
       if (!gained && !transfer && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
           validator.dex.abilities.get(from.slice(9)).onSourceTryHeal)) return false;
