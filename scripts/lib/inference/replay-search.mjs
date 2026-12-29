@@ -2969,7 +2969,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (training.evs && patch.item && patch.item === hitItems.get(slot)?.[0] &&
             trial.score[0] === best.score[0] && trial.score[1] === best.score[1] &&
             trial.score[2] > best.score[2] && !done()) {
+          const prior = next;
           await solveHits(trial, [[false, true]]);
+          // Matching just this hit can expose the guessed item on
+          // the very next line. Give the other items their turn.
+          if (next.score[3] < 0 && next.score[0] === diff.turn && next.score[1] === diff.index + 1 &&
+              difference(next).actual.includes(patch.item)) next = prior;
           if (further() || done()) return true;
         }
         // A damage item can put its holder behind the target. Removing
