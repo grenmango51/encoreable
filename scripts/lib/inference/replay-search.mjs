@@ -7035,6 +7035,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // An optional move can make Showdown lower an IV used on this
+      // hit. Try the opening spread without that move before changing it.
+      if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
+        const set = teams[slot.s][slot.i], moves = !slot.pinned && withoutFillers(set);
+        const ivs = moves && training.settled(set).ivs;
+        if (!ivs || ivs === set.ivs) continue;
+        const hit = (await hitsOf(best, diff)).hits.find(hit => hit.key === position);
+        if (![hit?.raises, hit?.against].some(read => read?.slot === slot && ivs[read.stat] < training.ivCap)) continue;
+        const patch = { moves, hpType: undefined }, shorter = { ...set, ...patch };
+        if (training.settled(shorter) === shorter && await tryChange(slot, patch)) break experiments;
+      }
       // A hit can knock out a target whose percentage stayed the same
       // in the recording. Leave it more HP on the earlier hit and find
       // rolls for both, including when it switched out between them.
