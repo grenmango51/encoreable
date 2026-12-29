@@ -29,6 +29,20 @@ const GROUNDED_META = (() => {
   return { items: [...items], abilities: [...abilities] };
 })();
 
+// The direct item read in isGrounded is used only in literal
+// comparisons. Account for every use of the local before letting
+// the evidence reader replace a wildcard with these names. Nested
+// reads in hasType, ignoringItem and other calls stay instrumented.
+export const groundingItemReads = (() => {
+  if (!GROUNDED_META) return null;
+  const src = String(Pokemon.prototype.isGrounded);
+  const local = /const item = this\.ignoringItem\(\) \? ["']["'] : this\.item;/;
+  if (!local.test(src)) return null;
+  const rest = src.replace(local, '').replace(/\bitem (?:===|!==) ["'](\w+)["']/g,
+    (test, id) => GROUNDED_META.items.includes(id) ? '' : test);
+  return /\bitem\b/.test(rest) ? null : GROUNDED_META.items.map(id => '#item:' + id);
+})();
+
 export function rosterIndexOf(pokemon) {
   if (!pokemon?.side) return -1;
   const idx = pokemon.side.team?.indexOf(pokemon.set);
