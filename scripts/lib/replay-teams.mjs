@@ -134,6 +134,35 @@ const copySet = set => ({
   ...(set.ivs && { ivs: TeamValidator.fillStats(set.ivs, 31) }),
 });
 
+// The dates Showdown started enforcing event data on these species.
+// 07479e17a added the DLC2 tables. ef97b292f marked existing ones event-only.
+const EVENT_DATES = [
+  [Date.UTC(2024, 0, 11, 19, 36, 16), ['gougingfire', 'ragingbolt', 'ironboulder', 'ironcrown', 'terapagos']],
+  [Date.UTC(2025, 1, 10, 5, 40, 13), ['cosmoem', 'solgaleo', 'lunala', 'naganadel', 'enamorus', 'enamorustherian']],
+];
+const EARLY_EVENTS = 'Early Event IVs Mod';
+const eventRule = toID(EARLY_EVENTS);
+Dex.data.Rulesets[eventRule] = {
+  effectType: 'Rule', name: EARLY_EVENTS, hasValue: true, desc: 'Keeps the event checks on every other species',
+  onValidateSet(set, format) {
+    // Obtainable Misc applies to the whole format. Put Showdown's
+    // normal validator back on each set outside the dated exception.
+    if (this.ruleTable.valueRules.get(eventRule).split(' ').includes(toID(set.species))) return;
+    const rules = format.customRules.filter(r => r !== '!obtainablemisc' && !r.startsWith(eventRule + '='));
+    return TeamValidator.get(format.id + (rules.length ? '@@@' + rules.join() : '')).validateSet(copySet(set), {});
+  },
+};
+
+export function eventIVsWhenPlayed(formatid, date, lines) {
+  if (!formatid.startsWith('gen9') || formatid.includes('!obtainablemisc')) return formatid;
+  const early = EVENT_DATES.flatMap(([until, species]) => date < until ? species : []);
+  if (!early.length) return formatid;
+  const seen = new Set(lines.filter(l => l.startsWith('|poke|')).map(l => toID(l.split('|')[3]?.split(',')[0])));
+  const missing = early.filter(id => seen.has(id));
+  return missing.length ? formatid + (formatid.includes('@@@') ? ',' : '@@@') +
+    '!obtainablemisc,' + eventRule + '=' + missing.join(' ') : formatid;
+}
+
 export function legalSet(validator, set) {
   return !validator.validateSet(copySet(set), {})?.length;
 }

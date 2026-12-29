@@ -14252,10 +14252,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const hit = callbackName === 'onDamagingHit';
       const other = (callbackName === 'onSwitchIn' || hit) && ['Item', 'Ability'].includes(effect?.effectType);
       const weather = callbackName === 'onWeather' && effect?.effectType === 'Weather' && effectHolder === battle.field;
+      const terrain = callbackName === 'onResidual' && effect?.effectType === 'Terrain';
       const condition = effect?.effectType === 'Condition' &&
         (callbackName === 'onResidual' || callbackName === 'onSwitchIn' || callbackName === 'onEntryHazard');
       if (state.dry || state.ended || typeof callback !== 'function' ||
-          !weather && !condition && ((!other && !afterMove && callbackName !== 'onResidual') ||
+          !weather && !terrain && !condition && ((!other && !afterMove && callbackName !== 'onResidual') ||
             !['Item', 'Ability', 'Status'].includes(effect?.effectType) || !byPokemon.has(effectHolder))) return handler;
       const status = effect.effectType === 'Status';
       handler.callback = function (...args) {
@@ -14288,6 +14289,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // checked above
         } else if (weather) {
           if (handler.state !== battle.field.weatherState || handler.state.id !== effect.id) return run();
+        } else if (terrain) {
+          // A field effect dispatches once per active recipient.
+          if (effectHolder !== p || handler.state !== battle.field.terrainState || handler.state.id !== effect.id) return run();
         } else if (condition) {
           // A side condition on entry can be dispatched with the
           // incoming Pokémon as the holder. Require the actual state
@@ -14340,7 +14344,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // Even an exact loss on one target need not give the total.
           if (afterMove || hit) watchHit(undo, uncertain, p, loss && holder, args[hit ? 3 : 2]);
           // Only proposed teams may assume the trial's condition state.
-          if (!training.trialHistory && (status || weather || condition)) {
+          if (!training.trialHistory && (status || weather || terrain || condition)) {
             const count = condition && layers.get(handler.state);
             watchState(handler.state, undo, uncertain, count && count === handler.state.layers ? 'layers' : counter?.key);
           }
