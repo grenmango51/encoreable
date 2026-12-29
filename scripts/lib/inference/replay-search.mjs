@@ -2986,6 +2986,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (raced.includes(slot) && (shorter && behind(trial) || patch.item && hitItems.get(slot)?.includes(patch.item)) ||
             patch.item && got[1] === '-item' && raced.length && level(trial.score, best.score) &&
             !turned.some(t => difference(t.trial).actual === otherDiff.actual)) {
+          // A damage item can undo an order that both guessed items
+          // slowed down or sped up together. Drop the other one too
+          // before spending either holder's investment on Speed.
+          const rival = raced.includes(slot) && raced.find(x => x !== slot);
+          if (patch.item && rival && !rival.pinned && rival.items.includes('') &&
+              [slot, rival].every(x => validator.dex.items.get(base.sets[x.s][x.i].item).onModifySpe)) {
+            const both = !done() && await test(replace(trial.sets, rival, { item: '' }), base);
+            if (both && better(both.score, next.score)) next = both;
+            if (both && !further() && readable(both)) await solveHits(both);
+            if (further() || done()) return true;
+          }
           const paced = await placed({ trial, moved: [`${slot.side}:${slot.i}:${shorter ? 'moves' : 'item'}`] });
           if (paced && !further()) await solveHits(paced.trial);
           if (further()) return true;
@@ -7660,9 +7671,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // A repeated hit can need an earlier roll to fit the last
-      // display. Try those dice before changing the teams.
+      // display, even within one turn. Try those dice first.
+      const damaged = line => line.startsWith(`|-damage|${want[2]}|`);
       if (guided && want[1] === '-damage' && !tagsOf(diff.expected).from && Number.isFinite(best.score[2]) &&
-          turns.slice(0, diff.turn).filter(lines => lines.some(l => l.startsWith(`|-damage|${want[2]}|`))).length >= 2) {
+          (turns[diff.turn].slice(0, diff.index).filter(damaged).length >= 2 ||
+           turns.slice(0, diff.turn).filter(lines => lines.some(damaged)).length >= 2)) {
         await otherRolls(best, trial => {
           if (better(trial.score, next.score)) next = trial;
           return further();
