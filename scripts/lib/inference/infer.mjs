@@ -5618,7 +5618,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           let union = task.union;
           const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
-            const { item, pool } = groups.shift();
+            const { item, pool, throughLast } = groups.shift();
             if (!withinGroups()) break targets;
             let inputLog = best.built.inputLog;
             let hidden;
@@ -5639,7 +5639,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             const began = readingEvents();
             const share = (until - began) / (groups.length + 1);
             const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
-            const beforeTurn = stop < Math.min(end, full) ? stop : end;
+            const beforeTurn = !throughLast && stop < Math.min(end, full) ? stop : end;
             if (beforeTurn < end) count('closed item group prefixes shortened');
             else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
@@ -5656,6 +5656,13 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty || !read.focusKn) continue targets;
             const left = spreadsLeft(read.focusKn);
             if (left >= before) {
+              // This prefix may simply end before the useful hit. Read
+              // the same group through the holder's last turn before
+              // paying for two more groups with even shorter prefixes.
+              if (beforeTurn < end) {
+                groups.unshift({ item, pool, throughLast: true });
+                continue;
+              }
               // A large product of hidden callbacks can leave a hit
               // unread. If even after splitting the remaining work has
               // halved, try to finish it now. Otherwise let the other
