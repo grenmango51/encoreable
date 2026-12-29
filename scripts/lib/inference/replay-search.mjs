@@ -5943,9 +5943,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (better(trial.score, next.score)) { next = trial; return true; }
         const other = difference(trial), step = { trial, moved: [`${slot.side}:${slot.i}:${field}`] };
         if (readable(trial)) undone.push(step);
-        // Hiding the announcement can change an earlier order. Try
-        // the replacement with Speeds that restore that order.
-        else if (better(base.score, trial.score) && actorsOf(other).length) {
+        // Hiding the announcement can expose a different order at
+        // that very line, or change one earlier in the replay.
+        else if (actorsOf(other).length) {
+          if (base === best && level(base.score, trial.score) && other.expected.startsWith('|cant|') &&
+              await tryOrder(trial)) return true;
           const earlier = await placed(step);
           if (further()) return true;
           if (earlier) undone.push(earlier);
