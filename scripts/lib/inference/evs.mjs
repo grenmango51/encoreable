@@ -888,20 +888,24 @@ export function healthDisplays(mon, exact, max) {
 
 // In Gen 3 the validator requires the IV-derived type. The attack's
 // printed effectiveness can constrain it even when its power, category,
-// item and the damage roll are all unknown. Read only direct hits on
+// item and the damage roll are all unknown. Read only hits on
 // unchanged types and keep every type with the same Dex answer.
-function readTypes({ battle, view, byIdent, events }) {
+function readTypes({ battle, view, byIdent }) {
   const { dex } = battle;
-  if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') ||
-    view.some(({ line }) => /^\|(?:-transform|detailschange|-formechange|replace)\||\|-start\|[^|]*\|type(?:add|change)\b/.test(line))) return;
+  if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') || view.some(e => e.line.startsWith('|replace|'))) return;
   const possibilities = new Map();
   let turn = 0;
   for (const [i, { line }] of view.entries()) {
     const [, kind, who, name, target, from] = line.split('|');
     if (kind === 'turn') turn = Number(who);
-    // A volatile can waive a natural immunity even at the same types.
-    if (kind === '-start' && dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity) return;
-    if (kind !== 'move' || from || !target) continue;
+    // Keep the unchanged prefix. A volatile can waive a natural
+    // immunity even when neither Pokémon changed types.
+    if (kind === '-transform' || kind === 'detailschange' || kind === '-formechange') break;
+    if (kind === '-start' && (/^type(?:add|change)\b/.test(name) ||
+      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) break;
+    // Showdown runs ModifyMove on the acting Pokémon even when
+    // another move called this one from a teammate's move pool.
+    if (kind !== 'move' || !target || from && !from.startsWith('[from] move: ')) continue;
     const move = dex.moves.get(name);
     if (!/\.hpType\b/.test(String(move.onModifyMove))) continue;
     const named = id => byIdent.get(`${identSide(id)}:${identName(id)}`);
@@ -945,6 +949,10 @@ function readTypes({ battle, view, byIdent, events }) {
     }
     possibilities.set(user, { rows, turn, name });
   }
+  return possibilities;
+}
+
+function applyTypes(possibilities, events) {
   for (const [rec, { rows, turn, name }] of possibilities) {
     if (!rows.length || rows.length === 1 << STAT_IDS.length) continue;
     const { kn } = rec, before = evSummary(kn);
@@ -2467,6 +2475,9 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
+  // Ask runImmunity before later turns can change the probe's
+  // types or volatiles. Apply the result only after the taint check.
+  const typing = !context.suggest && readTypes(context);
   const heldStats = new Map(), abilityStats = new Map(), orders = new Map();
   const refused = new Map(), refusedAbilities = new Map();
   // A private HP trial returns its proposals before the order pass.
@@ -2754,7 +2765,7 @@ function readTraining(context) {
       if (context.originalAbilities && abilityStats.size) {
         equipmentLinks(abilityStats, refusedAbilities, events, battle.turn, context.summaries, 'ability');
       }
-      readTypes(context);
+      if (typing) applyTypes(typing, events);
     },
     result: () => ({ checks, events, refused, refusedAbilities, hiddenTaint: tainted(),
       item: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
