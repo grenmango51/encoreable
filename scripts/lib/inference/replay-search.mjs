@@ -6071,6 +6071,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = await testFit(model, both, start, sets);
         return Boolean(trial && reach(trial) || done());
       };
+      const around = value => Array.from({ length: 17 }, (_, n) => Math.min(n * 16, training.cap))
+        .sort((a, b) => Math.abs(a - value) - Math.abs(b - value));
       // Preserve the maxima while changing the hit. After a joint
       // fit try even lower attack values through the legal IVs.
       if (!giver) {
@@ -6078,8 +6080,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const [i, read] of (hit?.reads || []).entries()) {
           if (!read?.slot || read.slot.pinned) continue;
           const { slot, stat } = read, set = start.sets[slot.s][slot.i];
-          const patches = i || live ? Array.from({ length: 17 }, (_, n) => Math.min(n * 16, training.cap))
-            .sort((a, b) => Math.abs(a - set.evs[stat]) - Math.abs(b - set.evs[stat]))
+          const patches = i || live ? around(set.evs[stat])
             .map(value => ({ evs: invest(set.evs, stat, value, training.budget, undefined, 'hp') })) :
             training.ivsOf(set, stat, true).map(iv => ({ evs: { ...set.evs, [stat]: 0 }, ivs: { [stat]: iv } }));
           let tried = 0;
@@ -6092,31 +6093,38 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!last?.intact?.slot || !last.slot) return;
       }
       const possible = ({ slot, who }) => {
-        if (slot.pinned || slot.max) return [{}];
+        if (slot.pinned || slot.max) return [sets => sets];
         const set = start.sets[slot.s][slot.i], missed = read.missedHP(who);
         const wrong = unshownBy(formatid, set, shares, slot, turns);
         // A new maximum can undo a hit from well before the Substitute.
-        // Fit that holder's earlier rolls separately before pairing maxima.
+        // Fit that hit on either participant before pairing the maxima.
         const lines = !giver && read.lines.filter(line => line !== last && line.slot === slot);
-        const guard = lines && lines.findLast(line => line.hit?.reads[1]?.slot === slot)?.hit.reads[1];
+        const hit = lines && lines.findLast(line => line.hit?.reads[1]?.slot === slot)?.hit;
         const refit = patch => {
-          if (!guard || !patch.evs) return patch;
-          const fits = change => rollsFor(model, { lines, jointRolls: true }, start.built.dice,
-            replace(start.sets, slot, change), start.sets, training);
-          if (fits(patch)) return patch;
-          const { stat } = guard;
-          const values = Array.from({ length: 17 }, (_, n) => Math.min(n * 16, training.cap))
-            .sort((a, b) => Math.abs(a - patch.evs[stat]) - Math.abs(b - patch.evs[stat]));
-          for (const value of values) {
-            const evs = invest(patch.evs, stat, value, training.budget, undefined, 'hp');
-            if (fits({ ...patch, evs })) return { ...patch, evs };
+          const edit = sets => replace(sets, slot, patch);
+          if (!hit) return edit;
+          const fits = sets => rollsFor(model, { lines, jointRolls: true }, start.built.dice, sets, start.sets, training);
+          const changed = edit(start.sets);
+          if (fits(changed)) return edit;
+          for (const by of hit.reads.toReversed()) {
+            if (!by?.slot || by.slot.pinned) continue;
+            const { slot: other, stat } = by, base = changed[other.s][other.i].evs;
+            for (const value of around(base[stat])) {
+              const adjust = sets => replace(sets, other, {
+                evs: invest(sets[other.s][other.i].evs, stat, value, training.budget, undefined, 'hp'),
+              });
+              if (fits(adjust(changed))) return sets => adjust(edit(sets));
+            }
           }
-          return patch;
+          return edit;
         };
+        // The smallest maximum at these IVs can fit the recoil even
+        // when all the nearby ones leave too much HP.
+        const low = !giver && fullHp({ ...set, evs: { ...set.evs, hp: 0 } });
         return [{}, ...nearbyHp(formatid, set, training, Infinity)].filter(patch => {
           const max = fullHp({ ...set, ...patch });
           return !missed(max) && !wrong(max);
-        }).slice(0, 6).map(refit);
+        }).filter((patch, i) => i < 6 || low && fullHp({ ...set, ...patch }) === low).map(refit);
       };
       // Even the first hit can need another maximum on the maker.
       // It must leave the Substitute up while giving enough recoil.
@@ -6128,8 +6136,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         .find(hit => hit.source !== last.cover.source)?.reads[0] : last.cover.reads[0];
       const values = giver ? [0, training.cap] : Array.from({ length: 8 }, (_, i) => Math.min((i + 1) * 32, training.cap));
       let tried = 0;
-      for (const patch of possible(last)) for (const other of maxima) {
-        const sets = replace(replace(start.sets, last.slot, patch), maker.slot, other);
+      for (const change of possible(last)) for (const other of maxima) {
+        const sets = other(change(start.sets));
         const choices = [sets];
         if (prior?.slot && !prior.slot.pinned) {
           const set = sets[prior.slot.s][prior.slot.i];
