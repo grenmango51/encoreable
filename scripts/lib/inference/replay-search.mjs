@@ -4098,12 +4098,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      if (!slot || slot.pinned) return false;
-      if (want.includes('[still]') && !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
+      if (slot && !slot.pinned && want.includes('[still]') && !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
           line.startsWith(`|move|${want[2]}|`) && line.split('|')[3] !== want[3]) && await tryLocked(slot)) return true;
-      const moves = withoutFillers(best.sets[slot.s][slot.i]);
-      return moves && [move.onTry, move.onTryHit, move.onHit].some(fn => /\.moveSlots\b/.test(String(fn))) &&
-        await tryChange(slot, { moves });
+      if (![move.onTry, move.onTryHit, move.onHit].some(fn => /\.moveSlots\b/.test(String(fn)))) return false;
+      // Transform copied the guesses too, even if the user itself is known.
+      const source = pacedBy(want[2], diff, turns, slots);
+      const moves = source && !source.pinned && withoutFillers(best.sets[source.s][source.i]);
+      if (!moves) return false;
+      if (await tryChange(source, { moves })) return true;
+      // A call can check for its own slot without occupying a chosen one.
+      return failedOnlyIn(got, want) && !moves.includes(move.name) && await tryChange(source, { moves: [...moves, move.name] });
     };
     // Some moves are told of before anybody acts (Focus Punch). Where only the trial tells of
     // one, for a Pokemon that was stopped or knocked out before it showed its choice, it had
