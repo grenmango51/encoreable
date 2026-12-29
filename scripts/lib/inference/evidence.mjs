@@ -6899,7 +6899,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
-              const b = bearing(slots[k], id, looked, forPrepared, types, forPrepared.discount);
+              const b = bearing(slots[k], id, looked, forPrepared, types, forPrepared?.discount);
               if (b === 2) {
                 // A later reading can try items with their real state from
                 // the start. Only a hint for partitioning: the original
