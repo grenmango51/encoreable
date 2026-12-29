@@ -7483,9 +7483,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // A repeated hit can need an earlier roll to fit the last
-      // display. Try those dice before changing the teams.
+      // display, even within one turn. Try those dice first.
+      const damaged = line => line.startsWith(`|-damage|${want[2]}|`);
       if (guided && want[1] === '-damage' && !tagsOf(diff.expected).from && Number.isFinite(best.score[2]) &&
-          turns.slice(0, diff.turn).filter(lines => lines.some(l => l.startsWith(`|-damage|${want[2]}|`))).length >= 2) {
+          (turns[diff.turn].slice(0, diff.index).filter(damaged).length >= 2 ||
+           turns.slice(0, diff.turn).filter(lines => lines.some(damaged)).length >= 2)) {
         await otherRolls(best, trial => {
           if (better(trial.score, next.score)) next = trial;
           return further();
