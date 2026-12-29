@@ -13260,6 +13260,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const byAbility = ability < 0 ? null : new Map();
     // When keeping the item too, only an assignment with that
     // same item can cover its row.
+    const witness = knockout ? n => n >= enough : loss > 0 ? n => n === loss : null;
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
@@ -13342,7 +13343,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // Raw damage stays possible alongside every Damage event
         // outcome. Once a roll supports the sole observed loss,
         // this assignment needs no other amount or event.
-        const row = ask([value], verifying ? undefined : enough, !verifying && loss);
+        const row = ask([value], verifying ? null : witness);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
         if (extra) addAmounts(support, value, row);
         else rows.set(value, row);
@@ -13380,7 +13381,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
-      const probe = row => verifying || !(knockout ? row.some(n => n >= enough) : loss > 0 && row.includes(loss));
+      const probe = row => verifying || !witness || !row.some(witness);
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
       if (hasEvent && !verifying && budget.reused > budget.probes) spare = forCached;
@@ -13676,8 +13677,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }, null, standing);
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
-      const rowAt = (patches, enough, exact) => {
-        stage.witness = enough ? n => n >= enough : exact > 0 ? n => n === exact : null;
+      const rowAt = (patches, witness) => {
+        stage.witness = witness;
         let n = 0, alternative = 0;
         reused = false;
         // The equipment check can repeat this row several times
@@ -13697,7 +13698,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         try {
           const row = dryRow(hit, patches, post, stage);
           if (dependent || n !== (reused ? 0 : row.length)) return null;
-          if (exact > 0 && !reused && row.length < ROLLS) count('EV exact loss rolls saved', ROLLS - row.length);
+          if (!reused && row.length < ROLLS) count('EV damage rolls saved', ROLLS - row.length);
           if ((reused || row.length < ROLLS) && VERIFY_ROWS) {
             n = 0;
             const replay = () => dryRow(hit, patches, new Map());
@@ -13727,9 +13728,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!inputs.length || check?.[face.value] !== real) return;
       fixed = true;
       if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
-      return (collect || reader.damage)(hit, inputs, (values, enough, exact) => {
+      return (collect || reader.damage)(hit, inputs, (values, witness) => {
         const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
-        return rowAt(patches, enough, exact);
+        return rowAt(patches, witness);
       });
     } finally {
       rowRun = previous;

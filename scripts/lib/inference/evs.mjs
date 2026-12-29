@@ -1925,6 +1925,10 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     // some simulator roll fits, including rolls beyond the last HP.
     const starts = faint && [...losses.keys()];
     const enough = faint && Math.max(...starts);
+    // When every compatible HP pair needs the same loss, one matching
+    // roll supports them all. Private trials still need the roll indices.
+    const witness = faint ? n => n >= enough :
+      !context.suggest && losses.size === 1 ? n => losses.has(n) : null;
     const rolled = new Map();
     const link = links?.collect(axes, target, maxHP, { losses, faint, exits, previous: previousAt, line: lineAt });
     // A prepared pair runs this same projection once per assignment.
@@ -1938,7 +1942,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
         if (faint ? !knockouts : remaining <= reserved) return;
         if (faint) knockouts--;
         else remaining--;
-        let row = ask(values, enough);
+        let row = ask(values, witness);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
         if (faint) {
           const most = Math.max(...row);

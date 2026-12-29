@@ -16,6 +16,7 @@ export default async ({ played }) => {
   const r = await inferSpreads({ ...game, sets: [game.sets[0], hidden], known: [true, false] });
   assert(r.complete && !r.warnings.length);
   assert(r.events.some(e => e.damage && e.turn === 1));
+  assert(r.census.counts['EV damage rolls saved'] > 0);
   const attacker = r.pokemon.find(p => p.id === 'p2:0');
   assert.deepEqual(r.equipment.get(attacker.id).abilities, ['Heavy Metal']);
   for (const { sets } of [game, other]) {
