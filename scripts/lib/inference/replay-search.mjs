@@ -6317,10 +6317,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!slot || slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        const maxima = nearbyHp(formatid, set, training, 12).filter(patch => {
-          const changed = { ...set, ...patch };
-          return !missed(hpAt(model, species, changed, changed.evs.hp));
-        });
+        // A knockout gives what remained on the donor. The recipient
+        // can put every nearby donor maximum outside the observed
+        // recovery. Use the same amount table as the hit fit to skip
+        // directly to the nearest maxima that can print it.
+        const transfer = spent && slot === dealt.slot && read.hits.find(hit =>
+          hit.turn === last.turn && hit.index === last.index && hit.given?.slot === slot && hit.exact);
+        const room = transfer && transfer.exact.room(last.max);
+        const maxima = nearbyHp(formatid, set, training, room ? Infinity : 12).filter(patch => {
+          const changed = { ...set, ...patch }, max = hpAt(model, species, changed, changed.evs.hp);
+          if (room && !transfer.exact.amounts(max / transfer.given.value).flat().some(n => n >= room[0] && n <= room[1])) return false;
+          return !missed(max);
+        }).slice(0, 12);
         if (await tryPair(slot, maxima)) return true;
         // A knockout gives what an earlier hit left. The same display
         // can hide one more HP under another defence, distinguishable
