@@ -1696,6 +1696,9 @@ function damageLinks() {
         const { rec, stat, space } = own;
         const old = rec.links?.get(stat);
         const cols = space.allowed, rows = other.space.allowed;
+        // A response can fit every maximum separately, so the HP
+        // path may not have needed a projection before this join.
+        maximum.allowed ??= new Uint8Array(maximum.values.length).fill(1);
         const hp = maximum.allowed.reduce((mask, yes, i) => yes ? mask | storedBit(i) : mask, 0n);
         const allowed = Array(cols.length).fill(hp);
         if (old) for (let j = 0; j < cols.length; j++) {
