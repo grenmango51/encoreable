@@ -5796,13 +5796,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Changing the item on a slot whose choice Showdown refused can
     // disturb a previous turn. Repair that earlier order or hit while
     // the new item is still in place. None of this is an exclusion.
+    // A named refusal also needs a legal choice. A guessed item
+    // can leave the simulator offering only a different move.
+    const named = want[1] === 'cant' && want[4] && got[1] === 'move' && got[2] === want[2] &&
+      got[3] !== want[4] && shownBy(want[2]);
     const mendRefused = async () => {
       for (const { slot, patch } of refusedFor(best)) if (await tryChange(slot, patch)) return true;
       // A forced Struggle can also hide a transformation: Showdown
       // omits the option, and the user may faint before showing a move.
       const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' ? shownBy(got[2]) :
         ['-terastallize', '-mega'].includes(want[1]) && unsaid(diff.turn, want[2]) && shownBy(want[2]);
-      for (const id of struggled ? [`${struggled.side}:${struggled.i}`] : diff.refused || []) {
+      const slot = named || struggled;
+      for (const id of slot ? [`${slot.side}:${slot.i}`] : diff.refused || []) {
         const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
         if (!refused) continue;
         const current = best.sets[refused.s][refused.i];
@@ -5845,6 +5850,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         let free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
         if (free.built.report.complete) { next = free; return true; }
+        if (named && readable(free)) {
+          await solveHolding(free, undefined, [id + ':item']);
+          if (further() || done()) return true;
+        }
         // Both guessed items can have raised Speed. Removing the
         // one that locked a choice then leaves its rival too early.
         if (paceOf(free, refused) === 'late') {
@@ -7665,7 +7674,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A refused choice names the slot to change. Start there once the ordinary
       // edits have had their turn: a sweep over items leaves nothing for it.
-      if (chaining && diff.refused?.length) {
+      if (named || chaining && diff.refused?.length) {
         mended = true;
         if (await mendRefused()) break experiments;
       } else if (chaining) {
