@@ -75,7 +75,7 @@ const STAT_ID = { Attack: 'atk', Defense: 'def' };
 // hint repeats its rule after a reveal. The old display bug had no such hint.
 // Since 651b6fa85 a failed retry repeats the earlier warning that
 // the effect will never resolve. Keep both that warning and the failure.
-const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|Pressure)\|\[silent\]$|^\|-hint\|(?:In Gens 3-4, Knock Off only makes|If you want to tie earlier,|Illusion Level Mod is active,) |^\|-hint\|A previous (?:Wish|future attack) is stuck on this slot and will never resolve\.$/;
+const UNTOLD = /^\|(?:-end\|[^|]*\|(?:fallen\w*|ability: Flash Fire|Slow Start)|detailschange\|p[1-4]: [^|]*\|[^|]*|-ability\|[^|]*\|(?:Pressure|Supreme Overlord))\|\[silent\]$|^\|-hint\|(?:In Gens 3-4, Knock Off only makes|If you want to tie earlier,|Illusion Level Mod is active,) |^\|-hint\|A previous (?:Wish|future attack) is stuck on this slot and will never resolve\.$/;
 
 // Some older public logs contain a private ability announcement.
 // Its absence tells nothing, but a printed one must have happened.
@@ -83,7 +83,7 @@ export function* publishedAbilities(log) {
   let turn = 0;
   for (const line of Array.isArray(log) ? log : log.split('\n')) {
     if (line.startsWith('|turn|')) turn = Number(line.slice(6));
-    if (line.startsWith('|-ability|') && UNTOLD.test(line)) yield { turn, line };
+    if (line.startsWith('|-ability|') && line.endsWith('|Pressure|[silent]')) yield { turn, line };
   }
 }
 

@@ -98,7 +98,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     choice === 'move' && mon?.side.id === identSide(who) && mon.name === identName(who));
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  const lethal = new Map();
+  const lethal = new Map(), announced = new WeakMap();
   let hooked = false, portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
@@ -204,8 +204,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // for a type reads the HP of everyone as well, to see who is still up (Leech Seed): only
       // where more for the one or for the other makes a difference are the two compared.
       const { singleEvent } = b;
+      let field;
       b.singleEvent = function (event, effect, state, target, source, ...rest) {
         const ask = () => singleEvent.call(this, event, effect, state, target, source, ...rest);
+        // Some handlers print a counter or a status instead of naming
+        // their effect. Keep the span written by the actual callback.
+        if (field?.event === event && field.handlers?.length && target?.side) {
+          const at = this.log.length, result = ask();
+          if (at < this.log.length) {
+            const handler = field.handlers.find(h => h.effect === effect && h.state === state && h.effectHolder === target);
+            if (handler) announced.set(handler, [at, this.log.length]);
+          }
+          return result;
+        }
         // An earlier Try can refuse the move before TryImmunity
         // gets to compare those same HPs. It names the user first.
         const early = event === 'Try' && effect?.onTry && effect.onTryImmunity;
@@ -230,17 +241,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
       // order. Under Trick Room the slower one goes first.
       const { speedSort, fieldEvent } = b;
-      let field = false;
       b.fieldEvent = function (...args) {
         const outer = field;
-        field = true;
+        field = { event: args[0] };
         try { return fieldEvent.apply(this, args); } finally { field = outer; }
       };
       b.speedSort = function (list, ...by) {
         speedSort.call(this, list, ...by);
         // Nothing shows who picked a team first.
-        const ours = !by.length && list[0]?.choice !== 'team' && (list[0]?.choice || field);
-        field = false;
+        const ours = !by.length && list[0]?.choice !== 'team' && (list[0]?.choice || field && !field.handlers);
+        if (field && !field.handlers) field.handlers = crossed.every(Boolean) ? list.slice() : [];
         const paceOf = ({ pokemon, effectHolder, speed }) => {
           const mon = pokemon || effectHolder, ask = speeds.get(mon);
           if (!ask) return;
@@ -314,10 +324,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const { heal, damage } = mon;
         // A move can read a stat to heal (Strength Sap). Keep that
         // read even when the TryHeal callback deals the amount instead.
-        const rememberHeal = (amount, reversed = false) => {
+        const rememberHeal = (amount, reversed = false, source) => {
           const boost = raised?.made === amount ? raised : null;
           const by = !current && read?.move === b.activeMove && read?.value === (boost?.value ?? amount) ? read : null;
-          if (!reversed || by) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt, reversed });
+          if (!reversed || by) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt, reversed, source });
           raised = null;
         };
         mon.damage = function (...args) {
@@ -331,7 +341,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.heal = function (amount, ...args) {
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          rememberHeal(amount);
+          const [source] = args;
+          rememberHeal(amount, false, source?.side && `${source.side.id} ${source.name}`);
           return heal.call(this, amount, ...args);
         };
         mon.transformInto = function (other, ...args) {
@@ -426,7 +437,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       line.reversed = reversedDrains.has(line.at - 1);
       const heal = healed.get(line.at - 1);
       if (heal && line.kind === (heal.reversed ? '-damage' : '-heal')) line.healed = heal;
-      const from = lines[lines.indexOf(line) - 1], gift = from?.kind === '-damage' && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
+      // A silent heal can instead belong to the holder leaving
+      // the field after another Pokemon took contact damage.
+      const from = lines[lines.indexOf(line) - 1];
+      const gift = from?.kind === '-damage' && heal?.source === from.who && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
       // When the preceding loss used the last HP, the following
       // gain can be that amount instead of a share of either maximum.
@@ -579,6 +593,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
     }
+    let intact;
     for (const line of lines) {
       const { last, turn, index, back } = line, shared = back || !line.hit && line.shared;
       const hit = shared?.hit || line.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
@@ -596,9 +611,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const [was, is] = [wholes(last, max), wholes(line, max)];
             return was && is && (shared.sign > 0 ? [is[0] - was[1], full ? Infinity : is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]]);
           }, amounts } }) });
+        if (!dealt) {
+          const { exact } = found.at(-1);
+          if (exact && hit.maker?.initial === hit.behind) intact = { line, exact, change };
+          continue;
+        }
         // It is a share of the same roll the hit had, so whatever that one was, the
         // two lines say how many times the one maximum is the other.
-        if (!dealt) continue;
         const [had, left] = [dealt.last, dealt].map(x => x && behind(x));
         if (had && left && had[1] > left[0]) {
           found.push({ key: `${turn}|${index}|share`, turn, index, target: holders.get(line.who), max: line.max,
@@ -752,6 +771,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1 });
       if (hit.maker && shown[1] === 'activate') {
+        // The roll must leave the Substitute up at the maker's new
+        // maximum and give the visible share. Only on the first hit
+        // is the amount left just the size at that maximum.
+        if (intact?.line.cover === hit && hit.maker.who === who && hit.maker.max === hit.max) {
+          const { line, exact, change } = intact, size = shareStep(hit.max, hit.behind);
+          const row = found.at(-1);
+          row.exact = { room: max => [1, size(max) - 1], amounts: amountsOf(hit) };
+          exact.of = row.key;
+          exact.amounts = amountsOf(hit, x => [change(x)].flat().map(Math.abs));
+          line.intact = { slot: row.target, max: hit.max, body: hit.target.species.name, size, change };
+        }
         // If this hit broke it too soon, make room by shrinking the
         // earlier hits on the same Substitute in proportion as well.
         const group = sustained.get(hit.maker) || [];
@@ -848,14 +878,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A field effect can sort even its silent recipients. When
       // repairing a visible order, avoid defending such a trial order.
       if (overtaken && entry !== overtaken && !entry.acts[0].choice) {
-        // A later residual on the same holder need not belong to
-        // this sort. Match the effect as well as its recipient.
-        const after = (turns[turn] || []).slice(indexOf(turn, at));
-        if (!entry.acts.every(({ effectHolder: mon, effect }) => after.some(line => {
-          const who = line.split('|')[2] || '';
-          return mon?.side?.id === identSide(who) && mon.name === identName(who) &&
-            toID(tagsOf(line).from?.replace(/^(?:ability|item|move): /, '')) === effect?.id;
-        }))) return;
+        if (!entry.acts.every(action => {
+          const span = announced.get(action), mon = action.effectHolder;
+          if (!span) return false;
+          const [start, end] = span.map(i => indexOf(turn, i));
+          return (turns[turn] || []).slice(start, end).some(line => {
+            const who = line.split('|')[2] || '';
+            return mon.side.id === identSide(who) && mon.name === identName(who);
+          });
+        })) return;
       }
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
       if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, asked: was?.asked || entry === overtaken });
@@ -1262,7 +1293,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     if (at?.changes) for (; at; at = at.from) if (at.die) rolls.set(at.die, at.face);
     return rolls;
   };
-  // A retry just for a pair needs both HP histories to fit at once.
+  // A retry for linked hits needs every HP history to fit at once.
   // An unchanged set of rolls can work at a new maximum.
   if (under?.jointRolls) {
     const rolls = follow([...groups.keys()], new Map(), 3000);
@@ -1377,6 +1408,10 @@ export function rollsFor(model, { lines, jointRolls }, dice, sets, before, train
     if (line.gains) return [null, () => line.gains.amountAt(now(line.gains.read))];
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
     if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
+    if (line.intact && all && shared.hit.die) {
+      const limit = line.intact.size(max(line.intact));
+      return [shared.hit.die, face => at(face).filter(x => x < limit).flatMap(line.intact.change)];
+    }
     if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => at(face).flatMap(x => part(x))] : undefined;
     // With both sets chosen the donor has a single maximum. The broad range
     // in the stay allowed every donor and can give the wrong earlier rolls.

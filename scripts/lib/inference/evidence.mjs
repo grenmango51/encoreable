@@ -7047,23 +7047,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
   }
 
-  // Keep the simulator's existing alternatives grouped by held item.
-  // The empty id covers every item the question never looked up.
-  // A change of item state breaks the link between two readings.
-  const heldRows = (alts, rows, id) => {
+  // The empty id covers every alternative the simulator never asked
+  // about. Only link rows still attributable to the original slot.
+  const speedRows = (alts, rows, id, kind) => {
     if (!readTraining) return;
-    const k = alts[0].findIndex(([slot]) => slot.kind === 'item' && slot.rec.id === id);
+    const k = alts[0].findIndex(([slot]) => slot.kind === kind && slot.rec.id === id);
     if (k < 0) return;
     const [slot] = alts[0][k];
     const p = slot.rec.pokemon;
-    if (changedItems.has(p)) return;
+    if (kind === 'item' ? changedItems.has(p) : !originalAbility(slot.rec, slot)) return;
     const groups = new Map();
     for (const [j, alt] of alts.entries()) {
-      const item = alt[k][1];
-      if (!groups.has(item)) groups.set(item, []);
-      groups.get(item).push(rows[j]);
+      const choice = alt[k][1];
+      if (!groups.has(choice)) groups.set(choice, []);
+      groups.get(choice).push(rows[j]);
     }
-    return { state: p.itemState, groups, ids: slot.ids, actual: p.item };
+    if (kind === 'ability' && groups.size === 1) return;
+    return { kind, state: kind === 'item' ? p.itemState : slot, groups, ids: slot.ids, actual: p[kind] };
   };
   const hiddenForSpeed = !hiddenSlots.length ? null : {
     // An HP-dependent priority cannot be tied to a hidden holder's
@@ -7132,15 +7132,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         const hi = fold(v => Math.max(...v));
         const lo = fold(v => Math.min(...v));
-        const held = alts && heldRows(other ? alts.concat(alts) : alts, each, base.owner);
-        return hi && lo ? { ...base, hi, lo, held } : null;
+        const assignments = alts && (other ? alts.concat(alts) : alts);
+        const held = assignments && speedRows(assignments, each, base.owner, 'item');
+        const ability = assignments && speedRows(assignments, each, base.owner, 'ability');
+        return hi && lo ? { ...base, hi, lo, held, ability } : null;
       } finally {
         hiddenSafe--;
       }
     },
     // What `fn` gives under each that bears on it, as a list: null where one
     // bears on it in a way a dry run cannot ask.
-    each(fn, mode) {
+    each(fn, mode, action) {
       const snap = snapshot(battle);
       const runSnap = (assign, r, wrapGuarded = true) => {
         if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
@@ -7170,11 +7172,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try {
         if (alts === false) return null;
         const rows = (alts || [null]).map(alt => runSnap(alt, fn, true));
+        if (action && alts) action.ability = speedRows(alts, rows, action.owner, 'ability');
         if (mode?.unannounced && readTraining) {
           // No lookup in the queue question means every initial
           // item gave this fraction. A later sort can still read it.
           const assignments = alts ?? [liveSlots().map(slot => [slot, ''])];
-          mode.held = heldRows(assignments, rows, byPokemon.get(mode.unannounced)?.id);
+          mode.held = speedRows(assignments, rows, byPokemon.get(mode.unannounced)?.id, 'item');
         }
         return rows;
       } finally {
@@ -9833,12 +9836,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
 
   // Attribute only the original species' own ability. A copied
   // ability has no slot in this species map, even with the same name.
-  function abilityIndex(owner, prep) {
+  function originalAbility(owner, candidate) {
     const p = owner.pokemon;
-    if (moved(p) || p.species !== battle.dex.species.get(p.set.species)) return -1;
+    if (moved(p) || p.species !== battle.dex.species.get(p.set.species)) return false;
     const original = hiddenSlots.find(s => s.kind === 'ability' && s.rec === owner);
     const slot = original?.bySpecies.get(p.species);
-    return slot && slot.ids.length === original.ids.length ? prep.slots.indexOf(slot) : -1;
+    return slot === candidate && slot.ids.length === original.ids.length;
+  }
+
+  function abilityIndex(owner, prep) {
+    return prep.slots.findIndex(slot => slot.kind === 'ability' && slot.rec === owner && originalAbility(owner, slot));
   }
 
   function keepAbilities(owner, ids, fits) {
@@ -14155,6 +14162,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const held = [...new Set([battle.activeMove, entered.state, ...frame.args])]
       .filter(x => x && typeof x === 'object' && !Object.isFrozen(x) && (isPlain(x) || x.effectType === 'Move'))
       .map(x => keep(x, 2));
+    // A whole action can run past the HP change under study and
+    // cure teammates the ordinary field snapshot does not cover.
+    if (entered.queue) for (const side of battle.sides) {
+      for (const p of side.pokemon) if (!side.active.includes(p)) held.push(keep(p, 3, POKEMON_SHALLOW));
+    }
     const formeNow = entered.holder ? snapForme(entered.holder) : null;
     if (entered.holder) {
       // Under an ability asked in place of the rebuild's (`withHidden`), the
