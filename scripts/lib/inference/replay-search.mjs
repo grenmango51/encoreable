@@ -4662,11 +4662,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         if (better(best.score, trial.score)) {
           const d = difference(trial);
-          // Restoring the secondary can also expose the attacker's
-          // guessed item after a previous hit.
-          const holder = tagsOf(String(d.actual)).from?.startsWith('item: ') && shownBy(d.actual.split('|')[2]);
-          if (holder && sets[holder.s][holder.i].ability !== base.sets[holder.s][holder.i].ability &&
-              await solveWithout(trial, holder, 'ability')) return true;
+          // Restoring a secondary can expose the attacker's item.
+          // Restoring contact can expose an earlier defender's too.
+          const { from, of } = tagsOf(String(d.actual));
+          const actor = from?.startsWith('item: ') && shownBy(d.actual.split('|')[2]);
+          if (actor) {
+            const now = sets[actor.s][actor.i], was = base.sets[actor.s][actor.i];
+            if (now.ability !== was.ability && await solveWithout(trial, actor, 'ability')) return true;
+            if (of && now.item !== was.item && await solveWithout(trial, actor)) return true;
+          }
           if (!readable(trial) || base !== best && d.turn !== diff.turn && d.expected?.split('|')[2] !== who) continue;
         }
         if (better(trial.score, next.score)) next = trial;
