@@ -7,7 +7,7 @@
 import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
 import { oldDamageTurn, SWITCHES_TOGETHER } from '../older-logs.mjs';
-import { unmaskIllusion } from '../protocol.mjs';
+import { GIVES_ABILITY, unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { attachSpeed } from './speed.mjs';
@@ -916,16 +916,20 @@ function reaction(dex, line, target, id) {
 function readTypes({ battle, view, byIdent }) {
   const { dex } = battle;
   if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') || view.some(e => e.line.startsWith('|replace|'))) return;
-  const possibilities = new Map();
-  let turn = 0;
+  const possibilities = new Map(), changed = new Set();
+  const acquired = new Set();
+  let exchanged = false, turn = 0;
   for (const [i, { line }] of view.entries()) {
     const [, kind, who, name, target, from] = line.split('|');
     if (kind === 'turn') turn = Number(who);
-    // Keep the unchanged prefix. A volatile can waive a natural
-    // immunity even when neither Pokémon changed types.
     if (kind === '-transform' || kind === 'detailschange' || kind === '-formechange') break;
+    if (kind === '-ability' || kind === '-endability') acquired.add(identSide(who));
+    if (kind === '-activate' && GIVES_ABILITY.test(name)) exchanged = true;
+    // A changed type or waived immunity spoils the original target
+    // types on that side only. A volatile could pass to a teammate.
+    // The user's own type does not determine the move's IV-derived type.
     if (kind === '-start' && (/^type(?:add|change)\b/.test(name) ||
-      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) break;
+      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) changed.add(identSide(who));
     // Showdown runs ModifyMove on the acting Pokémon even when
     // another move called this one from a teammate's move pool.
     if (kind !== 'move' || !target || from && !from.startsWith('[from] move: ')) continue;
@@ -945,7 +949,7 @@ function readTypes({ battle, view, byIdent }) {
     // callbacks that print an immunity name the ability on that line.
     const immune = next === '|-immune|' + target;
     const reacts = effect === null && !immune && reaction(dex, next, target, move.id);
-    if (effect === null && !immune && !reacts) continue;
+    if (!reacts && (changed.has(identSide(target)) || effect === null && !immune)) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
       // The type input is the parity of each IV. Ask Showdown for
@@ -957,12 +961,14 @@ function readTypes({ battle, view, byIdent }) {
     if (reacts) {
       rows = all.filter(reacts);
     } else if (immune) {
-      // The target may have acquired an ability. Keep the union over
-      // all Gen 3 abilities, asking Showdown once per distinct type.
+      // Use every ability of the original species. Once a copy or
+      // exchange could have occurred, allow all Gen 3 abilities.
       // The live ability can have a setter that writes through even
       // when inherited. Give the probe its own field before trying IDs.
       const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
-      const abilities = dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
+      const original = battle.ruleTable.has('obtainableabilities') && !exchanged && !acquired.has(identSide(target));
+      const abilities = original ? Object.values(foe.startSpecies.abilities).map(a => dex.abilities.get(a)) :
+        dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
       for (const { type } of all) if (!possible.has(type)) {
         const attack = { ...move, type };
         possible.set(type, abilities.some(ability => {

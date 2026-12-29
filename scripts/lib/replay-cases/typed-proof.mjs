@@ -75,6 +75,23 @@ export default async ({ played, readOff }) => {
     assert.equal(acceptsEVs(immuneKn, mon.evs, mon.nature, mon.ivs), keep, type);
   }
 
+  // A natural immunity and a copied one look the same on the hit.
+  // Allow the borrowed ability only after it could have been copied.
+  for (const [type, foe, copied] of [
+    ['Electric', { species: 'Swampert', ability: 'Torrent', moves: ['Curse'] }, false],
+    ['Ground', { species: 'Porygon2', ability: 'Trace', moves: ['Recover'] }, true],
+  ]) {
+    const hit = played('gen3ou', [
+      [{ species: 'Gengar', ability: 'Levitate', moves: ['Hidden Power ' + type] }], [foe],
+    ], ['move 1', 'move 1'], [], 2);
+    assert(hit.observed.includes('|-immune|p2a: ' + foe.species));
+    const reading = await inferSpreads({ ...hit, known: [false, true] });
+    assert(reading.complete);
+    const kept = reading.knowledge.get('p1:0'), user = hit.sets[0][0];
+    assert(acceptsEVs(kept, user.evs, user.nature, user.ivs));
+    assert.equal(acceptsEVs(kept, user.evs, user.nature, floating.sets[0][0].ivs), copied);
+  }
+
   // The spectator's equipment tracking installs an ability setter.
   // Probing the first immunity must leave the real Levitate for the next.
   const twice = played('gen3ou', [
@@ -108,6 +125,17 @@ export default async ({ played, readOff }) => {
   const again = await inferSpreads({ ...changed, known: [false, true] });
   assert(again.complete);
   assert.equal(again.knowledge.get('p1:0').ivClasses, undefined);
+
+  // The same change on the attacker leaves the target's answer intact.
+  const convertedUser = played('gen3ou', [
+    [{ species: 'Porygon2', ability: 'Trace', moves: ['Conversion', 'Ice Beam', 'Hidden Power Grass'] }],
+    [{ species: 'Swampert', ability: 'Torrent', moves: ['Curse'] }],
+  ], ['move 1', 'move 1'], [['move 3', 'move 1']], 2);
+  assert(convertedUser.observed.includes('|-start|p1a: Porygon2|typechange|Ice'));
+  assert(convertedUser.observed.includes('|-supereffective|p2a: Swampert'));
+  const after = await inferSpreads({ ...convertedUser, known: [false, true] });
+  assert(after.complete);
+  assert.deepEqual(after.knowledge.get('p1:0').ivClasses, kn.ivClasses);
 
   const waived = played('gen3ou', [
     [{ species: 'Smeargle', ability: 'Own Tempo', moves: ['Foresight', 'Hidden Power Fighting'] }],
