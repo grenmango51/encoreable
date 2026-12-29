@@ -6470,13 +6470,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           holders.set(donor.who, donor);
         }
       }
-      // A switch can put the preceding recoil on another target.
-      // Keep that target's damage rolls as well, so each roll fits
-      // both the damage shown and the HP the attacker carried on.
-      const prior = source || spent || returned || read.lines.findLast(line => line.slot === last.slot &&
-        line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
+      // A switch can put an earlier recoil on a different target.
+      // Keep that target's rolls with the attacker's HP, even when
+      // the new hit is the first difference in the replay.
+      const prior = spent || returned || read.lines.findLast(line => line.slot === holder.slot &&
+        line.shared !== shared && line.shared?.dealt?.slot && (!source || line.shared.dealt.slot !== dealt.slot))?.shared.dealt;
       const equal = end.shared?.dealt?.equal || end.step && sharedEarlier(read.lines, end);
-      if (!prior?.who && !after && !equal && !moreDonors) return;
+      if (!source && !prior?.who && !after && !equal && !moreDonors) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
       // A recovery between a hit and the knockout can obscure the
       // hit that set the donor's remaining HP. Follow the same HP
@@ -6581,7 +6581,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
           for (const nature of model.dex.natures.all()) if (nature.minus === stat && nature.name !== set.nature) natures.push(nature.name);
         }
-        const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
+        // The next roll can be two or three stat points away. A
+        // larger step can already lose the earlier hit or its recoil.
+        const offsets = source ? [1, 2, 3, 4, 8, 16] : [1, 4, 8, 16];
+        const patches = offsets.flatMap(d => [-d, d]).map(delta =>
           heldSpread(model, set, stat, value + delta, natures, training));
         if (await tryPair(slot, patches)) return true;
       }
