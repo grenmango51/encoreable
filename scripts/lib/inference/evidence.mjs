@@ -13050,6 +13050,28 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     else uncertain();
   }
 
+  // The pinned method compares the two HP fields directly. Equal
+  // ordering of the inputs suffices for any comparison. The simulator
+  // still decides whether to compare them and what to do with the result.
+  // Never apply this to a read by a nested effect or any other method.
+  function healthComparison(holder, starts, proceed, agrees) {
+    const method = Pokemon.prototype.runEffectiveness;
+    if (!OWN_DIR || holder.runEffectiveness !== method || !method) return agrees;
+    const source = String(method);
+    const rest = source.replace(/(?:\(|&&|\|\|)\s*this\.hp\s*(?:[<>]=?|===|!==)\s*this\.maxhp\s*(?:\)|&&|\|\|)/, '');
+    if (source === rest || /\b(?:hp|maxhp)\b/.test(rest)) return agrees;
+    const order = Math.sign(holder.hp - holder.maxhp);
+    if (!starts.every(([max, hp]) => Math.sign(hp - max) === order)) return agrees;
+    return () => {
+      if (agrees?.()) return true;
+      const frame = new Error().stack?.split('\n')[4];
+      if (!/^\s*at Pokemon\.runEffectiveness \(.*[\\/]sim[\\/]pokemon\.js:\d+:\d+\)$/.test(frame)) return false;
+      proceed();
+      count('EV equivalent HP comparison reads');
+      return true;
+    };
+  }
+
   // The simulator must choose the same branch at every exact HP that
   // could have printed this bar. Never transfer an answer across hits.
   function modifierHealth(rec, slots, reader, proceed, defence = null) {
@@ -13302,7 +13324,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // check is unconditional. A modifier must agree at all of them.
         const proceed = () => { if (!verifying) budget = forStanding; };
         const health = modifierHealth(participant, prep.slots, reader, proceed, starts);
-        standing = { holder: hit.target, proceed, agrees: health?.agrees };
+        standing = { holder: hit.target, proceed, agrees: healthComparison(hit.target, starts, proceed, health?.agrees) };
       }
     }
     // Each new assignment needs at least one branch. Without a loss
