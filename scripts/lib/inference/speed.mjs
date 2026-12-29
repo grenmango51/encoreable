@@ -115,7 +115,7 @@ export function attachSpeed(battle, {
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
-  hidden = null, speedInputs = null, sideSlots = false,
+  hidden = null, speedInputs = null, sideSlots = false, speedCache = null, checkRow = fn => fn(),
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -251,33 +251,89 @@ export function attachSpeed(battle, {
     });
     return { ...base, hi: bound(Math.max), lo: bound(Math.min) };
   };
-  const speedMemo = (prefixKey, rec, read) => {
+  const sameArray = (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
+  const sameTableObj = (a, b) => {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    if (a.owner !== b.owner || a.ownSpeed !== b.ownSpeed || !sameArray(a.table, b.table)) return false;
+    if (Boolean(a.tables) !== Boolean(b.tables)) return false;
+    if (a.tables) {
+      const ka = Object.keys(a.tables);
+      const kb = Object.keys(b.tables);
+      if (ka.length !== kb.length) return false;
+      for (const k of ka) if (!sameArray(a.tables[k], b.tables[k])) return false;
+    }
+    return true;
+  };
+  const sameSpeedResult = (a, b) => sameTableObj(a, b) && sameTableObj(a?.hi, b?.hi) && sameTableObj(a?.lo, b?.lo);
+  const sliceMultiNature = (multi, rec, nat) => {
+    if (!multi?.tables?.[nat]) return undefined;
+    // Under every hidden item and ability, the nature's highest and
+    // lowest go with it (`hi`, `lo`), or the table is not used.
+    const one = { owner: rec.id, table: multi.tables[nat], ownSpeed: multi.ownSpeed };
+    if (!multi.hi && !multi.lo) return one;
+    if (!multi.hi?.tables?.[nat] || !multi.lo?.tables?.[nat]) return null;
+    return {
+      ...one,
+      hi: { owner: multi.hi.owner, table: multi.hi.tables[nat] },
+      lo: { owner: multi.lo.owner, table: multi.lo.tables[nat] },
+    };
+  };
+  const speedUnderCached = (rec, read, readKind) => {
+    if (!speedInputs && speedCache && readKind && !rec.deps.spe && !rec.unmapped.has('spe') && speedCache.active()) {
+      const base = speedCache.baseKey(rec, readKind);
+      if (base) {
+        const natKey = rec.kn.known
+          ? 'K'
+          : rec.kn.nature
+            ? canonicalNatureName(rec.kn.nature)
+            : rec.kn.natures
+              ? (rec.kn.natures.size === 25 ? '*' : [...rec.kn.natures.keys()].sort().join(','))
+              : `F:${canonicalNatureName(rec.pokemon.set.nature || 'Serious')}`;
+        if (!rec.kn.known && rec.kn.nature) {
+          const multi = speedCache.get(`*#${base}`);
+          const sliced = sliceMultiNature(multi, rec, natKey);
+          if (sliced !== undefined) {
+            if (verifyRows) {
+              const live = checkRow(() => speedsUnder(rec, read));
+              if (!sameSpeedResult(sliced, live)) throw new Error(`VERIFY_ROWS speedCache slice mismatch for ${rec.id} (${natKey})`);
+            }
+            return sliced;
+          }
+        }
+        const skey = `${natKey}#${base}`;
+        const hit = speedCache.get(skey);
+        if (hit !== undefined) {
+          if (verifyRows) {
+            const live = checkRow(() => speedsUnder(rec, read));
+            if (!sameSpeedResult(hit, live)) throw new Error(`VERIFY_ROWS speedCache mismatch for ${rec.id} (${readKind}/${natKey})`);
+          }
+          return hit;
+        }
+        const val = speedsUnder(rec, read);
+        speedCache.set(skey, val);
+        return val;
+      }
+    }
+    return speedsUnder(rec, read);
+  };
+  const speedMemo = (prefixKey, rec, read, readKind = null) => {
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
       readNature(rec, SPEED_READ);
       if (rec.kn.nature) {
         const multi = memo(`${prefixKey}|${rec.id}|*`, () => undefined);
         const nat = canonicalNatureName(rec.kn.nature);
-        if (multi?.tables?.[nat]) {
-          // Under every hidden item and ability, the nature's highest and
-          // lowest go with it (`hi`, `lo`), or the table is not used.
-          const one = { owner: rec.id, table: multi.tables[nat], ownSpeed: multi.ownSpeed };
-          if (!multi.hi && !multi.lo) return one;
-          if (!multi.hi?.tables?.[nat] || !multi.lo?.tables?.[nat]) return null;
-          return {
-            ...one,
-            hi: { owner: multi.hi.owner, table: multi.hi.tables[nat] },
-            lo: { owner: multi.lo.owner, table: multi.lo.tables[nat] },
-          };
-        }
+        const sliced = sliceMultiNature(multi, rec, nat);
+        if (sliced !== undefined) return sliced;
       }
       const key = `${prefixKey}|${rec.id}|${rec.kn.nature ? canonicalNatureName(rec.kn.nature) : (rec.kn.natures ? '*' : '')}`;
-      return memo(key, () => speedsUnder(rec, read));
+      return memo(key, () => speedUnderCached(rec, read, readKind));
     }
     const key = `${prefixKey}|${rec.id}${rec.deps.spe ? passKey : (rec.kn.known ? '|K' : '')}`;
     // Only a copied Speed's key names the natures it was read under.
-    return (rec.deps.spe ? natureMemo : memo)(key, () => speedsUnder(rec, read));
+    return (rec.deps.spe ? natureMemo : memo)(key, () => speedUnderCached(rec, read, readKind));
   };
-  const speedTable = rec => speedMemo(`spe|${sortOrdinal}`, rec, () => rec.pokemon.getActionSpeed());
+  const speedTable = rec => speedMemo(`spe|${sortOrdinal}`, rec, () => rec.pokemon.getActionSpeed(), 'act');
 
   // Which moves the simulator's move request lets each active Pokemon choose
   // at the start of the turn (`side.chooseMove`), with each move's
@@ -307,6 +363,10 @@ export function attachSpeed(battle, {
     const origSwitchIn = battle.actions.switchIn;
     override(battle.actions, 'switchIn', function (pokemon, ...rest) {
       if (!state.dry && !state.ended) {
+        // Activating a new Pokemon changes the live field (e.g. Neutralizing
+        // Gas, Cloud Nine, or an `onAnyModifyBoost` hidden ability), so flush
+        // any already-active Pokemon's deferred `updateSpeed` before switching in.
+        flushActivePending();
         const rec = pokemon && byPokemon.get(pokemon);
         if (rec) shownLock.delete(rec);
       }
@@ -391,63 +451,127 @@ export function attachSpeed(battle, {
   // dry, and keyed by sort so it outlives the pass.
   // With items and abilities unshown, a move's priority under each that bears
   // on it, every one listed: the move could have been sorted at any of them.
+  // Ask Showdown for a move action's priority without evaluating the trailing
+  // `action.pokemon.getActionSpeed()` (Gen 5+): `movePriorities` only uses
+  // `asked.priority`, and running `getActionSpeed()` inside `hidden.each` would
+  // both recompute Speed for every move and record `onModifySpe`/`onModifyBoost`
+  // lookups that force hidden speed items/abilities into priority alternatives.
+  // Installed once per Pokemon at `attachSpeed` init via `skipActionSpeed` so
+  // `Pokemon` objects never get per-call property adds/deletes (which would
+  // transition them into V8 dictionary mode and slow down `snapshot`).
+  let skipActionSpeed = false;
+  const askMovePriority = (asked) => {
+    if (battle.gen <= 4 || !asked.pokemon) {
+      battle.getActionSpeed(asked);
+      return asked.priority || 0;
+    }
+    skipActionSpeed = true;
+    try {
+      battle.getActionSpeed(asked);
+    } finally {
+      skipActionSpeed = false;
+    }
+    return asked.priority || 0;
+  };
   const movePriorities = (a) => memo(`pri|${sortOrdinal}|${a.pokemon.side.id}${a.pokemon.position}`, () => {
     const rec = byPokemon.get(a.pokemon);
     const offered = rec && choosableTurn === battle.turn ? choosableByRec?.get(rec.id) : null;
     const base = offered ? offered.ids : [...a.pokemon.moveSlots.map(slot => slot.id), 'struggle'];
     const ids = [...new Set([...base, ...(a.move?.id ? [a.move.id] : [])])];
-    const ask = () => ids.map((id) => {
+    const ask = (useFast = true) => ids.map((id) => {
       const move = battle.dex.getActiveMove(id);
       const fractionalPriority = a.fractionalPriority > 0 ? a.fractionalPriority
         : offered?.fracs.has(id) ? offered.fracs.get(id)
           : detFractionalPriority(a.pokemon, move);
       const asked = { ...a, move, fractionalPriority };
-      battle.getActionSpeed(asked);
-      return { id, priority: asked.priority || 0 };
+      const priority = useFast ? askMovePriority(asked) : (battle.getActionSpeed(asked), asked.priority || 0);
+      return { id, priority };
     });
-    if (!hidden) return guarded(ask);
+    if (!hidden) {
+      const res = guarded(() => ask(true));
+      if (verifyRows) {
+        const ref = checkRow(() => guarded(() => ask(false)));
+        if (JSON.stringify(res) !== JSON.stringify(ref)) throw new Error(`VERIFY_ROWS movePriorities mismatch on ${a.pokemon.fullname}`);
+      }
+      return res;
+    }
     // Under each that bears on it now, beside every fractional priority it
     // could have been queued with (`withFracs`); none known, none read.
     const fracs = offered?.fracsUnder;
     if (!(a.fractionalPriority > 0) && (!fracs || ids.some(id => !fracs.has(id)))) return null;
-    const askEach = () => ids.flatMap((id) => {
+    const askEach = (useFast = true) => ids.flatMap((id) => {
       const move = battle.dex.getActiveMove(id);
-      return (a.fractionalPriority > 0 ? [a.fractionalPriority] : fracs.get(id)).map((fractionalPriority) => {
+      const baseFracs = a.fractionalPriority > 0 ? [a.fractionalPriority] : fracs.get(id);
+      if (useFast && battle.gen > 4) {
+        const basePriority = askMovePriority({ ...a, move, fractionalPriority: 0 });
+        return baseFracs.map(fractionalPriority => ({
+          id, priority: basePriority + fractionalPriority, fractionalPriority,
+        }));
+      }
+      return baseFracs.map((fractionalPriority) => {
         const asked = { ...a, move, fractionalPriority };
         battle.getActionSpeed(asked);
         return { id, priority: asked.priority || 0, fractionalPriority };
       });
     });
-    let independentHP = true;
-    const action = speedInputs && rec && !rec.kn.known && !(a.fractionalPriority > 0) && { owner: rec.id };
-    const askPriority = offered?.held || action ?
-      () => hidden.watchHP(a.pokemon, askEach, () => { independentHP = false; }) : askEach;
-    const each = hidden.each(() => guarded(askPriority), null, action);
-    if (!each || !each.every(Array.isArray)) return null;
-    const seen = new Set();
-    const all = each.flat();
-    const moves = all.filter(m => !seen.has(`${m.id}|${m.priority}`) && seen.add(`${m.id}|${m.priority}`));
-    const id = a.move?.id;
-    // Every queued fraction stays possible. The simulator read
-    // this ability while sorting the action, after queueing.
-    if (independentHP && action?.ability) {
-      const groups = new Map();
-      for (const [ability, rows] of action.ability.groups) {
-        groups.set(ability, rows.flat().filter(m => m.id === id).map(m => m.priority));
+    const runHiddenPriorities = (useFast) => {
+      let independentHP = true;
+      const action = speedInputs && rec && !rec.kn.known && !(a.fractionalPriority > 0) && { owner: rec.id };
+      const askPriority = offered?.held || action ?
+        () => hidden.watchHP(a.pokemon, () => askEach(useFast), () => { independentHP = false; }) : () => askEach(useFast);
+      const each = hidden.each(() => guarded(askPriority), null, action);
+      if (!each || !each.every(Array.isArray)) return null;
+      const seen = new Set();
+      const all = each.flat();
+      const moves = all.filter(m => !seen.has(`${m.id}|${m.priority}`) && seen.add(`${m.id}|${m.priority}`));
+      const id = a.move?.id;
+      // Every queued fraction stays possible. The simulator read
+      // this ability while sorting the action, after queueing.
+      if (independentHP && action?.ability) {
+        const groups = new Map();
+        for (const [ability, rows] of action.ability.groups) {
+          groups.set(ability, rows.flat().filter(m => m.id === id).map(m => m.priority));
+        }
+        if (new Set([...groups.values()].flat()).size > 1) moves.ability = { ...action.ability, id, groups };
       }
-      if (new Set([...groups.values()].flat()).size > 1) moves.ability = { ...action.ability, id, groups };
-    }
-    // Keep only the queued fraction tied to an item. Every answer
-    // from getActionSpeed for that fraction stays possible, including
-    // answers that needed a different ability or other hidden gear.
-    const k = offered?.held ? offered.ids.indexOf(id) : -1;
-    if (independentHP && k >= 0 && !(a.fractionalPriority > 0)) {
-      const groups = new Map();
-      for (const [item, rows] of offered.held.groups) {
-        const possible = all.filter(m => m.id === id && rows.some(r => r[k] === m.fractionalPriority));
-        groups.set(item, possible.map(m => m.priority));
+      // Keep only the queued fraction tied to an item. Every answer
+      // from getActionSpeed for that fraction stays possible, including
+      // answers that needed a different ability or other hidden gear.
+      const k = offered?.held ? offered.ids.indexOf(id) : -1;
+      if (independentHP && k >= 0 && !(a.fractionalPriority > 0)) {
+        const groups = new Map();
+        for (const [item, rows] of offered.held.groups) {
+          const possible = all.filter(m => m.id === id && rows.some(r => r[k] === m.fractionalPriority));
+          groups.set(item, possible.map(m => m.priority));
+        }
+        moves.held = { id, state: offered.held.state, groups };
       }
-      moves.held = { id, state: offered.held.state, groups };
+      return moves;
+    };
+    const moves = runHiddenPriorities(true);
+    if (verifyRows) {
+      const ref = checkRow(() => runHiddenPriorities(false));
+      // Unstubbed `getActionSpeed()` can return `null` when a stateful
+      // Speed-only ability (e.g. Unburden, Slow Start) triggers `onModifySpe`
+      // without bearing on priority; whenever unstubbed succeeds, both must match.
+      if (ref !== null) {
+        const normAbility = (ab) => {
+          if (!ab) return null;
+          const out = Object.fromEntries([...ab.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)]));
+          // Unstubbed `getActionSpeed()` can pull Speed-only abilities (e.g. Unaware's
+          // `onAnyModifyBoost`) into `action.ability` with identical priorities across
+          // every ability, which is equivalent to no ability-dependent priority split.
+          return new Set(Object.values(out).map(v => v.join(','))).size > 1 ? out : null;
+        };
+        const norm = list => (!list ? null : {
+          list: [...list].sort((x, y) => `${x.id}|${x.priority}`.localeCompare(`${y.id}|${y.priority}`)),
+          ability: normAbility(list.ability),
+          held: list.held ? Object.fromEntries([...list.held.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)])) : null,
+        });
+        if (JSON.stringify(norm(moves)) !== JSON.stringify(norm(ref))) {
+          throw new Error(`VERIFY_ROWS hidden movePriorities mismatch on ${a.pokemon.fullname}`);
+        }
+      }
     }
     return moves;
   });
@@ -482,10 +606,11 @@ export function attachSpeed(battle, {
       sync();
       // Where each acting Pokemon stands as the queue is sorted: a switch line
       // names the Pokemon coming in, never the one in that slot.
-      // An EV reading has a verified whole log, hence no cutoff
-      // guesses. It only compares distinct Pokemon of the same order.
-      // Keep lone actions in the trace, without simulating their tables.
-      const compared = a => !speedInputs || this.list.some(b =>
+      // Only a cutoff read (`prefix.cutoffAt < Infinity`) can ask about a lone
+      // action's Speed table (`cutoffSpeeds`); every other reader compares
+      // distinct Pokemon of the same order. Keep lone actions in the trace
+      // without simulating their tables or priorities on complete rebuilds.
+      const compared = a => (!speedInputs && prefix.cutoffAt < Infinity) || this.list.some(b =>
         b.order === a.order && b.pokemon && b.pokemon !== a.pokemon);
       const entry = {
         turn: battle.turn,
@@ -505,7 +630,9 @@ export function attachSpeed(battle, {
       };
       for (const item of entry.list) {
         const rec = item.pokemon && byPokemon.get(item.pokemon);
-        if (rec && !entry.speeds.has(rec) && compared(item)) entry.speeds.set(rec, speedTable(rec));
+        if (rec && !entry.speeds.has(rec) && compared(item)) {
+          entry.speeds.set(rec, rec.pendingSpeed?.kind === 'act' ? resolveCachedSpeed(rec) : speedTable(rec));
+        }
       }
       sortOrdinal++;
       sorts.push(entry);
@@ -560,6 +687,10 @@ export function attachSpeed(battle, {
   battle.runAction = function (action) {
     if (state.dry || state.ended) return origRun.call(this, action);
     sync();
+    // Flush deferred `updateSpeed` tables before a mutating action runs so any
+    // later sort that reads pre-action `pokemon.speed` sees the exact speed it
+    // cached. `residual` immediately overwrites every active Pokemon's speed.
+    if (action.choice !== 'residual') flushActivePending();
     const start = battle.log.length;
     const sort = lastSort;
     const standing = standingNow();
@@ -621,18 +752,55 @@ export function attachSpeed(battle, {
   // every candidate's is taken at that moment rather than when the sort runs.
   // A forme change (`setSpecies`, which Mega Evolution runs) caches the bare
   // Speed stat of the new forme until the next update.
+  // Defer materializing `init` and `updateSpeed` tables until a sort needs
+  // them or a mutating action is about to run: this skips bench `init` probes,
+  // drops duplicate `commitChoices` / `insertChoice` updates, and merges
+  // pre-sort `updateSpeed` with `queue.sort`.
   let speedUpdates = 0;
   let speciesUpdates = 0;
+  const resolveCachedSpeed = (rec) => {
+    if (rec?.pendingSpeed) {
+      const { key, read, kind, eager } = rec.pendingSpeed;
+      rec.pendingSpeed = null;
+      if (verifyRows && eager !== undefined) {
+        const now = checkRow(() => speedsUnder(rec, read));
+        if (!sameSpeedResult(now, eager)) {
+          throw new Error(`VERIFY_ROWS lazy cachedSpeed mismatch for ${rec.id} (${key})`);
+        }
+      }
+      rec.cachedSpeed = speedMemo(key, rec, read, kind);
+    }
+    return rec?.cachedSpeed || null;
+  };
+  const flushActivePending = () => {
+    for (const side of battle.sides) {
+      for (const p of side.active) {
+        const rec = p && byPokemon.get(p);
+        if (rec?.pendingSpeed) resolveCachedSpeed(rec);
+      }
+    }
+  };
   for (const rec of recs) {
     const p = rec.pokemon;
-    rec.cachedSpeed = speedMemo('init', rec, () => (p.isActive ? p.getActionSpeed() : p.storedStats.spe));
+    const initRaw = !p.isActive;
+    rec.cachedSpeed = null;
+    rec.pendingSpeed = {
+      key: 'init',
+      kind: initRaw ? 'raw' : 'act',
+      read: initRaw ? () => p.storedStats.spe : () => p.getActionSpeed(),
+    };
+    const origGetActionSpeed = p.getActionSpeed;
+    override(p, 'getActionSpeed', function () {
+      return skipActionSpeed ? 0 : origGetActionSpeed.call(this);
+    });
     const setSpecies = p.setSpecies;
     override(p, 'setSpecies', function (...args) {
       const out = setSpecies.apply(this, args);
       if (!state.dry && !state.ended) {
         // A Transform's `setSpecies` is followed by the copied stats.
         const at = speciesUpdates++;
-        rec.cachedSpeed = args[2] ? null : speedMemo(`spc|${at}`, rec, () => this.storedStats.spe);
+        rec.pendingSpeed = null;
+        rec.cachedSpeed = args[2] ? null : speedMemo(`spc|${at}`, rec, () => this.storedStats.spe, 'raw');
       }
       return out;
     });
@@ -641,7 +809,14 @@ export function attachSpeed(battle, {
       const out = update.call(this);
       if (!state.dry && !state.ended) {
         const at = speedUpdates++;
-        rec.cachedSpeed = speedMemo(`upd|${at}`, rec, () => p.getActionSpeed());
+        const read = () => p.getActionSpeed();
+        rec.cachedSpeed = null;
+        rec.pendingSpeed = {
+          key: `upd|${at}`,
+          kind: 'act',
+          read,
+          ...(verifyRows ? { eager: checkRow(() => speedsUnder(rec, read)) } : {}),
+        };
       }
       return out;
     });
@@ -667,12 +842,14 @@ export function attachSpeed(battle, {
     if (top && !top.entry.items && !state.dry) {
       const atTie = item => Object.create(item, { speed: { value: 0 }, effectOrder: { value: 0 } });
       const cmp = comparator || battle.comparePriority;
+      const needSpeed = list.length > 1 || prefix.cutoffAt < Infinity;
       top.entry.items = list.map((item) => {
         const holder = item.effectHolder !== undefined ? item.effectHolder : item;
         // Before Showdown 7bb2fd186 slot conditions sorted with the
         // side as their holder. Their relative order cannot identify
         // the faster recipient. Keep the span for matching later effects.
         const rec = sideSlots && item.state?.isSlotCondition ? null : byPokemon.get(holder) || null;
+        const cached = needSpeed && rec ? resolveCachedSpeed(rec) : null;
         return {
           raw: item,
           holder,
@@ -680,12 +857,24 @@ export function attachSpeed(battle, {
           order: item.order || 4294967296,
           priority: item.priority || 0,
           rec,
-          plain: !!(rec?.cachedSpeed && sortedBy(rec.cachedSpeed, item)),
+          plain: !!(cached && sortedBy(cached, item)),
         };
       });
       top.entry.strict = top.entry.eventid === 'SwitchIn' ? () => false
         : (x, y) => x.plain && y.plain && cmp.call(battle, atTie(x.raw), atTie(y.raw)) > 0;
-      for (const it of top.entry.items) if (it.rec && it.rec.cachedSpeed) top.entry.speeds.set(it.rec, it.rec.cachedSpeed);
+      if (needSpeed) {
+        for (const it of top.entry.items) {
+          const cached = it.rec && resolveCachedSpeed(it.rec);
+          if (cached) top.entry.speeds.set(it.rec, cached);
+        }
+      }
+      if (list.length > 0) {
+        // Any event handler dispatched after this sort (e.g. weather, Trick Room,
+        // or Tailwind expiring during Residual) can change Speed for active
+        // Pokemon that were not themselves in `list`, before a subsequent
+        // `Update` sort reads their previously cached `pokemon.speed`.
+        flushActivePending();
+      }
       if (frames && !queueSorting && !state.ended && top.entry.eventid === 'SwitchIn') readHandlerSort(list, comparator, true);
     } else if (frames && !queueSorting && !state.dry && !state.ended) {
       readHandlerSort(list, comparator);
@@ -888,7 +1077,7 @@ export function attachSpeed(battle, {
     }
     const speeds = new Map();
     for (const rec of involved) {
-      const f = rec.cachedSpeed;
+      const f = resolveCachedSpeed(rec);
       if (f && multiItems.get(rec).every(it => sortedBy(f, it, speedOf(it)))) speeds.set(rec, f);
     }
     // Which orders the speeds allow is read off one table each: a speed an
@@ -1779,7 +1968,7 @@ export function attachSpeed(battle, {
    * simulator's speeds at that sort, so Trick Room's reversal, Tailwind,
    * paralysis and boosts are already in them. Returns whether anything went.
    */
-  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }, beforeChange) {
+  function bound({ fast, slow, tf, ts, tfByNature, tsByNature, strict }, beforeChange, natureCache = null) {
     let moved = false;
     const drop = (rec, v) => {
       if (!moved) beforeChange?.();
@@ -1801,38 +1990,78 @@ export function attachSpeed(battle, {
     }
     const multiFast = fast.kn.natures && !fast.kn.nature && tfByNature;
     const multiSlow = slow.kn.natures && !slow.kn.nature && tsByNature;
+    // Both sides multi-nature: neither flat domain can be narrowed here
+    // (orderSpeeds narrows each nature slice afterward).
+    if (multiFast && multiSlow) return false;
     const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);
     const slowNat = slow.kn.nature && canonicalNatureName(slow.kn.nature);
     const tFast = (fastNat && tfByNature?.[fastNat]) || tf;
     const tSlow = (slowNat && tsByNature?.[slowNat]) || ts;
-    let maxFast = -Infinity;
-    let minSlow = Infinity;
-    if (multiFast) {
-      for (const [n, sub] of fast.kn.natures) {
-        if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
-        const t = tfByNature[n];
-        if (!t) continue;
-        for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) maxFast = Math.max(maxFast, t[v]);
+    const liveNaturesOf = (rec) => {
+      if (natureCache) {
+        let list = natureCache.live.get(rec);
+        if (list) return list;
+        list = [];
+        for (const [n, sub] of rec.kn.natures) {
+          if (sub.dom.spe.includes(1) && sub.keys.includes(1)) list.push([n, sub.dom.spe]);
+        }
+        natureCache.live.set(rec, list);
+        return list;
       }
-    } else {
-      for (let v = 0; v < fast.flat.spe.length; v++) if (fast.flat.spe[v]) maxFast = Math.max(maxFast, tFast[v]);
-    }
-    if (multiSlow) {
-      for (const [n, sub] of slow.kn.natures) {
-        if (!sub.keys.includes(1) || !sub.dom.spe.includes(1)) continue;
-        const t = tsByNature[n];
-        if (!t) continue;
-        for (let v = 0; v < SPAN; v++) if (sub.dom.spe[v]) minSlow = Math.min(minSlow, t[v]);
+      const list = [];
+      for (const [n, sub] of rec.kn.natures) {
+        if (sub.dom.spe.includes(1) && sub.keys.includes(1)) list.push([n, sub.dom.spe]);
       }
-    } else {
-      for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v]) minSlow = Math.min(minSlow, tSlow[v]);
-    }
+      return list;
+    };
     if (!multiFast) {
+      let minSlow = Infinity;
+      if (multiSlow) {
+        let byTable = natureCache?.min.get(slow);
+        if (byTable?.has(tsByNature)) {
+          minSlow = byTable.get(tsByNature);
+        } else {
+          const live = liveNaturesOf(slow);
+          for (let i = 0; i < live.length; i++) {
+            const t = tsByNature[live[i][0]];
+            if (!t) continue;
+            const dom = live[i][1];
+            for (let v = 0; v < SPAN; v++) if (dom[v] && t[v] < minSlow) minSlow = t[v];
+          }
+          if (natureCache) {
+            if (!byTable) { byTable = new Map(); natureCache.min.set(slow, byTable); }
+            byTable.set(tsByNature, minSlow);
+          }
+        }
+      } else {
+        for (let v = 0; v < slow.flat.spe.length; v++) if (slow.flat.spe[v] && tSlow[v] < minSlow) minSlow = tSlow[v];
+      }
       for (let v = 0; v < fast.flat.spe.length; v++) {
         if (fast.flat.spe[v] && outOfOrder(tFast[v], minSlow, strict)) drop(fast, v);
       }
     }
     if (!multiSlow) {
+      let maxFast = -Infinity;
+      if (multiFast) {
+        let byTable = natureCache?.max.get(fast);
+        if (byTable?.has(tfByNature)) {
+          maxFast = byTable.get(tfByNature);
+        } else {
+          const live = liveNaturesOf(fast);
+          for (let i = 0; i < live.length; i++) {
+            const t = tfByNature[live[i][0]];
+            if (!t) continue;
+            const dom = live[i][1];
+            for (let v = 0; v < SPAN; v++) if (dom[v] && t[v] > maxFast) maxFast = t[v];
+          }
+          if (natureCache) {
+            if (!byTable) { byTable = new Map(); natureCache.max.set(fast, byTable); }
+            byTable.set(tfByNature, maxFast);
+          }
+        }
+      } else {
+        for (let v = 0; v < fast.flat.spe.length; v++) if (fast.flat.spe[v] && tFast[v] > maxFast) maxFast = tFast[v];
+      }
       for (let v = 0; v < slow.flat.spe.length; v++) {
         if (slow.flat.spe[v] && outOfOrder(maxFast, tSlow[v], strict)) drop(slow, v);
       }
@@ -2008,12 +2237,15 @@ export function attachSpeed(battle, {
     for (const { rec, speed, byItem, classOf } of domains.values()) {
       keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)));
     }
+    // `rec.kn.natures` is immutable during applySpeed; cache each Pokemon's
+    // live nature list and per-table speed extrema across all rules.
+    const natureCache = { live: new Map(), max: new Map(), min: new Map() };
     for (const rule of rules) {
       // Counting all spreads and collecting the two grids costs far
       // more than applying an order. Only measure when the rule drops a
       // Speed, immediately before its first change to either participant.
       let before;
-      bound(rule, record ? () => { before = [measure(rule.fast), measure(rule.slow)]; } : null);
+      bound(rule, record ? () => { before = [measure(rule.fast), measure(rule.slow)]; } : null, natureCache);
       state.watchReal?.(`the order ${rule.what || ''} (turn ${rule.turn})`);
       if (before) {
         const cuts = [cutOf(rule.fast, before[0]), cutOf(rule.slow, before[1])].filter(Boolean);
@@ -2025,7 +2257,7 @@ export function attachSpeed(battle, {
     if (speedInputs) {
       // These indices are distinct stored Speed values. No Champion-style
       // nature or budget table is involved in propagating their bounds.
-      while (rules.some(rule => bound(rule))) { /* each pass drops at least one value */ }
+      while (rules.some(rule => bound(rule, null, natureCache))) { /* each pass drops at least one value */ }
       if (before) {
         const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
         if (cuts.length) events.push({ turn: battle.turn, what: 'the speed orders together', cuts });
