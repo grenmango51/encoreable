@@ -3452,6 +3452,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
           (later ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
+      // A late guess can hide an ordinary choice made too fast by a
+      // guessed ability. Try the revealed moves without that ability.
+      if (!later && line[1] === 'cant' && required.length && optional.some(m => places(m)[1] < 0) &&
+          validator.dex.abilities.get(set.ability).onModifySpe) {
+        for (const ability of slot.abilities) {
+          if (ability !== set.ability && await tryChange(slot, { moves: required, ability }, base)) return true;
+        }
+      }
       for (const move of kinds.values()) {
         if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
@@ -3477,7 +3485,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (model) try {
         for (const move of ordinary) {
           const trial = !done() && await test(replace(base.sets, slot, { moves: [...required, move.name] }), base, 'prior');
-          const paced = trial && await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          const moved = [`${slot.side}:${slot.i}:swap`];
+          const paced = trial && await inPlace(model, { trial, moved });
+          // An ordinary choice in place of a late one can get ahead
+          // of the previous actor. Keep it while fitting that actor's item.
+          if (!paced && !further() && trial && !later && base === best && line[1] === 'cant' && !line[4] &&
+              trial.score[0] === diff.turn && trial.score[1] < diff.index && difference(trial).actual === diff.expected) {
+            const rival = actorsOf(difference(trial))[0];
+            if (rival && !rival.pinned && await tryRival(model, { trial, moved, rival })) return true;
+          }
           // What the others gave up for their Speed can be what an earlier hit went by.
           if (paced && !further()) await solveHits(paced.trial);
           if (further()) return true;
