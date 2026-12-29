@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { statHints } from '../inference/replay-search.mjs';
 import { readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
@@ -15,6 +16,11 @@ export default async ({ played, searchReplay }) => {
   const index = turns[5].findIndex(line => line.startsWith('|-damage|'));
   const { hits } = await readHits({ built: game }, slots, turns, 0, { turn: 5, index });
   assert.deepEqual(hits.map(hit => hit.against.stat), ['spd', 'def', 'spd']);
+
+  const hit = hits[1], line = turns[hit.turn][hit.index];
+  const hints = await statHints({ built: game, score: [3, hit.index, -1] }, slots, 0,
+    { turn: 3, index: hit.index, expected: line, actual: line });
+  assert.equal(hints.readings(hit.target).find(read => !read.raises).stat, 'def');
 
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.def = 0;

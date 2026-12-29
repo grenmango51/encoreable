@@ -20,6 +20,24 @@ const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js'
 /** A copy of a move to ask one more question with: it can use up a list of its own when it is asked (Beat Up's allies). */
 export const spareMove = move => (typeof move !== 'object' ? move : Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])));
 
+// A field effect can make calculateStat read another stored stat
+// instead. Follow the last read before the boost events, including
+// when the two stored values happen to be equal.
+export function readCalculation(mon, calculate, read, args) {
+  const { battle, storedStats } = mon;
+  if (!Object.keys(battle.field.pseudoWeather).length) return calculate.call(mon, read.stat, ...args);
+  const event = battle.event;
+  const watched = mon.storedStats = new Proxy(storedStats, {
+    get(values, key) {
+      if (battle.event === event && Object.hasOwn(values, key)) read.stat = key;
+      return values[key];
+    },
+  });
+  try { return calculate.call(mon, read.stat, ...args); } finally {
+    if (mon.storedStats === watched) mon.storedStats = storedStats;
+  }
+}
+
 /** Who made the Wish that healed here, where it goes by that one's maximum (not through Gen 4). */
 export function wished(line, dex) {
   const { from, wisher } = tagsOf(line), who = line.split('|')[2];
@@ -367,23 +385,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return value;
         };
         mon.calculateStat = function (stat, ...args) {
-          const asker = current, stats = this.storedStats, event = b.event;
-          // A field effect can make calculateStat read another stored
-          // stat instead. Follow the last read before the boost events,
-          // including when the two stored values happen to be equal.
-          let value;
-          if (asker && Object.keys(b.field.pseudoWeather).length) {
-            const watched = this.storedStats = new Proxy(stats, {
-              get(values, key) {
-                if (b.event === event && Object.hasOwn(values, key)) stat = key;
-                return values[key];
-              },
-            });
-            try { value = calculateStat.call(this, stat, ...args); } finally {
-              if (this.storedStats === watched) this.storedStats = stats;
-            }
-          } else value = calculateStat.call(this, stat, ...args);
+          const asker = current, input = { stat };
+          const value = readCalculation(this, calculateStat, input, args);
           if (asker) {
+            stat = input.stat;
             // A stored stat written by an earlier effect need not be
             // the holder's investment. Keep the observed input for a
             // trial rather than replacing it on an unrelated HP edit.
