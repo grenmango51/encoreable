@@ -244,6 +244,17 @@ export default async ({ played, bench }) => {
   uniteKnowledge(left, right);
   assert(left.keys.every(on => on === 1));
 
+  // Equal natures count separately. Later changes to any one
+  // nature's keys, budget or ties must affect the very next count.
+  const counted = freshKnowledge(null, false, false, dex);
+  const individual = () => [...counted.natures.values()].reduce((sum, sub) => sum + spreadsLeft(sub), 0);
+  assert.equal(spreadsLeft(counted), individual());
+  const [first, second, third] = counted.natures.values();
+  first.keys[0] = 0;
+  second.spent = true;
+  third.ties['atk|spe'] = new Uint8Array(SPAN * SPAN);
+  assert.equal(spreadsLeft(counted), individual());
+
   // 5. `orderSpeeds` slice-cache invalidation across a 3-way chain where
   // intermediate natures die mid-fixpoint, plus `speedOrderKey` parity across
   // typed and plain speed tables and plain-Array packing from `evidencePass`.
