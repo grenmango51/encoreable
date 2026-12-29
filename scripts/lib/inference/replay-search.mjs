@@ -4297,8 +4297,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, { nature: nature.name, evs: { ...evs, [less]: 0 } }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          if (!further() && readable(trial)) await solveHits(trial);
+          const fitted = !further() && readable(trial) ? await solveHits(trial) : trial;
           if (further()) return true;
+          // Changing the category can make a guessed ability announce
+          // itself on a hit that matched before. Refit without that guess.
+          const [, kind, who, announced] = String(difference(fitted).actual).split('|');
+          const by = kind === '-ability' && shownBy(who);
+          if (!by || by.pinned || fitted.sets[by.s][by.i].ability !== announced) continue;
+          for (const ability of by.abilities) {
+            if (done() || ability === announced) continue;
+            const quiet = await test(replace(fitted.sets, by, { ability }), fitted);
+            if (!quiet) continue;
+            if (better(quiet.score, next.score)) next = quiet;
+            if (!further() && readable(quiet)) await solveHits(quiet);
+            if (further()) return true;
+          }
         }
       } finally { model.destroy(); }
       return false;
