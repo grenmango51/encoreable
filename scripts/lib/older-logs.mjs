@@ -1085,7 +1085,12 @@ export function delayedOrder(header, lines) {
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
   const singles = header.includes('|gametype|singles');
   const grouped = stamp * 1000 >= SLOT_ORDER;
-  if (!(stamp > 0) || grouped && (heals || !singles || stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58))) return;
+  if (!(stamp > 0) || grouped && (heals || !singles || stamp * 1000 >= STIRRED)) return;
+  function afterFaint(i, who) {
+    if (lines[i] !== `|faint|${who}`) return i;
+    const [, kind, holder, name, tag] = lines[i + 1]?.split('|') || [];
+    return i + (kind === '-end' && holder === who && tag === '[silent]' && Dex.abilities.get(name).condition?.onEnd ? 2 : 1);
+  }
   function effect(i) {
     if (heals) {
       const who = recipient(lines[i]);
@@ -1101,21 +1106,28 @@ export function delayedOrder(header, lines) {
     let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
     if (lines[end] === `|-activate|${who}|move: Substitute|[damage]`) return { who, end: end + 1 };
     if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
-    end++;
-    if (lines[end] === `|faint|${who}`) {
-      end++;
-      // A condition ending with the faint belongs to the same hit.
-      const [, kind, holder, name, tag] = lines[end]?.split('|') || [];
-      if (kind === '-end' && holder === who && tag === '[silent]' && Dex.abilities.get(name).condition?.onEnd) end++;
-    }
-    return { who, end };
+    return { who, end: afterFaint(end + 1, who) };
   }
   const pairs = [];
+  let hitEnd;
   for (let i = 0; i < lines.length; i++) {
+    // Expiring a condition used to leave its faint queued until after
+    // upkeep. A delayed hit now runs a residual callback (a8cdef75c),
+    // and even a silent callback after a countdown can flush the queue
+    // (3db46c58e, 3d4f34e78). Only the upkeep marker can move.
+    if (singles && !heals && lines[i] === '|upkeep' && lines[i + 1]?.startsWith('|faint|')) {
+      const who = lines[i + 1].slice(7);
+      const recoil = stamp * 1000 < Date.UTC(2024, 11, 2) &&
+        lines[i - 1] === `|-damage|${who}|0 fnt|[from] item: Life Orb` &&
+        hitEnd === i - 1;
+      if (recoil || lines[i - 1] === `|-start|${who}|perish0`) pairs.push([i, i + 1, afterFaint(i + 1, who)]);
+      continue;
+    }
     // Between 7bb2fd186 and 0f663cd46 an item copying a boost from
     // Terastallization waited until the first move ended. Never move
     // it past another boost, and require Showdown to print the same copy.
     if (grouped) {
+      if (stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58)) continue;
       const [, foe] = /^\|-terastallize\|(p[12]a: [^|]+)\|/.exec(lines[i]) || [];
       if (!foe) continue;
       const boost = from(lines, i + 1, l => l.startsWith(`|detailschange|${foe}|`) || l.startsWith(`|-ability|${foe}|`));
@@ -1130,6 +1142,7 @@ export function delayedOrder(header, lines) {
     }
     if (heals ? !lines[i].startsWith('|-heal|') : !/^\|-(?:end|hint)\|/.test(lines[i])) continue;
     const a = effect(i), b = a && effect(a.end);
+    hitEnd = b?.end ?? a?.end;
     if (!b || a.who[1] === b.who[1]) continue;
     pairs.push([i, a.end, b.end]);
     i = b.end - 1;
