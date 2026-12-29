@@ -1654,20 +1654,24 @@ export function attachSpeed(battle, {
         const queue = actor?.moves?.held;
         const item = held && (!actor || queue && queue.id === actor.action.move.id && queue.state === held.state)
           ? remember(held, queue) : null;
-        return { item, ability: innate };
+        return { item, ability: innate, priority, bound };
       };
       const left = keep(X, Y, true, u, pv), right = keep(Y, X, false, v, pu);
       if (X.kn.known || Y.kn.known) return;
       // Use the same two stored Speeds throughout. Each pass holds
       // one kind of equipment fixed and leaves the other free.
-      for (const kind of originalAbilities ? ['item', 'ability'] : ['item']) {
+      const add = kind => {
         const a = left?.[kind], b = right?.[kind];
-        if (!a && !b) continue;
         const key = kind + ':' + [X.id, Y.id].sort().join();
         if (!pairedOrders.has(key)) pairedOrders.set(key, []);
-        const pair = [a || { rec: X, fast: true, other: b }, b || { rec: Y, fast: false, other: a }];
+        const pair = [a || { rec: X, fast: true, other: right }, b || { rec: Y, fast: false, other: left }];
         pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
-      }
+      };
+      if (left?.item || right?.item) add('item');
+      if (originalAbilities && (left?.ability || right?.ability)) add('ability');
+      // Even fixed equipment can leave gaps between attainable
+      // Speeds. Comparing only the two extremes misses those gaps.
+      if (left && right && !left.item && !right.item && !left.ability && !right.ability) add('plain');
     };
     const pushPairRule = ({ u, v, S }) => {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
