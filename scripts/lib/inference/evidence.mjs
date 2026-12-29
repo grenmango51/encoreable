@@ -6674,7 +6674,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const parent = reading;
       reading = { event, move, handlers: null };
       finding = name;
-      try { return run.apply(this, arguments); }
+      let delivered;
+      try {
+        delivered = run.apply(this, arguments);
+        return delivered;
+      }
       finally {
         const { handlers } = reading;
         reading = parent;
@@ -6684,7 +6688,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // just the ability and field effects that were found first.
         const seen = types.get(name);
         const defence = name === 'onSourceModifyDamage';
-        if (!handlers || (handlers.length && !defence && name !== 'onBasePower')) seen.add(null);
+        // ModifyMove passes the move as the relay value too. Its
+        // input and output cover both possible positions around a
+        // single other callback only if it returned the same move.
+        const relay = name === 'onModifyMove' && delivered === move && handlers?.length === 1;
+        if (!handlers || (handlers.length && !defence && !relay && name !== 'onBasePower')) seen.add(null);
         else if (handlers.length && !seen.has(null)) {
           for (const h of handlers) {
             if (h.effectHolder === battle.field) continue;
@@ -6814,6 +6822,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const defence = others && name === 'onSourceModifyDamage';
             if (!others || others.every(h => (defence || h.effectHolder === battle.field ||
                 (h.effectHolder === p && h.speed === item.speed)) && apart(h, item))) {
+              if (name === 'onModifyMove' && others) count('EV inactive move relay listeners');
               if (defence) count('EV inactive defence listeners');
               else if (others?.length > 1) count('EV intermediate listener inputs');
               else if (others && (others[0].effectHolder === battle.field || others[0].effect.effectType === 'Move')) {
