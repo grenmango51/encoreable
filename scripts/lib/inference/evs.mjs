@@ -3077,8 +3077,8 @@ function eventInputs(validator, set) {
 function originClasses(validator, name) {
   const { dex } = validator;
   const species = dex.species.get(name);
-  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.prevo || species.battleOnly ||
-      species.changesFrom || species.requiredItem || species.requiredItems || species.requiredAbility) return;
+  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.battleOnly ||
+      species.requiredItem || species.requiredItems || species.requiredAbility) return;
   // Use the source generations of the format itself. Its validator
   // can allow earlier origins for the same species in National Dex.
   const accepts = n => {
@@ -3089,16 +3089,22 @@ function originClasses(validator, name) {
   if (accepts(0)) return;
   const classes = sequence(1 << STAT_IDS.length).filter(accepts);
   if (!classes.length) return;
-  if (!dex.species.getPokemonGoData(species.id)) return { ivClasses: classes };
-  // In the pinned transfer validator the least restrictive probe
-  // for one IV uses a non-shiny level 100 set with all other IVs
-  // maximal. Leave any further relations between pairs open.
+  // The transfer validator can follow an earlier forme or
+  // evolution even when this species has no transfer data itself.
+  // Ask about the exact starting forme, leaving a rewrite open.
+  const source = { species: name, moves: [], ability: species.abilities[0], level: 100, shiny: false };
+  if (validator.validateForme(source).length || source.species !== name ||
+      validator.getValidationSpecies(source).outOfBattleSpecies.id !== species.id) return;
+  const transfer = ivs => validator.validatePokemonGo(species, { ...source, ivs }, validator.allSources(species));
+  const problems = transfer(TeamValidator.fillStats(null, 31));
+  if (problems === null) return { ivClasses: classes };
+  if (problems.length) return;
+  // With the pinned validator the least restrictive probe for one
+  // IV has every other IV maximal. Leave relations between pairs open.
   const ivTransfer = STAT_IDS.map(stat => {
     let mask = 0;
     for (let iv = 0; iv <= 31; iv++) {
-      const set = { species: name, level: 100, shiny: false, ivs: TeamValidator.fillStats({ [stat]: iv }, 31) };
-      const problems = validator.validatePokemonGo(species, set, validator.allSources(species));
-      if (problems && !problems.length) mask |= bit(iv);
+      if (!transfer(TeamValidator.fillStats({ [stat]: iv }, 31))?.length) mask |= bit(iv);
     }
     return mask >>> 0;
   });
