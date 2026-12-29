@@ -292,9 +292,9 @@ function hpModifier(src) {
 // A power callback can be part of an ordinary dry row when it
 // consults only public state or instrumented equipment questions.
 // Account for every reference to the simulator and its arguments.
-// A history field, a move slot, a stat, or passing a holder to
-// another function leaves the power to the shared reader.
-function publicPower(src) {
+// A history field needs a separate preparation for every possible
+// value. Other inputs stay with the shared reader.
+function publicPower(src, history = false) {
   const match = /^basePowerCallback\((\w+),\s*(\w+)(?:,\s*(\w+))?\)\s*\{([\s\S]*)\}$/.exec(src);
   if (!match) return false;
   const [, user, target, move, body] = match;
@@ -302,13 +302,14 @@ function publicPower(src) {
     if (actor === 'this' && key === 'debug') return '';
     if (actor === move && key === 'basePower' && !call) return '';
     if (actor !== user && actor !== target) return expr;
+    if (history && actor === user && key === 'moveLastTurnResult' && !call) return '';
     if ((key === 'item' || key === 'status') && !call) return '';
     if (key === 'hasAbility' && call || (key === 'getWeight' || key === 'positiveBoosts') && call === '()') return '';
     return expr;
   });
   const locals = new Set(Array.from(body.matchAll(/\b(?:let|const) (\w+)\b/g), m => m[1]));
   const expression = rest.replace(/`[\w :]*\$\{(\w+)\}`/g, ' $1 ').replace(/["'][\w ]*["']/g, '')
-    .replace(/\b(?:let|const|if|else|return)\b/g, '').replace(/\b\d+e\d+\b/g, '')
+    .replace(/\b(?:let|const|if|else|return|true|false)\b/g, '').replace(/\b\d+e\d+\b/g, '')
     .replace(/\b[a-zA-Z_]\w*\b/g, id => locals.has(id) ? '' : id);
   return /^[\s\d<>=!&|*/+();{}-]+$/.test(expression);
 }
@@ -329,6 +330,7 @@ function getFnMeta(fn) {
     moveGuard: tg ? { field: tg[2], value: tg[3] } :
       field ? { field: field[2] ? 'fields' : 'flags', value: field[2] || field[3] } : null,
     publicPower: publicPower(src),
+    priorPower: src.includes('.moveLastTurnResult') && publicPower(src, true),
     hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
@@ -13366,7 +13368,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const fixedCrit = target.kn.known && !hit.suppress && hit.draws.length === 2 &&
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
     const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
-    const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit, readImmunity }, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune, reversed }) => {
+    // The result of a previous action can be silent. Ask Showdown
+    // under every value in Pokemon.moveLastTurnResult's domain,
+    // keeping the same history through preparation and all rolls.
+    let prior;
+    const preparation = hit.priorPower ? { ...prep, run() {
+      const was = hit.source.moveLastTurnResult;
+      hit.source.moveLastTurnResult = prior;
+      try { return prep.run(); } finally { hit.source.moveLastTurnResult = was; }
+    } } : prep;
+    const replay = preparedReplay({ ...hit, preparation, fixedCrit, readImmunity }, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune, reversed }) => {
       if (!verifying) {
         // A table that used to stop at the miss must not displace
         // a later hit or its independent link to the HP history.
@@ -13436,7 +13447,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
     const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null,
       moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener };
-    const ask = assign => {
+    const visit = assign => {
       replay(assign, true, 1);
       if (mode.source) for (const [slot, id] of assign) {
         const start = freshVolatile(slot, id, mode);
@@ -13446,6 +13457,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
     };
+    const ask = hit.priorPower ? assign => {
+      for (prior of [undefined, null, false, true]) visit(assign);
+      count('EV preparations under every previous result');
+    } : visit;
     const alternatives = () => hiddenAlternatives(null, slots, ask, mode);
     const checked = hit.modifiedMove && recording(alternatives);
     if (checked && asksBench(checked.looked)) return;
@@ -13611,6 +13626,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!ev && !hit.modifiedMove && (move.onModifyMove || move.onModifyType ||
         (move.basePowerCallback && !getFnMeta(move.basePowerCallback).publicPower))) {
       const known = byPokemon.get(source).kn.known;
+      if (!collect && !reader.proposing && !fixedDamage && prepLooked?.start && !source.transformed &&
+          known !== byPokemon.get(target).kn.known && move.basePowerCallback && getFnMeta(move.basePowerCallback).priorPower) {
+        return storedAlternatives({ ...hit, modifiedMove: true, priorPower: true }, knockout);
+      }
       if (collect || reader.proposing || fixedDamage || !prepLooked?.start || !prepLooked.trainingSlots?.length ||
           (!move.onModifyMove && !move.onModifyType) || source.transformed || (!known && !byPokemon.get(target).kn.known) ||
           (move.basePowerCallback && (!known || move.basePowerCallback.length !== 1))) return;
