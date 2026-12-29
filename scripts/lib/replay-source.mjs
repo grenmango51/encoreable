@@ -1605,20 +1605,20 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   const keyOf = who => (who ? `${who.side} ${who.name}` : null);
   const monOf = key => (key && key.startsWith(`${side} `) ? byName.get(key.slice(3)) || null : null);
   const settledHeld = new Map();
-  const ambiguousStay = new Map();
+  const ambiguousStay = new Map(), itemAlternatives = new Map();
   const held = new Map();
   const lost = new Map();
   const changeHolding = (key, token) => {
     held.set(key, token);
     unhurt.delete(key);
-    const other = ambiguousStay.get(key);
+    const other = itemAlternatives.get(key);
     if (!other) {
       settledHeld.set(key, token);
       return;
     }
-    // Either Pokemon may have changed items. A later switch cannot recreate
+    // Any candidate may have changed items. A later switch cannot recreate
     // a continuous link to either starting slot.
-    for (const candidate of [key, other]) {
+    for (const candidate of [key, ...other]) {
       settledHeld.set(candidate, { origin: candidate, uncertain: true });
       lost.delete(candidate);
     }
@@ -1628,7 +1628,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (!held.has(key)) {
       const h = { origin: key };
       held.set(key, h);
-      if (!ambiguousStay.has(key)) settledHeld.set(key, h);
+      if (!itemAlternatives.has(key)) settledHeld.set(key, h);
     }
     return held.get(key);
   };
@@ -1639,7 +1639,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const resolved = item ? dex.items.get(item).name || item : '';
     if (h.ambiguous || h.uncertain) {
       monOf(h.origin)?.assumedItems.add(resolved);
-      if (h.ambiguous) monOf(h.ambiguous)?.assumedItems.add(resolved);
+      for (const key of h.ambiguous || []) monOf(key)?.assumedItems.add(resolved);
       return;
     }
     const mon = monOf(h.origin);
@@ -1700,7 +1700,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   };
   // Whose item it is that this one still holds and nobody has read, where an item works on it at all.
   const unread = (key) => {
-    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !ambiguousStay.has(key) && monOf(h.origin);
+    const h = holding(key), mon = h && !h.ambiguous && !h.uncertain && !itemAlternatives.has(key) && monOf(h.origin);
     return mon && mon.item === null && !(monOf(key) && canHave(monOf(key), 'Klutz')) ? mon : null;
   };
   // One that a sandstorm or what lies on its side hurt holds no item that spares it of that.
@@ -1855,6 +1855,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   const disguisers = expandedFormat(formatid) ? mons.filter(m => canHave(m, 'Illusion')) : [];
   const pools = disguisers.length > 1 && new Map(disguisers.map(mon =>
     [mon, replayMovePool(dex, formatid, dex.species.get(mon.species).id)]));
+  const possibleHolders = pools && [...byName].filter(([, mon]) => pools.has(mon)).map(([name]) => side + ' ' + name);
   const addMove = (ms, name, assumed = false, choice) => {
     const move = dex.moves.get(name);
     if (!ms?.origin || !move.exists || move.id === 'struggle') return;
@@ -1970,9 +1971,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       const token = ambiguous ? { origin: sKey, ambiguous } : { origin: sKey };
       abilities.set(sKey, switchedIn.get(sKey) || token);
       movesets.set(sKey, permanent.has(sKey) ? { ...token, acquired: permanent.get(sKey) } : token);
-      if (ambiguous) {
-        held.set(sKey, { origin: sKey, ambiguous });
+      // With multiple Illusion users the public replacement, if
+      // any, settles the stay. Otherwise the item can come from any
+      // of them, including when it is first named on its recipient.
+      const others = ambiguous ? [ambiguous] : possibleHolders && monOf(sKey) && lines[idx] === line && possibleHolders;
+      if (others) {
+        itemAlternatives.set(sKey, others);
+        held.set(sKey, { origin: sKey, ambiguous: others });
       } else {
+        itemAlternatives.delete(sKey);
         const prev = settledHeld.has(sKey) ? settledHeld.get(sKey) : { origin: sKey };
         settledHeld.set(sKey, prev);
         held.set(sKey, prev);
