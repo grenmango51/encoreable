@@ -6152,12 +6152,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!prior?.slot) return;
       const participants = new Set([last.slot, dealt.slot, prior.slot]);
       const lines = read.lines.filter(line => participants.has(line.slot));
-      const tryPair = async (slot, patches) => {
+      const tryPair = async (slot, patches, history = lines) => {
         let trials = 0;
         for (const patch of patches) {
           if (!patch) continue;
           const sets = replace(start.sets, slot, patch);
-          const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
+          const trial = await testFit(model, { lines: history, jointRolls: true }, start, sets, 'rolls');
           if (trial && reach(trial) || done()) return true;
           if (trial && ++trials >= 3) break;
         }
@@ -6191,6 +6191,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
           heldSpread(model, set, stat, value + delta, [set.nature], training));
         if (await tryPair(slot, patches)) return true;
+        // The fit can miss a roll on a much earlier hit where this
+        // stat played no part. Keep the replayed HP and dice up to
+        // the first turn that reads it and refit the exchanges since.
+        const first = lines.find(line => line.hit?.reads.some(r => r?.slot === slot && r.stat === stat));
+        if (!first || !lines.some(line => line.turn < first.turn && line.hit)) continue;
+        const before = new Map(), rest = [];
+        for (const line of lines) {
+          if (line.turn >= first.turn) rest.push(line);
+          else before.set(line.who, line);
+        }
+        const anchors = [...before.values()].map(({ who, now, max }) => ({ who, now, max, held: true }));
+        if (await tryPair(slot, patches, anchors.concat(rest))) return true;
       }
     };
     // An earlier hit may have taken its power from Speed. To change
