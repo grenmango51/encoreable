@@ -2098,11 +2098,12 @@ function keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, atMaximu
 // try every nature at every surviving maximum. The cheapest allowed
 // pair per simulator value suffices: we leave unrelated links free.
 function affordableEquipment(axes, kn) {
-  const costs = axes.map(({ stat, space }) => space.sets.map(({ byPair }) => {
+  const costs = axes.map(({ stat, space }) => space.sets.map(({ natures, byPair }) => {
+    const pairs = kn.conditional[stat]?.find(g => natures.every(n => g.natures.includes(n)))?.pairs || kn.pairs[stat];
     const seen = new Uint8Array(space.values.length), values = [];
     let at = 0;
     for (let ev = 0; ev <= kn.cap; ev++) {
-      const mask = kn.pairs[stat]?.[ev] ?? allIVs;
+      const mask = pairs?.[ev] ?? allIVs;
       for (let iv = 0; iv <= kn.ivCap; iv++, at++) {
         const i = byPair[at];
         if (seen[i] || !(mask & bit(iv))) continue;
@@ -2113,17 +2114,30 @@ function affordableEquipment(axes, kn) {
     return values;
   }));
   const profiles = new Map(), hp = axes.findIndex(a => a.stat === 'hp');
+  // Other hits can already require EVs in a stat that never read
+  // this item or ability. Reserve the cheapest investment under
+  // the same nature, even when the equipment has only one axis.
+  const other = STAT_IDS.filter(stat => !axes.some(a => a.stat === stat) && kn.pairs[stat]);
   for (const name of axes[0].space.sets.flatMap(g => g.natures)) {
     const indices = axes.map(a => a.space.sets.findIndex(g => g.natures.includes(name)));
-    profiles.set(indices.join(), indices.map((j, i) => costs[i][j]));
+    let reserved = 0;
+    for (const stat of other) {
+      const pairs = kn.conditional[stat]?.find(g => g.natures.includes(name))?.pairs || kn.pairs[stat];
+      const min = pairs.findIndex(Boolean);
+      reserved += min < 0 ? Infinity : min;
+    }
+    const key = indices.join();
+    if (reserved > kn.budget || profiles.get(key)?.reserved <= reserved) continue;
+    profiles.set(key, { reserved, row: indices.map((j, i) => costs[i][j]) });
   }
   return id => {
     const masks = axes.map(a => a.possible.get(id) ?? -1n);
     const links = axes.map(a => a.links?.get(id));
-    for (const row of profiles.values()) {
+    for (const { row, reserved } of profiles.values()) {
       starts: for (const h of row[hp] || [{ ev: 0, bit: 1n }]) {
         if (hp >= 0 && !(masks[hp] & h.bit)) continue;
-        let spent = h.ev;
+        let spent = reserved + h.ev;
+        if (spent > kn.budget) continue;
         for (let i = 0; i < axes.length; i++) {
           if (i === hp) continue;
           const best = row[i].find(v => (masks[i] & v.bit) && (!links[i] || (links[i][v.i] & h.bit)));
@@ -2165,7 +2179,7 @@ function commonEquipment(axes, omitted, rec, kind) {
   }
   // Even with just HP and one defence, the item that permits the
   // maximum may not permit this defence at that same maximum.
-  if (axes.length < 3 && !stats[0].links) return;
+  if (axes.length < 2 || (axes.length < 3 && !stats[0].links)) return;
   // Split first on the flat stats. Only then distinguish maxima,
   // so an unchanged offensive mask can be counted once across them.
   const dependent = stats.findIndex(a => a.links);
@@ -2347,7 +2361,7 @@ function equipmentLinks(table, refused, events, turn, summaries, kind) {
 }
 
 function equipmentReading(rec, axes, omitted, kind) {
-  if (axes.length < 2) return;
+  if (!axes.length) return;
   axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
   const reading = commonEquipment(axes, omitted, rec, kind) || { axes: equipmentPairs(axes, omitted) };
   if (reading.link || reading.axes.length) return { ...reading, pairs: {} };
