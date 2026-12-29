@@ -1154,14 +1154,15 @@ export function withoutAttackingItems(trial, hits, maxima) {
 // The same for each of its hits, up to a turn or in that one alone.
 export async function itemTimes(trial, slot, items, turn, wanted) {
   const asked = { slot, field: 'item', names: [...items] };
-  const [hits] = await timesOf(trial, [asked], turn, wanted);
+  const amounts = [];
+  const [hits] = await timesOf(trial, [asked], turn, wanted, { save: amounts });
   // A condition installed on entry can remember earlier attacks. Putting
   // the item in the holder's hands at getDamage cannot recreate that
   // history. Replay the same choices with it from the start, using a
   // change only as a hint for the same hit at the same place.
   for (const item of asked.history || []) {
     const otherTrial = withItems(trial, [slot], item);
-    const [other] = await timesOf(otherTrial, [{ slot, field: 'item', names: [] }], turn, wanted);
+    const [other] = await timesOf(otherTrial, [{ slot, field: 'item', names: [] }], turn, wanted, { reuse: amounts });
     for (const [j, hit] of hits.entries()) {
       const next = other[j];
       if (next?.turn !== hit.turn || next.at !== hit.at || next.target !== hit.target || next.move !== hit.move) continue;
@@ -1173,11 +1174,13 @@ export async function itemTimes(trial, slot, items, turn, wanted) {
 
 // For each of these slots, how many times larger the hits get with each of these items or
 // abilities: its own hits, and with an ability all those dealt while it was there.
-async function timesOf(trial, asked, turn, wanted) {
+async function timesOf(trial, asked, turn, wanted, { save, reuse } = {}) {
   const all = asked.map(() => []);
   const attacked = new Map();
   await playedAgain(trial, turn, (b) => {
     const setOf = new Map(b.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`])));
+    const holder = (save || reuse) && b.sides[asked[0].slot.s].team[asked[0].slot.i];
+    let index = 0;
     const { getDamage } = b.actions;
     b.actions.getDamage = function (source, target, move, ...rest) {
       const id = toID(move);
@@ -1196,7 +1199,18 @@ async function timesOf(trial, asked, turn, wanted) {
         const weights = names.map((name, k) => [name, others[k] / held]).filter(([, times]) => times >= 0 && times !== 1);
         if (held > 0) all[k].push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), move: id, held, weights: new Map(weights) });
       }
-      return getDamage.call(this, source, target, move, ...rest);
+      // The new item alone can KO an earlier target and lose the hit
+      // we're weighing. Keep the trial's rolls and HP for this probe,
+      // even on turns before the question. A real retry still has to
+      // fit all the hits with the item and a legal spread.
+      const amount = getDamage.call(this, source, target, move, ...rest);
+      if (holder && source.set === holder && amount > 0) {
+        const key = `${b.turn}|${b.log.length}|${setOf.get(target.set)}|${id}`;
+        save?.push({ key, amount });
+        const prior = reuse?.[index++];
+        if (prior?.key === key) return prior.amount;
+      }
+      return amount;
     };
   });
   return all;
