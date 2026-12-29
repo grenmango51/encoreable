@@ -4722,9 +4722,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        // Changing the item may undo the hit that gave the heal.
-        // Refit that hit before judging the new amount.
-        if (!trial || better(best.score, trial.score) && !(trial.score[0] === diff.turn && trial.score[1] < diff.index)) continue;
+        // Changing the item can undo the hit behind the heal or
+        // a hit on an earlier turn. Refit before judging the amount.
+        if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         if (further()) return true;
