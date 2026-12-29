@@ -913,7 +913,7 @@ function reaction(dex, line, target, id) {
 // printed effectiveness can constrain it even when its power, category,
 // item and the damage roll are all unknown. Read only hits on
 // unchanged types and keep every type with the same Dex answer.
-function readTypes({ battle, view, byIdent, guarded }) {
+function readTypes({ battle, view, byIdent }) {
   const { dex } = battle;
   if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') || view.some(e => e.line.startsWith('|replace|'))) return;
   const possibilities = new Map();
@@ -959,17 +959,17 @@ function readTypes({ battle, view, byIdent, guarded }) {
     } else if (immune) {
       // The target may have acquired an ability. Keep the union over
       // all Gen 3 abilities, asking Showdown once per distinct type.
-      const probe = Object.create(foe.pokemon), possible = new Map();
+      // The live ability can have a setter that writes through even
+      // when inherited. Give the probe its own field before trying IDs.
+      const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
       const abilities = dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
-      guarded(() => {
-        for (const { type } of all) if (!possible.has(type)) {
-          const attack = { ...move, type };
-          possible.set(type, abilities.some(ability => {
-            probe.ability = ability.id;
-            return !probe.runImmunity(attack);
-          }));
-        }
-      }, [foe.pokemon]);
+      for (const { type } of all) if (!possible.has(type)) {
+        const attack = { ...move, type };
+        possible.set(type, abilities.some(ability => {
+          probe.ability = ability.id;
+          return !probe.runImmunity(attack);
+        }));
+      }
       rows = all.filter(row => possible.get(row.type));
     } else {
       rows = all.filter(({ type }) => (move.ignoreImmunity || dex.getImmunity(type, types)) &&
