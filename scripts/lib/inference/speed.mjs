@@ -115,7 +115,7 @@ export function attachSpeed(battle, {
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
-  hidden = null, speedInputs = null, sideSlots = false, speedCache = null,
+  hidden = null, speedInputs = null, sideSlots = false, speedCache = null, checkRow = fn => fn(),
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -295,7 +295,7 @@ export function attachSpeed(battle, {
           const sliced = sliceMultiNature(multi, rec, natKey);
           if (sliced !== undefined) {
             if (verifyRows) {
-              const live = speedsUnder(rec, read);
+              const live = checkRow(() => speedsUnder(rec, read));
               if (!sameSpeedResult(sliced, live)) throw new Error(`VERIFY_ROWS speedCache slice mismatch for ${rec.id} (${natKey})`);
             }
             return sliced;
@@ -305,7 +305,7 @@ export function attachSpeed(battle, {
         const hit = speedCache.get(skey);
         if (hit !== undefined) {
           if (verifyRows) {
-            const live = speedsUnder(rec, read);
+            const live = checkRow(() => speedsUnder(rec, read));
             if (!sameSpeedResult(hit, live)) throw new Error(`VERIFY_ROWS speedCache mismatch for ${rec.id} (${readKind}/${natKey})`);
           }
           return hit;
@@ -490,7 +490,7 @@ export function attachSpeed(battle, {
     if (!hidden) {
       const res = guarded(() => ask(true));
       if (verifyRows) {
-        const ref = guarded(() => ask(false));
+        const ref = checkRow(() => guarded(() => ask(false)));
         if (JSON.stringify(res) !== JSON.stringify(ref)) throw new Error(`VERIFY_ROWS movePriorities mismatch on ${a.pokemon.fullname}`);
       }
       return res;
@@ -550,7 +550,7 @@ export function attachSpeed(battle, {
     };
     const moves = runHiddenPriorities(true);
     if (verifyRows) {
-      const ref = runHiddenPriorities(false);
+      const ref = checkRow(() => runHiddenPriorities(false));
       // Unstubbed `getActionSpeed()` can return `null` when a stateful
       // Speed-only ability (e.g. Unburden, Slow Start) triggers `onModifySpe`
       // without bearing on priority; whenever unstubbed succeeds, both must match.
@@ -763,7 +763,7 @@ export function attachSpeed(battle, {
       const { key, read, kind, eager } = rec.pendingSpeed;
       rec.pendingSpeed = null;
       if (verifyRows && eager !== undefined) {
-        const now = speedsUnder(rec, read);
+        const now = checkRow(() => speedsUnder(rec, read));
         if (!sameSpeedResult(now, eager)) {
           throw new Error(`VERIFY_ROWS lazy cachedSpeed mismatch for ${rec.id} (${key})`);
         }
@@ -815,7 +815,7 @@ export function attachSpeed(battle, {
           key: `upd|${at}`,
           kind: 'act',
           read,
-          ...(verifyRows ? { eager: speedsUnder(rec, read) } : {}),
+          ...(verifyRows ? { eager: checkRow(() => speedsUnder(rec, read)) } : {}),
         };
       }
       return out;

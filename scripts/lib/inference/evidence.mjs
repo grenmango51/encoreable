@@ -7403,7 +7403,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
   const training = readTraining?.({
     battle, state, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, note, checks, hpLine,
-    hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint,
+    hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint, checkRow,
   });
 
   /**
@@ -16703,7 +16703,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // (`speed.mjs`): each read under every one that bears on it.
   const speed = ev ? null : attachSpeed(battle, {
     state, sync, memo, natureMemo, readNature, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
-    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised, speedCache,
+    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised, speedCache, checkRow,
   });
   // The speed orders the last `finish` read, handed on so later rounds keep
   // them between the two Pokemon and not only as bounds on each.
