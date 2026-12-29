@@ -23,5 +23,11 @@ export default async ({ played }) => {
     assert(result.equipment.get(p.id).classes.some(c => c.items.includes(item) && c.abilities.includes(ability) &&
       containsSpread(c.knowledge, evs, nature)));
   }
+  // With Chesto Berry, Hasty and no Defence investment, none of
+  // the return hit's rolls leaves the observed 75%. A wider group
+  // elsewhere must not give this spread back to Chesto Berry.
+  const unguarded = { atk: 28, spe: 32 };
+  assert(!result.equipment.get(p.id).classes.some(c => c.items.includes('Chesto Berry') &&
+    containsSpread(c.knowledge, unguarded, 'Hasty')));
   assert(p.spreads < p.from / 4, String(p.spreads));
 };
