@@ -2342,7 +2342,15 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (mon.calledOne && !mon.calledOne.some(m => mon.moves.includes(m))) {
       mon.assumedMoves.push(mon.calledOne.toSorted((a, b) => dex.moves.get(b).basePower - dex.moves.get(a).basePower)[0]);
     }
-    if (mon.preferred) mon.assumedMoves.sort((a, b) => mon.preferred.has(b) - mon.preferred.has(a));
+    // When trial slots are scarce, try shared moves on their
+    // displayed Illusion user first. Leave room on the other
+    // candidates for legal moves nobody else has accounted for.
+    if (pools && mon.assumedMoves.length) {
+      const pool = pools.get(mon) || replayMovePool(dex, formatid, species.id);
+      const rank = move => mon.preferred?.has(move) ? 2 : pool?.size && !pool.has(toID(move)) ? -1 :
+        disguisers.some(other => other.preferred?.has(move)) ? 0 : 1;
+      mon.assumedMoves.sort((a, b) => rank(b) - rank(a));
+    }
     const extraMoves = mon.assumedMoves.filter(m => !mon.moves.includes(m)).slice(0, Math.max(0, 4 - mon.moves.length));
     let moves = [...mon.moves, ...extraMoves];
     const fallbackMove = !moves.length ? standInMove(dex, species, formatid) : null;
