@@ -3182,7 +3182,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const proof = refute({
       formatid, dex, built, bestSets: sets, observed, channel, known, fielded, survivingItems, survivingAbilities,
       itemClause, eventCap: 350_000, deadline: Infinity,
-      skipPureModifiers: true, battleDate: options.battleDate ?? battleDateOf(observed),
+      wholeValuesOnly: true, battleDate: options.battleDate ?? battleDateOf(observed),
     });
     proof.base.close();
   }

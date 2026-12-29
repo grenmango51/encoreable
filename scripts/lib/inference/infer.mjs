@@ -3330,7 +3330,7 @@ function stage2ARefutable(dex, field, val, looked) {
 
 function refuteClosedEquipment({
   formatid, dex, built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline, eventCap = 600_000,
-  eventCapMax = eventCap, skipPureModifiers = false, battleDate = null,
+  eventCapMax = eventCap, wholeValuesOnly = false, battleDate = null,
 }) {
   const startEv = eventsNow();
   const base = baselineClosedReplay(formatid, built, bestSets, observed, channel, known);
@@ -3525,7 +3525,7 @@ function refuteClosedEquipment({
       if (list.length <= 1) continue;
       const bearing = list.filter(v => v && effectMatchesLooked(dex, field, v, looked)
         && (field !== 'item' || !staticGuardStatus(v, looked, moveInfo, base.seenTerrains, false, true, pid))
-        && (!skipPureModifiers || stage2ARefutable(dex, field, v, looked)));
+        && (!wholeValuesOnly || stage2ARefutable(dex, field, v, looked)));
       runsFor.set(`${pid}|${field}`, 1 + bearing.length * (field === 'item' ? abilities : 1));
       if (field === 'item') {
         const pri = bearing.filter(v => isPriorityItem(v, looked, priorItems)).length;
@@ -3737,6 +3737,9 @@ function refuteClosedEquipment({
     const holderAbilities = field === 'item'
       ? [...new Map((survivingAbilities.get(pid) || [bestSets[s][i].ability || '']).map(v => [toID(v), v])).values()]
       : [null];
+    const baseAbil = bestSets[s][i].ability || '';
+    const onlyNeedOne = wholeValuesOnly && holderAbilities.length > 1 &&
+      holderAbilities.some(abil => toID(abil) === toID(baseAbil));
     const baseRuns = new Map();
     const baseRun = abil => {
       const key = abil === null ? '' : toID(abil);
@@ -3857,7 +3860,7 @@ function refuteClosedEquipment({
           debug(pid, field, val, 'active pure modifier skipped');
           continue;
         }
-        if (skipPureModifiers && field === 'item' && val && !stage2ARefutable(dex, field, val, looked)
+        if (wholeValuesOnly && field === 'item' && val && !stage2ARefutable(dex, field, val, looked)
           && holderAbilities.every(abil => {
             if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
             const rb = baseRun(abil);
@@ -3886,14 +3889,14 @@ function refuteClosedEquipment({
         // goes when its run contradicts the replay under every combination
         // of the other hidden slots, and the item when every pair goes. It
         // does nothing only if it does nothing with every one of them.
-        const ownAbilities = field === 'item'
-          ? [...new Map((survivingAbilities.get(pid) || [bestSets[s][i].ability || '']).map(v => [toID(v), v])).values()]
-          : [];
-        const baseAbil = bestSets[s][i].ability || '';
+        // The EV pass consumes only whole-value exclusions. An open
+        // run with the rebuild's surviving ability already keeps the
+        // item. Do not claim it was inert under the untried abilities.
+        const pairs = onlyNeedOne && !r0.contradicted ? [baseAbil] : holderAbilities;
         let bearsAny = Boolean(val && valBears(r0));
         // Whether every run, under each of the holder's abilities, reached the
         // replay's end: a run that stopped proves nothing past the stop.
-        let ranOut = r0.divIdx >= base.visLines.length;
+        let ranOut = pairs === holderAbilities && r0.divIdx >= base.visLines.length;
         let pairsLeft = 0;
         const tryPair = (abil) => {
           const own = field === 'item' && toID(abil) !== toID(baseAbil) ? [[s, i, { ability: abil }]] : [];
@@ -3905,7 +3908,6 @@ function refuteClosedEquipment({
           const pEv = eventsNow();
           try { return proveRefuted(s, i, field, val, r, own, valWithin); } finally { count('closed 2A proofs over the other hidden slots events', eventsNow() - pEv); }
         };
-        const pairs = field === 'item' ? ownAbilities : [null];
         const outcomes = [];
         for (const abil of pairs) {
           if (!valWithin()) { outcomes.push({ abil, refuted: false, why: 'budget' }); bearsAny = true; continue; }
@@ -3927,7 +3929,7 @@ function refuteClosedEquipment({
           });
         }
         if (refutedOutcomes.length === outcomes.length) {
-          debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${ownAbilities.length} abilities` : ''})`);
+          debug(pid, field, val, `refuted (${r0.kind ?? 'by pairs'} ${JSON.stringify(r0.expected)} -> ${JSON.stringify(r0.actual)}${field === 'item' ? `, with ${holderAbilities.length} abilities` : ''})`);
           refutedCount++;
           refutedIds.add(valId);
           count(`closed ${field} refuted by simulator`);
