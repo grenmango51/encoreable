@@ -529,6 +529,17 @@ function* earlierHitPins({ dice, pins, rawLog }, turn, who) {
   }
 }
 
+function withRolls(pins, rolls) {
+  return { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
+}
+
+// Use the ordinals of the edited battle, where the order draws may
+// have changed. Keep all the choices and unrelated rolls it matched.
+export function fittedPins({ pins, dice }, { lines }) {
+  const rolls = pins && fittingRolls(lines, dice);
+  return rolls && withRolls(pins, rolls);
+}
+
 // An edit can remove an early tie. A later hit may still need the very
 // same roll, now at a different ordinal. Take the longest suffix whose
 // turn boundaries agree on a single shift. Try its faces as guesses only.
@@ -2570,6 +2581,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       from = followed.turn;
       latest = await test(sets, { built: { ...prior.built, pins: followed.pins } }, 'align');
       if (better(latest.score, drawn.score)) drawn = latest;
+    }
+    // A changed tie can move an earlier damage draw. A recovery
+    // several turns later can be the first line to distinguish it.
+    if (retry === 'speeds' && drawn.score[0] < prior?.score?.[0] && Number.isFinite(drawn.score[2]) && drawn.built.pins) {
+      const read = await hitsOf(drawn, difference(drawn));
+      const pins = fittedPins(drawn.built, read);
+      if (pins) {
+        const again = await test(sets, { built: { ...drawn.built, pins } }, 'rolls');
+        if (better(again.score, drawn.score)) drawn = again;
+      }
     }
     // It can also put a Pokemon that never showed its choice out of place on a
     // turn the team before it got right: walk the choices of that turn. A spot
@@ -5787,8 +5808,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       let d = difference(trial), read = await hitsOf(trial, d);
       const refused = new Set();
       for (let rolls, same = 0; same < 3 && !done() && trial.built.pins && (rolls = fittingRolls(read.lines, trial.built.dice, refused));) {
-        const { pins } = trial.built, turnsOf = { ...pins.turns, ...rolls.turns }, subs = { ...pins.subs, ...rolls.subs };
-        const start = { built: { ...trial.built, pins: { ...pins, turns: turnsOf, subs } } };
+        const { built } = trial;
+        const start = { built: { ...built, pins: withRolls(built.pins, rolls) } };
         let again = await test(trial.sets, start, 'rolls');
         // The turn can also ask for them to be drawn anew with the rest of it.
         if (!better(again.score, trial.score)) {
@@ -5850,7 +5871,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { pins, dice } = trial.built;
       const rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
       if (!rolls) return read.jointRolls ? null : test(sets, best, retry);
-      const next = { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
+      const next = withRolls(pins, rolls);
       return test(sets, { ...trial, pinsKey: undefined, built: { ...trial.built, pins: next } }, retry);
     };
     // A guessed item can tie several HP changes together. Replay the
@@ -5982,9 +6003,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
       if (!shared?.dealt?.slot || !last.slot) return;
       const pair = [last, shared.dealt];
-      const lines = read.lines.filter(line => line.slot === last.slot || line.slot === shared.dealt.slot);
-      if (!lines.some(line => line.slot === last.slot && line.shared !== shared &&
-        line.shared?.dealt?.slot === shared.dealt.slot)) return;
+      // A switch can put the preceding recoil on another target.
+      // Keep that target's damage rolls as well, so each roll fits
+      // both the damage shown and the HP the attacker carried on.
+      const prior = read.lines.findLast(line => line.slot === last.slot && line.shared !== shared && line.shared?.dealt?.slot);
+      if (!prior) return;
+      const participants = new Set([last.slot, shared.dealt.slot, prior.shared.dealt.slot]);
+      const lines = read.lines.filter(line => participants.has(line.slot));
       const tryPair = async (slot, patches) => {
         let trials = 0;
         for (const patch of patches) {
