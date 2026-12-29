@@ -1011,7 +1011,7 @@ function analyseIllusion(lines, sheets) {
 // When several users copy the same teammate, the moves alone can
 // leave an entrance under its apparent name. Try another owner if
 // no party order reproduces the disguises. Only playback uses this.
-function trialDisguises(lines, sheets, side) {
+export function trialDisguises(lines, sheets, side) {
   const sheet = sheets[side];
   const users = sheet.members.filter(m => m.illusion);
   if (users.length === 1) return analyseIllusionSide(lines, sheets, side).autoForced.map(at => [at]);
@@ -1021,12 +1021,16 @@ function trialDisguises(lines, sheets, side) {
   const size = teamSizes(lines)[side];
   const fits = reading => sideConsistent(lines, reading, side, sheet, size, []);
   if (!copies.length || fits(seen.lines)) return [];
+  // The first user covering a move may already occupy another slot.
+  // Revisit that guess too, but never a replacement the log settled.
+  const revealed = unmaskIllusion(lines).lines;
   let tried = 0;
   for (const [at, line] of lines.entries()) {
-    if (line !== seen.lines[at] || !/^\|(switch|drag)\|/.test(line)) continue;
+    if (line !== revealed[at] || !/^\|(switch|drag)\|/.test(line)) continue;
     const id = line.split('|')[2];
     if (identSide(id) !== side || !copies.includes(identName(id))) continue;
     for (const user of users) {
+      if (user.name === identName(seen.lines[at].split('|')[2])) continue;
       if (++tried > 16) return [];
       const guess = [[at, user.name]];
       const reading = unmaskIllusion(lines, own, new Map(guess)).lines;
