@@ -1512,7 +1512,7 @@ function missedHit({ built }, diff, turns, slots) {
   const struck = drain || (recoil ? dealt?.[2] : who);
   // A share of the hit is shown out of the maximum of the one it goes to. The
   // hit itself was shown right, so the share also goes by the other maximum.
-  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps,
+  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps, unchanged: before === share(wanted),
     ...(struck !== who && { shares: widened(ratio, lost, hidden) }) };
 }
 
@@ -6001,29 +6001,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
-      const tryPair = async (lines, slot, patches) => {
-        let trials = 0;
-        for (const patch of patches) {
-          if (!patch) continue;
-          const sets = replace(start.sets, slot, patch);
-          const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
-          if (trial && reach(trial) || done()) return true;
-          if (trial && ++trials >= 3) break;
-        }
-      };
-      // A hit can take the last HP without changing the displayed
-      // percentage in the recording. Leave more HP on the earlier hit
-      // by changing its attacker and fitting both rolls together.
-      if (last?.hit && !last.now && last.shown[0] > 0 && last.shown[0] === last.last?.shown[0]) {
-        const lines = read.lines.filter(line => line.who === last.who);
-        const input = lines.findLast(line => line !== last && line.hit?.reads[0])?.hit.reads[0];
-        if (input?.slot && !input.slot.pinned) {
-          const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
-          const patches = [4, 8, 16, 32, 48, 64].map(delta =>
-            heldSpread(model, set, stat, value - delta, [set.nature], training));
-          if (await tryPair(lines, slot, patches)) return true;
-        }
-      }
       if (!shared?.dealt?.slot || !last.slot) return;
       const pair = [last, shared.dealt];
       // A switch can put the preceding recoil on another target.
@@ -6033,6 +6010,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!prior) return;
       const participants = new Set([last.slot, shared.dealt.slot, prior.shared.dealt.slot]);
       const lines = read.lines.filter(line => participants.has(line.slot));
+      const tryPair = async (slot, patches) => {
+        let trials = 0;
+        for (const patch of patches) {
+          if (!patch) continue;
+          const sets = replace(start.sets, slot, patch);
+          const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
+          if (trial && reach(trial) || done()) return true;
+          if (trial && ++trials >= 3) break;
+        }
+      };
       for (const { slot, who } of pair) {
         if (slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
@@ -6041,7 +6028,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = { ...set, ...patch };
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
-        if (await tryPair(lines, slot, maxima)) return true;
+        if (await tryPair(slot, maxima)) return true;
         // A small recoil can need both the lowest attack and a
         // different HP maximum. The IV can still move at zero EVs.
         const attack = shared.hit.reads[0];
@@ -6050,7 +6037,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const free = unread(slot, difference(start));
           const low = [{}, ...maxima.slice(0, 3)].map(patch =>
             heldEnd(model, { ...set, ...patch }, attack.stat, false, natures, training, free));
-          if (await tryPair(lines, slot, low)) return true;
+          if (await tryPair(slot, low)) return true;
         }
       }
       // Either direction can be off by one. The return hit can
@@ -6061,7 +6048,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
           heldSpread(model, set, stat, value + delta, [set.nature], training));
-        if (await tryPair(lines, slot, patches)) return true;
+        if (await tryPair(slot, patches)) return true;
       }
     };
     // An earlier hit may have taken its power from Speed. To change
@@ -6791,6 +6778,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // A hit can knock out a target whose percentage stayed the same
+      // in the recording. Leave it more HP on the earlier hit and find
+      // rolls for both, including when it switched out between them.
+      if (want[1] === '-damage' && got[1] === want[1] && got[2] === want[2] && got[3] === '0 fnt' &&
+          missedHit(best, diff, turns, slots)?.unchanged) {
+        const read = await hitsOf(best, diff), last = read.lines.at(-1);
+        const lines = last?.hit && last.turn === diff.turn && last.index === diff.index
+          ? read.lines.filter(line => line.who === last.who) : [];
+        const input = lines.findLast(line => line !== last && line.hit?.reads[0])?.hit.reads[0];
+        if (input?.slot && !input.slot.pinned) {
+          const { slot, stat, value } = input, set = best.sets[slot.s][slot.i], model = new Battle({ formatid });
+          try {
+            for (const delta of [4, 8, 16, 32, 48, 64]) {
+              const patch = heldSpread(model, set, stat, value - delta, [set.nature], training);
+              if (!patch) continue;
+              const trial = await testFit(model, { lines, jointRolls: true }, best, replace(best.sets, slot, patch), 'rolls');
+              if (trial && better(trial.score, next.score)) next = trial;
+              if (further() || done()) break experiments;
+            }
+          } finally { model.destroy(); }
+        }
+      }
       // An expiry can come after both holders healed, even though its
       // holder healed first. Try the earlier duration draw with equal
       // action Speeds so the simulator can interleave the effects.
