@@ -12355,7 +12355,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support, equipment, slots, record }, token) {
+  function readNatureAxis(rec, { dep, attack, support, equipment, slots, record, exactEnd }, token) {
     const byHp = new Map(), losses = equipment?.length && new Map();
     const assigned = slots?.length ? new Map() : null;
     for (const [g, row, assignment] of support) {
@@ -12368,6 +12368,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       });
       const hp = Math.floor(g / (SPAN * HP_BITS));
       const range = allowed(rec, maxHp(rec, hp), token, false);
+      // A shortened row only answered this particular HP question.
+      // Discard the whole projection if another display reached it.
+      if (exactEnd && (range?.[0] !== exactEnd || range[1] !== exactEnd)) return;
       if (!range) continue;
       const key = attack ? 0 : hp;
       if (!byHp.has(key)) byHp.set(key, new Set());
@@ -13128,6 +13131,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // pre-hit HP only if every surviving history agrees on that start.
     const attack = T.kn.known;
     if (attack && (!T.exact || !starts.every(([max, h]) => max === hit.target.maxhp && h === ctx.before))) return;
+    // The target has already taken damage. For a known survivor,
+    // a matching amount supports every start. Confirm the exact
+    // ending HP against the public line before using this answer.
+    const exactEnd = attack && hit.target.hp > 0 && hit.target.hp < ctx.before ? hit.target.hp : null;
     let dep;
     const spaceOf = (rec, stat) => {
       if (attack && !FLAT.includes(stat)) throw UNRESOLVED_DRY;
@@ -13151,9 +13158,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // Keep outcomes by each starting slot only after every
       // preparation has answered. Match the displayed HP later.
       const equipment = !attack || groups.size === 1 ? [items, ability].filter(Boolean) : [];
-      return { ...band('down', hit.what), natureAxis: { dep, attack, support, equipment } };
+      if (exactEnd) count('EV pooled exact attacks');
+      return { ...band('down', hit.what), natureAxis: { dep, attack, support, equipment, exactEnd } };
     };
-    return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
+    const exactLoss = () => exactEnd && ctx.before - exactEnd;
+    return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, exactLoss, damageStarts: () => starts }, hit.preparation, ctx);
   }
 
   // Only the active slots were replayed. A query of an unshown
