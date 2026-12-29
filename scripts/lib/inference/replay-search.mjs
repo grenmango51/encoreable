@@ -2799,8 +2799,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       turns[diff.turn].slice(0, diff.index).some(line => line.startsWith('|switch|' + want[2] + '|'));
     const earlierHit = (returning || order === 'repair') && best.score[2] >= -2 && best.score[2] < 0;
     const lock = sameEffect && want[1] === 'move' && got[1] === 'move';
-    if (diff.turn > 1 && (lock || options.maxTrials == null && (earlierHit || announcement(want[1]) !== announcement(got[1])))) {
-      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn, lock);
+    // The effect at the end of a lock can also appear too early,
+    // before the next action on a turn whose move is still locked.
+    const previousMove = got[1] === '-start' && turns[diff.turn]?.slice(0, diff.index).findLast(l => l.startsWith('|move|'));
+    const duration = lock || previousMove && previousMove.startsWith('|move|' + got[2] + '|') && previousMove.endsWith('|[from] lockedmove');
+    const changed = earlierHit || announcement(want[1]) !== announcement(got[1]);
+    if (diff.turn > 1 && (duration || options.maxTrials == null && changed)) {
+      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn, duration);
       for (const pins of guesses) {
         if (done()) break;
         const base = { built: { ...best.built, pins } };
