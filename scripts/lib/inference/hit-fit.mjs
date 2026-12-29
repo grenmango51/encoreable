@@ -1142,6 +1142,9 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     if (!hit.die) continue;
     used.add(hit.die);
     faces.set(hit.die, hit.die.value);
+    // A proposed spread needs the same die but supplies its own
+    // damage and share for each face through under.change.
+    if (under) continue;
     const times = simplest(hit.amount / hit.rolled, (hit.amount + 1) / hit.rolled), amounts = hit.raw && amountsOf(hit)?.(1);
     const exact = amounts?.[hit.die.value] === hit.amount && amounts;
     hit.onFace = face => face === hit.die.value ? hit.amount : exact ? exact[face] : Math.floor(Math.floor(hit.base * (100 - face) / 100) * times + 1e-6);
@@ -1153,7 +1156,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     const { hit } = line.shared, some = Math.abs(changeBy(line));
     return [some, simplest((some - 0.5) / hit.amount, (some + 0.5) / hit.amount)];
   };
-  const cuts = [Math.floor, Math.round], told = lines.filter(line => line.shared && line.last && line.now !== line.max).flatMap(line => {
+  const cuts = [Math.floor, Math.round], told = under ? [] : lines.filter(line => line.shared && line.last && line.now !== line.max).flatMap(line => {
     const [some, part] = partOf(line), fit = cuts.filter(cut => cut(line.shared.hit.amount * part + 1e-9) === some);
     return fit.length === 1 ? fit : [];
   });
