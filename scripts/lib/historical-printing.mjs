@@ -12,6 +12,20 @@ import { printEnergyLast } from './older-logs.mjs';
 
 const { Dex, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
+// Before f53e9995b a blocked item heal announced the item through
+// a refusal. Report the simulator's attempted heal under its holder.
+export const BLOCKED_ITEM = 'Blocked Item Mod';
+Dex.data.Rulesets[toID(BLOCKED_ITEM)] = {
+  effectType: 'Rule', name: BLOCKED_ITEM, desc: 'Names an item that tried to heal its holder through Heal Block',
+  onTryHealPriority: 1,
+  onTryHeal(amount, holder, source, effect) {
+    if (source && source !== holder && holder?.volatiles.healblock && holder.hp !== holder.maxhp &&
+        effect?.effectType === 'Item' && effect.onAfterMoveSecondarySelf) {
+      this.add('-activate', holder, 'item: ' + effect.name, '[blocked]');
+    }
+  },
+};
+
 export const ROUNDED_DOWN = 'HP Rounded Down Mod';
 
 // Also in a battle that only one side has joined, to ask how HP prints.
