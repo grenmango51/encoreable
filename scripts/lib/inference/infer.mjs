@@ -5542,11 +5542,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             // between the groups at the observed cost per turn.
             const began = readingEvents();
             const share = (until - began) / (groups.length + 1);
-            const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
-            // Once only one group remains there is no other share
-            // to reserve. Its last hit can complete the whole cover.
-            const beforeTurn = groups.length && stop < Math.min(end, full) ? stop : end;
-            if (!groups.length && stop < Math.min(end, full)) count('closed item groups finished past estimate');
+            // Round down to reserve work for later groups. On the last
+            // one, round up so the hit in the final turn can still count.
+            const round = groups.length ? Math.floor : Math.ceil;
+            const stop = cost ? Math.max(2, round(share * turnsRead / cost)) : Infinity;
+            const beforeTurn = stop < Math.min(end, full) ? stop : end;
             if (beforeTurn < end) count('closed item group prefixes shortened');
             else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
