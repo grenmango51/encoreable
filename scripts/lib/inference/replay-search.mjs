@@ -5009,10 +5009,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const linked = order === 'guided' && from === 'drain' && guessedHeal(donor, best.sets);
       const fixed = !slot || slot.pinned;
       if (linked && fixed && await chase()) return true;
-      // When a transfer already gave too much, fit both maxima before
-      // trying an item that can increase the heal even further.
-      if (!fixed && slot.items.length && gained && parseInt(got[3]) > parseInt(want[3]) &&
-          drained(turns[diff.turn][diff.index - 1], diff.expected)) {
+      // A healing item can overshoot the transfer or displace
+      // an item needed later. Fit the maxima first in either case.
+      const holder = !fixed && best.sets[slot.s][slot.i];
+      if (holder && slot.items.length && gained && drained(turns[diff.turn][diff.index - 1], diff.expected) &&
+          (parseInt(got[3]) > parseInt(want[3]) || holder.boxes?.assumedItems?.includes(holder.item))) {
         await solveHits(best, [[true, true], [true, false]]);
         if (further()) return true;
       }
