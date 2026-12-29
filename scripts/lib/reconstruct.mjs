@@ -4527,11 +4527,18 @@ function prober(common, t) {
 
 // A Pokemon that changes forme, is cured or loses what its ability raised as it leaves
 // (Zero to Hero, Natural Cure, Protosynthesis) says so before the switch that sends another one in.
-const LEAVES = /^\|(?:(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-(?:end|heal)\|p[12][a-d]: .*\|\[silent\]$)/;
+const LEAVES = /^\|(?:-end\|p[12][a-d]: [^|]+\|ability: |(?:detailschange|-formechange|-curestatus)\|p[12][a-d]: |-(?:end|heal)\|p[12][a-d]: .*\|\[silent\]$)/;
 
 /** The switch that the line at this place belongs to, if one leaves with it. */
 export function switchAfter(lines, i) {
-  const next = LEAVES.test(lines[i] || '') && lines[i + 1];
+  if (!LEAVES.test(lines[i] || '')) return null;
+  // Ending an ability can let other abilities announce themselves
+  // before the replacement arrives. Stay within that one action.
+  let at = i + 1;
+  if (lines[i].startsWith('|-end|') && lines[i].includes('|ability: ')) {
+    while (lines[at]?.startsWith('|-')) at++;
+  }
+  const next = lines[at];
   return next && next.startsWith(`|switch|${lines[i].split('|')[2].slice(0, 3)}: `) ? next : null;
 }
 
