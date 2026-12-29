@@ -6417,6 +6417,39 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         while (line?.step) line = line.last;
         return line?.hit?.reads[1];
       };
+      // A different maximum also changes the HP left on earlier
+      // targets while the user was still at full health. Carry those
+      // targets into the fit if the replay diverges on one of them.
+      const earlier = equal && read.lines.filter(line => line.equal?.slot === last.slot &&
+        line.equal.now === line.equal.max && !lines.includes(line));
+      const restore = async (trial, sets) => {
+        let together = lines;
+        for (let i = 0; i < earlier.length && !done(); i++) {
+          const d = difference(trial), hit = read.lines.find(line => line.turn === d.turn && line.index === d.index);
+          const target = hit && earlier.find(line => line.slot === hit.slot);
+          if (!target || together.includes(target)) break;
+          const { slot } = target;
+          together = read.lines.filter(line => line.slot === slot || together.includes(line));
+          const candidates = [{}, ...nearby(target)];
+          if (!slot.pinned) {
+            const def = hit.hit?.reads[1], set = sets[slot.s][slot.i];
+            if (def?.slot === slot) for (const delta of [-1, 1, -2, 2, -4, 4]) {
+              candidates.push(heldSpread(model, set, def.stat, def.value + delta, [set.nature], training));
+            }
+          }
+          let restored;
+          for (const patch of candidates) {
+            if (!patch || done()) continue;
+            const both = replace(sets, slot, patch);
+            restored = await testFit(model, { lines: together, jointRolls: true }, start, both, 'rolls');
+            if (!restored) continue;
+            if (reach(restored)) return true;
+            if (better(restored.score, trial.score)) { sets = both; break; }
+          }
+          if (!restored || !better(restored.score, trial.score)) break;
+          trial = restored;
+        }
+      };
       const tryPair = async (slot, patches, from = start.sets) => {
         let trials = 0;
         for (const patch of patches) {
@@ -6424,6 +6457,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const sets = replace(from, slot, patch);
           const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
           if (trial && reach(trial) || done()) return true;
+          if (trial && earlier?.length && await restore(trial, sets)) return true;
           if (trial && ++trials >= (after ? 6 : 3)) break;
         }
       };
