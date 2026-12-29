@@ -572,7 +572,7 @@ export function setsFromSheet(sheet) {
 
 const identOf = (field) => {
   const m = /^(p[1-4])[a-d]?: (.+)$/.exec(String(field || ''));
-  return m ? { side: m[1], name: m[2] } : null;
+  return m ? { side: m[1], name: m[2], slot: field.slice(0, 3) } : null;
 };
 
 /** `Charizard, L50, M, shiny` -> `{ species, level, gender, shiny }`. */
@@ -1602,8 +1602,16 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   // Simple Beam's. A line names what its Pokemon holds or has now, and the name
   // is credited to the origin, so an item Trick passed over or an ability
   // Skill Swap moved is credited to the Pokemon that brought it.
-  const keyOf = who => (who ? `${who.side} ${who.name}` : null);
-  const monOf = key => (key && key.startsWith(`${side} `) ? byName.get(key.slice(3)) || null : null);
+  // The disguise and the teammate it copies can be on the field at
+  // once. Give the unsettled stay its own records, but still offer
+  // its guesses to the original two sets.
+  const shownKeys = new Map(), standing = new Map();
+  const printedKey = who => (who ? `${who.side} ${who.name}` : null);
+  const keyOf = who => {
+    const key = printedKey(who), active = who && standing.get(who.slot);
+    return key && shownKeys.get(active) === key ? active : key;
+  };
+  const monOf = key => (key && key.startsWith(`${side} `) ? byName.get((shownKeys.get(key) || key).slice(3)) || null : null);
   const settledHeld = new Map();
   const ambiguousStay = new Map(), itemAlternatives = new Map();
   const held = new Map();
@@ -1618,7 +1626,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     }
     // Any candidate may have changed items. A later switch cannot recreate
     // a continuous link to either starting slot.
-    for (const candidate of [key, ...other]) {
+    for (const candidate of [shownKeys.get(key) || key, ...other]) {
       settledHeld.set(candidate, { origin: candidate, uncertain: true });
       lost.delete(candidate);
     }
@@ -1915,7 +1923,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   const eating = new Map();
   const ateOwn = new Set();
   const powering = new Set();
-  const standing = new Map(), barbed = new Set(), leftField = pools && new Set();
+  const barbed = new Set(), leftField = pools && new Set();
 
   // The HP each was last seen with, and the ability that heals its holder on the way out (Regenerator).
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
@@ -1927,7 +1935,20 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const kind = p[1];
     const tags = tagsOf(line);
     const from = tags.from || '';
-    const sKey = keyOf(identOf(p[2]));
+    const who = identOf(p[2]);
+    const entering = ['switch', 'drag', 'replace'].includes(kind);
+    let sKey = entering ? printedKey(who) : keyOf(who);
+    const stay = unsettledByAt.get(idx);
+    if (stay && ([...standing].some(([slot, key]) => slot !== who.slot && key === sKey) ||
+      unmasked.slice(idx + 1, stay.end).some(l => {
+        const [, event, ident] = l.split('|');
+        return (event === 'switch' || event === 'drag') && printedKey(identOf(ident)) === sKey;
+      }))) {
+      left.delete(sKey);
+      const alias = sKey + '\0' + idx;
+      shownKeys.set(alias, sKey);
+      sKey = alias;
+    }
     const oKey = keyOf(identOf(tags.of));
     // Only what its user held then lets a screen, a weather or a terrain last that long.
     if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
@@ -1937,8 +1958,14 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       ateOwn.clear();
       lastMove = null;
     }
-    if (['switch', 'drag', 'replace'].includes(kind) && sKey) {
-      const slot = p[2].slice(0, 3);
+    if (kind === 'swap' && unsettledByAt.size && who && /^[0-3]$/.test(p[3])) {
+      const other = who.side + 'abcd'[p[3]];
+      const before = standing.get(other);
+      standing.set(other, standing.get(who.slot));
+      standing.set(who.slot, before);
+    }
+    if (entering && sKey) {
+      const slot = who.slot;
       if (leftField && kind !== 'replace') leftField.add(monOf(standing.get(slot)));
       standing.set(slot, sKey);
     }
@@ -1963,7 +1990,6 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       left.set(sKey, { now, max });
     }
     if ((kind === 'switch' || kind === 'drag') && sKey) {
-      const stay = unsettledByAt.get(idx);
       const zoroarkName = stay && previewSheets[stay.side]?.members.find(m => m.illusion)?.name;
       const ambiguous = zoroarkName ? `${stay.side} ${zoroarkName}` : null;
       if (ambiguous) ambiguousStay.set(sKey, ambiguous);
