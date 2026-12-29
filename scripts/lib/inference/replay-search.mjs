@@ -7216,17 +7216,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             await fitItem(slot, named)) break experiments;
       }
       // A silent transfer can leave an item unavailable for a later
-      // removal or exchange. Try filling the guessed empty slot where
-      // the simulator left the missing item.
-      if (want[1] === '-enditem' && got[1] !== '-enditem' && tagsOf(diff.expected).of ||
-          want[1] === '-item' && got[1] === '-enditem' && want[2] === got[2] && got.includes('[silent]')) {
-        for (const slot of (await inspectStats(best)).received) {
-          const set = best.sets[slot.s][slot.i];
-          if (slot.pinned || !slot.items.length || set.item) continue;
-          const item = slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
-            !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
-          if (await fitItem(slot, item)) break experiments;
-        }
+      // removal or exchange. An unexpected transfer can also take
+      // away an item suggested by a later effect. Try occupying the
+      // recipient's empty slot before discarding the donor's item.
+      const missing = want[1] === '-enditem' && got[1] !== '-enditem' && source.of ||
+        want[1] === '-item' && got[1] === '-enditem' && want[2] === got[2] && got.includes('[silent]');
+      const donor = got[1] === '-item' && want[1] !== '-item' && shownBy(tagsOf(diff.actual).of);
+      const keep = donor && best.sets[donor.s][donor.i].boxes?.assumedItems?.includes(got[3]);
+      const recipients = missing ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
+      for (const slot of recipients) {
+        if (!slot || slot.pinned || !slot.items.length) continue;
+        const set = best.sets[slot.s][slot.i];
+        if (set.item) continue;
+        const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
+          !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+        if (await fitItem(slot, item)) break experiments;
       }
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
