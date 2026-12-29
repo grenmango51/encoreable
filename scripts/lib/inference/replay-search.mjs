@@ -6344,6 +6344,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
       if (!prior?.who && !moreDonors) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
+      // A recovery between a hit and the knockout can obscure the
+      // hit that set the donor's remaining HP. Follow the same HP
+      // history back across those steps, stopping at its first line.
+      const defenceBefore = donor => {
+        let line = donor.last;
+        while (line?.step) line = line.last;
+        return line?.hit?.reads[1];
+      };
       const tryPair = async (slot, patches, from = start.sets) => {
         let trials = 0;
         for (const patch of patches) {
@@ -6375,7 +6383,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // defensive IV to match the display at the old maximum. With
         // less HP the same display can need the higher IV again.
         // Try it across the full range allowed by the transfer.
-        const defence = room && training.evs && dealt.last?.hit?.reads[1];
+        const defence = room && training.evs && defenceBefore(dealt);
         if (defence?.slot === slot) {
           const { stat } = defence, iv = topIv(training, set, stat);
           if (iv > (set.ivs?.[stat] ?? training.ivCap) && await tryPair(slot, maxima.map(patch => ({
@@ -6386,7 +6394,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // can hide one more HP under another defence, distinguishable
         // only at a different maximum on the recipient.
         if (slot === last.slot && previous) for (const donor of holders.values()) {
-          const defence = donor.last?.hit?.reads[1], other = donor.slot;
+          const defence = defenceBefore(donor), other = donor.slot;
           if (donor.now || !other || other.pinned || defence?.slot !== other) continue;
           const target = start.sets[other.s][other.i];
           for (const delta of [-1, 1]) {
