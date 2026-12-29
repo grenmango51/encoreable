@@ -13262,7 +13262,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // same item can cover its row.
     const witness = knockout ? n => n >= enough : loss > 0 ? n => n === loss : null;
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
-    const seen = verifyHidden() && prep.slots.map(() => new Set());
+    // Only the original holder can use exclusions from an earlier
+    // hit. Keep the original slot domains for projecting the result.
+    const slots = reader.earlierChoices ? prep.slots.map((slot, i) =>
+      i === holder || i === ability ? reader.earlierChoices(slot) : slot) : prep.slots;
+    for (const [i, slot] of slots.entries()) {
+      if (slot !== prep.slots[i]) count('EV equipment choices excluded on earlier hits', prep.slots[i].ids.length - slot.ids.length);
+    }
+    const seen = verifyHidden() && slots.map(() => new Set());
     let verifying = false;
     // A hit extended by cached answers or by observing an
     // intermediate callback uses spare branches and stat rows.
@@ -13439,7 +13446,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
       }
     };
-    const alternatives = () => hiddenAlternatives(null, prep.slots, ask, mode);
+    const alternatives = () => hiddenAlternatives(null, slots, ask, mode);
     const checked = hit.modifiedMove && recording(alternatives);
     if (checked && asksBench(checked.looked)) return;
     const choices = checked ? checked.out : alternatives();
@@ -13451,10 +13458,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (ev) checkingHidden++;
       hiddenSafe++;
       try {
-        for (const [i, slot] of prep.slots.entries()) {
+        for (const [i, slot] of slots.entries()) {
           for (const id of slot.ids) {
             if (!id || seen[i].has(id)) continue;
-            const assign = prep.slots.map((sl, j) => [sl, i === j ? id : '']);
+            const assign = slots.map((sl, j) => [sl, i === j ? id : '']);
             try { verifyAlternatives(() => ask(assign)); }
             catch (error) {
               if (error !== UNRESOLVED_DRY) throw error;

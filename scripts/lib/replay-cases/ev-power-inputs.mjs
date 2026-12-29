@@ -25,13 +25,13 @@ export default async ({ played }) => {
   }
   assert(!attacker.contains({ hp: 4, atk: 40 }, 'Adamant'));
 
-  // The next hit can skip stat inputs excluded for a named ability
-  // on the first hit. It must still read the other ability's rows.
+  // The next hit can skip the ability excluded by the first hit.
+  // It must still read the other ability's rows.
   const twice = play('Heavy Metal', 252, 2);
   assert(verifiedReplay(twice.observed, play('Heavy Metal', 240, 2).observed).match);
   const repeat = await inferSpreads({ ...twice, sets: [twice.sets[0], hidden], known: [true, false] });
   assert(repeat.complete && !repeat.warnings.length);
-  assert(repeat.census.counts['EV stat rows already excluded by equipment'] > 0);
+  assert(repeat.census.counts['EV equipment choices excluded on earlier hits'] > 0);
   const after = repeat.pokemon.find(p => p.id === 'p2:0');
   assert(after.contains({ hp: 4, atk: 252 }, 'Adamant'));
   assert(after.contains({ hp: 4, atk: 240 }, 'Adamant'));

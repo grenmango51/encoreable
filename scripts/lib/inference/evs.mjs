@@ -2510,6 +2510,18 @@ function readTraining(context) {
     // Only completed hits enter these maps. An unassigned slot
     // represents every inert choice, even ones that were active on
     // the earlier hit, so it must keep the entire input space.
+    earlierChoices(slot) {
+      if (!context.originalAbilities || context.suggest) return slot;
+      const table = slot.kind === 'item' ? heldStats : abilityStats;
+      const refused = new Set();
+      for (const { rec, possible } of table.values()) {
+        if (rec !== slot.rec) continue;
+        for (const [id, mask] of possible) if (id && !mask) refused.add(id);
+      }
+      if (!refused.size) return slot;
+      const ids = slot.ids.filter(id => !refused.has(id));
+      return ids.length && ids.length < slot.ids.length ? { ...slot, ids } : slot;
+    },
     earlierRows(rec, stat, item, ability) {
       if (!context.originalAbilities || context.suggest) return;
       const space = spaceOf(rec, stat);
