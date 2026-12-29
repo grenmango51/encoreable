@@ -886,27 +886,43 @@ export function healthDisplays(mon, exact, max) {
   } finally { Object.assign(mon, saved); }
 }
 
-// Did the announced ability's TryHit callback even get past its
-// checks on the move? Only a silent return using the move ID and type
-// alone rules a type out. Any read of battle state or attempt to emit
-// an effect leaves it possible.
-function reaction(dex, line, target, id) {
+// A named reaction has to reach the ability's TryHit callback.
+// Leave it open if another callback could have announced it.
+function reaction(dex, line, target) {
   const [, kind, who, detail] = line?.split('|') || [];
   if (who !== target) return;
   const effect = kind === '-start' ? detail : kind === '-immune' || kind === '-heal' ? tagsOf(line).from : '';
   if (!effect?.startsWith('ability: ')) return;
   const ability = dex.abilities.get(effect.slice(9));
-  // Leave the source open if another callback could have announced it.
-  if (!ability.onTryHit || Object.keys(ability).some(k => k.startsWith('on') && k !== 'onTryHit' && k !== 'onEnd')) return;
-  const unknown = () => { throw new Error('unknown TryHit input'); };
-  const blank = () => new Proxy({}, { get: unknown });
-  const battle = blank(), foe = blank(), user = blank();
-  return ({ type }) => {
-    try {
-      const move = new Proxy({ id, type }, { get: (obj, key) => Object.hasOwn(obj, key) ? obj[key] : unknown() });
-      return ability.onTryHit.call(battle, foe, user, move) !== undefined;
-    } catch { return true; }
-  };
+  if (ability.onTryHit && !Object.keys(ability).some(k => k.startsWith('on') && k !== 'onTryHit' && k !== 'onEnd')) return ability;
+}
+
+// A hit also says an ability didn't stop it. Ask the same callback
+// for both observations. In this generation the callbacks use
+// baseMaxhp only for the amount offered to heal, and test only
+// whether it succeeded. Try both answers. Never write to the battle,
+// and leave any other hidden input undecided.
+function possibleHit(ability, probe, move, type, announced) {
+  if (!ability.onTryHit) return true;
+  const guard = fields => new Proxy(fields, { get(obj, key) {
+    if (Object.hasOwn(obj, key)) return obj[key];
+    throw new Error('unknown TryHit input');
+  } });
+  try {
+    const source = guard({ hpType: type }), attack = { ...move };
+    move.onModifyMove.call(guard({}), attack, source);
+    const target = guard(probe ? {
+      baseMaxhp: probe.baseMaxhp,
+      runEffectiveness: () => probe.runEffectiveness(attack),
+      runImmunity: () => probe.runImmunity(attack),
+    } : {});
+    for (const healed of [0, 1]) {
+      const battle = guard({ debug() {}, add() {}, heal: () => healed });
+      const result = ability.onTryHit.call(battle, target, source, attack);
+      if (announced ? result !== undefined : result !== null) return true;
+    }
+    return false;
+  } catch { return true; }
 }
 
 // In Gen 3 the validator requires the IV-derived type. The attack's
@@ -948,7 +964,7 @@ function readTypes({ battle, view, byIdent }) {
     // A bare immunity is Showdown's runImmunity result here. TryHit
     // callbacks that print an immunity name the ability on that line.
     const immune = next === '|-immune|' + target;
-    const reacts = effect === null && !immune && reaction(dex, next, target, move.id);
+    const reacts = effect === null && !immune && reaction(dex, next, target);
     if (!reacts && (changed.has(identSide(target)) || effect === null && !immune)) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
@@ -957,30 +973,22 @@ function readTypes({ battle, view, byIdent }) {
       const ivs = statsWith((s, j) => n >> j & 1);
       return { n, type: dex.getHiddenPower(ivs).type };
     });
-    let rows;
-    if (reacts) {
-      rows = all.filter(reacts);
-    } else {
-      // Even a hit with the right effectiveness must pass the same
-      // immunity check that would otherwise announce a bare immunity.
-      // Use every ability of the original species. Once a copy or
-      // exchange could have occurred, allow all Gen 3 abilities.
-      // The live ability can have a setter that writes through even
-      // when inherited. Give the probe its own field before trying IDs.
-      const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
-      const original = battle.ruleTable.has('obtainableabilities') && !exchanged && !acquired.has(identSide(target));
-      const abilities = original ? Object.values(foe.startSpecies.abilities).map(a => dex.abilities.get(a)) :
-        dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
-      for (const { type } of all) if (!possible.has(type)) {
-        const attack = { ...move, type };
-        const matches = immune || Math.sign(dex.getEffectiveness(type, types)) === effect;
-        possible.set(type, matches && abilities.some(ability => {
-          probe.ability = ability.id;
-          return probe.runImmunity(attack) === !immune;
-        }));
-      }
-      rows = all.filter(row => possible.get(row.type));
+    // Before any possible ability change, use only abilities of the
+    // original species. Give the probe its own field so an inherited
+    // setter cannot write through to the live Pokémon.
+    const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
+    const original = battle.ruleTable.has('obtainableabilities') && !exchanged && !acquired.has(identSide(target));
+    const abilities = reacts ? [reacts] : original ? Object.values(foe.startSpecies.abilities).map(a => dex.abilities.get(a)) :
+      dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
+    for (const { type } of all) if (!possible.has(type)) {
+      const matches = reacts || immune || Math.sign(dex.getEffectiveness(type, types)) === effect;
+      possible.set(type, matches && abilities.some(ability => {
+        probe.ability = ability.id;
+        if (!reacts && probe.runImmunity({ ...move, type }) !== !immune) return false;
+        return immune || possibleHit(ability, changed.has(identSide(target)) ? null : probe, move, type, !!reacts);
+      }));
     }
+    const rows = all.filter(row => possible.get(row.type));
     possibilities.set(user, { rows, turn, name });
   }
   return possibilities;
