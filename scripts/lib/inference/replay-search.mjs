@@ -21,7 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
-import { coveredHistory, fitHits, fittingRolls, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
+import { coveredHistory, fitHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -992,7 +992,9 @@ export async function statHints(trial, slots, channel, d) {
             else striking?.stats.push(read);
             const previous = readingSpeed;
             if (stat === 'spe') readingSpeed = true;
-            try { return base.call(this, stat, ...args); } finally { readingSpeed = previous; }
+            try {
+              return calculation ? readCalculation(this, base, read, args) : base.call(this, stat, ...args);
+            } finally { readingSpeed = previous; }
           };
         }
       }
