@@ -42,7 +42,7 @@ import {
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
-import { itemEquivMap } from './equipment.mjs';
+import { groundingItemReads, itemEquivMap } from './equipment.mjs';
 import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -6340,13 +6340,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     let checkingIgnore = false;
     // A read made by this program's own code (a snapshot, a slot's id) is
     // bookkeeping, told by where it was made; one that cannot be placed counts.
-    const readHere = (getter) => {
+    const readHere = (getter, holder) => {
       if (!OWN_DIR || typeof Error.captureStackTrace !== 'function') return false;
       const limit = Error.stackTraceLimit;
       const at = {};
       Error.stackTraceLimit = 1;
       try { Error.captureStackTrace(at, getter); } finally { Error.stackTraceLimit = limit; }
       const frame = typeof at.stack === 'string' ? at.stack.split('\n')[1] || '' : '';
+      if (holder && checkingTypes && groundingItemReads && holder.isGrounded === Pokemon.prototype.isGrounded &&
+          /^\s*at Pokemon\.isGrounded \(.*[\\/]sim[\\/]pokemon\.js:\d+:\d+\)$/.test(frame)) {
+        for (const key of groundingItemReads) asked(holder, key);
+        count('EV prepared grounding reads');
+        return true;
+      }
       return OWN_DIR.some(dir => frame.includes(dir));
     };
     const dispatch0 = fn => function () {
@@ -6413,7 +6419,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             get: function get() {
               if (!dispatching && !ownReads) {
                 const into = lookupsNow();
-                if (into && !into.get(this)?.has(wild) && !readHere(get)) asked(this, wild);
+                if (into && !into.get(this)?.has(wild) && !readHere(get, kind === 'item' && this)) asked(this, wild);
               }
               return cur;
             },
