@@ -2473,7 +2473,9 @@ function readTraining(context) {
       const space = inputSpace(battle, rec, stat, formes);
       // A pin or a fixed origin can leave several inputs. Project
       // the union of their simulator values before asking for rolls.
-      if (rec.kn.pairs[stat]) project(rec, stat, space, new Uint8Array(space.values.length).fill(1));
+      if (rec.kn.pairs[stat] && (stat === 'hp' || context.origins?.has(rec.kn))) {
+        project(rec, stat, space, new Uint8Array(space.values.length).fill(1));
+      }
       inputs.set(key, space);
     }
     return inputs.get(key);
@@ -2720,8 +2722,13 @@ function readTraining(context) {
       if (!d || d.after.kind !== '-damage' || d.tags.from || (knockout && d.after.token !== '0')) return;
       const space = spaceOf(target, 'hp');
       const starts = [];
+      // A smaller set of pre-hit HPs also earns fewer cache hits,
+      // which can spend the ordinary row budget on an earlier table.
+      // Keep every displayed start for these preparations. The final
+      // projection still uses only maxima with a legal origin.
+      const allowed = context.origins?.has(target.kn) ? null : space.allowed;
       for (const [j, max] of space.values.entries()) {
-        if (space.allowed && !space.allowed[j]) continue;
+        if (allowed && !allowed[j]) continue;
         const displays = displaysFor(target, max);
         if (d.after.token !== '0' && !displays.has(d.after.token)) continue;
         for (const hp of displays.get(d.before.token) || []) starts.push([max, hp]);
@@ -3079,6 +3086,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   // Never reuse a summary during the mutable simulator walk.
   const summaries = new Map();
   let events = [];
+  const origins = new Set();
   // The validator needs no battle evidence. Let both readers start
   // with every input any legal origin supplies, keeping the replay
   // witness and the original row indices for all later links.
@@ -3092,6 +3100,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       if (!observed.some(l => l.startsWith(preview) && toID(l.slice(preview.length).split(/[,|]/)[0]) === toID(used.species))) continue;
       const masks = eventInputs(validator, used);
       if (!masks) continue;
+      origins.add(kn);
       const before = evSummary(kn);
       intersectEVs(kn, { pairs: statsWith(s => Array(kn.cap + 1).fill(masks[s] >>> 0)), conditional: {} });
       const change = cut(rec, before);
@@ -3104,7 +3113,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const covered = new Set();
     const sideSlots = date < SWITCHES_TOGETHER;
     const answer = await trainingEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn,
-      readTraining: context => readTraining({ ...context, covered, sideSlots, date, summaries,
+      readTraining: context => readTraining({ ...context, covered, sideSlots, date, summaries, origins,
         originalAbilities: !possible.size && !replaced.length && !pin }) });
     if (answer) {
       events.push(...answer.events);
