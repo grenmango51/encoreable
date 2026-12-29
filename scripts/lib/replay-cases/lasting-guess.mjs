@@ -96,4 +96,22 @@ export default async ({ played, readOff, searchReplay }) => {
   assert(together.built.report.complete, JSON.stringify(together.built.report.diffs[0]));
   assert.equal(together.sets[0][0].item, 'Light Clay');
   assert(together.work.rebuilds <= 12, String(together.work.rebuilds));
+
+  // The missing point of recovery can also come from a different
+  // maximum. A healing item instead would end this screen early.
+  const seeded = played('gen9ou', [
+    [{ species: 'Meganium', ability: 'Overgrow', nature: 'Bold', item: 'Light Clay',
+      moves: ['Light Screen', 'Substitute', 'Leech Seed', 'Protect'], evs: { hp: 12, def: 252 } }],
+    [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Defense Curl'], evs: { hp: 252, def: 252 } },
+      { species: 'Slowbro', ability: 'Own Tempo', moves: ['Calm Mind'] }],
+  ], ['team 1', 'team 12'], [1, 2, 4, 3, 4].map((j, i) => ['move ' + j, i === 4 ? 'switch 2' : 'move 1']), 0, '1,2,3,2');
+  for (const set of seeded.sets.flat()) set.level = 100;
+  seeded.sets[0][0].boxes = readOff(seeded)[0][0].boxes;
+  seeded.sets[0][0].evs.hp = 252;
+  const low = await searchReplay({ ...seeded, known: [false, false] }, null, { opening: 1 });
+  assert.equal(low.built.report.diffs[0].actual, '|-heal|p1a: Meganium|99/100|[silent]');
+  const raised = await low.more(() => true);
+  assert(raised.built.report.complete, JSON.stringify(raised.built.report.diffs[0]));
+  assert.equal(raised.sets[0][0].item, 'Light Clay');
+  assert(raised.work.rebuilds <= 3, String(raised.work.rebuilds));
 };
