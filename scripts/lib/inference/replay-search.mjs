@@ -4579,6 +4579,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const hit = turns[d.turn]?.slice(0, d.index).findLast(l => !l.startsWith('|-') || l.startsWith(`|-damage|${who}|`));
       return hit?.startsWith('|-damage|') && !tagsOf(hit).from;
     };
+    const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
     // what its item or its ability spares it. Without the one it had, the hits before it
     // can need other stats. It can then uncover the same on the next one that move hit, or
@@ -4586,7 +4587,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const trySparing = async (base = best, before = [], prior = base) => {
       const d = difference(base), [want, got] = [d.expected, d.actual].map(line => String(line).split('|'));
       const slot = slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2])), id = slot && `${slot.side}:${slot.i}`;
-      const { from = '' } = tagsOf(String(d.actual)), hurt = got[1] === '-damage' && from && !/^(?:item|ability): /.test(from);
+      const { from = '', of } = tagsOf(String(d.actual));
+      // Check the attacker's protection even when the item that
+      // caused the damage belongs to the target.
+      const hurt = got[1] === '-damage' && from && (!/^(?:item|ability): /.test(from) || of && reacts(from));
       // A move's activation may come before the entrant's own ability.
       // Ask about the items checked there before a guess hides that check.
       const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
@@ -4738,6 +4742,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // A guessed item can add another hit. Removing it changes
+      // the dice even for the hits before the count. Refit those too.
+      if (base === best && want[1] === '-hitcount') {
+        const move = hitsBeforeEffect()[0], by = move && shownBy(move[2]);
+        if (by && !by.pinned && by.items.includes('') && base.sets[by.s][by.i].item) {
+          return trySecondaries(base, [replace(base.sets, by, { item: '' })]);
+        }
+      }
       const flinch = got[1] === 'cant' && got[3] === 'flinch';
       // Modifying a move can also avoid an ability's reaction to a hit.
       // The new item may change how much the preceding hit took.
@@ -4745,7 +4757,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const triggered = /^ability: (.+)$/.exec(source)?.[1];
       // Contact can trigger a held item in only one log. A move
       // modifier can also let a hit through a protection effect.
-      const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
       const shown = tagsOf(String(d.expected));
       const held = shown.of && reacts(shown.from);
       const stopped = base === best && want[1] === '-activate' && want[3]?.startsWith('move: ') &&
@@ -6304,9 +6315,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // direction. Fit that transfer with both targets of the drain.
       const returned = last?.transfer && read.lines.findLast(line =>
         line.who === last.gift.who && line.shared?.dealt?.who === last.who);
-      const dealt = returned ? last.gift : spent ? last.left : shared?.dealt;
+      // A later hit can miss before its recoil is even printed.
+      // Keep the earlier rolls on the same pair while changing
+      // the recipient's defence or the attacker's stat.
+      const direct = !spent && !shared && !returned && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
+      const source = direct && read.lines.findLast(line => line.slot === direct && line.shared?.dealt?.slot === last.slot);
+      const dealt = returned ? last.gift : spent ? last.left : source ? last : shared?.dealt;
       if (!dealt?.who || !last.slot) return;
-      const holders = new Map([[last.who, last], [dealt.who, dealt]]);
+      const holder = source || last;
+      const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);
       if (spent || returned) {
         if (spent) holders.set(spent.who, spent);
         const end = returned ? last.gift : last;
@@ -6319,7 +6336,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
-      const prior = spent || returned || read.lines.findLast(line => line.slot === last.slot &&
+      const prior = source || spent || returned || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
       if (!prior?.who) return;
       const lines = read.lines.filter(line => line.who === prior.who || holders.has(line.who));
@@ -6333,14 +6350,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (trial && ++trials >= 3) break;
         }
       };
-      for (const { slot, who } of holders.values()) {
+      if (!source) for (const { slot, who } of holders.values()) {
         if (!slot || slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        const maxima = nearbyHp(formatid, set, training, 12).filter(patch => {
-          const changed = { ...set, ...patch };
-          return !missed(hpAt(model, species, changed, changed.evs.hp));
-        });
+        // A knockout gives what remained on the donor. The recipient
+        // can put every nearby donor maximum outside the observed
+        // recovery. Use the same amount table as the hit fit to skip
+        // directly to the nearest maxima that can print it.
+        const transfer = spent && slot === dealt.slot && read.hits.find(hit =>
+          hit.turn === last.turn && hit.index === last.index && hit.given?.slot === slot && hit.exact);
+        const room = transfer && transfer.exact.room(last.max);
+        const maxima = nearbyHp(formatid, set, training, room ? Infinity : 12).filter(patch => {
+          const changed = { ...set, ...patch }, max = hpAt(model, species, changed, changed.evs.hp);
+          if (room && !transfer.exact.amounts(max / transfer.given.value).flat().some(n => n >= room[0] && n <= room[1])) return false;
+          return !missed(max);
+        }).slice(0, 12);
         if (await tryPair(slot, maxima)) return true;
         // A knockout gives what an earlier hit left. The same display
         // can hide one more HP under another defence, distinguishable
@@ -6368,7 +6393,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Either direction can be off by one. The return hit can
       // leave too little HP for the next recoil or recovery.
       const reply = lines.findLast(line => line.who === dealt.who && line.shared?.dealt?.who === last.who);
-      for (const input of (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || [])) {
+      const inputs = source ? dealt.hit.reads.toReversed() : (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || []);
+      for (const input of inputs) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         // An uninvested attack can already have its lowest IV.
@@ -7205,17 +7231,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             await fitItem(slot, named)) break experiments;
       }
       // A silent transfer can leave an item unavailable for a later
-      // removal or exchange. Try filling the guessed empty slot where
-      // the simulator left the missing item.
-      if (want[1] === '-enditem' && got[1] !== '-enditem' && tagsOf(diff.expected).of ||
-          want[1] === '-item' && got[1] === '-enditem' && want[2] === got[2] && got.includes('[silent]')) {
-        for (const slot of (await inspectStats(best)).received) {
-          const set = best.sets[slot.s][slot.i];
-          if (slot.pinned || !slot.items.length || set.item) continue;
-          const item = slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
-            !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
-          if (await fitItem(slot, item)) break experiments;
-        }
+      // removal or exchange. An unexpected transfer can also take
+      // away an item suggested by a later effect. Try occupying the
+      // recipient's empty slot before discarding the donor's item.
+      const missing = want[1] === '-enditem' && got[1] !== '-enditem' && source.of ||
+        want[1] === '-item' && got[1] === '-enditem' && want[2] === got[2] && got.includes('[silent]');
+      const donor = got[1] === '-item' && want[1] !== '-item' && shownBy(tagsOf(diff.actual).of);
+      const keep = donor && best.sets[donor.s][donor.i].boxes?.assumedItems?.includes(got[3]);
+      const recipients = missing ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
+      for (const slot of recipients) {
+        if (!slot || slot.pinned || !slot.items.length) continue;
+        const set = best.sets[slot.s][slot.i];
+        if (set.item) continue;
+        const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
+          !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+        if (await fitItem(slot, item)) break experiments;
       }
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
