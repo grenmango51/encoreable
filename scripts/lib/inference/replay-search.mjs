@@ -2968,6 +2968,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (raced.includes(slot) && (shorter && behind(trial) || patch.item && hitItems.get(slot)?.includes(patch.item)) ||
             patch.item && got[1] === '-item' && raced.length && level(trial.score, best.score) &&
             !turned.some(t => difference(t.trial).actual === otherDiff.actual)) {
+          // A damage item can undo an order that both guessed items
+          // slowed down or sped up together. Drop the other one too
+          // before spending either holder's investment on Speed.
+          const rival = raced.includes(slot) && raced.find(x => x !== slot);
+          if (patch.item && rival && !rival.pinned && rival.items.includes('') &&
+              [slot, rival].every(x => validator.dex.items.get(base.sets[x.s][x.i].item).onModifySpe)) {
+            const both = !done() && await test(replace(trial.sets, rival, { item: '' }), base);
+            if (both && better(both.score, next.score)) next = both;
+            if (both && !further() && readable(both)) await solveHits(both);
+            if (further() || done()) return true;
+          }
           const paced = await placed({ trial, moved: [`${slot.side}:${slot.i}:${shorter ? 'moves' : 'item'}`] });
           if (paced && !further()) await solveHits(paced.trial);
           if (further()) return true;
