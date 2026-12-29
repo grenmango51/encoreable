@@ -13265,6 +13265,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget(), forFirstHit = preparationBudget();
   let abilityRows = 4000;
+  let savedAttackRows = 0;
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -13312,6 +13313,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A hit extended by cached answers or by observing an
     // intermediate callback uses spare branches and stat rows.
     let spare = null;
+    let spendingSaved = false;
     let standing = null;
     if (!ev && !fixedDamage) {
       if (target.kn.known) {
@@ -13331,7 +13333,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // or knockout shortcut the same input space is read in full on
     // every branch. Leave the budget for later hits if this table
     // already needs more than remains.
-    const canFit = (pending, saved) => {
+    const canFit = (pending, saved, estimate = false) => {
       // Skipping inert listeners can make a large table fit by a
       // few branches. Charge that table separately so it cannot use
       // the last ordinary branches needed by a later, cheaper hit.
@@ -13339,6 +13341,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!spare && saved > 0 && pending <= budget.branches && budget !== forDiscount) {
         if (pending + budget.discount + saved > budget.branches) budget = forDiscount;
         else budget.discount += saved;
+      }
+      // Each skipped stat row can fund one later row. Only switch
+      // to the existing spare allowance for a real batch that would
+      // otherwise stop. Leave the ordinary branches for later hits.
+      if (!estimate && !spare && loss > 0 && pending > budget.branches &&
+          pending <= forCached.branches && aggregate.size && pending * aggregate.size <= savedAttackRows) {
+        spare = forCached;
+        spendingSaved = true;
+        count('EV preparations funded by earlier stat rows');
       }
       const room = spare || budget;
       if (pending > room.branches) count('EV preparations over the branch budget before a batch');
@@ -13367,6 +13378,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
         if (earlier && !earlier(j)) {
+          if (loss > 0 && !spare && !covered(previous?.get(value))) savedAttackRows++;
           count('EV stat rows already excluded by equipment');
           continue;
         }
@@ -13384,10 +13396,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         } else if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
           const room = spare || budget;
-          if (!room.rows) {
+          if (!room.rows || (spendingSaved && !savedAttackRows)) {
             count('EV preparations over the row budget');
             throw UNRESOLVED_DRY;
           }
+          if (spendingSaved) savedAttackRows--;
           room.rows--;
         }
         // Raw damage stays possible alongside every Damage event
@@ -13463,7 +13476,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }, !ev && target.kn.known && (() => { if (!verifying && !hit.modifiedMove) budget = forMiss; }));
     if (!replay) return;
     const reserve = !ev && target.kn.known && !hit.modifiedMove && (size => {
-      if (!canFit(size)) budget = forTyped;
+      if (!canFit(size, 0, true)) budget = forTyped;
     });
     // A table that needs the other listener to be checked used to
     // exhaust this allowance before touching any item rows. Preserve
