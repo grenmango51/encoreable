@@ -3271,7 +3271,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (fast && first && !first.pinned) {
               const set = base.sets[first.s][first.i];
               const evs = invest(set.evs, 'spe', 0, training.budget);
-              if (await tryChange(by, { ...fast, item }, base, { slot: first, patch: { evs } })) return true;
+              // The old item can have supplied some of the damage.
+              // Refit those hits without losing either Speed change.
+              const sets = replace(replace(base.sets, by, { ...fast, item }), first, { evs });
+              const placed = !done() && await test(sets, base);
+              if (placed && better(placed.score, next.score)) next = placed;
+              if (further()) return true;
+              if (placed && Number.isFinite(placed.score[2])) {
+                for (const { slot, stat } of (await inspectStats(placed)).hints) {
+                  if (slot !== by || stat === 'spe') continue;
+                  const evs = invest(fast.evs, stat, training.cap, training.budget, null, 'spe');
+                  if (await tryChange(by, { evs }, placed)) return true;
+                }
+              }
             }
           }
         }
