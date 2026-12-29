@@ -3224,8 +3224,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Both choices can be hidden. The one shown second may
       // need a later move even when the first set is known.
       for (const [i, l] of lines.entries()) {
+        // A recovery can open the action before a second condition
+        // prevents the user from revealing its move.
+        const stopped = i === 0 && turns[d.turn][d.index + 1]?.startsWith(`|cant|${l[2]}|`);
         const hidden = l[1] === 'cant' && (!l[4] || replaced(l[2], l[4])) ||
-          i === 0 && l[1] === '-activate' && unsaid(d.turn, l[2]) ||
+          (stopped || i === 0 && l[1] === '-activate') && unsaid(d.turn, l[2]) ||
           l[1] === 'move' && plan?.actions?.[identSide(l[2])]?.some(action => action?.encored && action.user === l[2]);
         if (hidden && await tryPriority(base, actors[i], i, l)) return true;
       }
