@@ -7147,9 +7147,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         count('dry questions an unshown item or ability was asked on and answered alike');
         return;
       }
-      for (const c of fresh) {
+      for (const [i, c] of fresh.entries()) {
         tried.add(bear.map((b, k) => `${b.slot.rec.id}|${b.slot.kind}|${c[k]}`).join('/'));
-        const res = again(bear.map((b, k) => [b.slot, c[k]]));
+        const res = again(bear.map((b, k) => [b.slot, c[k]]), i === 0);
         for (const [p, n] of res.looked) { let s0 = seen.get(p); if (!s0) seen.set(p, s0 = new Set()); for (const x of n) s0.add(x); }
         if (!res.same) { alike = false; break; }
       }
@@ -7201,8 +7201,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const printed = battle.log.slice(from);
       // The same question from the same start under an assignment: the same
       // answer and the same lines. Its own dry state is handed back after.
-      const again = (assign) => {
-        restore();
+      const again = (assign, first) => {
+        // Between assignments of one batch we only collect lookup names.
+        // The previous finally already restored the whole battle.
+        if (first) restore();
+        else {
+          count('hidden assignments sharing a restore');
+          const moved = VERIFY_ROWS && snapshotDiff(restore.taken, snapshot(battle, extra).taken);
+          if (moved) throw new Error(`state changed between hidden assignments (${moved}) at raw line ${from}`);
+        }
         st.dry.roll = roll;
         hiddenSafe++;
         checkingHidden++;
