@@ -10012,10 +10012,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (test && (test.expectMiss || from !== chances)) throw UNRESOLVED_DRY;
         // A different critical-hit probability can change the range of
         // this draw. Use the same observed result as the stored-stat
-        // rows, only when no handler can change it after the draw.
+        // rows. A lone constant false listener has no code to run
+        // and cannot turn a non-critical result into a critical one.
         if (original.fixedCrit) {
-          if (suppress || move.willCrit !== undefined || expectedDice[draw]?.i !== original.draws[0].i ||
-              battle.findEventHandlers(t, 'CriticalHit', null).length) throw UNRESOLVED_DRY;
+          if (suppress || move.willCrit !== undefined || expectedDice[draw]?.i !== original.draws[0].i) throw UNRESOLVED_DRY;
+          const handlers = battle.findEventHandlers(t, 'CriticalHit', null);
+          if (handlers.length) {
+            if (original.crit || handlers.length !== 1 || handlers[0].callback !== false) throw UNRESOLVED_DRY;
+            count('EV non-critical preparations under a constant listener');
+          }
           move.willCrit = original.crit;
           draw++;
         }
