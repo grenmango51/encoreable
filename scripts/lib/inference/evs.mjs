@@ -916,16 +916,17 @@ function reaction(dex, line, target, id) {
 function readTypes({ battle, view, byIdent }) {
   const { dex } = battle;
   if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') || view.some(e => e.line.startsWith('|replace|'))) return;
-  const possibilities = new Map();
+  const possibilities = new Map(), changed = new Set();
   let turn = 0;
   for (const [i, { line }] of view.entries()) {
     const [, kind, who, name, target, from] = line.split('|');
     if (kind === 'turn') turn = Number(who);
-    // Keep the unchanged prefix. A volatile can waive a natural
-    // immunity even when neither Pokémon changed types.
     if (kind === '-transform' || kind === 'detailschange' || kind === '-formechange') break;
+    // A changed type or waived immunity spoils the original target
+    // types on that side only. A volatile could pass to a teammate.
+    // The user's own type does not determine the move's IV-derived type.
     if (kind === '-start' && (/^type(?:add|change)\b/.test(name) ||
-      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) break;
+      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) changed.add(identSide(who));
     // Showdown runs ModifyMove on the acting Pokémon even when
     // another move called this one from a teammate's move pool.
     if (kind !== 'move' || !target || from && !from.startsWith('[from] move: ')) continue;
@@ -945,7 +946,7 @@ function readTypes({ battle, view, byIdent }) {
     // callbacks that print an immunity name the ability on that line.
     const immune = next === '|-immune|' + target;
     const reacts = effect === null && !immune && reaction(dex, next, target, move.id);
-    if (effect === null && !immune && !reacts) continue;
+    if (!reacts && (changed.has(identSide(target)) || effect === null && !immune)) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
       // The type input is the parity of each IV. Ask Showdown for

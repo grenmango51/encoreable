@@ -109,6 +109,17 @@ export default async ({ played, readOff }) => {
   assert(again.complete);
   assert.equal(again.knowledge.get('p1:0').ivClasses, undefined);
 
+  // The same change on the attacker leaves the target's answer intact.
+  const convertedUser = played('gen3ou', [
+    [{ species: 'Porygon2', ability: 'Trace', moves: ['Conversion', 'Ice Beam', 'Hidden Power Grass'] }],
+    [{ species: 'Swampert', ability: 'Torrent', moves: ['Curse'] }],
+  ], ['move 1', 'move 1'], [['move 3', 'move 1']], 2);
+  assert(convertedUser.observed.includes('|-start|p1a: Porygon2|typechange|Ice'));
+  assert(convertedUser.observed.includes('|-supereffective|p2a: Swampert'));
+  const after = await inferSpreads({ ...convertedUser, known: [false, true] });
+  assert(after.complete);
+  assert.deepEqual(after.knowledge.get('p1:0').ivClasses, kn.ivClasses);
+
   const waived = played('gen3ou', [
     [{ species: 'Smeargle', ability: 'Own Tempo', moves: ['Foresight', 'Hidden Power Fighting'] }],
     [{ species: 'Gengar', ability: 'Levitate', moves: ['Mean Look'] }],
