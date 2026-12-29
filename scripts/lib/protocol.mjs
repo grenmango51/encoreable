@@ -179,6 +179,12 @@ export function battleLines(log, { keepPlayerMetadata = false } = {}) {
     } else if (ROOM_ONLY.has(kind)) {
       continue;
     }
+    // Two protections of one stat drop (bothProtected). The old
+    // ability stays in the source, only the item speaks today.
+    if (kind === '-fail' && lines[i + 1]?.includes('|[from] item: Clear Amulet|')) {
+      const who = /^\|-fail\|([^|]+)\|unboost\|atk\|\[from\] ability: [^|]+\|\[of\] \1$/.exec(line)?.[1];
+      if (who && lines[i + 1] === `|-fail|${who}|unboost|[from] item: Clear Amulet|[of] ${who}`) continue;
+    }
     // Older switches could announce a cure after lethal damage. Keep the
     // ability in the source for set reading, skip the cure in the comparison.
     if (!keepPlayerMetadata && kind === '-curestatus') {

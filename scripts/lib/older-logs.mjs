@@ -888,6 +888,31 @@ function syrupOnce(lines) {
   return lines.filter((line, i) => !(/^\|-ability\|[^|]*\|Supersweet Syrup$/.test(line) && lines[i + 1] === `${line}|boost`));
 }
 
+// Before cb5bbe819 either protection could speak first. Keep the
+// ability for the set reader and supply today's failure only when the
+// same holder also showed the item during that uninterrupted stay.
+function bothProtected(lines) {
+  if (!playedBefore(lines, Date.UTC(2024, 10, 27, 20, 7, 53)) ||
+      !lines.some(l => /^\|-(?:fail|enditem)\|.*Clear Amulet/.test(l)) ||
+      lines.some(l => /^\|-(?:fieldstart|fieldend)\|move: Magic Room/.test(l))) return lines;
+  return lines.flatMap((line, i) => {
+    const who = /^\|-fail\|([^|]+)\|unboost\|(?:Attack|atk)\|\[from\] ability: (?:Inner Focus|Oblivious|Own Tempo|Scrappy)\|\[of\] \1$/.exec(line)?.[1];
+    if (!who) return line;
+    const item = `|-fail|${who}|unboost|[from] item: Clear Amulet|[of] ${who}`;
+    if (lines[i + 1] === item) return line;
+    for (const step of [-1, 1]) {
+      for (let j = i + step; lines[j] !== undefined; j += step) {
+        const other = lines[j];
+        if (other === item || step > 0 && other.startsWith(`|-enditem|${who}|Clear Amulet|`)) return [line, item];
+        if (other.startsWith('|swap|') || HANDED_ON.test(other)) break;
+        if (/^\|(?:switch|drag|replace|faint|-item|-enditem)\|/.test(other) &&
+            other.split('|')[2]?.slice(0, 3) === who.slice(0, 3)) break;
+      }
+    }
+    return line;
+  });
+}
+
 // Of the two abilities a Skill Swap gave, the one of its user started first, until 6 February 2026.
 function givenFirst(lines) {
   const out = lines.slice();
@@ -1808,5 +1833,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
