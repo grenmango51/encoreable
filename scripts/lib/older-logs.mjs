@@ -1026,10 +1026,10 @@ function returned(lines) {
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. The switch
 // details followed on 27 December (a9933742e). Some tournament games
-// still lack them through 7 January.
+// still lack them through 8 January.
 // A missing type can then also mean someone else in disguise.
 function crowned(lines) {
-  if (!playedBefore(lines, Date.UTC(2023, 0, 8))) return lines;
+  if (!playedBefore(lines, Date.UTC(2023, 0, 9))) return lines;
   const early = playedBefore(lines, Date.UTC(2022, 11, 22));
   const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
   if (!early) {
