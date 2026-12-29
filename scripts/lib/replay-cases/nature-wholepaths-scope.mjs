@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { inferSpreads } from '../inference/infer.mjs';
 import { evidencePass } from '../inference/evidence.mjs';
 import {
-  KEYS, SPAN, containsSpread, freshKnowledge, intersectKnowledge, orderSpeeds, speedOrderKey, spreadsLeft, uniteKnowledge,
+  KEYS, SPAN, containsSpread, freshKnowledge, intersectKnowledge, orderSpeeds, speedOrderKey, spreadsLeft, syncKnowledge, uniteKnowledge,
 } from '../inference/knowledge.mjs';
 
 export default async ({ played, bench }) => {
@@ -250,6 +250,15 @@ export default async ({ played, bench }) => {
   const individual = () => [...counted.natures.values()].reduce((sum, sub) => sum + spreadsLeft(sub), 0);
   assert.equal(spreadsLeft(counted), individual());
   const [first, second, third] = counted.natures.values();
+  // The first mask covers the budget, but a later nature can add
+  // a flat value or a key not yet checked against that budget.
+  first.dom.atk[0] = 0;
+  second.keys[KEYS - 1] = 1;
+  second.budgeted = false;
+  syncKnowledge(counted);
+  assert.equal(counted.dom.atk[0], 1);
+  assert.equal(counted.keys[KEYS - 1], 1);
+  assert.equal(counted.budgeted, false);
   first.keys[0] = 0;
   second.spent = true;
   third.ties['atk|spe'] = new Uint8Array(SPAN * SPAN);
