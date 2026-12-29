@@ -7153,6 +7153,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // A lower attack or defence can make an earlier hit and a
+      // later one agree. Check the recipient's whole HP history first.
+      const lowerForHits = async (start, lines, input, deltas, changeNature = false) => {
+        if (!input?.slot || input.slot.pinned) return false;
+        const { slot, stat, value } = input, set = start.sets[slot.s][slot.i], model = new Battle({ formatid });
+        try {
+          const natures = changeNature && !options.sets[slot.s][slot.i].nature ? model.dex.natures.all().map(n => n.name) : [set.nature];
+          const free = changeNature ? unread(slot, diff) : undefined;
+          let tried = 0;
+          for (const delta of deltas) {
+            const patch = heldSpread(model, set, stat, value - delta, natures, training, free);
+            if (!patch) continue;
+            const trial = await testFit(model, { lines, jointRolls: true }, start, replace(start.sets, slot, patch), 'rolls');
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (further() || done()) return true;
+            if (trial && changeNature && ++tried >= 4) break;
+          }
+        } finally { model.destroy(); }
+      };
       // A hit can knock out a target whose percentage stayed the same
       // in the recording. Leave it more HP on the earlier hit and find
       // rolls for both, including when it switched out between them.
@@ -7162,18 +7181,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const lines = last?.hit && last.turn === diff.turn && last.index === diff.index
           ? read.lines.filter(line => line.who === last.who) : [];
         const input = lines.findLast(line => line !== last && line.hit?.reads[0])?.hit.reads[0];
-        if (input?.slot && !input.slot.pinned) {
-          const { slot, stat, value } = input, set = best.sets[slot.s][slot.i], model = new Battle({ formatid });
-          try {
-            for (const delta of [4, 8, 16, 32, 48, 64]) {
-              const patch = heldSpread(model, set, stat, value - delta, [set.nature], training);
-              if (!patch) continue;
-              const trial = await testFit(model, { lines, jointRolls: true }, best, replace(best.sets, slot, patch), 'rolls');
-              if (trial && better(trial.score, next.score)) next = trial;
-              if (further() || done()) break experiments;
-            }
-          } finally { model.destroy(); }
-        }
+        if (await lowerForHits(best, lines, input, [4, 8, 16, 32, 48, 64])) break experiments;
       }
       // An expiry can come after both holders healed, even though its
       // holder healed first. Try the earlier duration draw with equal
@@ -7215,9 +7223,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (slot && !slot.pinned && slot.items.includes(named) && best.sets[slot.s][slot.i].item !== named &&
             await fitItem(slot, named)) break experiments;
       }
-      // An item suggested by a lasting effect may have been replaced
-      // to power a later hit. Keep the item and refit the recipient's
-      // defence with one set of rolls for all the hits it took.
+      // A duration item may have given way to a damage item. Restore
+      // it with a change to the recipient of the hit that now misses.
       if (training.evs && /^\|-(?:weather\|none|fieldend|sideend)\b/.test(diff.actual)) {
         for (const by of slots) {
           const set = best.sets[by.s][by.i];
@@ -7228,25 +7235,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (better(trial.score, next.score)) next = trial;
             if (further()) break experiments;
             if (!Number.isFinite(trial.score[2])) continue;
-            const d = difference(trial), read = await hitsOf(trial, d), last = read.lines.at(-1);
-            const defence = last?.hit?.reads[1], slot = defence?.slot;
-            if (!slot || slot.pinned || last.hit.reads[0]?.slot !== by) continue;
-            const lines = read.lines.filter(line => line.slot === slot), model = new Battle({ formatid });
-            try {
-              const target = trial.sets[slot.s][slot.i], { stat, value } = defence;
-              const natures = options.sets[slot.s][slot.i].nature ? [target.nature] : model.dex.natures.all().map(n => n.name);
-              const free = unread(slot, diff);
-              let tried = 0;
-              for (let i = 1; i <= 48 && !done(); i++) {
-                const patch = heldSpread(model, target, stat, value - i, natures, training, free);
-                if (!patch) continue;
-                const again = await testFit(model, { lines, jointRolls: true }, trial, replace(trial.sets, slot, patch), 'rolls');
-                if (!again) continue;
-                if (better(again.score, next.score)) next = again;
-                if (further()) break experiments;
-                if (++tried >= 4) break;
-              }
-            } finally { model.destroy(); }
+            const read = await hitsOf(trial, difference(trial)), last = read.lines.at(-1);
+            if (last?.hit?.reads[0]?.slot !== by) continue;
+            const lines = read.lines.filter(line => line.who === last.who);
+            if (await lowerForHits(trial, lines, last.hit.reads[1], Array.from({ length: 48 }, (_, i) => i + 1), true)) break experiments;
           }
         }
       }
