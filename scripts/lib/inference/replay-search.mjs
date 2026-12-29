@@ -4957,6 +4957,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // What a residual drain gives goes by the maximum of the one it is taken from.
       // An earlier recipient may have got too much from a guessed healing item.
       if (!giver) return false;
+      // When it drained the recipient earlier this turn, refit those
+      // rolls before trying unrelated changes to either spread.
+      if (!retriedRolls && readable(best) && lines.slice(0, diff.index).some(line =>
+          line.startsWith(`|-heal|${giver}|`) && tagsOf(line).of === want[2])) {
+        await solveHits(best);
+        if (further() || done()) return true;
+      }
       const others = new Map(), same = (one, other) => identSide(one) === identSide(other) && identName(one) === identName(other);
       for (const [turn, before] of [...turns.slice(0, diff.turn), lines.slice(0, diff.index)].entries()) for (const [k, line] of before.entries()) {
         const who = k && line.startsWith('|-heal|') && drained(before[k - 1], line), [,, gets] = line.split('|');
@@ -6273,18 +6280,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // too. Keep each of the gains on one recipient maximum.
       const previous = last?.ofRest && donorOf(last.last);
       const spent = earlierDonor(last) || previous;
+      // A later transfer can return part of the gains in the other
+      // direction. Fit that transfer with both targets of the drain.
+      const returned = last?.transfer && read.lines.findLast(line =>
+        line.who === last.gift.who && line.shared?.dealt?.who === last.who);
       // A later hit can miss before its recoil is even printed.
       // Keep the earlier rolls on the same pair while changing
       // the recipient's defence or the attacker's stat.
-      const direct = !spent && !shared && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
+      const direct = !spent && !shared && !returned && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
       const source = direct && read.lines.findLast(line => line.slot === direct && line.shared?.dealt?.slot === last.slot);
-      const dealt = spent ? last.left : source ? last : shared?.dealt;
+      const dealt = returned ? last.gift : spent ? last.left : source ? last : shared?.dealt;
       if (!dealt?.who || !last.slot) return;
       const holder = source || last;
       const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);
-      if (spent) {
-        holders.set(spent.who, spent);
-        for (let line = last.last; line?.turn === last.turn; line = line.last) {
+      if (spent || returned) {
+        if (spent) holders.set(spent.who, spent);
+        const end = returned ? last.gift : last;
+        for (let line = end.last; line?.turn === last.turn; line = line.last) {
           const donor = donorOf(line);
           if (!donor?.who) break;
           holders.set(donor.who, donor);
@@ -6293,7 +6305,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
-      const prior = source || spent || read.lines.findLast(line => line.slot === last.slot &&
+      const prior = source || spent || returned || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
       if (!prior?.who) return;
       const lines = read.lines.filter(line => line.who === prior.who || holders.has(line.who));
