@@ -2175,6 +2175,7 @@ function affordableEquipment(axes, kn) {
       starts: for (const h of row[hp] || [{ ev: 0, bit: 1n }]) {
         if (hp >= 0 && !(masks[hp] & h.bit)) continue;
         let spent = reserve + h.ev;
+        if (spent > kn.budget) continue;
         for (let i = 0; i < axes.length; i++) {
           if (i === hp) continue;
           const best = row[i].find(v => (masks[i] & v.bit) && (!links[i] || (links[i][v.i] & h.bit)));
@@ -2216,7 +2217,7 @@ function commonEquipment(axes, omitted, rec, kind) {
   }
   // Even with just HP and one defence, the item that permits the
   // maximum may not permit this defence at that same maximum.
-  if (axes.length < 3 && !stats[0].links) return;
+  if (axes.length < 2 || (axes.length < 3 && !stats[0].links)) return;
   // Split first on the flat stats. Only then distinguish maxima,
   // so an unchanged offensive mask can be counted once across them.
   const dependent = stats.findIndex(a => a.links);
@@ -2244,7 +2245,9 @@ function commonEquipment(axes, omitted, rec, kind) {
       while (parts.has(slot)) slot += '+';
       if (!slots.has(slot)) slots.set(slot, [...fixed, ...Array(stats.length - flat).fill(0n)]);
       parts.set(slot, [...prefix, masks.reduce((m, n) => m | n, 0n)]);
-      return slots.size <= 8;
+      // Many of these partitions merge across all maxima. Bound the
+      // scratch table here and apply the reading limit after merging.
+      return slots.size <= 16;
     }
     const key = col + ':' + masks.join();
     if (!classes.has(key)) {
@@ -2291,6 +2294,7 @@ function commonEquipment(axes, omitted, rec, kind) {
     }
     branches = [...merged.values()];
   }
+  if (branches.length > 8) return;
   return { axes: packedBranches(hp?.space, stats, products, branches) };
 }
 
@@ -2398,7 +2402,7 @@ function equipmentLinks(table, refused, events, turn, summaries, kind) {
 }
 
 function equipmentReading(rec, axes, omitted, kind) {
-  if (axes.length < 2) return;
+  if (!axes.length) return;
   axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
   const reading = commonEquipment(axes, omitted, rec, kind) || { axes: equipmentPairs(axes, omitted) };
   if (reading.link || reading.axes.length) return { ...reading, pairs: {} };

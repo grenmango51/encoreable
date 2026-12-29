@@ -289,6 +289,29 @@ function hpModifier(src) {
     (obj === holder && (key === 'hp' || key === 'maxhp') || obj === m[4] && key === 'type') ? '' : field);
   return /^[\s\d.<>=!&|*/+-]+$/.test(test);
 }
+// A power callback can be part of an ordinary dry row when it
+// consults only public state or instrumented equipment questions.
+// Account for every reference to the simulator and its arguments.
+// A history field, a move slot, a stat, or passing a holder to
+// another function leaves the power to the shared reader.
+function publicPower(src) {
+  const match = /^basePowerCallback\((\w+),\s*(\w+)(?:,\s*(\w+))?\)\s*\{([\s\S]*)\}$/.exec(src);
+  if (!match) return false;
+  const [, user, target, move, body] = match;
+  const rest = body.replace(/\b(\w+)\.(\w+)(\(\)|\(["']\w+["']\))?/g, (expr, actor, key, call) => {
+    if (actor === 'this' && key === 'debug') return '';
+    if (actor === move && key === 'basePower' && !call) return '';
+    if (actor !== user && actor !== target) return expr;
+    if ((key === 'item' || key === 'status') && !call) return '';
+    if (key === 'hasAbility' && call || (key === 'getWeight' || key === 'positiveBoosts') && call === '()') return '';
+    return expr;
+  });
+  const locals = new Set(Array.from(body.matchAll(/\b(?:let|const) (\w+)\b/g), m => m[1]));
+  const expression = rest.replace(/`[\w :]*\$\{(\w+)\}`/g, ' $1 ').replace(/["'][\w ]*["']/g, '')
+    .replace(/\b(?:let|const|if|else|return)\b/g, '').replace(/\b\d+e\d+\b/g, '')
+    .replace(/\b[a-zA-Z_]\w*\b/g, id => locals.has(id) ? '' : id);
+  return /^[\s\d<>=!&|*/+();{}-]+$/.test(expression);
+}
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
@@ -305,6 +328,7 @@ function getFnMeta(fn) {
   meta = {
     moveGuard: tg ? { field: tg[2], value: tg[3] } :
       field ? { field: field[2] ? 'fields' : 'flags', value: field[2] || field[3] } : null,
+    publicPower: publicPower(src),
     hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
@@ -7571,6 +7595,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           return onMove(hit, runWithMove);
         }, hit.draws);
+        if (inGuardedAgain) trainingRoll?.checkAlternative?.(row?.length);
         return row || new Array(ROLLS).fill(typeof out === 'number' ? out : null);
       } finally {
         undoModify();
@@ -13556,7 +13581,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // move. Rewind through the simulator's callbacks under every hidden
     // assignment. A power callback may take the known user's own inputs,
     // never an unknown set's type or power from its provisional IVs.
-    if (!ev && !hit.modifiedMove && (move.onModifyMove || move.onModifyType || move.basePowerCallback)) {
+    if (!ev && !hit.modifiedMove && (move.onModifyMove || move.onModifyType ||
+        (move.basePowerCallback && !getFnMeta(move.basePowerCallback).publicPower))) {
       const known = byPokemon.get(source).kn.known;
       if (collect || reader.proposing || fixedDamage || !prepLooked?.start || !prepLooked.trainingSlots?.length ||
           (!move.onModifyMove && !move.onModifyType) || source.transformed || (!known && !byPokemon.get(target).kn.known) ||
@@ -13577,7 +13603,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
         if (hit.tryPair) return;
-        return storedAlternatives(hit, knockout);
+        // A variable power table spends the move preparation allowance,
+        // leaving ordinary rows available for later hits on this holder.
+        return storedAlternatives(move.basePowerCallback ? { ...hit, modifiedMove: true } : hit, knockout);
+      }
+      // A lookup made only inside getDamage can still distinguish
+      // the assignments. Retry that unanswered row from preparation
+      // so each assignment supplies a complete table of its own.
+      if (!hit.tryPair && !reader.proposing && !fixedDamage && prepLooked.start &&
+          byPokemon.get(source).kn.known !== byPokemon.get(target).kn.known) {
+        hit.retry = () => storedAlternatives({ ...hit, modifiedMove: true }, knockout);
       }
     } else if (!collect && !reader.outgoing && handlers().length) return;
     const undo = [];
@@ -13629,9 +13664,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hit.hitData = carriedHitData(move, target);
       const rowAt = (patches, enough) => {
         stage.enough = enough;
-        let n = 0;
+        let n = 0, alternative = 0;
         reused = false;
-        trainingRoll = roll => { if (!roll) uncertain(); else n++; };
+        // The equipment check can repeat this row several times
+        // inside guarded. Each repeat has its own roll table. It
+        // must agree with the first answer and print the same lines,
+        // but its draws do not belong to the first calculation.
+        trainingRoll = roll => {
+          if (!roll) uncertain();
+          else if (inGuardedAgain) alternative++;
+          else n++;
+        };
+        trainingRoll.checkAlternative = length => {
+          if (alternative !== length) uncertain();
+          else count('EV alternate damage rows checked');
+          alternative = 0;
+        };
         try {
           const row = dryRow(hit, patches, post, stage);
           if (dependent || n !== (reused ? 0 : row.length)) return null;
@@ -13885,7 +13933,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (hit && hit.source === source && hit.move === effect && hit.real === damage[0]) {
         if (prepLooked) prepLooked.spreads++;
         pendingHits.delete(target);
-        const apply = independent(() => trainingRows(hit), null) || (hit.tryPair && independent(hit.tryPair, null));
+        const row = independent(() => trainingRows(hit), UNRESOLVED_DRY);
+        const retry = hit.tryPair || (row === UNRESOLVED_DRY && hit.retry);
+        const apply = row && row !== UNRESOLVED_DRY ? row : retry && independent(retry, null);
         const before = target.hp;
         const start = battle.log.length;
         const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
