@@ -6977,7 +6977,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
           const power = types?.get('onBasePower');
-          if (power?.listeners && !power.has(null)) forPrepared.listener?.();
+          if (power?.listeners && !power.has(null)) forPrepared.listener?.(power.listeners.length);
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
@@ -13056,17 +13056,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
+    let several = false;
     let standing = null;
     if (!ev && !fixedDamage) {
       if (target.kn.known) {
         if (!hit.modifiedMove) {
-          standing = modifierHealth(participant, prep.slots, reader, () => { if (!verifying) budget = forHealth; });
+          standing = modifierHealth(participant, prep.slots, reader, () => { if (!verifying && !several) budget = forHealth; });
         }
       } else if (starts.every(([, hp]) => hp > 0)) {
         // Even a move prepared again or stopped at the first strike
         // has these same positive starts. Only the initial item-use
         // check is unconditional. A modifier must agree at all of them.
-        const proceed = () => { if (!verifying) budget = forStanding; };
+        const proceed = () => { if (!verifying && !several) budget = forStanding; };
         const health = modifierHealth(participant, prep.slots, reader, proceed, starts);
         standing = { holder: hit.target, proceed, agrees: health?.agrees };
       }
@@ -13185,7 +13186,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           else for (const n of all) aggregate.get(value).add(n);
         }
       }
-    }, !ev && target.kn.known && (() => { if (!verifying && !hit.modifiedMove) budget = forMiss; }));
+    }, !ev && target.kn.known && (() => { if (!verifying && !several && !hit.modifiedMove) budget = forMiss; }));
     if (!replay) return;
     const reserve = !ev && target.kn.known && !hit.modifiedMove && (size => {
       if (!canFit(size)) budget = forTyped;
@@ -13193,7 +13194,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A table that needs the other listener to be checked used to
     // exhaust this allowance before touching any item rows. Preserve
     // it for later hits that needed only the move type.
-    const listener = () => { if (budget === forTyped) budget = forListener; };
+    const listener = length => {
+      // A table enabled only by intermediate observations must not
+      // spend the allowance of later, isolated callbacks.
+      if (length > 1) {
+        several = true;
+        budget = forDiscount;
+      } else if (budget === forTyped) budget = forListener;
+    };
     const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null,
       moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener };
     const ask = assign => {
