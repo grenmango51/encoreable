@@ -13300,7 +13300,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!rows.has(value)) rows.set(value, new Set(all));
       else for (const n of all) rows.get(value).add(n);
     };
-    const table = (previous, support, hasEvent) => (_, inputs, ask) => {
+    const table = (previous, support, hasEvent, item, ability) => (_, inputs, ask) => {
       if (fixedDamage) {
         if (inputs.length) throw UNRESOLVED_DRY;
         return new Map([[null, ask([])]]);
@@ -13308,11 +13308,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (inputs.length !== 1 || inputs[0].rec !== participant || (input && input.stat !== inputs[0].stat)) throw UNRESOLVED_DRY;
       input = inputs[0];
       const space = reader.spaceOf(participant, input.stat);
+      const earlier = !verifying && reader.earlierRows?.(participant, input.stat, item, ability);
       const rows = new Map();
       // A witness for the same stat and item under a different
       // ability cannot answer whether this ability fits the display.
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
+        if (earlier && !earlier(j)) {
+          count('EV stat rows already excluded by equipment');
+          continue;
+        }
         const extra = !verifying && covered(previous?.get(value));
         if (extra) {
           // This assignment can add nothing to the stat or item.
@@ -13367,7 +13372,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (immune) return;
       if (effect !== branch.move) throw UNRESOLVED_DRY;
       const support = !verifying && byAbility?.get(id);
-      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, support, hasEvent), reader, standing);
+      const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, support, hasEvent, item, id), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
