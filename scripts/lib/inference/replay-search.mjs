@@ -2296,7 +2296,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     options = { ...options, sets };
   }
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(),
-    retries: { redraw: new WeakMap(), full: new WeakMap(), failed: new Map() }, trialPlan: {} };
+    retries: { redraw: new WeakMap(), full: new WeakMap(), failed: new Map(), size: 0 }, trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best;
@@ -2595,11 +2595,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (short) count('repeated retries reused');
       work.reused++;
     } else {
-      // Retain a bounded window of failures, leaving long logs and
-      // complete witnesses out of the cache.
-      if (short && !built.report.complete && built.rawLog.length + built.dice.length < 1024) {
-        if (retries.failed.size >= 256) retries.failed.delete(retries.failed.keys().next().value);
+      // A repeated redraw of a long prefix can be the most expensive
+      // one. Charge a slot per 1024 log lines and draws, sharing the
+      // same space as short failures. Never cache complete witnesses.
+      if (short && !built.report.complete) {
+        const size = result => Math.max(1, Math.ceil((result.rawLog.length + result.dice.length) / 1024));
         retries.failed.set(input, built);
+        retries.size += size(built);
+        while (retries.size > 256) {
+          const [oldKey, old] = retries.failed.entries().next().value;
+          retries.size -= size(old);
+          retries.failed.delete(oldKey);
+        }
       }
       work.rebuilds++;
       for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
