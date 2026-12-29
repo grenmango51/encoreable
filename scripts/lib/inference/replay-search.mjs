@@ -3084,6 +3084,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
         if (!other && patch.ability && await keptAway(slot, trial)) return true;
+        // A newly selectable move may cost the holder protection
+        // from an earlier hit. Refit that hit with the choice available.
+        if (patch.moves && patch.item === '' && want[1] === 'cant' && !want[4]) {
+          await solveHits(trial);
+          if (further()) return true;
+        }
         retreats.push({ slot, trial });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
@@ -3430,12 +3436,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // A guessed item can lock the user to a different move. Even a
+    // A guessed item can disable a move or lock in another. Even a
     // later Struggle can suggest a lock that hides this earlier choice.
     const trySelectable = async (base, slot, moves) => {
       if (await tryChange(slot, { moves }, base)) return true;
-      const item = base.sets[slot.s][slot.i].item;
-      return slot.items.length && validator.dex.items.get(item).isChoice && tryChange(slot, { moves, item: '' }, base);
+      const item = validator.dex.items.get(base.sets[slot.s][slot.i].item);
+      return slot.items.length && (item.isChoice || item.onDisableMove) && tryChange(slot, { moves, item: '' }, base);
     };
     const tryPriority = async (base, slot, later, line) => {
       if (!slot || slot.pinned) return false;
@@ -3464,6 +3470,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
           (later ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
+      // A late guess can hide an ordinary choice made too fast by a
+      // guessed ability. Try the revealed moves without that ability.
+      if (!later && line[1] === 'cant' && required.length && optional.some(m => places(m)[1] < 0) &&
+          validator.dex.abilities.get(set.ability).onModifySpe) {
+        for (const ability of slot.abilities) {
+          if (ability !== set.ability && await tryChange(slot, { moves: required, ability }, base)) return true;
+        }
+      }
       for (const move of kinds.values()) {
         if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
@@ -3489,7 +3503,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (model) try {
         for (const move of ordinary) {
           const trial = !done() && await test(replace(base.sets, slot, { moves: [...required, move.name] }), base, 'prior');
-          const paced = trial && await inPlace(model, { trial, moved: [`${slot.side}:${slot.i}:swap`] });
+          const moved = [`${slot.side}:${slot.i}:swap`];
+          const paced = trial && await inPlace(model, { trial, moved });
+          // An ordinary choice in place of a late one can get ahead
+          // of the previous actor. Keep it while fitting that actor's item.
+          if (!paced && !further() && trial && !later && base === best && line[1] === 'cant' && !line[4] &&
+              trial.score[0] === diff.turn && trial.score[1] < diff.index && difference(trial).actual === diff.expected) {
+            const rival = actorsOf(difference(trial))[0];
+            if (rival && !rival.pinned && await tryRival(model, { trial, moved, rival })) return true;
+          }
           // What the others gave up for their Speed can be what an earlier hit went by.
           if (paced && !further()) await solveHits(paced.trial);
           if (further()) return true;

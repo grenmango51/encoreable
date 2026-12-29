@@ -35,8 +35,8 @@ import {
 } from '../reconstruct.mjs';
 import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
-  BUDGET, FLAT, KEYED, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
-  intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
+  BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
+  intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameNatureKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
   orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
@@ -4060,18 +4060,6 @@ function propagateClosedItemClause(sets, known, survivingItems, itemClause) {
     }
   }
   return changedAny;
-}
-
-/** Whether two natures' knowledge of one Pokemon leaves the same spreads.
- * Pair ties held by key are not compared: two with any count as different. */
-function sameNatureKnowledge(a, b) {
-  const same = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
-  const ta = a.ties || {};
-  const tb = b.ties || {};
-  if (!!a.known !== !!b.known || !!a.spent !== !!b.spent || ta[KEYED] || tb[KEYED]) return false;
-  const names = Object.keys(ta);
-  return names.length === Object.keys(tb).length && FLAT.every(s => same(a.dom[s], b.dom[s]))
-    && same(a.keys, b.keys) && names.every(n => tb[n] && same(ta[n], tb[n]));
 }
 
 /**
