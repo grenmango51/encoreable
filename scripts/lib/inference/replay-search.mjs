@@ -6490,6 +6490,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const patch of self.slice(0, 3)) {
           if (await tryPair(dealt.slot, donors, replace(start.sets, last.slot, patch))) return true;
         }
+        // A previous share may already disagree at that maximum.
+        // Screen the earlier donor first, then fit the final one.
+        if (equal && prior?.slot && prior.slot !== dealt.slot) {
+          const prefix = { lines: lines.slice(0, lines.indexOf(dealt)), jointRolls: true };
+          for (const patch of self.slice(0, 3)) {
+            const base = replace(start.sets, last.slot, patch);
+            for (const change of nearby(prior)) {
+              if (done()) return false;
+              const both = replace(base, prior.slot, change);
+              if (!rollsFor(model, prefix, start.built.dice, both, start.sets, training)) continue;
+              if (await tryPair(dealt.slot, [{}, ...donors], both)) return true;
+              break;
+            }
+          }
+        }
         return false;
       }
       for (const { slot, who } of holders.values()) {
