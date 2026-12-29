@@ -4197,8 +4197,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
-      if (slot && !slot.pinned && want.includes('[still]') && !want[4] && turns[diff.turn].slice(0, diff.index).some(line =>
-          line.startsWith(`|move|${want[2]}|`) && line.split('|')[3] !== want[3]) && await tryLocked(slot)) return true;
+      if (slot && !slot.pinned && want.includes('[still]') && !want[4] &&
+          (tagsOf(diff.actual).from === 'lockedmove' || turns[diff.turn].slice(0, diff.index).some(line =>
+            line.startsWith(`|move|${want[2]}|`) && line.split('|')[3] !== want[3])) && await tryLocked(slot)) return true;
       if (![move.onTry, move.onTryHit, move.onHit].some(fn => /\.moveSlots\b/.test(String(fn)))) return false;
       // Transform copied the guesses too, even if the user itself is known.
       const source = pacedBy(want[2], diff, turns, slots);
