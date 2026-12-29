@@ -4,7 +4,7 @@ import { reconstruct } from '../reconstruct.mjs';
 
 const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
-export default async ({ played }) => {
+export default async ({ played, searchReplay }) => {
   // Both possible draws print Decidueye. The next turn reveals
   // who was dragged in, after the search has left the draw behind.
   const game = played('gen9ou', [
@@ -18,4 +18,17 @@ export default async ({ played }) => {
   const packedTeams = game.sets.map(t => Teams.pack(t));
   const { report } = await reconstruct({ ...game, packedTeams, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
   assert(report.complete, JSON.stringify(report.diffs[0]));
+
+  // The actual teammate can be the right draw instead. A guessed
+  // item gives its entrance away before its first move does.
+  const real = played('gen9ou', [
+    [{ species: 'Hippowdon', ability: 'Sand Force', moves: ['Roar', 'Slack Off'] }],
+    [{ species: 'Hawlucha', ability: 'Unburden', moves: ['Swords Dance'] },
+      { species: 'Zoroark-Hisui', ability: 'Illusion', moves: ['Nasty Plot'] },
+      { species: 'Iron Valiant', ability: 'Quark Drive', moves: ['Calm Mind'] }],
+  ], ['team 1', 'team 123'], [['move 1', 'move 1'], ['move 2', 'move 1']], 0, '3,2,3,4');
+  assert(real.observed.some(l => l.includes('|Calm Mind|')));
+  Object.assign(real.sets[1][2], { item: 'Booster Energy', boxes: { item: 'assumed' } });
+  const { built } = await searchReplay({ ...real, known: [true, false], maxTrials: 6 });
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };
