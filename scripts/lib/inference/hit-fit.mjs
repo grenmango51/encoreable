@@ -656,12 +656,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // that whole number on both histories. An earlier roll on the
         // user can change it without changing any of the user's displays.
         let exact;
-        if (own && seen?.shown && line.shown && !seen.held && !line.held && seen.who !== line.who &&
+        if (own && seen?.shown && line.shown && !line.held && seen.who !== line.who &&
             seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
           line.equal = seen;
           // A full bar fixes the user's HP at its maximum. The ordinary
           // ratio fit already has that value, with no roll to reconsider.
-          if (seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
+          if (!seen.held && seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
             room: max => wholes(line, max), amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
             return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
@@ -1214,7 +1214,14 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     // changes can both vary while the earlier displays stay put.
     const previous = line.equal || lines[i - 1];
     if (line.equal) {
-      paired.set(line, { other: previous, amounts: (a, b) => [[b, b]] });
+      // A recovery can read the amount lost when the two HP values
+      // met. Use the same two integers for the hit and its share.
+      // The target may use an item before the user recovers.
+      const gain = lines.find(x => x.shared?.dealt === line && x.last === previous);
+      if (gain?.part) {
+        paired.set(line, { other: gain, amounts: (a, b) => a > b ?
+          [gain.part(a - b)].flat().map(x => [b, b + x]) : [] });
+      } else paired.set(line, { other: previous, amounts: (a, b) => [[b, b]] });
     } else if (ofRest && left === previous && left.who !== who) {
       paired.set(left, { other: line, amounts: (a, b) => a === left.last.now ? [[left.now, b + line.by]] :
         ofRest.sharesOf(a).map(x => [left.now, b + Math.sign(line.by) * x]) });
@@ -1231,11 +1238,11 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     // Each HP they can have after a line, with the fewest changes that lead there, and what the
     // rolls came to that another of them still has to go by (a recoil).
     let states = null;
-    const until = new Map();
+    const until = new Map(), met = new Set();
     if (all.length > 1) lines.forEach((line, n) => { if (all.includes(line.who) && line.last && !line.held) { const die = changeAt(line)?.[0]; if (die) until.set(die, n); } });
     for (const [n, line] of lines.entries()) {
       const k = all.indexOf(line.who);
-      if (k < 0 || states?.met === line) continue;
+      if (k < 0 || met.has(line)) continue;
       const { last, now } = line, next = new Map(), maxOf = line => (under ? under.max(line) : line.max), roomOf = line => (under ? line.shown : line.room), max = maxOf(line), room = roomOf(line);
       const shows = (hp, max, room) => !room || hp / max >= room[0] - 1e-9 && hp / max <= room[1] + 1e-9;
       const add = (hp, changes, from, die, face, others) => {
@@ -1265,12 +1272,12 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       const full = now === line.max && !(line.shared && change);
       const together = other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other]);
       const share = together && ((state, changes, die, face) => {
+        met.add(pair.other);
         const whole = maxOf(pair.other);
         for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
           const left = Math.min(two, whole);
           if (one != null && shows(left, whole, roomOf(pair.other))) add(Math.min(one, max), changes, state, die, face, [[other, left]]);
         }
-        next.met = pair.other;
       });
       // Under a proposed spread, the final hit may need another roll
       // to finish the target. Carry its share with each such roll.
