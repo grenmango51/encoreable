@@ -5996,19 +5996,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
+    // Two successive knockouts can transfer the HP from the first
+    // into the recoil of the second.
+    const earlierDonor = last => last?.ofRest && last.left?.last?.left;
     // A series of recoils or drains can need another maximum even
     // when each hit fits. Keep one roll for both HP changes before changing
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
-      if (!shared?.dealt?.slot || !last.slot) return;
-      const pair = [last, shared.dealt];
+      const spent = earlierDonor(last);
+      const dealt = spent ? last.left : shared?.dealt;
+      if (!dealt?.slot || !dealt.hit || !last.slot) return;
+      const pair = [last, dealt];
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
-      const prior = read.lines.findLast(line => line.slot === last.slot && line.shared !== shared && line.shared?.dealt?.slot);
-      if (!prior) return;
-      const participants = new Set([last.slot, shared.dealt.slot, prior.shared.dealt.slot]);
+      const prior = spent || read.lines.findLast(line => line.slot === last.slot &&
+        line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
+      if (!prior?.slot) return;
+      const participants = new Set([last.slot, dealt.slot, prior.slot]);
       const lines = read.lines.filter(line => participants.has(line.slot));
       const tryPair = async (slot, patches) => {
         let trials = 0;
@@ -6031,7 +6037,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (await tryPair(slot, maxima)) return true;
         // A small recoil can need both the lowest attack and a
         // different HP maximum. The IV can still move at zero EVs.
-        const attack = shared.hit.reads[0];
+        const attack = dealt.hit.reads[0];
         if (attack?.slot === slot && slot === last.slot && !set.evs[attack.stat]) {
           const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
           const free = unread(slot, difference(start));
@@ -6042,8 +6048,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Either direction can be off by one. The return hit can
       // leave too little HP for the next recoil or recovery.
-      const reply = lines.findLast(line => line.slot === shared.dealt.slot && line.shared?.dealt?.slot === last.slot);
-      for (const input of shared.hit.reads.concat(reply?.shared.hit.reads || [])) {
+      const reply = lines.findLast(line => line.slot === dealt.slot && line.shared?.dealt?.slot === last.slot);
+      for (const input of dealt.hit.reads.concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
@@ -7236,7 +7242,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Late in a long battle any change to one set moves a hit somewhere before it, so the
         // spreads for all of them together come first.
         // A transfer can need both maxima and the hits preceding it.
-        const transfer = want[1] === '-heal' && drained(turns[diff.turn]?.[diff.index - 1], diff.expected);
+        const transfer = want[1] === '-heal' && drained(turns[diff.turn]?.[diff.index - 1], diff.expected) ||
+          want[1] === '-damage' && felled(diff, turns) && earlierDonor((await hitsOf(best, diff)).lines.at(-1));
         if (options.solveFirst || (transfer || best.score[0] >= LATE) && readable(best)) await solve();
         if (further() || await chase()) break experiments;
         const model = new Battle({ formatid });
