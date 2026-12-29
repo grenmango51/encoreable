@@ -106,4 +106,22 @@ export default async ({ played }) => {
   const waivedResult = await inferSpreads({ ...waived, known: [false, true] });
   assert(waivedResult.complete);
   assert.equal(waivedResult.knowledge.get('p1:0').ivClasses, undefined);
+
+  // The earlier neutral hit and the earlier immunity are evidence
+  // even when a later hit on the same pair gets another answer.
+  const converted = played('gen3ou', changed.sets, ['move 2', 'move 1'], [['move 2', 'move 3']], 2);
+  assert(converted.observed.includes('|-supereffective|p2a: Porygon2'));
+  const early = await inferSpreads({ ...converted, known: [false, true] });
+  assert(early.complete);
+  const kept = early.knowledge.get('p1:0'), fire = converted.sets[0][0];
+  assert(kept.ivClasses?.length);
+  assert(acceptsEVs(kept, fire.evs, fire.nature, fire.ivs));
+  assert(!acceptsEVs(kept, fire.evs, fire.nature, ghost.sets[0][0].ivs));
+
+  const marked = played('gen3ou', waived.sets, ['move 2', 'move 1'], [['move 1', 'move 1'], ['move 2', 'move 1']], 2);
+  assert(marked.observed.includes('|-immune|p2a: Gengar'));
+  assert(marked.observed.includes('|-resisted|p2a: Gengar'));
+  const first = await inferSpreads({ ...marked, known: [false, true] });
+  assert(first.complete);
+  assert.deepEqual(first.knowledge.get('p1:0').ivClasses, immuneKn.ivClasses);
 };
