@@ -970,30 +970,29 @@ function callerBeforeRefusal(dex, previous, who) {
   if (p?.[1] === 'move' && p[2] === who && dex.moves.get(p[3]).callsMove) return p[3];
 }
 
-const callerOwnMoveTests = new Map();
+const callerMoveTests = new Map();
 
-/**
- * Whether the move `callerName` (as a `[from] move:` tag prints it) called
- * `moveName` only because its user knows that move. The simulator decides:
- * the caller's hit is run once by a Pokemon that knows the move and once by
- * one that does not, with every random pick taking the move when offered.
- */
-function callerNeedsOwnMove(dex, formatid, callerName, moveName) {
+// Try the caller with and without the move in its user's slots, or
+// with and without that action in the target's queue. Every random
+// pick takes the move when offered.
+function callerNeedsMove(dex, formatid, callerName, moveName, queued = false) {
   const caller = dex.moves.get(callerName);
   const move = dex.moves.get(moveName);
-  if (!caller.exists || !move.exists) return false;
-  const key = `${formatid}|${caller.id}|${move.id}`;
-  if (callerOwnMoveTests.has(key)) return callerOwnMoveTests.get(key);
-  const calls = (moves) => {
+  if (!caller.exists || !move.exists || queued && (!caller.callsMove || !caller.onTryHit)) return false;
+  const key = `${formatid}|${caller.id}|${move.id}|${queued}`;
+  if (callerMoveTests.has(key)) return callerMoveTests.get(key);
+  const calls = present => {
+    const moves = queued ? [caller.name] : [caller.name, present ? move.name : 'Splash'];
     const { battle } = priorityProbe(formatid, dex.species.get('Wobbuffet'), moves);
     try {
       const user = battle.p2.active[0];
       if (!user) return false;
       const active = battle.dex.getActiveMove(caller);
       const target = battle.getRandomTarget(user, active);
+      if (queued && present) battle.queue.addChoice({ choice: 'move', pokemon: target, moveid: move.id });
       battle.sample = items => items.find(item => toID(item?.id ?? item) === move.id) ?? items[0];
       const logged = battle.log.length;
-      battle.singleEvent('Hit', active, {}, target, user, active);
+      battle.singleEvent(queued ? 'TryHit' : 'Hit', active, {}, target, user, active);
       return battle.log.slice(logged).some(line => line.startsWith(`|move|${user}|${move.name}|`)
         && line.includes(`|[from] move: ${caller.name}`));
     } catch {
@@ -1002,8 +1001,8 @@ function callerNeedsOwnMove(dex, formatid, callerName, moveName) {
       battle.destroy();
     }
   };
-  const needs = calls([caller.name, move.name]) && !calls([caller.name, 'Splash']);
-  callerOwnMoveTests.set(key, needs);
+  const needs = calls(true) && !calls(false);
+  callerMoveTests.set(key, needs);
   return needs;
 }
 
@@ -2103,12 +2102,19 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
         // type, whatever the crystal: one of its own moves of that type, where it calls those.
         const ms = movesetOf(sKey), mon = ms?.origin && !ms.ambiguous && monOf(ms.origin);
         const options = mon ? new Set(zMoveOptions(formatid, mon.species, p[3]).map(o => o.move)) : [];
-        const own = [...options].filter(move => callerNeedsOwnMove(dex, formatid, from.slice(6), move));
+        const own = [...options].filter(move => callerNeedsMove(dex, formatid, from.slice(6), move));
         if (own.length) mon.calledOne = own;
-      } else if (/^move: /.test(from) && callerNeedsOwnMove(dex, formatid, from.slice(6), p[3])) {
+      } else if (/^move: /.test(from) && callerNeedsMove(dex, formatid, from.slice(6), p[3])) {
         // A move called from the user's own slots can also show that
         // a ban on that move came after the replay.
         addMove(movesetOf(sKey), p[3], false, lines[idx]);
+      } else if (/^move: /.test(from) && callerNeedsMove(dex, formatid, from.slice(6), p[3], true)) {
+        // The target may never act. Keep this a guess, since the
+        // move could have been acquired or the target disguised.
+        const first = unmasked[idx - 1]?.split('|');
+        if (first?.[1] === 'move' && first[2] === p[2] && first[3] === from.slice(6)) {
+          addMove(movesetOf(keyOf(identOf(first[4]))), p[3], true);
+        }
       }
     }
     // `|cant|X|ability: A|Move|[of] Y` - Armor Tail, Queenly Majesty, Dazzling,
@@ -2117,7 +2123,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       if (/^ability: /.test(p[3] || '')) nameAbility(abilityOf(sKey), p[3].slice(9));
       else {
         const caller = callerBeforeRefusal(dex, unmasked[idx - 1], p[2]);
-        if (!caller || callerNeedsOwnMove(dex, formatid, caller, p[4])) addMove(movesetOf(sKey), p[4], false, lines[idx]);
+        if (!caller || callerNeedsMove(dex, formatid, caller, p[4])) addMove(movesetOf(sKey), p[4], false, lines[idx]);
       }
       // `|cant|X|move: Imprison|Move`: a condition one foe started refused X's
       // move, and the simulator says it does so only when that foe knows it.
