@@ -18,6 +18,20 @@ export default async ({ played, readOff, searchReplay }) => {
   const other = { species: 'Zapdos', ability: 'Pressure', moves: ['Protect'], evs: { hp: 252 },
     ivs: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 } };
   assert.equal(checkedTeam(formatid, [...game.sets[0], other], 'p1', { trial: true }), null);
+  // An existing event table became mandatory at a later date. A
+  // preview can need both exceptions, only the later one or neither.
+  const team = [...game.sets[0], { species: 'Enamorus', ability: 'Contrary', shiny: true,
+    moves: ['Protect'], ivs: { atk: 0 }, evs: { hp: 252 } }];
+  const mixed = played('gen9ou@@@!obtainablemisc', [team, game.sets[1]],
+    ['team 12', 'team 1'], [['switch 2', 'move 1']], 0);
+  const allowed = date => {
+    const lines = [at(date)[0], ...mixed.observed.filter(l => !l.startsWith('|t:|'))];
+    const id = formatWhenPlayed('gen9ou', lines);
+    return [...team, other].map(set => !!checkedTeam(id, [set], 'p1', { trial: true }));
+  };
+  assert.deepEqual(allowed('2023-12-24'), [true, true, false]);
+  assert.deepEqual(allowed('2024-06-05'), [false, true, false]);
+  assert.deepEqual(allowed('2025-02-11'), [false, false, false]);
   const undated = game.observed.filter(l => !l.startsWith('|t:|'));
   assert(!formatWhenPlayed('gen9ou', undated).includes('!obtainablemisc'));
   assert(!formatWhenPlayed('gen9ou', [observed[0], '|poke|p1|Pikachu, F|']).includes('!obtainablemisc'));
