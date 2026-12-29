@@ -6359,8 +6359,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = { ...set, ...patch }, max = hpAt(model, species, changed, changed.evs.hp);
           if (room && !transfer.exact.amounts(max / transfer.given.value).flat().some(n => n >= room[0] && n <= room[1])) return false;
           return !missed(max);
-        }).slice(0, 12);
-        if (await tryPair(slot, maxima)) return true;
+        });
+        if (await tryPair(slot, maxima.slice(0, 12))) return true;
+        // The fit for the earlier hit can have lowered the donor's
+        // defensive IV to match the display at the old maximum. With
+        // less HP the same display can need the higher IV again.
+        // Try it across the full range allowed by the transfer.
+        const defence = room && training.evs && dealt.last?.hit?.reads[1];
+        if (defence?.slot === slot) {
+          const { stat } = defence, iv = topIv(training, set, stat);
+          if (iv > (set.ivs?.[stat] ?? training.ivCap) && await tryPair(slot, maxima.map(patch => ({
+            ...patch, ivs: { ...patch.ivs, [stat]: iv },
+          })))) return true;
+        }
         // A knockout gives what an earlier hit left. The same display
         // can hide one more HP under another defence, distinguishable
         // only at a different maximum on the recipient.
