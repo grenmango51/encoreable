@@ -7521,21 +7521,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const target = affected || immune;
       for (const slot of target ? [target] : spreadParticipants(diff, turns, slots)) {
         if (slot.pinned || !slot.items.length) continue;
-        let items;
+        let items, abilities;
         await playedAgain(best, diff.turn, b => {
           const side = b.sides[slot.s], mon = side.pokemon.find(p => p.set === side.team[slot.i]);
           if (!mon) return;
           const { isGrounded, runImmunity } = mon;
           const probing = () => b.turn === diff.turn && (affected ? b.effect?.id === effect.id : b.activeMove?.name === move);
-          const changed = (ask, now, names) => {
-            const answers = withEach(b, mon, names, ask);
-            items = names.filter((_, i) => answers[i] !== now);
+          const changed = (ask, now, names, field) => {
+            const answers = withEach(b, mon, names, ask, field);
+            return names.filter((_, i) => answers[i] !== now);
           };
           if (!affected) mon.runImmunity = function (source, message) {
             const hit = runImmunity.call(this, source, message);
             if (!hit && !items?.length && probing()) {
               // A constant false handler is still a handler.
-              changed(() => runImmunity.call(mon, source), hit,
+              items = changed(() => runImmunity.call(mon, source), hit,
                 b.dex.items.all().filter(item => item.onNegateImmunity !== undefined).map(item => item.name));
             }
             return hit;
@@ -7544,11 +7544,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const ask = () => isGrounded.apply(this, args), now = ask();
             if (!items && probing()) {
               if (mon.item && withEach(b, mon, [''], ask)[0] !== now) items = [''];
-              else changed(ask, now, b.dex.items.all().map(item => item.name));
+              else items = changed(ask, now, b.dex.items.all().map(item => item.name));
+              // The item may explain a later announcement. Keep it
+              // if a different ability changes the same grounding check.
+              const set = best.sets[slot.s][slot.i];
+              if (set.boxes?.assumedItems?.includes(set.item)) abilities = changed(ask, now, slot.abilities, 'ability');
             }
             return now;
           };
         });
+        for (const ability of abilities || []) if (await tryChange(slot, { ability })) break experiments;
         // A guessed item can prevent a hazard without changing
         // groundedness. On simultaneous entry the hazard can also
         // need to run before the other announcement.
