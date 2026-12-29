@@ -1545,6 +1545,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return states.get(slot);
   };
   // The logarithm of a stat by investment, for each effect a nature has on it.
+  let tableId = 0;
   const tableOf = (state, stat, species) => {
     const key = `${stat} ${species || ''}`;
     if (state.tables.has(key)) return state.tables.get(key);
@@ -1559,7 +1560,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       }
       return row[at];
     };
-    const read = Object.assign((evs, nature) => by(evs[stat], nature), { by });
+    const read = Object.assign((evs, nature) => by(evs[stat], nature), { by, id: tableId++ });
     state.tables.set(key, read);
     return read;
   };
@@ -1665,7 +1666,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // A drain or a recoil comes from the same roll as the hit before it.
   for (const part of parts) {
     part.of = part.hit?.exact?.of && parts.find(({ hit }) => hit?.exact?.amounts && hit.key === part.hit.exact.of);
-    for (const { state } of part.of?.ends || []) if (!state.hits.includes(part)) state.hits.push(part);
+    if (!part.of) continue;
+    part.inputs = part.ends.concat(part.of.ends);
+    for (const { state } of part.of.ends) if (!state.hits.includes(part)) state.hits.push(part);
   }
   // How many of its rolls leave an HP that prints what the log shows. A hit takes whole
   // numbers, so between two rolls next to each other some amounts are never dealt.
@@ -1735,13 +1738,38 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
     return known.get(key);
   };
+  // Repeated hits can have different damage rolls and HP displays but
+  // always ask the same tables for their cache key. Keep every line in
+  // the HP walk and read each such key once per lookup.
+  let repeated = 0;
+  const keyInputs = lines => {
+    const groups = Map.groupBy(lines, ({ part }) => {
+      const { raises, against } = part.hit;
+      return part.worn.length ? part : JSON.stringify([raises?.value, against?.value,
+        part.ends.map(({ table, sign, value }) => [table.id, sign, value])]);
+    });
+    repeated += lines.length - groups.size;
+    return [...groups.values()];
+  };
+  const pathKey = inputs => {
+    let key = '';
+    for (const group of inputs) {
+      const own = windowOf(group[0].part);
+      if (verify) for (let i = 1; i < group.length; i++) {
+        const other = windowOf(group[i].part);
+        if (other.key !== own.key || other.rest !== own.rest) throw new Error('VERIFY_FITS changed a repeated input');
+      }
+      key += ` ${own.key},${own.rest}`;
+    }
+    return key;
+  };
   // One hit leaves the HP that the next one starts from. Each can fit by itself where no HP goes
   // through them all: follow every whole number there from line to line.
   const known = new Map(parts.filter(part => part.hit?.exact?.amounts).map(part => [part.hit.key, part]));
   for (const { slot, max, body, items } of followed) {
     const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
     if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => paired.has(line.key))) continue;
-    const state = !slot.max && states.get(slot) || null, chain = { slot, state, lines, told, wholes: new Map(), split: [],
+    const state = !slot.max && states.get(slot) || null, chain = { slot, state, lines, told, inputs: keyInputs(told), wholes: new Map(), split: [],
       whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
     linked.push(chain);
     chain.ties = [];
@@ -1817,7 +1845,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const { group } = chain, all = free ? [chain] : group.chains;
     // Most changes come back to numbers that were followed before.
     let key = '';
-    if (!free) for (const x of all) { key += `${x.whole()}`; for (const { part } of x.told) { const own = windowOf(part); key += ` ${own.key},${own.rest}`; } }
+    if (!free) for (const x of all) key += `|${x.whole()}` + pathKey(x.inputs);
     const same = !free && group.known.get(key);
     if (same) {
       const own = same[all.indexOf(chain)];
@@ -1916,14 +1944,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   for (const { chains, pairs } of histories) {
     if (pairs.length < 2) continue;
-    const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), told = chains.flatMap(chain => chain.told);
+    const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), inputs = chains.flatMap(chain => chain.inputs);
     const lines = chains.flatMap((chain, k) => chain.lines.map((line, i) => ({ ...line, k, i }))).sort((a, b) => a.at - b.at || a.k - b.k);
     const simple = ties.filter(tie => !tie.count && tie.chains.every(chain => chains.includes(chain)));
     const tie = { parts: pairs[0], chains, wrong: 0, count: () => {
       if (chains.some(chain => chain.split.length) || simple.some(apartBy)) return 0;
       const wholes = chains.map(chain => chain.whole());
-      let key = wholes.join();
-      for (const { part } of told) { const own = windowOf(part); key += ` ${own.key},${own.rest}`; }
+      const key = wholes.join() + pathKey(inputs);
       if (!known.has(key)) known.set(key, goThrough(wholes));
       const { count, parts } = known.get(key);
       tie.parts = parts;
@@ -2173,11 +2200,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return excess > 0 || lowered(next) > Math.max(MOST_LOWERED, lowered(first)) ? null : next;
   };
   // The accepted score still holds if a single edit leaves every
-  // table input unchanged. Gear and dependent rolls can read more.
+  // table input unchanged. A dependent roll includes the earlier
+  // hit's inputs too. A change of gear can read more.
   // The wrong flags are refreshed in full before anyone reads them.
   const edited = (part, state, prevEvs, prevNature) => {
-    if (part.of || part.matches || part.worn?.length) return off(part);
-    const ends = part.ends;
+    if (part.matches || part.worn?.length || part.of?.worn.length) return off(part);
+    const ends = part.inputs || part.ends;
     for (let i = 0; i < ends.length; i++) {
       const { state: owner, stat } = ends[i];
       if (owner === state && (prevEvs[stat] !== state.evs[stat] || prevNature.signs[stat] !== state.nature.signs[stat])) return off(part);
@@ -2461,6 +2489,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   count('hit fit constraint scores reused', reused);
   count('hit fit roll queries', rollQueries);
   count('hit fit roll cache misses', rollMisses);
+  count('hit fit repeated HP inputs', repeated);
   count('hit fit HP path queries', paths);
   count('hit fit HP chains scanned', scans);
   return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))

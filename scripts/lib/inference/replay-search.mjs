@@ -1116,6 +1116,11 @@ function withEach(b, mon, names, ask, field = 'item') {
   const { itemState, ability, abilityState } = mon, state = `${field}State`, lines = b.log.length;
   return offDice(b, () => names.map((name) => {
     const id = toID(name);
+    // The old item can act through a condition it installed on entry.
+    // Leave it out of the dry swap. restoreItems puts it back for the hit.
+    if (field === 'item' && id !== mon.item && mon.volatiles[mon.item]?.sourceEffect === mon.getItem()) {
+      delete mon.volatiles[mon.item];
+    }
     Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
     try { return ask(); } finally {
       Object.assign(mon, { itemState, ability, abilityState });
@@ -2891,15 +2896,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // doing (Sand Rush), so that it was free to hold another. One answer goes for all that show the same line.
     const sparing = new Map();
     const sparedByAbility = async (trial, base) => {
-      if (!trial?.built.report.diffs.length || !better(base.score, trial.score)) return trial;
+      if (!trial?.built.report.diffs.length || base && !better(base.score, trial.score)) return trial;
       const { turn, index, expected, actual } = difference(trial), [, kind, who] = String(actual).split('|'), slot = shownBy(who);
       if (!kind?.startsWith('-') || !slot || slot.pinned || String(expected).startsWith(`|${kind}|${who}|`)) return trial;
-      const was = base.sets[slot.s][slot.i], set = trial.sets[slot.s][slot.i], key = `${slot.side}:${slot.i}:${turn}:${index}`;
-      if (toID(was.item) === toID(set.item) || toID(was.ability) !== toID(set.ability)) return trial;
+      const set = trial.sets[slot.s][slot.i], key = `${slot.side}:${slot.i}:${turn}:${index}`;
+      if (base) {
+        const was = base.sets[slot.s][slot.i];
+        if (toID(was.item) === toID(set.item) || toID(was.ability) !== toID(set.ability)) return trial;
+      } else if (kind !== '-ability' || actual.split('|')[3] !== set.ability) return trial;
       const abilities = sparing.get(key) || slot.abilities.filter(ability => toID(ability) !== toID(set.ability));
       sparing.set(key, []);
       for (const ability of abilities) {
-        const again = !done() && await test(replace(trial.sets, slot, { ability }), base);
+        const again = !done() && await test(replace(trial.sets, slot, { ability }), base ?? trial);
         if (!again || !better(again.score, trial.score)) continue;
         sparing.set(key, [ability]);
         return again;
@@ -4368,7 +4376,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, { nature: nature.name, evs: { ...evs, [less]: 0 } }), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          if (!further() && readable(trial)) await solveHits(trial);
+          const fitted = !further() && readable(trial) ? await solveHits(trial) : trial;
+          if (further()) return true;
+          // Changing the category can make a guessed ability announce
+          // itself on a hit that matched before. Refit without that guess.
+          const quiet = await sparedByAbility(fitted);
+          if (quiet === fitted) continue;
+          if (better(quiet.score, next.score)) next = quiet;
+          if (!further() && readable(quiet)) await solveHits(quiet);
           if (further()) return true;
         }
       } finally { model.destroy(); }
@@ -7190,6 +7205,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return further();
         });
         if (further() || done()) break experiments;
+      }
+      // A guessed item can build up over earlier attacks. If removing
+      // it spoils a previous hit, fit the new history through this one.
+      if (want[1] === '-damage' && diff.turn > 1 && Number.isFinite(best.score[2])) {
+        for (const slot of relevant) {
+          if (slot.pinned || !slot.items.length || !validator.dex.items.get(best.sets[slot.s][slot.i].item).condition?.onTryMove) continue;
+          const { hits } = await hitsOf(best, diff);
+          if (!hits.some(h => h.turn === diff.turn && h.index === diff.index && h.raises?.slot === slot)) continue;
+          const bare = await test(replace(best.sets, slot, { item: '' }), best);
+          if (bare && better(bare.score, next.score)) next = bare;
+          if (bare && behind(bare) && !done()) {
+            const model = new Battle({ formatid });
+            try {
+              await refitBare(model, best, { ...withItems(best, [slot], ''), sources: [slot] }, { near: true });
+            } finally { model.destroy(); }
+          }
+          if (further() || done()) break experiments;
+        }
       }
       if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];

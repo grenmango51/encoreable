@@ -31,7 +31,7 @@ import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../p
 import { install } from '../rng-control.mjs';
 import {
   ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
-  identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, unsettledDisguises, verifiedReplay,
+  identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, trialDisguises, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
@@ -368,7 +368,15 @@ function linesForForced(baseSets, known, lines, formatid, forcedAts) {
       }),
     };
   }
-  const unmasked = unmaskIllusion(lines, sheets, new Set(forcedAts));
+  // Edit the same actor that playback chose when a trial has several
+  // possible disguisers. This reading never settles a hidden set.
+  const forced = new Map(forcedAts.map(at => [at]));
+  for (const [side, sheet] of Object.entries(sheets)) {
+    if (sheet.members.filter(m => m.illusion).length < 2) continue;
+    sheet.leads = Dex.formats.get(formatid).gameType === 'singles' ? 1 : 2;
+    for (const [at, name] of trialDisguises(lines, sheets, side)) forced.set(at, name);
+  }
+  const unmasked = unmaskIllusion(lines, sheets, forced);
   const patched = unmasked.lines.slice();
   for (const [s, team] of baseSets.entries()) {
     if (known?.[s] || !team.some(x => x?.boxes)) continue;
