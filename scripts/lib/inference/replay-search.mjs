@@ -3448,6 +3448,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
           (later ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
+      // A late guess can hide an ordinary choice made too fast by a
+      // guessed ability. Try the revealed moves without that ability.
+      if (!later && line[1] === 'cant' && required.length && optional.some(m => places(m)[1] < 0) &&
+          validator.dex.abilities.get(set.ability).onModifySpe) {
+        for (const ability of slot.abilities) {
+          if (ability !== set.ability && await tryChange(slot, { moves: required, ability }, base)) return true;
+        }
+      }
       for (const move of kinds.values()) {
         if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
