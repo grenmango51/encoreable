@@ -21,11 +21,12 @@ export default async ({ played }) => {
   try {
     clearCensus();
     delete process.env.ENCOREABLE_VERIFY_PROBES;
-    const trial = await reconstruct(options);
+    const trial = await reconstruct({ ...options, threads: 1 });
     assert.equal(trial.report.diffs[0].turn, 6);
     assert(takeCensus().counts['redraw scores reused']);
     process.env.ENCOREABLE_VERIFY_PROBES = '1';
-    const checked = await reconstruct(options);
+    // Planning probes for workers must leave the serial search unchanged.
+    const checked = await reconstruct({ ...options, threads: 3 });
     assert(takeCensus().counts['redraw scores verified']);
     assert.deepEqual(trial.report, checked.report);
     assert.deepEqual(trial.pins, checked.pins);

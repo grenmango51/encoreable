@@ -1255,12 +1255,15 @@ function fallen(lines) {
 // Smogtours still omitted it on 9 January.
 const RUSHED = Date.UTC(2023, 0, 10);
 // Restoring the announcements does not restore when the modifier
-// ended (085529d50), or which stat it affected (6840c82e9).
+// ended (085529d50), which stat it affected (6840c82e9), or the
+// rounding of a substitute's cost (1d0750735).
 export function oldDamageTurn(lines) {
   if (!playedBefore(lines, RUSHED)) return Infinity;
   let turn = 0;
   for (const line of lines) {
     if (line.startsWith('|turn|')) turn = Number(line.slice(6));
+    if (line.startsWith('|-start|') && line.endsWith('|Substitute|[from] move: Shed Tail') &&
+        playedBefore(lines, Date.UTC(2022, 11, 16, 3, 46, 28))) return turn;
     if (line.startsWith('|-singlemove|') && line.includes('|Glaive Rush|') ||
         line.startsWith('|-activate|') && line.endsWith('|ability: Supreme Overlord') &&
         playedBefore(lines, Date.UTC(2022, 11, 10))) return turn;
