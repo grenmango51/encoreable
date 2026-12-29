@@ -3259,6 +3259,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (await tryChange(by, { item }, base)) return true;
             const [fast] = extremes(by, base.sets[by.s][by.i], 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
             if (fast && await tryChange(by, { ...fast, item }, base)) return true;
+            // The first stopped actor may also need to slow down
+            // to fit between that move and the next action.
+            const first = actors[0];
+            if (fast && first && !first.pinned) {
+              const set = base.sets[first.s][first.i];
+              const evs = invest(set.evs, 'spe', 0, training.budget);
+              if (await tryChange(by, { ...fast, item }, base, { slot: first, patch: { evs } })) return true;
+            }
           }
         }
       }
