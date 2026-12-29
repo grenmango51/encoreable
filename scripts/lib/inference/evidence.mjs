@@ -10027,6 +10027,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         }
         prep.run();
         if (missed()) return;
+        // A completed preparation that makes no draw and never even
+        // enters getDamage can prove this assignment printed an
+        // immunity instead of the observed first hit. Keep watching
+        // unknown inputs through the end of useMove. A mere absence
+        // of damage or a different choice of dice proves nothing.
+        if (original.readImmunity && !draw && !start && reading === 'preparation' && !branch &&
+            battle.log.slice(prep.logAt).some(l => l === '|-immune|' + target)) {
+          count('EV prepared immunities');
+          return readBranch({ assign, immune: true });
+        }
         throw UNRESOLVED_DRY;
       } catch (error) {
         if (error !== end) throw error;
@@ -13290,8 +13300,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const ctx = context || { startAt: battle.log.length, drawAt: st.draws };
     const fixedCrit = target.kn.known && !hit.suppress && hit.draws.length === 2 &&
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
-    const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit }, ctx, ({ branch, effect, hasEvent, watchEvent, assign }) => {
-      if (effect !== branch.move) throw UNRESOLVED_DRY;
+    const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
+    const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit, readImmunity }, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune }) => {
       if (!verifying) {
         const room = spare || budget;
         if (!room.branches) {
@@ -13306,6 +13316,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const previous = item === null ? aggregate : amounts.get(item) || amounts.get('');
       const id = byAbility && assign[ability][1];
       if (byAbility && !verifying && !byAbility.has(id)) byAbility.set(id, new Map());
+      // Charge and register the assignment as usual, with no
+      // losses. Another ability or item can still fill either row.
+      if (immune) return;
+      if (effect !== branch.move) throw UNRESOLVED_DRY;
       const support = !verifying && byAbility?.get(id);
       const rows = trainingRows({ ...hit, ...branch, real: branch.raw }, table(previous, support, hasEvent), reader, standing);
       if (!rows) throw UNRESOLVED_DRY;
