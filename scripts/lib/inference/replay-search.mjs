@@ -5404,12 +5404,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return further();
     };
     // A boost can go to the best stat of the one it is for, and name it
-    // (Protosynthesis, Beast Boost). Where only that name is off, its spread has to
-    // make the other stat the best, which can undo the hits it was fitted to.
+    // (Protosynthesis, Beast Boost). At a cap the trial can omit both
+    // the ability and its boost. Read the wanted stat from the following
+    // line and the missing one from Showdown's comparison.
+    const boostAfter = want[1] === '-ability' && want[4] === 'boost' && turns[diff.turn]?.[diff.index + 1];
+    const missingBoost = boostAfter && boostAfter.startsWith(`|-boost|${want[2]}|`) && boostAfter.split('|')[3];
     const tryBest = async () => {
       const { dex } = validator;
-      const [now, stat] = [diff.actual, diff.expected].map(line => NAMED_STAT.exec(String(line))?.[1]);
-      if (!sameButStat(diff)) return [];
+      if (!missingBoost && !sameButStat(diff)) return [];
+      const stat = missingBoost || NAMED_STAT.exec(diff.expected)?.[1];
+      if (!STAT_IDS.includes(stat)) return [];
+      let now = missingBoost ? undefined : NAMED_STAT.exec(diff.actual)?.[1];
       const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
       const patches = new Map();
       // Ask the comparison that made the announcement. A prior drop
@@ -5421,7 +5426,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const { getBestStat } = mon;
         mon.getBestStat = function (unboosted, unmodified) {
           const top = getBestStat.apply(this, arguments);
-          if (b.turn !== diff.turn || top !== now || !unmodified || this.transformed) return top;
+          if (b.turn !== diff.turn || !unmodified || this.transformed || top === stat) return top;
+          now ??= top;
+          if (top !== now) return top;
           const set = best.sets[slot.s][slot.i], probe = Object.create(this);
           const natures = options.sets[slot.s][slot.i].nature ? [set.nature] :
             [set.nature, ...dex.natures.all().filter(n => n.plus === stat).map(n => n.name)];
@@ -5472,6 +5479,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         };
       });
       if (!patches.size) {
+        if (missingBoost) return [];
         // What another ability compared may be the stats of the one it faces.
         const fitted = await solveHits();
         if (fitted && !further()) await solveSwapped(fitted);
@@ -7795,7 +7803,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         if (further()) break experiments;
       }
-      if (!Number.isFinite(best.score[2]) && String(diff.actual).startsWith('|-')) {
+      if (!Number.isFinite(best.score[2]) && (missingBoost || String(diff.actual).startsWith('|-'))) {
         const made = await tryBest();
         if (further() || chaining && await chase(made)) break experiments;
       }
