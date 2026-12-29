@@ -12587,6 +12587,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       const atCut = entry.at === prefix.cutoffAt;
       const mine = hpLine(entry.line);
+      // A historical printer can move an HP line ahead of an item
+      // activation after all the entrants act. Until the live battle
+      // prints it, there is no change to settle. Reading it now would
+      // apply the real change again at the next HP line.
+      if (ev && mine?.changes && !battle.log.includes(entry.line, entry.at)) {
+        viewPos--;
+        break;
+      }
       const direct = atCut ? hpLine(prefix.observedLine) : mine;
       const shown = direct || (atCut && mine ? survivedLine(mine) : null);
       if (mine && shown && shown.side === mine.side && shown.slot === mine.slot && shown.name === mine.name && shown.kind === mine.kind
