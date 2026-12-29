@@ -9876,6 +9876,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const end = {}, miss = {};
     const realLines = shownLines(battle.log.slice(prep.logAt, ctx.startAt));
     const expectedDice = prep.dice().filter(d => d.i < ctx.drawAt);
+    // Locate the first damage die by its recorded index, even if a
+    // preparation draw and a damage draw happen to have the same size.
+    const damageAt = original.alignChance && Number.isInteger(original.draws[0]?.i) ?
+      expectedDice.findIndex(d => d.i === original.draws[0].i) : -1;
     const run = (assign, read, assignments, start, test, verifyTarget = null) => guarded(() => {
       // The rewind cuts the log and hint set. Give it its own copies so the
       // suspended real move still has the lines and hints it already wrote.
@@ -9930,16 +9934,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // under this assignment and seeing a miss with no further draw.
       // An assignment may introduce the only chance before getDamage.
       // Keep the original damage dice in place across both trials.
-      const canAdd = original.addChance && expectedDice.length && expectedDice[0].i === original.draws[0]?.i;
-      let chances = 0, afterChance, added = false;
+      let chances = 0, afterChance, shift = 0;
       const missed = () => draw === afterChance &&
         battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'));
       if (test) {
         const chance = battle.prng.randomChance;
         undo.push(override(battle.prng, 'randomChance', function (n, d) {
-          if (rolling && reading === 'preparation' && canAdd) {
-            if (added || draw || !(n > 0 && n < d)) throw UNRESOLVED_DRY;
-            added = true;
+          if (rolling && reading === 'preparation' && damageAt === 0) {
+            if (shift || draw || !(n > 0 && n < d)) throw UNRESOLVED_DRY;
+            shift = 1;
             afterChance = draw;
             test.check = true;
             return !test.flip;
@@ -10032,10 +10035,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const clone = cloneMove(move);
         const items = snapItems([s, t]);
         const hpBefore = new Map([[s, s.hp], [t, t.hp]]);
-        const from = draw;
         // A hidden choice of face before the calculation must not
         // supply an unobserved variable to a stored-stat proof.
-        if (test && (test.expectMiss || from !== chances)) throw UNRESOLVED_DRY;
+        if (test && (test.expectMiss || draw !== chances)) throw UNRESOLVED_DRY;
+        // Conversely, this assignment may have reached the same hit
+        // without the original preparation's one chance. Skip only
+        // that recorded draw, never any of the damage dice.
+        if (test && !draw && damageAt === 1 && expectedDice[0].chance) {
+          shift = -1;
+          draw++;
+        }
+        const from = draw;
         // A different critical-hit probability can change the range of
         // this draw. Use the same observed result as the stored-stat
         // rows, only when no handler can change it after the draw.
@@ -10067,7 +10077,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget, reversed: test?.flip, added });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget, reversed: test?.flip, shift });
         throw end;
       }));
       try {
@@ -10100,7 +10110,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // immunity instead of the observed first hit. Keep watching
         // unknown inputs through the end of useMove. A mere absence
         // of damage or a different choice of dice proves nothing.
-        if (original.readImmunity && !added && !draw && !start && reading === 'preparation' && !branch &&
+        if (original.readImmunity && !shift && !draw && !start && reading === 'preparation' && !branch &&
             battle.log.slice(prep.logAt).some(l => l === '|-immune|' + target)) {
           count('EV prepared immunities');
           return readBranch({ assign, immune: true });
@@ -13250,7 +13260,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // original allowance. Reserve the later hits' branches and rows
   // while charging all new simulator calls to the same probe cap.
   const forCached = { branches: 64, rows: 16_000 };
-  const forAdded = preparationBudget(), forMiss = preparationBudget(), forHealth = preparationBudget();
+  const forShift = preparationBudget(), forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget(), forFirstHit = preparationBudget();
   let abilityRows = 4000;
   let savedAttackRows = 0;
@@ -13405,14 +13415,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const fixedCrit = target.kn.known && !hit.suppress && hit.draws.length === 2 &&
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
     const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
-    const preparedHit = { ...hit, preparation: prep, fixedCrit, readImmunity, addChance: !ev && !fixedDamage };
-    const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune, reversed, added }) => {
+    const preparedHit = { ...hit, preparation: prep, fixedCrit, readImmunity, alignChance: !ev && !fixedDamage };
+    const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune, reversed, shift }) => {
       if (!verifying) {
         // A table that used to stop at the miss must not displace
         // a later hit or its independent link to the HP history.
-        if (added) {
-          count('EV prepared hits with a new draw');
-          spare = budget = forAdded;
+        if (shift) {
+          count(shift > 0 ? 'EV prepared hits with a new draw' : 'EV prepared hits with one fewer draw');
+          spare = budget = forShift;
         } else if (reversed && !ev) spare = budget = forMiss;
         const room = spare || budget;
         if (!room.branches) {
