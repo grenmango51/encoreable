@@ -6562,19 +6562,38 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (guard.field === 'flags' ? !move.flags || move.flags[guard.value] : move[guard.value]) seen.add(guard);
       }
     };
+    let reading;
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
       const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' :
         event === 'ModifyMove' && amount === move ? 'onModifyMove' :
         event === 'ModifyCritRatio' && typeof move?.willCrit === 'boolean' ? 'onModifyCritRatio' : null;
-      if (!name || fastExit || (event !== 'ModifyMove' && typeof amount !== 'number') || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
+      if (!name || fastExit || (event !== 'ModifyMove' && typeof amount !== 'number') || typeof move?.type !== 'string' || (onEffect && name !== 'onBasePower' && move['on' + event] !== undefined)) {
         return run.apply(this, arguments);
       }
       observe(name, move);
+      const parent = reading;
+      reading = { event, handlers: null };
       finding = name;
       try { return run.apply(this, arguments); }
       finally {
+        const { handlers } = reading;
+        reading = parent;
         finding = null;
+        // runEvent can prepend the move's own handler to the array
+        // returned by findEventHandlers. Read the final list, never
+        // just the ability and field effects that were found first.
+        const seen = types.get(name), only = handlers?.[0];
+        if (!handlers || handlers.length > 1) seen.add(null);
+        else if (only) {
+          const prior = seen.listener;
+          if (name !== 'onBasePower' ||
+              !(only.effectHolder === battle.field || (only.effectHolder === target &&
+                (only.effect === move || only.effect.effectType === 'Ability'))) ||
+              (prior && (prior.callback !== only.callback || prior.effectHolder !== only.effectHolder ||
+                battle.comparePriority(prior, only)))) seen.add(null);
+          else seen.listener = only;
+        }
         // A single other listener can only leave the item before it
         // or after it. Keep the move as seen on both sides of that call.
         observe(name, move);
@@ -6583,13 +6602,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
       const handlers = find.apply(this, args);
       if (finding) {
-        const seen = types.get(finding), [only] = handlers;
-        if (finding === 'onBasePower' && args[1] === 'BasePower' && handlers.length === 1 &&
-            only.effect.effectType === 'Ability' && only.effectHolder === args[0]) {
-          if (seen.listener && (seen.listener.effect !== only.effect || seen.listener.effectHolder !== only.effectHolder ||
-              seen.listener.speed !== only.speed)) seen.add(null);
-          seen.listener = only;
-        } else if (handlers.length || args[1] !== (finding === 'onSourceModifyDamage' ? 'ModifyDamage' : finding.slice(2))) seen.add(null);
+        if (reading.event === args[1]) reading.handlers = handlers;
         finding = null;
       }
       return handlers;
@@ -6686,7 +6699,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             // Do not overlook a new draw to settle a tied handler
             // order. Ask Showdown with both listeners on the same holder.
             const item = other && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
-            if (!other || (other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item))) {
+            // A field effect has no holder Speed to compare with
+            // this candidate. Require separation even at equal Speed.
+            const distinct = other && (other.effectHolder === battle.field
+              ? battle.comparePriority({ ...other, speed: 0, effectOrder: 0 }, { ...item, speed: 0, effectOrder: 0 })
+              : other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item));
+            if (!other || distinct) {
+              if (other?.effectHolder === battle.field || other?.effect.effectType === 'Move') count('EV isolated field or move listeners');
               if (guard.field !== 'type') discount?.add(id);
               if (field) count('EV inactive move fields');
               return 0;
