@@ -7245,19 +7245,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A missing item announcement can follow a hit already matched
       // without that item. Keep the item while fitting the hit again.
       const fitItem = async (slot, item) => {
-        const trial = item != null && !done() && await test(replace(best.sets, slot, { item }), best);
+        const trial = item && !done() && await test(replace(best.sets, slot, { item }), best);
         if (!trial) return false;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         return further();
       };
-      // An item can reactivate an ability as the holder leaves.
-      // Refit any hits that depended on it without the guessed item.
-      if (want[1] === 'switch' && got[1] === '-activate' && want[2].slice(0, 3) === got[2].slice(0, 3)) {
-        const slot = shownBy(got[2]);
-        if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(best.sets[slot.s][slot.i].item).onEnd &&
-            await fitItem(slot, '')) break experiments;
-      }
       const source = tagsOf(String(diff.expected));
       const named = /^item: (.+)$/.exec(source.from)?.[1];
       if (named) {
@@ -7320,12 +7313,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      // A guessed item can change what weather the user sees, so it
-      // prepares without attacking. Refit earlier hits without it.
-      if (want[1] === '-anim' && got[1] !== '-anim' &&
-          turns[diff.turn][diff.index - 1]?.startsWith(`|-prepare|${want[2]}|`)) {
-        const user = shownBy(want[2]);
-        if (user?.items.length && best.sets[user.s][user.i].item) {
+      // A guessed item can change what weather the user sees when
+      // preparing a move, or reactivate its ability as it leaves.
+      const preparing = want[1] === '-anim' && got[1] !== '-anim' &&
+        turns[diff.turn][diff.index - 1]?.startsWith(`|-prepare|${want[2]}|`);
+      const leaving = want[1] === 'switch' && got[1] === '-activate' && want[2].slice(0, 3) === got[2].slice(0, 3);
+      if (preparing || leaving) {
+        const user = shownBy(leaving ? got[2] : want[2]);
+        const item = user?.items.length && !user.pinned && best.sets[user.s][user.i].item;
+        if (item && (!leaving || validator.dex.items.get(item).onEnd)) {
           const bare = await test(replace(best.sets, user, { item: '' }), best);
           if (bare && better(bare.score, next.score)) next = bare;
           if (bare && !further() && readable(bare)) {
