@@ -4742,6 +4742,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // A guessed item can add another hit. Removing it changes
+      // the dice even for the hits before the count. Refit those too.
+      if (base === best && want[1] === '-hitcount') {
+        const move = hitsBeforeEffect()[0], by = move && shownBy(move[2]);
+        if (by && !by.pinned && by.items.includes('') && base.sets[by.s][by.i].item) {
+          return trySecondaries(base, [replace(base.sets, by, { item: '' })]);
+        }
+      }
       const flinch = got[1] === 'cant' && got[3] === 'flinch';
       // Modifying a move can also avoid an ability's reaction to a hit.
       // The new item may change how much the preceding hit took.
