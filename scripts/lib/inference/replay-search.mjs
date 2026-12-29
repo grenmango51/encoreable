@@ -3238,6 +3238,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const plan = trialPlan.plain?.plans[d.turn];
       const replaced = (who, move) => plan?.order.some(a => a.kind === 'cant' && !a.chosen &&
         a.side === identSide(who) && a.slot === identSlot(who) && a.tried === toID(move));
+      // A late hidden move can be the only way to get past a
+      // previous action. Speeding that action up lets an ordinary
+      // move land between it and the actor that went ahead here.
+      if (base === best && lines[0][1] === 'cant' && !lines[0][4]) {
+        for (const line of turns[d.turn].slice(0, d.index)) {
+          if (!line.startsWith('|move|')) continue;
+          const by = mover(line, d);
+          if (!by || by.pinned || !by.items.length || actors.includes(by)) continue;
+          for (const [, item] of paceChanges(by, 1, base.sets)) {
+            if (await tryChange(by, { item }, base)) return true;
+            const [fast] = extremes(by, base.sets[by.s][by.i], 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
+            if (fast && await tryChange(by, { ...fast, item }, base)) return true;
+          }
+        }
+      }
       // Both choices can be hidden. The one shown second may
       // need a later move even when the first set is known.
       for (const [i, l] of lines.entries()) {
