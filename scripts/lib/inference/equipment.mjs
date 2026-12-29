@@ -179,3 +179,59 @@ export function installClosedLookups(battle, sink, { exactGrounded = false } = {
   };
   return { hookMon, quietly };
 }
+
+const ITEM_EQUIV_IGNORE = new Set([
+  'id', 'name', 'num', 'gen', 'desc', 'shortDesc', 'exists', 'effectType',
+  'fullname', 'spritenum', 'isNonstandard', 'rating', 'tags',
+]);
+const ITEM_EQUIV_UNSAFE = /\b(?:add|useItem|eatItem|setItem|addVolatile|effect|effectState|item\.id|item\.name)\b/;
+const ITEM_EQUIV_CACHE = new WeakMap();
+
+/**
+ * Group items that Showdown's own dex gives identical mechanics: every
+ * handler and non-cosmetic property (including Fling, Natural Gift and
+ * priorities) matches byte for byte, with no condition object and no handler
+ * that prints, consumes, mutates state or reads item identity. Returns
+ * Map<itemId, equivKey> containing only groups of size >= 2.
+ */
+export function itemEquivMap(dex) {
+  let out = ITEM_EQUIV_CACHE.get(dex);
+  if (out) return out;
+  const bySig = new Map();
+  for (const item of dex.items.all()) {
+    if (!item?.exists) continue;
+    const keys = Object.keys(item).filter(k => !ITEM_EQUIV_IGNORE.has(k)).sort();
+    if (!keys.some(k => k.startsWith('on') && item[k] != null)) continue;
+    let unsafe = false;
+    const parts = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = item[k];
+      if (v === undefined || v === false || v === '') continue;
+      if (typeof v === 'function') {
+        const s = String(v);
+        if (ITEM_EQUIV_UNSAFE.test(s)) { unsafe = true; break; }
+        parts.push([k, s]);
+      } else if (k === 'condition' && v && typeof v === 'object') {
+        unsafe = true;
+        break;
+      } else {
+        parts.push([k, v]);
+      }
+    }
+    if (unsafe) continue;
+    const sig = JSON.stringify(parts);
+    let ids = bySig.get(sig);
+    if (!ids) { ids = []; bySig.set(sig, ids); }
+    ids.push(item.id);
+  }
+  out = new Map();
+  let groupId = 0;
+  for (const ids of bySig.values()) {
+    if (ids.length < 2) continue;
+    const key = ++groupId;
+    for (let i = 0; i < ids.length; i++) out.set(ids[i], key);
+  }
+  ITEM_EQUIV_CACHE.set(dex, out);
+  return out;
+}

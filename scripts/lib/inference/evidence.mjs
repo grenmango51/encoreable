@@ -42,6 +42,7 @@ import {
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
+import { itemEquivMap } from './equipment.mjs';
 import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -264,6 +265,9 @@ const FN_META = new WeakMap();
 const COND_META = new WeakMap();
 const MAXHP_HANDLERS = new WeakMap();
 const HEAL_CALL_HANDLERS = new WeakMap();
+// The entire body must be behind one truthy field of the move.
+// Recheck the field at the simulator's callback, after preparation.
+const FIELD_GUARD_RE = /^(?:onModifyMove\(|onBasePower\(\w+,\s*\w+,\s*\w+,\s*)(\w+)\)\s*\{\s*if\s*\(\s*\1\.(?:(\w+)|flags\[['"](\w+)['"]\])\s*\)\s*(?:\{[^{}]*\}|delete \1\.[^;{}]+;)\s*\}$/;
 const MOVE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.(type|category)\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const EMPTY_STATE_GUARD_RE = /^on\w+\([^)]*\)\s*\{\s*if\s*\(\s*this\.effectState\.(\w+)\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const STATEFUL_RE = /\b(?:effectState|abilityState|itemState)(?!\.target\b)/;
@@ -289,7 +293,7 @@ function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
   const src = String(fn);
-  const tg = MOVE_GUARD_RE.exec(src);
+  const tg = MOVE_GUARD_RE.exec(src), field = FIELD_GUARD_RE.exec(src);
   const sg = EMPTY_STATE_GUARD_RE.exec(src);
   const lm = PURE_LOCK_MODIFY_RE.exec(src);
   let ap = false;
@@ -299,7 +303,8 @@ function getFnMeta(fn) {
     ap = !/\breturn\b|\b(?!if\b)\w+\s*\(|=(?!=)|\+\+|--/.test(tests.replace(/===|!==|<=|>=/g, ''));
   }
   meta = {
-    moveGuard: tg ? { field: tg[2], value: tg[3] } : null,
+    moveGuard: tg ? { field: tg[2], value: tg[3] } :
+      field ? { field: field[2] ? 'fields' : 'flags', value: field[2] || field[3] } : null,
     hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
@@ -349,7 +354,7 @@ function isPublicStartAbilityStatic(effect) {
 }
 function getDexInfoTable(dex, kind) {
   let pair = DEX_EFFECT_INFO.get(dex);
-  if (!pair) DEX_EFFECT_INFO.set(dex, pair = { item: new Map(), ability: new Map() });
+  if (!pair) DEX_EFFECT_INFO.set(dex, pair = { item: new Map(), ability: new Map(), guards: new Map() });
   return pair[kind];
 }
 function getDexEffectInfo(dex, kind, id) {
@@ -6599,30 +6604,72 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     return false;
   };
+  // Read only the fields that the pinned callbacks actually test.
+  // An unrecognized callback keeps its own assignment.
+  const testsByEvent = getDexInfoTable(battle.dex, 'guards');
+  function moveTests(name) {
+    if (!testsByEvent.has(name)) {
+      const guards = new Set();
+      for (const item of battle.dex.items.all()) {
+        const fn = item[name];
+        const guard = typeof fn === 'function' && getFnMeta(fn).moveGuard;
+        if (guard && (guard.field === 'flags' || guard.field === 'fields')) guards.add(guard);
+      }
+      testsByEvent.set(name, guards);
+    }
+    return testsByEvent.get(name);
+  }
   // A listener can be inert even when consulted. Record every type
   // and category at the callback, and whether the critical ratio is read only
   // after fixing the observed result. A further listener can make
   // the order matter, even if the answer does not.
   function isolatedListeners(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
-    const types = new Map([['onSourceModifyDamage', new Set()], ['onBasePower', new Set()], ['onModifyCritRatio', new Set()]]);
+    const types = new Map(['onSourceModifyDamage', 'onBasePower', 'onModifyCritRatio', 'onModifyMove']
+      .map(name => [name, new Set()]));
     const observe = (name, move) => {
       const seen = types.get(name);
       seen.add(move.type ?? null);
-      (seen.categories ||= new Set()).add(move.category ?? null);
+      // A word used for both a type and a category can only cause
+      // an extra assignment. Keep the guard objects for field tests.
+      seen.add(move.category ?? null);
+      if (name !== 'onModifyMove' && name !== 'onBasePower') return;
+      for (const guard of moveTests(name)) {
+        if (guard.field === 'flags' ? !move.flags || move.flags[guard.value] : move[guard.value]) seen.add(guard);
+      }
     };
+    let reading;
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
       const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' :
+        event === 'ModifyMove' && amount === move ? 'onModifyMove' :
         event === 'ModifyCritRatio' && typeof move?.willCrit === 'boolean' ? 'onModifyCritRatio' : null;
-      if (!name || fastExit || typeof amount !== 'number' || typeof move?.type !== 'string' || (onEffect && move['on' + event] !== undefined)) {
+      if (!name || fastExit || (event !== 'ModifyMove' && typeof amount !== 'number') || typeof move?.type !== 'string' || (onEffect && name !== 'onBasePower' && move['on' + event] !== undefined)) {
         return run.apply(this, arguments);
       }
       observe(name, move);
+      const parent = reading;
+      reading = { event, handlers: null };
       finding = name;
       try { return run.apply(this, arguments); }
       finally {
+        const { handlers } = reading;
+        reading = parent;
         finding = null;
+        // runEvent can prepend the move's own handler to the array
+        // returned by findEventHandlers. Read the final list, never
+        // just the ability and field effects that were found first.
+        const seen = types.get(name), only = handlers?.[0];
+        if (!handlers || handlers.length > 1) seen.add(null);
+        else if (only) {
+          const prior = seen.listener;
+          if (name !== 'onBasePower' ||
+              !(only.effectHolder === battle.field || (only.effectHolder === target &&
+                (only.effect === move || only.effect.effectType === 'Ability'))) ||
+              (prior && (prior.callback !== only.callback || prior.effectHolder !== only.effectHolder ||
+                battle.comparePriority(prior, only)))) seen.add(null);
+          else seen.listener = only;
+        }
         // A single other listener can only leave the item before it
         // or after it. Keep the move as seen on both sides of that call.
         observe(name, move);
@@ -6631,13 +6678,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
       const handlers = find.apply(this, args);
       if (finding) {
-        const seen = types.get(finding), [only] = handlers;
-        if (finding === 'onBasePower' && args[1] === 'BasePower' && handlers.length === 1 &&
-            only.effect.effectType === 'Ability' && only.effectHolder === args[0]) {
-          if (seen.listener && (seen.listener.effect !== only.effect || seen.listener.effectHolder !== only.effectHolder ||
-              seen.listener.speed !== only.speed)) seen.add(null);
-          seen.listener = only;
-        } else if (handlers.length || args[1] !== (finding === 'onSourceModifyDamage' ? 'ModifyDamage' : finding.slice(2))) seen.add(null);
+        if (reading.event === args[1]) reading.handlers = handlers;
         finding = null;
       }
       return handlers;
@@ -6728,14 +6769,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             return 0;
           }
           const guard = meta?.moveGuard;
-          const values = guard?.field === 'category' ? seen.categories : seen;
-          if (guard && values?.size && !values.has(null) && !values.has(guard.value)) {
+          const field = guard?.field === 'flags' || guard?.field === 'fields';
+          const inactive = guard && (field ? moveTests(name).has(guard) && !seen.has(guard) : !seen.has(guard.value));
+          if (inactive) {
             const other = seen.listener;
             // Do not overlook a new draw to settle a tied handler
             // order. Ask Showdown with both listeners on the same holder.
             const item = other && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
-            if (!other || (other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item))) {
-              if (guard.field === 'category') discount?.add(id);
+            // A field effect has no holder Speed to compare with
+            // this candidate. Require separation even at equal Speed.
+            const distinct = other && (other.effectHolder === battle.field
+              ? battle.comparePriority({ ...other, speed: 0, effectOrder: 0 }, { ...item, speed: 0, effectOrder: 0 })
+              : other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item));
+            if (!other || distinct) {
+              if (other?.effectHolder === battle.field || other?.effect.effectType === 'Move') count('EV isolated field or move listeners');
+              if (guard.field !== 'type') discount?.add(id);
+              if (field) count('EV inactive move fields');
               return 0;
             }
           }
@@ -6929,9 +6978,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // An id of '' stands for every item or ability the run never asked: no item,
   // or no ability. Each assignment is run once and what it looked up read off:
   // an item or ability that one asked bears on that assignment's way through.
+  const itemEquiv = itemEquivMap(battle.dex);
   function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
     if (!slots.length) return null;
     const rel = slots.map(() => new Set());
+    // Without per-item attribution or Item Clause, mechanically identical items
+    // on the same slot need only one representative unless Showdown asks by ID.
+    const dedupItems = !readTraining && !hasItemClause;
+    const dedupEq = dedupItems ? slots.map(() => new Set()) : null;
+    const dedupSkipped = dedupItems ? slots.map(() => new Set()) : null;
     // A different ability can change the move type or add a listener.
     // Ask about the abilities with inert items first. Each assignment
     // contributes its own item lookups and type tests. Only then charge
@@ -6976,6 +7031,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const all = new Map(types);
             all.delete('onBasePower');
             all.delete('onModifyCritRatio');
+            all.delete('onModifyMove');
             const sizes = slots.map(sl => 1 + sl.ids.filter(id => id && bearing(sl, id, looked, forPrepared, all)).length);
             if (sizes.some((n, k) => n > 1 && slots[k].kind === 'ability')) {
               forPrepared.reserve(sizes.reduce((a, b) => a * b, 1) - 1);
@@ -6985,6 +7041,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (power?.listener && !power.has(null)) forPrepared.listener?.();
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
+            const names = dedupItems && slots[k].kind === 'item' ? looked.get(slots[k].rec.pokemon) : null;
+            const wildItem = Boolean(names?.has('#item:*'));
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
@@ -7001,6 +7059,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               }
               if (b !== 1) continue;
               discounts?.[k]?.delete(id);
+              if (dedupItems && slots[k].kind === 'item' && !wildItem && !names?.has(`#item:${id}`)) {
+                const eq = itemEquiv.get(id);
+                if (eq !== undefined) {
+                  if (dedupEq[k].has(eq)) { dedupSkipped[k].add(id); continue; }
+                  dedupEq[k].add(eq);
+                }
+              }
+              if (dedupSkipped) dedupSkipped[k].delete(id);
               if (pending?.[k]) pending[k].add(id);
               else { rel[k].add(id); grew = true; }
             }
@@ -7020,7 +7086,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hiddenSafe--;
     }
     if (rel.every(r => !r.size)) return null;
-    const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id)) ? [''] : []), ...rel[k]]);
+    const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id) && !dedupSkipped?.[k].has(id)) ? [''] : []), ...rel[k]]);
     const combos = product(choices);
     if (!combos) return false;
     const legal = combos.filter(combo => itemClauseOk(slots, combo));
@@ -7043,10 +7109,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const slot of slotsAtStart) {
         if (!seen.has(slot.rec.pokemon)) continue;
         const ids = [];
+        const names = !hasItemClause && slot.kind === 'item' ? seen.get(slot.rec.pokemon) : null;
+        const wildItem = Boolean(names?.has('#item:*'));
+        const seenEq = !hasItemClause && slot.kind === 'item' && !wildItem ? new Set() : null;
         for (const id of slot.ids) {
           const b = id ? bearing(slot, id, seen) : 0;
           if (b === 2) blocked = true;
-          if (b) ids.push(id);
+          if (b) {
+            if (seenEq && !names?.has(`#item:${id}`)) {
+              const eq = itemEquiv.get(id);
+              if (eq !== undefined) {
+                if (seenEq.has(eq)) continue;
+                seenEq.add(eq);
+              }
+            }
+            ids.push(id);
+          }
         }
         if (ids.length) bear.push({ slot, ids: ['', ...ids] });
       }
@@ -7325,7 +7403,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   }
   const training = readTraining?.({
     battle, state, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, note, checks, hpLine,
-    hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint,
+    hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint, checkRow,
   });
 
   /**
@@ -7545,7 +7623,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     || ('basePower' in v && 'category' in v && 'id' in v)
   ));
 
-  function serState(val, seen = new Set()) {
+  function serState(val, seen = new Set(), skipOrder = false) {
     if (val === null || val === undefined) return val === null ? 'n' : 'u';
     const t = typeof val;
     if (t === 'number' || t === 'boolean' || t === 'string') return JSON.stringify(val);
@@ -7562,16 +7640,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     seen.add(val);
     let out;
     if (Array.isArray(val)) {
-      out = `[${val.map(x => serState(x, seen)).join(',')}]`;
+      out = `[${val.map(x => serState(x, seen, skipOrder)).join(',')}]`;
     } else if (ArrayBuffer.isView(val)) {
       out = `T[${Array.from(val).join(',')}]`;
     } else if (val instanceof Set) {
-      out = `S[${[...val].map(x => serState(x, seen)).join(',')}]`;
+      out = `S[${[...val].map(x => serState(x, seen, skipOrder)).join(',')}]`;
     } else if (val instanceof Map) {
-      out = `M[${[...val].map(([k, v]) => `${serState(k, seen)}:${serState(v, seen)}`).join(',')}]`;
+      out = `M[${[...val].map(([k, v]) => `${serState(k, seen, skipOrder)}:${serState(v, seen, skipOrder)}`).join(',')}]`;
     } else {
-      const keys = Object.keys(val).filter(k => k !== 'battle' && (!moveLike || k !== 'moveHitData')).sort();
-      out = `{${keys.map(k => `${k}:${serState(val[k], seen)}`).join(',')}}`;
+      const keys = Object.keys(val).filter(k => k !== 'battle' && (!skipOrder || k !== 'effectOrder') && (!moveLike || k !== 'moveHitData')).sort();
+      out = `{${keys.map(k => `${k}:${serState(val[k], seen, skipOrder)}`).join(',')}}`;
     }
     seen.delete(val);
     return out;
@@ -16536,11 +16614,96 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (cut) events.push({ turn: battle.turn, what: `${what}: ${best}`, cuts: [cut] });
   }
 
+  // Speed tables in Champions formats depend only on the target's Speed-relevant
+  // battle state, active field/side modifiers, active Pokemon abilities/volatiles
+  // (e.g. Neutralizing Gas, Cloud Nine, Mega Sol), and live hidden equipment slots.
+  // Used as an L2 cache behind per-pass `memo` so repeated turns, duplicate
+  // updateSpeed/queue.sort calls, and Stage 2B swap passes reuse exact tables
+  // (including `null` for stateful hidden speed effects) without re-running
+  // `snapshot(battle)` or hidden probes.
+  const MAX_SPEED_CACHE = 8192;
+  const speedStateStore = !ev && !readTraining && pureCache
+    ? (pureCache.__speedTables ||= new Map()) : null;
+  const serEffectState = (obj) => {
+    if (!obj) return '';
+    for (const k in obj) {
+      if (k !== 'id' && k !== 'target' && k !== 'effectOrder' && k !== 'battle') {
+        return serState(obj, new Set(), true);
+      }
+    }
+    return obj.id || '';
+  };
+  const hasOwnAny = (obj) => {
+    if (!obj) return false;
+    for (const _ in obj) return true;
+    return false;
+  };
+  const speedCache = !speedStateStore ? null : {
+    active: () => !checkingHidden && !hiddenTaint,
+    get: key => speedStateStore.get(key),
+    set: (key, val) => {
+      if (checkingHidden || hiddenTaint || val === undefined) return;
+      if (!speedStateStore.has(key) && speedStateStore.size >= MAX_SPEED_CACHE) evictOldest(speedStateStore);
+      speedStateStore.set(key, val);
+    },
+    baseKey: (rec, readKind) => {
+      const p = rec.pokemon;
+      if (p.transformed) return null;
+      ownReads++;
+      try {
+        const own = rec.kn.known ? '' : rec.ownStat('spe', p.species);
+        const ivSpe = p.set.ivs?.spe ?? 31;
+        if (readKind === 'raw') {
+          return `raw|${battle.format.id}|${rec.id}|${p.species.id}|${p.level}|${ivSpe}|${p.storedStats.spe}|${own}`;
+        }
+        const b = p.boosts;
+        const sideConds = hasOwnAny(p.side.sideConditions) ? Object.keys(p.side.sideConditions).sort().join(',') : '';
+        const pseudo = hasOwnAny(battle.field.pseudoWeather) ? Object.keys(battle.field.pseudoWeather).sort().join(',') : '';
+        const actP = battle.activePokemon;
+        const actTag = actP ? `${actP.fullname}:${ownReadAbility(actP)}` : '';
+        const eff = battle.effect;
+        const effTag = eff ? `${eff.effectType}:${eff.id}` : '';
+        const actives = [];
+        for (const side of battle.sides) {
+          for (const q of side.active) {
+            if (!q || q.fainted) continue;
+            const qVols = hasOwnAny(q.volatiles) ? Object.keys(q.volatiles).sort().join(',') : '';
+            actives.push(
+              `${side.id}${q.position}:${q.species.id}:${ownReadAbility(q)}:${ownReadItem(q)}:${q.transformed ? 1 : 0}:${q.abilityState?.[MOVED] ? 1 : 0}:${serEffectState(q.abilityState)}:${qVols}`
+            );
+          }
+        }
+        let hTag = 'H0';
+        if (hiddenSlots.length) {
+          const slots = liveSlotsNow(false);
+          hTag = slots.length
+            ? `H:${slots.map(s => `${s.rec.id}:${s.kind}:${s.ids.join(',')}`).join(';')}`
+            : 'H1';
+        }
+        const pVols = hasOwnAny(p.volatiles) ? serState(p.volatiles, new Set(), true) : '';
+        return [
+          'act', battle.format.id, rec.id,
+          p.species.id, p.level, ivSpe, p.storedStats.spe, own,
+          p.status, `${b.atk},${b.def},${b.spa},${b.spd},${b.spe},${b.accuracy},${b.evasion}`,
+          ownReadItem(p), ownReadAbility(p), `${p.isActive ? 1 : 0}${p.fainted ? 1 : 0}`,
+          pVols,
+          serEffectState(p.abilityState),
+          p.abilityState?.[MOVED] ? 1 : 0,
+          serEffectState(p.itemState),
+          sideConds, battle.field.weather, battle.field.terrain, pseudo,
+          actTag, effTag, actives.join('|'), hTag,
+        ].join('#');
+      } finally {
+        ownReads--;
+      }
+    },
+  };
+
   // Speed and priority under items and abilities the log never showed
   // (`speed.mjs`): each read under every one that bears on it.
   const speed = ev ? null : attachSpeed(battle, {
     state, sync, memo, natureMemo, readNature, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
-    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised,
+    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised, speedCache, checkRow,
   });
   // The speed orders the last `finish` read, handed on so later rounds keep
   // them between the two Pokemon and not only as bounds on each.

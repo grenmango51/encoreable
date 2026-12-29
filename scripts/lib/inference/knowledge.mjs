@@ -359,24 +359,30 @@ export const canonicalNatureName = (nature) => {
 
 export const candidateNatures = dex => ['Serious', ...dex.natures.all().filter(n => n.exists && n.plus).map(n => n.name)];
 
+const FULL_KEYS_TEMPLATE = new Uint8Array(KEYS);
+for (let k = 0; k < KEYS; k++) if (KEY_SUM[k] <= BUDGET) FULL_KEYS_TEMPLATE[k] = 1;
+
 function freshSingleKnowledge(set, known, spent = false) {
-  const keys = new Uint8Array(KEYS);
+  const keys = known ? new Uint8Array(KEYS) : FULL_KEYS_TEMPLATE.slice();
   const dom = { atk: new Uint8Array(SPAN), spa: new Uint8Array(SPAN), spe: new Uint8Array(SPAN) };
+  let budgeted = !known;
   if (known) {
     const e = fullEvs(set.evs);
-    keys[keyOf(e.hp, e.def, e.spd)] = 1;
+    const k = keyOf(e.hp, e.def, e.spd);
+    keys[k] = 1;
     for (const s of FLAT) dom[s][e[s]] = 1;
+    budgeted = KEY_SUM[k] <= BUDGET;
   } else {
-    for (let k = 0; k < KEYS; k++) if (KEY_SUM[k] <= BUDGET) keys[k] = 1;
     for (const s of FLAT) dom[s].fill(1);
   }
-  return { known, spent: !known && spent, keys, dom, ties: {} };
+  return { known, spent: !known && spent, budgeted, keys, dom, ties: {} };
 }
 
 function cloneSingle(kn) {
   return {
     known: kn.known,
     spent: kn.spent,
+    budgeted: !!kn.budgeted,
     ...(kn.nature ? { nature: kn.nature } : {}),
     keys: kn.keys.slice(),
     dom: { atk: kn.dom.atk.slice(), spa: kn.dom.spa.slice(), spe: kn.dom.spe.slice() },
@@ -391,17 +397,30 @@ export function syncKnowledge(kn) {
   for (const s of FLAT) kn.dom[s].fill(0);
   kn.ties = {};
   let first = true;
+  let allBudgeted = true;
+  let summaryHasTies = false;
   for (const sub of kn.natures.values()) {
-    if (!sub.keys.includes(1) || FLAT.some(s => !sub.dom[s].includes(1))) continue;
+    if (!sub.dom.atk.includes(1) || !sub.dom.spa.includes(1) || !sub.dom.spe.includes(1) || !sub.keys.includes(1)) continue;
+    if (!sub.budgeted) allBudgeted = false;
     if (first) {
       kn.keys.set(sub.keys);
       for (const s of FLAT) kn.dom[s].set(sub.dom[s]);
       kn.ties = cloneTies(sub.ties);
+      summaryHasTies = hasTies(kn.ties);
       first = false;
+    } else if (!summaryHasTies && !hasTies(sub.ties)) {
+      const dst = kn.keys, src = sub.keys;
+      for (let k = 0; k < KEYS; k++) if (src[k]) dst[k] = 1;
+      for (const s of FLAT) {
+        const dd = kn.dom[s], sd = sub.dom[s];
+        for (let v = 0; v < SPAN; v++) if (sd[v]) dd[v] = 1;
+      }
     } else {
       uniteSingleKnowledge(kn, sub, false);
+      summaryHasTies = hasTies(kn.ties);
     }
   }
+  kn.budgeted = allBudgeted;
 }
 
 export function freshKnowledge(set, known, spent = false, dex = null) {
@@ -758,14 +777,16 @@ function tiedBudget(keys, dom, ties, spent) {
 }
 
 function uniteSingleKnowledge(kn, other, link = true) {
-  if (!other.keys.includes(1)) return;
+  if (kn === other || !other.keys.includes(1)) return;
   if (!kn.keys.includes(1)) {
     const c = cloneSingle(other);
     kn.keys.set(c.keys);
     for (const s of FLAT) kn.dom[s].set(c.dom[s]);
     kn.ties = c.ties;
+    kn.budgeted = c.budgeted;
     return;
   }
+  kn.budgeted = !!(kn.budgeted && other.budgeted);
   const tied = new Set([...Object.keys(kn.ties || {}), ...Object.keys(other.ties || {})]);
   // Joining two readings can create a tie where neither had one.
   // A value unique to one cannot accompany a value unique to the
@@ -988,16 +1009,50 @@ export function uniteKnowledge(kn, other) {
 }
 
 function tightenSingle(kn) {
-  if (!kn.keys.includes(1) || FLAT.some(s => !kn.dom[s].includes(1))) {
-    const any = kn.keys.includes(1) || FLAT.some(s => kn.dom[s].includes(1));
+  const min0 = kn.dom.atk.indexOf(1);
+  const min1 = kn.dom.spa.indexOf(1);
+  const min2 = kn.dom.spe.indexOf(1);
+  if (min0 < 0 || min1 < 0 || min2 < 0 || !kn.keys.includes(1)) {
+    const any = min0 >= 0 || min1 >= 0 || min2 >= 0 || kn.keys.includes(1);
     kn.keys.fill(0);
     for (const s of FLAT) kn.dom[s].fill(0);
+    kn.budgeted = true;
     return any;
   }
   // A budget witness already includes the key and all three flat
   // stats, including every tie. Projecting those same whole spreads
   // onto each domain cannot invalidate any of their witnesses.
   let moved = false;
+  if (!kn.spent && !hasTies(kn.ties)) {
+    const minFlat = min0 + min1 + min2;
+    const maxKey = BUDGET - minFlat;
+    // When every flat stat allows 0 and key 0 (sum 0) survives on an
+    // already-budgeted key mask, every surviving key and flat value fits.
+    if (minFlat === 0 && kn.keys[0] === 1 && kn.budgeted) return false;
+    let minKeySum = Infinity;
+    const keys = kn.keys;
+    for (let k = 0; k < KEYS; k++) {
+      if (!keys[k]) continue;
+      const ks = KEY_SUM[k];
+      if (ks > maxKey) { keys[k] = 0; moved = true; }
+      else if (ks < minKeySum) minKeySum = ks;
+    }
+    kn.budgeted = true;
+    if (minKeySum === Infinity) {
+      for (const s of FLAT) kn.dom[s].fill(0);
+      return true;
+    }
+    const mins = [min0, min1, min2];
+    for (let j = 0; j < 3; j++) {
+      const maxV = BUDGET - (minKeySum + minFlat - mins[j]);
+      if (maxV >= SPAN - 1) continue;
+      const d = kn.dom[FLAT[j]];
+      for (let v = maxV < 0 ? 0 : maxV + 1; v < SPAN; v++) {
+        if (d[v]) { d[v] = 0; moved = true; }
+      }
+    }
+    return moved;
+  }
   const keys = hasTies(kn.ties) ? maskKeys(kn.keys) : null;
   const fits = keys ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTestFromMask(kn.keys, kn.dom, kn.spent);
   if (keys) {
@@ -1005,6 +1060,7 @@ function tightenSingle(kn) {
   } else if (fits.anyKeyCut) {
     for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !fits.key(k)) { kn.keys[k] = 0; moved = true; }
   }
+  kn.budgeted = true;
   for (const [j, s] of FLAT.entries()) {
     for (let v = 0; v < SPAN; v++) if (kn.dom[s][v] && !fits.flat[j](v)) { kn.dom[s][v] = 0; moved = true; }
   }
@@ -1019,7 +1075,7 @@ export function tighten(kn) {
   if (!kn.natures) return tightenSingle(kn);
   let moved = false;
   for (const sub of kn.natures.values()) moved = tightenSingle(sub) || moved;
-  syncKnowledge(kn);
+  if (moved) syncKnowledge(kn);
   return moved;
 }
 
