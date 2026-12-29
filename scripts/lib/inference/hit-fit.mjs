@@ -656,9 +656,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // that whole number on both histories. An earlier roll on the
         // user can change it without changing any of the user's displays.
         let exact;
-        // The trial can also have survived on a single HP behind an
-        // ability line. It still supplies the HP for this transfer.
-        if (own && (seen?.shown || seen?.held) && line.shown && !line.held && seen.who !== line.who &&
+        if (own && seen?.shown && line.shown && !line.held && seen.who !== line.who &&
             seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
           line.equal = seen;
           // A full bar fixes the user's HP at its maximum. The ordinary

@@ -6429,7 +6429,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const d = difference(trial), hit = read.lines.find(line => line.turn === d.turn && line.index === d.index);
           // The changed maximum can also move an earlier recovery.
           // In that case adjust the donor that supplied it.
-          const target = hit && ((hit.slot === last.slot || tried.has(hit.slot)) ? donorOf(hit) : earlier.find(line => line.slot === hit.slot));
+          if (!hit) break;
+          const target = hit.slot === last.slot || tried.has(hit.slot) ? donorOf(hit) :
+            earlier.find(line => line.slot === hit.slot);
           if (!target?.slot || target === dealt || tried.has(target.slot)) break;
           const { slot } = target;
           tried.add(slot);
