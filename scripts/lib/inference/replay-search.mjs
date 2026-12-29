@@ -2889,15 +2889,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // doing (Sand Rush), so that it was free to hold another. One answer goes for all that show the same line.
     const sparing = new Map();
     const sparedByAbility = async (trial, base) => {
-      if (!trial?.built.report.diffs.length || !better(base.score, trial.score)) return trial;
+      if (!trial?.built.report.diffs.length || base && !better(base.score, trial.score)) return trial;
       const { turn, index, expected, actual } = difference(trial), [, kind, who] = String(actual).split('|'), slot = shownBy(who);
       if (!kind?.startsWith('-') || !slot || slot.pinned || String(expected).startsWith(`|${kind}|${who}|`)) return trial;
-      const was = base.sets[slot.s][slot.i], set = trial.sets[slot.s][slot.i], key = `${slot.side}:${slot.i}:${turn}:${index}`;
-      if (toID(was.item) === toID(set.item) || toID(was.ability) !== toID(set.ability)) return trial;
+      const set = trial.sets[slot.s][slot.i], key = `${slot.side}:${slot.i}:${turn}:${index}`;
+      if (base) {
+        const was = base.sets[slot.s][slot.i];
+        if (toID(was.item) === toID(set.item) || toID(was.ability) !== toID(set.ability)) return trial;
+      } else if (kind !== '-ability' || actual.split('|')[3] !== set.ability) return trial;
       const abilities = sparing.get(key) || slot.abilities.filter(ability => toID(ability) !== toID(set.ability));
       sparing.set(key, []);
       for (const ability of abilities) {
-        const again = !done() && await test(replace(trial.sets, slot, { ability }), base);
+        const again = !done() && await test(replace(trial.sets, slot, { ability }), base ?? trial);
         if (!again || !better(again.score, trial.score)) continue;
         sparing.set(key, [ability]);
         return again;
@@ -4301,17 +4304,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) return true;
           // Changing the category can make a guessed ability announce
           // itself on a hit that matched before. Refit without that guess.
-          const [, kind, who, announced] = String(difference(fitted).actual).split('|');
-          const by = kind === '-ability' && shownBy(who);
-          if (!by || by.pinned || fitted.sets[by.s][by.i].ability !== announced) continue;
-          for (const ability of by.abilities) {
-            if (done() || ability === announced) continue;
-            const quiet = await test(replace(fitted.sets, by, { ability }), fitted);
-            if (!quiet) continue;
-            if (better(quiet.score, next.score)) next = quiet;
-            if (!further() && readable(quiet)) await solveHits(quiet);
-            if (further()) return true;
-          }
+          const quiet = await sparedByAbility(fitted);
+          if (quiet === fitted) continue;
+          if (better(quiet.score, next.score)) next = quiet;
+          if (!further() && readable(quiet)) await solveHits(quiet);
+          if (further()) return true;
         }
       } finally { model.destroy(); }
       return false;
