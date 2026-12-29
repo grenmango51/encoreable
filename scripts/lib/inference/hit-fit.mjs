@@ -6,7 +6,7 @@
  * decides, and what it still gets wrong bounds the next one.
  */
 import { createRequire } from 'module';
-import { battleLines, heldBefore } from '../protocol.mjs';
+import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, opensMoveAct, tagsOf } from '../reconstruct.mjs';
 import { bodyOf, hpAt } from '../replay-teams.mjs';
 import { withDice } from '../rng-control.mjs';
@@ -381,8 +381,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
       }
     }
-    const log = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
-    const shownBy = (turn, i) => battleLines(extractChannelMessages(log.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
+    const raw = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
+    // Match the exact HP to the revealed participant, as the search
+    // does for the observed turns. Hide the public twin of each split
+    // so it cannot start a second stay. Keep the simulator's offsets.
+    const log = raw.some(line => line.startsWith('|replace|')) ?
+      unmaskIllusion(raw.map((line, i) => raw[i - 2]?.startsWith('|split|') ? '' : line)).lines : raw;
+    const shownBy = (turn, i) => battleLines(extractChannelMessages(raw.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
     // A server says more about a battle before it starts (|rated|) than the simulator.
     const opened = log.indexOf('|start'), told = (turns[0] || []).indexOf('|start');
     const ahead = opened < 0 || told < 0 ? 0 : told - shownBy(0, opened);
