@@ -5480,7 +5480,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const spB = spreadsLeft(prunedBaseKn.get(`p${b.s + 1}:${b.i}`));
         const fullA = spA === spreadsLeft(blank.get(`p${a.s + 1}:${a.i}`)) ? 0 : 1;
         const fullB = spB === spreadsLeft(blank.get(`p${b.s + 1}:${b.i}`)) ? 0 : 1;
-        return fullA - fullB || spB - spA;
+        // An earlier last turn makes a full cover cheaper. Break
+        // ties in its favour before spending the shared budget.
+        const last = x => refBase.moveInfoByPid.get(`p${x.s + 1}:${x.i}`)?.lastTurn ?? Infinity;
+        return fullA - fullB || spB - spA || last(a) - last(b);
       });
       const groupEvents = eventsNow(), groupStart = readingEvents();
       const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
