@@ -3009,6 +3009,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const replayed = await test(trial.sets, trial, 'redraw');
         if (replayed && better(replayed.score, trial.score)) trial = replayed;
       }
+      // A hidden choice can restore the right actor but expose a
+      // flinch at the same line. Keep that choice while trying protection.
+      if (trial && patch.moves && base === best && level(trial.score, best.score) && want[1] === 'move' &&
+          got[2] !== want[2] && difference(trial).actual === `|cant|${want[2]}|flinch` && await trySparing(trial)) return true;
       // Dropping a late guessed move can also undo an earlier order.
       const shorter = patch.moves && patch.moves.length < base.sets[slot.s][slot.i].moves.length;
       if (trial && (shorter || patch.item) && base === best && !other && !trial.built.report.complete) {
