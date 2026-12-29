@@ -6585,7 +6585,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
           for (const nature of model.dex.natures.all()) if (nature.minus === stat && nature.name !== set.nature) natures.push(nature.name);
         }
-        const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
+        // The next roll can be two or three stat points away. A
+        // larger step can already lose the earlier hit or its recoil.
+        const offsets = source ? [1, 2, 3, 4, 8, 16] : [1, 4, 8, 16];
+        const patches = offsets.flatMap(d => [-d, d]).map(delta =>
           heldSpread(model, set, stat, value + delta, natures, training));
         if (await tryPair(slot, patches)) return true;
       }
