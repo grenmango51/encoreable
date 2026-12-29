@@ -1365,6 +1365,7 @@ function closedMoveInfo(guardedHealth = null) {
           recordMoveEvent(tInfo, 'attack', effect, dex);
         } else if (eventid === 'DamagingHit') {
           recordMoveEvent(tInfo, 'defend', effect, dex);
+          if (!guardedHealth) tInfo.firstHit ??= battle.turn;
         } else if (eventid === 'AfterMoveSecondarySelf') {
           if (effect.flags?.sound) tInfo.seenSoundMove = true;
         } else if (eventid === 'TryHit') {
@@ -1390,6 +1391,7 @@ function closedMoveInfo(guardedHealth = null) {
       recordField(this.field);
       const sInfo = source?.side ? infoOfMon(source) : null;
       if (sInfo && effect?.effectType === 'Move') {
+        if (!guardedHealth && eventid === 'DamagingHit') sInfo.firstHit ??= battle.turn;
         if (eventid === 'BasePower' || eventid === 'ModifyDamage' || eventid === 'ModifyAtk' || eventid === 'ModifySpA') {
           recordMoveEvent(sInfo, 'defend', effect, dex);
         } else if (eventid === 'TryPrimaryHit') {
@@ -5611,14 +5613,14 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // A verified prefix can suffice for a single holder. Stop
           // after its last active turn in the rebuild, even if a later
           // interaction might narrow its spread further.
-          const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
+          const { lastTurn: last = Infinity, firstHit } = refBase.moveInfoByPid.get(pid) || {};
           const end = last + 1 < full ? last + 1 : Infinity;
           const started = groups.length;
           let cost = scoutCost, turnsRead = full;
           let union = task.union;
           const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
-            const { item, pool, throughLast } = groups.shift();
+            const { item, pool, retryUntil } = groups.shift();
             if (!withinGroups()) break targets;
             let inputLog = best.built.inputLog;
             let hidden;
@@ -5639,7 +5641,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             const began = readingEvents();
             const share = (until - began) / (groups.length + 1);
             const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
-            const beforeTurn = !throughLast && stop < Math.min(end, full) ? stop : end;
+            const beforeTurn = retryUntil ?? (stop < Math.min(end, full) ? stop : end);
             if (beforeTurn < end) count('closed item group prefixes shortened');
             else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
@@ -5656,11 +5658,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (read.empty || !read.focusKn) continue targets;
             const left = spreadsLeft(read.focusKn);
             if (left >= before) {
-              // A shortened prefix can stop before the useful hit.
-              // Spend another reading to finish an initial cover, but
-              // leave room for the other holders and their refinements.
-              if (beforeTurn < end && !task.retry && !agenda.length) {
-                groups.unshift({ item, pool, throughLast: true });
+              // If the prefix missed even the first hit, splitting
+              // the equipment pool cannot help us read that hit.
+              if (firstHit >= beforeTurn && beforeTurn < end) {
+                groups.unshift({ item, pool, retryUntil: firstHit + 1 });
                 continue;
               }
               // A large product of hidden callbacks can leave a hit
