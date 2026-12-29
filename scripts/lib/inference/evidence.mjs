@@ -42,6 +42,7 @@ import {
   supported, tieHas, tieWords, valuesOf,
 } from './knowledge.mjs';
 import { attachSpeed } from './speed.mjs';
+import { itemEquivMap } from './equipment.mjs';
 import { bigHit, count, costing, damageReading, eventsNow } from './census.mjs';
 
 const require = createRequire(import.meta.url);
@@ -6977,9 +6978,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // An id of '' stands for every item or ability the run never asked: no item,
   // or no ability. Each assignment is run once and what it looked up read off:
   // an item or ability that one asked bears on that assignment's way through.
+  const itemEquiv = itemEquivMap(battle.dex);
   function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
     if (!slots.length) return null;
     const rel = slots.map(() => new Set());
+    // Without per-item attribution or Item Clause, mechanically identical items
+    // on the same slot need only one representative unless Showdown asks by ID.
+    const dedupItems = !readTraining && !hasItemClause;
+    const dedupEq = dedupItems ? slots.map(() => new Set()) : null;
+    const dedupSkipped = dedupItems ? slots.map(() => new Set()) : null;
     // A different ability can change the move type or add a listener.
     // Ask about the abilities with inert items first. Each assignment
     // contributes its own item lookups and type tests. Only then charge
@@ -7034,6 +7041,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (power?.listener && !power.has(null)) forPrepared.listener?.();
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
+            const names = dedupItems && slots[k].kind === 'item' ? looked.get(slots[k].rec.pokemon) : null;
+            const wildItem = Boolean(names?.has('#item:*'));
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
               const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
@@ -7050,6 +7059,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               }
               if (b !== 1) continue;
               discounts?.[k]?.delete(id);
+              if (dedupItems && slots[k].kind === 'item' && !wildItem && !names?.has(`#item:${id}`)) {
+                const eq = itemEquiv.get(id);
+                if (eq !== undefined) {
+                  if (dedupEq[k].has(eq)) { dedupSkipped[k].add(id); continue; }
+                  dedupEq[k].add(eq);
+                }
+              }
+              if (dedupSkipped) dedupSkipped[k].delete(id);
               if (pending?.[k]) pending[k].add(id);
               else { rel[k].add(id); grew = true; }
             }
@@ -7069,7 +7086,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hiddenSafe--;
     }
     if (rel.every(r => !r.size)) return null;
-    const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id)) ? [''] : []), ...rel[k]]);
+    const choices = slots.map((sl, k) => [...(sl.ids.some(id => !rel[k].has(id) && !dedupSkipped?.[k].has(id)) ? [''] : []), ...rel[k]]);
     const combos = product(choices);
     if (!combos) return false;
     const legal = combos.filter(combo => itemClauseOk(slots, combo));
@@ -7092,10 +7109,22 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const slot of slotsAtStart) {
         if (!seen.has(slot.rec.pokemon)) continue;
         const ids = [];
+        const names = !hasItemClause && slot.kind === 'item' ? seen.get(slot.rec.pokemon) : null;
+        const wildItem = Boolean(names?.has('#item:*'));
+        const seenEq = !hasItemClause && slot.kind === 'item' && !wildItem ? new Set() : null;
         for (const id of slot.ids) {
           const b = id ? bearing(slot, id, seen) : 0;
           if (b === 2) blocked = true;
-          if (b) ids.push(id);
+          if (b) {
+            if (seenEq && !names?.has(`#item:${id}`)) {
+              const eq = itemEquiv.get(id);
+              if (eq !== undefined) {
+                if (seenEq.has(eq)) continue;
+                seenEq.add(eq);
+              }
+            }
+            ids.push(id);
+          }
         }
         if (ids.length) bear.push({ slot, ids: ['', ...ids] });
       }
