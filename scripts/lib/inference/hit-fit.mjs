@@ -341,8 +341,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.heal = function (amount, ...args) {
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
-          const [source] = args;
+          const [source, effect] = args;
           rememberHeal(amount, false, source?.side && `${source.side.id} ${source.name}`);
+          if (effect?.heal && effect === b.activeMove) healed.get(b.log.length).fraction = effect.heal;
           return heal.call(this, amount, ...args);
         };
         mon.transformInto = function (other, ...args) {
@@ -435,6 +436,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     }
     // Between two hits a Pokemon gains and loses known shares of its maximum, so
     // every HP printed there narrows the one behind all of them.
+    // Asked for later too, when this battle has been cleared away.
+    const { format, dex, p1: { team: [{ species }] } } = stream.battle;
+    const cutting = kind => halves[kind] ??= cutsIn({ format, dex, species })[kind];
     const latest = new Map();
     for (const line of lines) {
       const last = latest.get(line.who), max = line.max || last?.max;
@@ -459,7 +463,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
       const stepOf = (max, by, ...rest) => raisedStep(line.healed?.raised, max, by, ...rest);
-      if (!apart) line.stay.steps.push(stepOf(max, line.now - last.now, ...(line.kind === '-heal' && !/\[from\]/.test(log[line.at]) ? [undefined, true] : [portions.get(line.at - 1)])));
+      if (!apart) {
+        // A move can heal its partner as well as itself. Use the share
+        // and rounding of the simulator's move effect on each recipient.
+        const fraction = heal?.fraction;
+        const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
+        const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? undefined : portions.get(line.at - 1);
+        line.stay.steps.push(stepOf(max, line.now - last.now, exact, fraction ? cutting('heal') : direct));
+      }
       line.step = line.stay.steps.length;
       line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
@@ -586,9 +597,6 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const holders = new Map([...owners].map(([mon, slot]) => [`${mon.side.id} ${mon.name}`, slot]));
     // Half of an even hit is the same however a half is cut. Another drain or recoil says how
     // it is, also one of another trial.
-    // Asked for later too, when this battle has been cleared away.
-    const { format, dex, p1: { team: [{ species }] } } = stream.battle;
-    const cutting = sign => halves[sign] ??= cutsIn({ format, dex, species })[sign];
     const partOf = (line, hit, gained) => line.healed?.dealt || (line.reversed || gained ? hit.drain : hit.recoil);
     const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(line.reversed ? 1 : sign));
     for (const { by, healed, shared, left, reversed, now } of lines) {
@@ -954,7 +962,7 @@ function simplest(from, to) {
 // The ways a share is cut to a whole number: down, or to the nearest with a half either way.
 const CUTS = [Math.floor, x => Math.floor(x + 0.5), x => Math.ceil(x - 0.5)];
 
-// The ways left to cut a drain (1) and a recoil (-1) in the generation of a battle: Showdown
+// The ways left to cut a drain (1), a recoil (-1) and a move's heal. Showdown
 // is asked once what hits of a few amounts give, on Pokemon with nothing to change them.
 const CUTS_OF = new Map();
 function cutsIn({ format, dex, species }) {
@@ -971,6 +979,13 @@ function cutsIn({ format, dex, species }) {
         model.spreadDamage([amount], [target], source, move({ drain }));
         return given;
       };
+      const healed = (amount, heal) => {
+        target.hp = 1;
+        target.baseMaxhp = target.maxhp = amount;
+        model.heal = n => { given = n; return n; };
+        model.actions.runMoveEffects([undefined], [target], source, move({ heal }), { heal });
+        return given;
+      };
       const recoiled = (amount, recoil) => {
         const { damage } = model;
         model.damage = amount => { given = amount; };
@@ -982,7 +997,7 @@ function cutsIn({ format, dex, species }) {
           [3, 5, 6, 7, 9].every(amount => ask(amount, [part, of]) === cut(amount * part / of))));
         return fit.length ? fit : CUTS;
       };
-      CUTS_OF.set(dex.currentMod, { [-1]: left(recoiled), 1: left(drained) });
+      CUTS_OF.set(dex.currentMod, { [-1]: left(recoiled), 1: left(drained), heal: left(healed) });
     } finally { model.destroy(); }
   }
   return CUTS_OF.get(dex.currentMod);

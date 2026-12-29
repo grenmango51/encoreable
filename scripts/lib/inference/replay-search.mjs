@@ -2938,14 +2938,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const replayed = await test(trial.sets, trial, 'redraw');
         if (replayed && better(replayed.score, trial.score)) trial = replayed;
       }
-      // An item that fits a hit or the loss of a guessed low-priority
-      // move can change an earlier order. Keep the edit and refit Speed.
+      // Dropping a late guessed move can also undo an earlier order.
       const shorter = patch.moves && patch.moves.length < base.sets[slot.s][slot.i].moves.length;
-      if (trial && base === best && !other && (shorter && behind(trial) || patch.item && hitItems.get(slot)?.includes(patch.item)) &&
-          !trial.built.report.complete && actorsOf(difference(trial)).includes(slot)) {
-        const paced = await placed({ trial, moved: [`${slot.side}:${slot.i}:${shorter ? 'moves' : 'item'}`] });
-        if (paced && !further()) await solveHits(paced.trial);
-        if (further()) return true;
+      if (trial && (shorter || patch.item) && base === best && !other && !trial.built.report.complete) {
+        // A damage item can put its holder behind the target. Removing
+        // an unexpected transfer can also uncover a race between two
+        // other actors. Fit each newly exposed order once.
+        const otherDiff = difference(trial);
+        const raced = actorsOf(otherDiff);
+        if (raced.includes(slot) && (shorter && behind(trial) || patch.item && hitItems.get(slot)?.includes(patch.item)) ||
+            patch.item && got[1] === '-item' && raced.length && level(trial.score, best.score) &&
+            !turned.some(t => difference(t.trial).actual === otherDiff.actual)) {
+          const paced = await placed({ trial, moved: [`${slot.side}:${slot.i}:${shorter ? 'moves' : 'item'}`] });
+          if (paced && !further()) await solveHits(paced.trial);
+          if (further()) return true;
+        }
       }
       if (tiedOrders && trial && !done() && trial.score[0] < base.score[0]) {
         const pins = rejoinPins(base.built, trial.built);
@@ -6331,19 +6338,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // can leave it too few points to survive a later hit.
             if (start === best && !round && !health && !paced) {
               const hit = read.hits.find(hit => hit.key === `${d.turn}|${d.index}`), hurt = hit?.target;
-              const attacker = hit?.raises?.slot;
               // The comparison can be the line that failed. In that case
               // a hit can give way before the order does on a faster spread.
               const highest = read.turned?.first?.stat === 'spe' && read.turned.slot;
-              const ranked = attacker && read.ranks.some(rank => rank.slot === attacker && rank.first.stat === 'spe' &&
-                rank.others.some(other => other.stat === hit.raises.stat));
+              // Raising this defence can mean an earlier attacker also
+              // needs more power to reproduce its hit on the same target.
+              const ranked = new Set();
+              if (hit) for (const rank of read.ranks) {
+                if (rank.slot && rank.first.stat === 'spe' && read.hits.some(h => h.raises?.slot === rank.slot &&
+                    (h === hit || hurt && h.target === hurt && h.against?.stat === hit.against?.stat) &&
+                    rank.others.some(r => r.stat === h.raises.stat))) ranked.add(rank.slot);
+              }
               for (const { fast, slow: { slot } } of read.paces) {
                 if (hurt && fast.slot === hurt && slot?.items.length && !slot.pinned &&
                     validator.dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) tryPaceItem(slot, '');
                 // An announced highest Speed also caps the attack that
                 // fits below it. An earlier faster rival can hold the
                 // item that leaves room for both to rise.
-                if ((ranked && slot === attacker || highest && highest === slot) && fast.slot?.items.length && !fast.slot.pinned) {
+                if ((ranked.has(slot) || highest && highest === slot) && fast.slot?.items.length && !fast.slot.pinned) {
                   for (const [, item] of paceChanges(fast.slot, 1, trial.sets)) tryPaceItem(fast.slot, item);
                 }
               }
@@ -7219,14 +7231,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
       // A type immunity can also be the reason a spread move skipped
       // a recipient. Ask Showdown with other items at the original check.
-      // Groundedness also matters for hazards and reads the item directly.
-      const onEntry = want[1] === '-activate' ? want[3]?.replace(/^move: /, '') :
-        want[1] === '-damage' && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
-      const effect = onEntry && validator.dex.conditions.get(onEntry);
-      const entrant = effect?.onSwitchIn && shownBy(want[2]);
+      // Entry hazards and terrain can read the holder's item
+      // directly when checking groundedness.
+      const conditionName = want[1] === '-activate' ? want[3]?.replace(/^move: /, '') :
+        ['-damage', '-heal'].includes(want[1]) && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
+      const effect = conditionName && validator.dex.conditions.get(conditionName);
+      const affected = (effect?.onSwitchIn || effect?.effectType === 'Terrain' && effect.onResidual) && shownBy(want[2]);
       const immune = got[1] === '-immune' && got[2] === want[2] && want[1] !== got[1] && shownBy(got[2]);
       const move = immune ? turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|')[3] : want[3];
-      const target = entrant || immune;
+      const target = affected || immune;
       for (const slot of target ? [target] : spreadParticipants(diff, turns, slots)) {
         if (slot.pinned || !slot.items.length) continue;
         let items;
@@ -7234,12 +7247,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const side = b.sides[slot.s], mon = side.pokemon.find(p => p.set === side.team[slot.i]);
           if (!mon) return;
           const { isGrounded, runImmunity } = mon;
-          const probing = () => b.turn === diff.turn && (entrant ? b.effect?.id === effect.id : b.activeMove?.name === move);
+          const probing = () => b.turn === diff.turn && (affected ? b.effect?.id === effect.id : b.activeMove?.name === move);
           const changed = (ask, now, names) => {
             const answers = withEach(b, mon, names, ask);
             items = names.filter((_, i) => answers[i] !== now);
           };
-          if (!entrant) mon.runImmunity = function (source, message) {
+          if (!affected) mon.runImmunity = function (source, message) {
             const hit = runImmunity.call(this, source, message);
             if (!hit && !items?.length && probing()) {
               // A constant false handler is still a handler.
@@ -7260,7 +7273,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // A guessed item can prevent a hazard without changing
         // groundedness. On simultaneous entry the hazard can also
         // need to run before the other announcement.
-        if (entrant && !items?.includes('') && best.sets[slot.s][slot.i].item && arriving(diff)) items = ['', ...(items || [])];
+        if (affected && !items?.includes('') && best.sets[slot.s][slot.i].item && arriving(diff)) items = ['', ...(items || [])];
         for (const item of items || []) {
           if (done()) break experiments;
           const trial = await test(replace(best.sets, slot, { item }), best);
@@ -7269,6 +7282,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Restoring the targets can displace an item that
           // accounted for an earlier hit. Refit it with the new item.
           if (!further() && readable(trial)) await solveHits(trial);
+          // Restoring a missing end-of-turn effect can put it ahead of another.
+          if (!further() && closing(difference(trial)) && await tryOrder(trial)) break experiments;
           if (!further() && (arriving(difference(trial)) || actorsOf(difference(trial)).includes(slot))) await placed({ trial, moved: [] });
           if (further()) break experiments;
         }
