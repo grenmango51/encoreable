@@ -268,7 +268,7 @@ const HEAL_CALL_HANDLERS = new WeakMap();
 // The entire body must be behind one truthy field of the move.
 // Recheck the field at the simulator's callback, after preparation.
 const FIELD_GUARD_RE = /^(?:onModifyMove\(|onBasePower\(\w+,\s*\w+,\s*\w+,\s*)(\w+)\)\s*\{\s*if\s*\(\s*\1\.(?:(\w+)|flags\[['"](\w+)['"]\])\s*\)\s*(?:\{[^{}]*\}|delete \1\.[^;{}]+;)\s*\}$/;
-const MOVE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.(type|category)\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+const MOVE_GUARD_RE = /^on(?:SourceModifyDamage|BasePower|ModifyAtk|ModifySpA)\(\w+,\s*\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\??\.(type|category)\s*===\s*['"](\w+)['"](?:\s*&&[^|{};?]+)?\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const EMPTY_STATE_GUARD_RE = /^on\w+\([^)]*\)\s*\{\s*if\s*\(\s*this\.effectState\.(\w+)\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
 const STATEFUL_RE = /\b(?:effectState|abilityState|itemState)(?!\.target\b)/;
 const SETS_FLAG_RE = /^\s*onDamage\s*\(\s*\w+\s*,\s*(\w+)(?:\s*,\s*\w+)*\s*\)\s*\{\s*\1\.(?:abilityState|itemState)\.\w+\s*=\s*(?:true|false)\s*;?\s*\}$/;
@@ -6625,7 +6625,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // the order matter, even if the answer does not.
   function isolatedListeners(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
-    const types = new Map(['onSourceModifyDamage', 'onBasePower', 'onModifyCritRatio', 'onModifyMove']
+    const types = new Map(['onSourceModifyDamage', 'onBasePower', 'onModifyCritRatio', 'onModifyMove', 'onModifyAtk', 'onModifySpA']
       .map(name => [name, new Set()]));
     const observe = (name, move) => {
       const seen = types.get(name);
@@ -6642,6 +6642,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
       const name = event === 'ModifyDamage' ? 'onSourceModifyDamage' : event === 'BasePower' ? 'onBasePower' :
+        event === 'ModifyAtk' || event === 'ModifySpA' ? 'on' + event :
         event === 'ModifyMove' && amount === move ? 'onModifyMove' :
         event === 'ModifyCritRatio' && typeof move?.willCrit === 'boolean' ? 'onModifyCritRatio' : null;
       if (!name || fastExit || (event !== 'ModifyMove' && typeof amount !== 'number') || typeof move?.type !== 'string' || (onEffect && name !== 'onBasePower' && move['on' + event] !== undefined)) {
@@ -6783,7 +6784,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               : other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item));
             if (!other || distinct) {
               if (other?.effectHolder === battle.field || other?.effect.effectType === 'Move') count('EV isolated field or move listeners');
-              if (guard.field !== 'type') discount?.add(id);
+              // Earlier generations can apply a type-specific item
+              // at the stat event instead of the power event.
+              const stat = name === 'onModifyAtk' || name === 'onModifySpA';
+              if (stat) count('EV inactive stat listeners');
+              if (stat || guard.field !== 'type') discount?.add(id);
               if (field) count('EV inactive move fields');
               return 0;
             }
