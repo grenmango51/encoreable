@@ -7215,6 +7215,41 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (slot && !slot.pinned && slot.items.includes(named) && best.sets[slot.s][slot.i].item !== named &&
             await fitItem(slot, named)) break experiments;
       }
+      // An item suggested by a lasting effect may have been replaced
+      // to power a later hit. Keep the item and refit the recipient's
+      // defence with one set of rolls for all the hits it took.
+      if (training.evs && /^\|-(?:weather\|none|fieldend|sideend)\b/.test(diff.actual)) {
+        for (const by of slots) {
+          const set = best.sets[by.s][by.i];
+          for (const item of set.boxes?.assumedItems || []) {
+            if (by.pinned || !item || set.item === item || !by.items.includes(item)) continue;
+            const trial = await test(replace(best.sets, by, { item }), best);
+            if (!trial) continue;
+            if (better(trial.score, next.score)) next = trial;
+            if (further()) break experiments;
+            if (!Number.isFinite(trial.score[2])) continue;
+            const d = difference(trial), read = await hitsOf(trial, d), last = read.lines.at(-1);
+            const defence = last?.hit?.reads[1], slot = defence?.slot;
+            if (!slot || slot.pinned || last.hit.reads[0]?.slot !== by) continue;
+            const lines = read.lines.filter(line => line.slot === slot), model = new Battle({ formatid });
+            try {
+              const target = trial.sets[slot.s][slot.i], { stat, value } = defence;
+              const natures = options.sets[slot.s][slot.i].nature ? [target.nature] : model.dex.natures.all().map(n => n.name);
+              const free = unread(slot, diff);
+              let tried = 0;
+              for (let i = 1; i <= 48 && !done(); i++) {
+                const patch = heldSpread(model, target, stat, value - i, natures, training, free);
+                if (!patch) continue;
+                const again = await testFit(model, { lines, jointRolls: true }, trial, replace(trial.sets, slot, patch), 'rolls');
+                if (!again) continue;
+                if (better(again.score, next.score)) next = again;
+                if (further()) break experiments;
+                if (++tried >= 4) break;
+              }
+            } finally { model.destroy(); }
+          }
+        }
+      }
       // A silent transfer can leave an item unavailable for a later
       // removal or exchange. An unexpected transfer can also take
       // away an item suggested by a later effect. Try occupying the
