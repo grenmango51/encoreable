@@ -6319,9 +6319,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // direction. Fit that transfer with both targets of the drain.
       const returned = last?.transfer && read.lines.findLast(line =>
         line.who === last.gift.who && line.shared?.dealt?.who === last.who);
-      const dealt = returned ? last.gift : spent ? last.left : shared?.dealt;
+      // A later hit can miss before its recoil is even printed.
+      // Keep the earlier rolls on the same pair while changing
+      // the recipient's defence or the attacker's stat.
+      const direct = !spent && !shared && !returned && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
+      const source = direct && read.lines.findLast(line => line.slot === direct && line.shared?.dealt?.slot === last.slot);
+      const dealt = returned ? last.gift : spent ? last.left : source ? last : shared?.dealt;
       if (!dealt?.who || !last.slot) return;
-      const holders = new Map([[last.who, last], [dealt.who, dealt]]);
+      const holder = source || last;
+      const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);
       if (spent || returned) {
         if (spent) holders.set(spent.who, spent);
         const end = returned ? last.gift : last;
@@ -6334,7 +6340,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
-      const prior = spent || returned || read.lines.findLast(line => line.slot === last.slot &&
+      const prior = source || spent || returned || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
       if (!prior?.who && !moreDonors) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
@@ -6348,7 +6354,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (trial && ++trials >= 3) break;
         }
       };
-      for (const { slot, who } of holders.values()) {
+      if (!source) for (const { slot, who } of holders.values()) {
         if (!slot || slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
@@ -6402,7 +6408,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Either direction can be off by one. The return hit can
       // leave too little HP for the next recoil or recovery.
       const reply = lines.findLast(line => line.who === dealt.who && line.shared?.dealt?.who === last.who);
-      for (const input of (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || [])) {
+      const inputs = source ? dealt.hit.reads.toReversed() : (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || []);
+      for (const input of inputs) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         // An uninvested attack can already have its lowest IV.
