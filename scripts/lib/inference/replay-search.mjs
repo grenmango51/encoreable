@@ -6350,12 +6350,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // direction. Fit that transfer with both targets of the drain.
       const returned = last?.transfer && read.lines.findLast(line =>
         line.who === last.gift.who && line.shared?.dealt?.who === last.who);
-      // A later hit can miss before its recoil is even printed.
-      // Keep the earlier rolls on the same pair while changing
-      // the recipient's defence or the attacker's stat.
-      const direct = !spent && !shared && !returned && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
-      const source = direct && read.lines.findLast(line => line.slot === direct && line.shared?.dealt?.slot === last.slot);
-      const dealt = returned ? last.gift : spent ? last.left : source ? last : shared?.dealt;
+      // The hit can miss before recoil is printed, or agree until
+      // the recipient heals again. Keep the rolls on both histories.
+      const strike = last?.hit ? last : last?.step && read.lines.findLast(line =>
+        line.slot === last.slot && (line.hit || line.shared || line.now === line.max));
+      const direct = !spent && !shared && !returned && strike?.hit?.roll &&
+        (strike === last ? strike.last?.now === strike.max : strike.turn < last.turn) && strike.hit.reads[0]?.slot;
+      const source = direct && read.lines.findLast(line => line.slot === direct &&
+        (strike === last ? line.shared?.dealt?.slot === last.slot : line.shared?.dealt === strike));
+      const dealt = returned ? last.gift : spent ? last.left : source ? strike : shared?.dealt;
       if (!dealt?.who || !last.slot) return;
       const holder = source || last;
       const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);

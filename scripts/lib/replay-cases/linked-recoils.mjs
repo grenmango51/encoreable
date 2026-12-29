@@ -61,12 +61,24 @@ export default async ({ played, searchReplay }) => {
   ], ['move 1', 'move 1'], [...Array(15).fill(['move 1', 'move 2']), ['move 1', 'move 1']], 0, '1,2,3,10');
   for (const set of healed.sets.flat()) set.level = 100;
   healed.sets[0][0].evs.def = 188;
-  clearCensus();
-  const start = await searchReplay({ ...healed, known: [false, false] }, null, { opening: 1 });
-  assert.equal(start.built.report.diffs[0].turn, 17);
-  assert.match(start.built.report.diffs[0].expected, /-damage\|p1a: Skarmory/);
-  const { built, work } = await start.more(() => true);
-  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
-  assert(work.rebuilds <= 4, String(work.rebuilds));
-  assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
+  // The damage, recoil and first recovery can all agree. The
+  // second recovery reveals that the hit left one HP too many.
+  const later = played('gen3ou', [
+    [{ species: 'Celebi', ability: 'Natural Cure', item: 'Leftovers', nature: 'Impish',
+      moves: ['Calm Mind'], evs: { hp: 252, def: 104 } }],
+    [healed.sets[1][0]],
+  ], ['move 1', 'move 2'], [...Array(14).fill(['move 1', 'move 2']), ['move 1', 'move 1'],
+    ['move 1', 'move 2'], ['move 1', 'move 2']], 0, '1,2,3,1');
+  for (const set of later.sets.flat()) set.level = 100;
+  later.sets[0][0].evs.def = 96;
+  for (const [game, line, limit] of [[healed, /-damage\|p1a: Skarmory/, 4], [later, /-heal\|p1a: Celebi\|87\/100/, 3]]) {
+    clearCensus();
+    const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
+    assert.equal(start.built.report.diffs[0].turn, 17);
+    assert.match(start.built.report.diffs[0].expected, line);
+    const { built, work } = await start.more(() => true);
+    assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+    assert(work.rebuilds <= limit, String(work.rebuilds));
+    assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
+  }
 };
