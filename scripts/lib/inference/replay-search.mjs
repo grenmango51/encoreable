@@ -4583,6 +4583,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return hit?.startsWith('|-damage|') && !tagsOf(hit).from;
     };
     const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
+    // A missing item announcement can follow a hit already matched
+    // without that item. Keep the item while fitting the hit again.
+    const fitItem = async (slot, item, base = best) => {
+      const trial = item && !done() && await test(replace(base.sets, slot, { item }), base);
+      if (!trial) return false;
+      if (better(trial.score, next.score)) next = trial;
+      if (!further() && readable(trial)) await solveHits(trial);
+      return further();
+    };
+    const occupy = async (base, slot, keep) => {
+      if (!slot || slot.pinned || !slot.items.length) return false;
+      const set = base.sets[slot.s][slot.i];
+      if (set.item) return false;
+      const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
+        !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+      return fitItem(slot, item, base);
+    };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
     // what its item or its ability spares it. Without the one it had, the hits before it
     // can need other stats. It can then uncover the same on the next one that move hit, or
@@ -4650,6 +4667,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         spared.push({ by, patch, trial });
       }
       for (const { by, patch, trial } of spared) {
+        // A protective item can be taken on an earlier hit. Keep it
+        // on the donor by filling the recipient's guessed empty slot.
+        const { expected, actual } = difference(trial);
+        if (patch.item && actual?.startsWith('|-item|') && !expected?.startsWith('|-item|') &&
+            shownBy(tagsOf(actual).of) === by && await occupy(trial, shownBy(actual.split('|')[2]), true)) return true;
         // The item that fitted an earlier order may be the one we
         // just replaced. Refit that order with the protection in place.
         let solved = trial;
@@ -7345,15 +7367,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (moves && moves.includes(got[4]) && moves.indexOf(want[4]) > 0 &&
             await tryChange(slot, { moves: [want[4], ...moves.filter(m => m !== want[4])] })) break experiments;
       }
-      // A missing item announcement can follow a hit already matched
-      // without that item. Keep the item while fitting the hit again.
-      const fitItem = async (slot, item) => {
-        const trial = item && !done() && await test(replace(best.sets, slot, { item }), best);
-        if (!trial) return false;
-        if (better(trial.score, next.score)) next = trial;
-        if (!further() && readable(trial)) await solveHits(trial);
-        return further();
-      };
       const source = tagsOf(String(diff.expected));
       const named = /^item: (.+)$/.exec(source.from)?.[1];
       if (named) {
@@ -7401,14 +7414,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const donor = got[1] === '-item' && want[1] !== '-item' && shownBy(tagsOf(diff.actual).of);
       const keep = donor && best.sets[donor.s][donor.i].boxes?.assumedItems?.includes(got[3]);
       const recipients = missing ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
-      for (const slot of recipients) {
-        if (!slot || slot.pinned || !slot.items.length) continue;
-        const set = best.sets[slot.s][slot.i];
-        if (set.item) continue;
-        const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
-          !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
-        if (await fitItem(slot, item)) break experiments;
-      }
+      for (const slot of recipients) if (await occupy(best, slot, keep)) break experiments;
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
