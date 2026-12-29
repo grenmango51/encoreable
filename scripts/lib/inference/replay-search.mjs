@@ -6989,6 +6989,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // A repeated hit can need an earlier roll to fit the last
+      // display. Try those dice before changing the teams.
+      if (guided && want[1] === '-damage' && !tagsOf(diff.expected).from && Number.isFinite(best.score[2]) &&
+          turns.slice(0, diff.turn).filter(lines => lines.some(l => l.startsWith(`|-damage|${want[2]}|`))).length >= 2) {
+        await otherRolls(best, trial => {
+          if (better(trial.score, next.score)) next = trial;
+          return further();
+        });
+        if (further() || done()) break experiments;
+      }
       if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
