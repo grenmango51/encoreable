@@ -3237,6 +3237,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // A guessed item can lock the user to a different move. Even a
+    // later Struggle can suggest a lock that hides this earlier choice.
+    const trySelectable = async (base, slot, moves) => {
+      if (await tryChange(slot, { moves }, base)) return true;
+      const item = base.sets[slot.s][slot.i].item;
+      return slot.items.length && validator.dex.items.get(item).isChoice && tryChange(slot, { moves, item: '' }, base);
+    };
     const tryPriority = async (base, slot, later, line) => {
       if (!slot || slot.pinned) return false;
       const set = base.sets[slot.s][slot.i];
@@ -3264,13 +3271,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else if (move.name !== refused && !has.includes(at.join()) && !kinds.has(key) &&
           (later ? Math.min(...at) < Math.max(...known) : Math.max(...at) > Math.min(...known))) kinds.set(key, move);
       }
-      const locked = slot.items.length && validator.dex.items.get(set.item).isChoice;
       for (const move of kinds.values()) {
-        const moves = [...required, move.name];
-        if (await tryChange(slot, { moves }, base)) return true;
-        // A guessed item can lock the user to a different move. A
-        // new priority alone will not change what the simulator offers.
-        if (locked && await tryChange(slot, { moves, item: '' }, base)) return true;
+        if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
       // The move that replaced this choice still had to precede it.
@@ -5594,7 +5596,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (struggled && !refused.pinned && own.length < 4) {
           const pool = [...replayMovePool(dex, formatid, dex.species.get(current.species).id)].map(id => dex.moves.get(id))
             .filter(move => attacks(move) && !move.priority && !move.flags.charge && !current.moves.includes(move.name));
-          for (const { name } of pool.slice(0, 2)) if (await tryChange(refused, { moves: [...own, name] })) return true;
+          for (const { name } of pool.slice(0, 2)) if (await trySelectable(best, refused, [...own, name])) return true;
         }
         // One that left while something held it there got out by an item (Shed Shell), or was
         // held by an ability only guessed for a foe (Shadow Tag, Arena Trap).
