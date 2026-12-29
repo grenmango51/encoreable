@@ -6095,10 +6095,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (slot.pinned || slot.max) return [{}];
         const set = start.sets[slot.s][slot.i], missed = read.missedHP(who);
         const wrong = unshownBy(formatid, set, shares, slot, turns);
+        // A new maximum can undo a hit from well before the Substitute.
+        // Fit that holder's earlier rolls separately before pairing maxima.
+        const lines = !giver && read.lines.filter(line => line !== last && line.slot === slot);
+        const guard = lines && lines.findLast(line => line.hit?.reads[1]?.slot === slot)?.hit.reads[1];
+        const refit = patch => {
+          if (!guard || !patch.evs) return patch;
+          const fits = change => rollsFor(model, { lines, jointRolls: true }, start.built.dice,
+            replace(start.sets, slot, change), start.sets, training);
+          if (fits(patch)) return patch;
+          const { stat } = guard;
+          const values = Array.from({ length: 17 }, (_, n) => Math.min(n * 16, training.cap))
+            .sort((a, b) => Math.abs(a - patch.evs[stat]) - Math.abs(b - patch.evs[stat]));
+          for (const value of values) {
+            const evs = invest(patch.evs, stat, value, training.budget, undefined, 'hp');
+            if (fits({ ...patch, evs })) return { ...patch, evs };
+          }
+          return patch;
+        };
         return [{}, ...nearbyHp(formatid, set, training, Infinity)].filter(patch => {
           const max = fullHp({ ...set, ...patch });
           return !missed(max) && !wrong(max);
-        }).slice(0, 6);
+        }).slice(0, 6).map(refit);
       };
       // Even the first hit can need another maximum on the maker.
       // It must leave the Substitute up while giving enough recoil.
