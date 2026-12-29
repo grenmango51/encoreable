@@ -384,6 +384,7 @@ function onReceipt(out, lines, end, holder, item) {
   }
   return out[start - 1]?.startsWith('|-activate|') && out[start - 1].includes(`|${cause}|[of] `) ? at : -1;
 }
+const usedOnBoost = line => /^\|-(?:enditem|ability(?=\|[^|]*\|Opportunist\|boost$))\|([^|]*)\|([^|]*)(?:\|boost)?$/.exec(line);
 function waited(lines) {
   const waiting = WAITING.filter(({ since }) => playedBefore(lines, since));
   if (!waiting.length) return lines;
@@ -401,7 +402,10 @@ function waited(lines) {
     return held.splice(0).flatMap(({ told }) => told);
   };
   for (let i = 0; i < lines.length; i++) {
-    const [, holder, item] = /^\|-(?:enditem|ability(?=\|[^|]*\|Opportunist\|boost$))\|([^|]*)\|([^|]*)(?:\|boost)?$/.exec(lines[i]) || [], use = waiting.find(use => use.item === item);
+    const [, holder, item] = usedOnBoost(lines[i]) || [];
+    // An entry cure can still precede a copy that already waited in
+    // this version. Order them together by their current priorities.
+    const use = (entered && held.length ? WAITING : waiting).find(use => use.item === item);
     // Since 7bb2fd186 simultaneous updates on one holder put the
     // ability's change of forme and its cost before the item's cure.
     if (item && lines[i + 1]?.startsWith(`|-end|${holder}|`) && lines[i + 2]?.startsWith(`|detailschange|${holder}|`) &&
@@ -446,7 +450,7 @@ function waited(lines) {
       // One picked up as the turn ended was used after the last of that, and is now a part of it.
       const ending = out.lastIndexOf('|upkeep');
       if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
-      else held.push({ after: waiting.indexOf(use), item, holder, told });
+      else held.push({ after: WAITING.indexOf(use), item, holder, told });
       continue;
     }
     // An item now used after entry is still there for Frisk. When
@@ -893,8 +897,12 @@ function givenFirst(lines) {
     // A reaction to the first ability (for example a stat drop)
     // is not a second start, even if it announces the other ability.
     if (!user || two && !Dex.abilities.get(two).onStart) continue;
-    // An Eject Pack waits for both of them, and so does a White Herb.
-    let end = from(lines, i + 1, l => l.startsWith('|-') && !OVER.test(l) && !/^\|-enditem\|[^|]*\|(?:Eject Pack|White Herb)$/.test(l));
+    // Items and abilities waiting for the move follow both starts.
+    let end = from(lines, i + 1, l => {
+      if (!l.startsWith('|-') || OVER.test(l)) return false;
+      const item = usedOnBoost(l)?.[2];
+      return !item || !WAITING.some(use => use.item === item);
+    });
     const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[end])?.[1];
     if (mover) end = beforeMoving(lines, end, mover);
     // A copy names its holder directly. A blocked drop is part of the other
