@@ -7245,12 +7245,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A missing item announcement can follow a hit already matched
       // without that item. Keep the item while fitting the hit again.
       const fitItem = async (slot, item) => {
-        const trial = item && !done() && await test(replace(best.sets, slot, { item }), best);
+        const trial = item != null && !done() && await test(replace(best.sets, slot, { item }), best);
         if (!trial) return false;
         if (better(trial.score, next.score)) next = trial;
         if (!further() && readable(trial)) await solveHits(trial);
         return further();
       };
+      // An item can reactivate an ability as the holder leaves.
+      // Refit any hits that depended on it without the guessed item.
+      if (want[1] === 'switch' && got[1] === '-activate' && want[2].slice(0, 3) === got[2].slice(0, 3)) {
+        const slot = shownBy(got[2]);
+        if (slot && !slot.pinned && slot.items.length && validator.dex.items.get(best.sets[slot.s][slot.i].item).onEnd &&
+            await fitItem(slot, '')) break experiments;
+      }
       const source = tagsOf(String(diff.expected));
       const named = /^item: (.+)$/.exec(source.from)?.[1];
       if (named) {
