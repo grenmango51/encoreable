@@ -6505,6 +6505,38 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         while (line?.step) line = line.last;
         return line?.hit?.reads[1];
       };
+      // A different maximum also changes the HP left on earlier
+      // targets while the user was still at full health. Carry those
+      // targets into the fit if the replay diverges on one of them.
+      const earlier = equal && read.lines.filter(line => line.equal?.slot === last.slot &&
+        line.equal.now === line.equal.max && !lines.includes(line));
+      const restore = async (trial, sets) => {
+        let together = lines;
+        const tried = new Set();
+        while (!done()) {
+          const d = difference(trial), hit = read.lines.find(line => line.turn === d.turn && line.index === d.index);
+          // The changed maximum can also move an earlier recovery.
+          // In that case adjust the donor that supplied it.
+          if (!hit) break;
+          const target = hit.slot === last.slot || tried.has(hit.slot) ? donorOf(hit) :
+            earlier.find(line => line.slot === hit.slot);
+          if (!target?.slot || target === dealt || tried.has(target.slot)) break;
+          const { slot } = target;
+          tried.add(slot);
+          together = read.lines.filter(line => line.slot === slot || together.includes(line));
+          let restored;
+          for (const patch of [null, ...nearby(target)]) {
+            const both = patch ? replace(sets, slot, patch) : sets;
+            restored = await testFit(model, { lines: together, jointRolls: true }, start, both, 'rolls');
+            if (!restored) continue;
+            if (reach(restored)) return true;
+            if (better(restored.score, trial.score)) { sets = both; break; }
+            if (done()) break;
+          }
+          if (!restored || !better(restored.score, trial.score)) break;
+          trial = restored;
+        }
+      };
       const tryPair = async (slot, patches, from = start.sets) => {
         let trials = 0;
         for (const patch of patches) {
@@ -6512,6 +6544,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const sets = replace(from, slot, patch);
           const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
           if (trial && reach(trial) || done()) return true;
+          if (trial && earlier?.length && await restore(trial, sets)) return true;
           if (trial && ++trials >= (after ? 6 : 3)) break;
         }
       };
@@ -6546,6 +6579,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (await tryPair(last.slot, self) || await tryPair(dealt.slot, donors)) return true;
         for (const patch of self.slice(0, 3)) {
           if (await tryPair(dealt.slot, donors, replace(start.sets, last.slot, patch))) return true;
+        }
+        // A previous share may already disagree at that maximum.
+        // Screen the earlier donor first, then fit the final one.
+        if (equal && prior?.slot && prior.slot !== dealt.slot) {
+          const prefix = { lines: lines.slice(0, lines.indexOf(dealt)), jointRolls: true };
+          for (const patch of self.slice(0, 3)) {
+            const base = replace(start.sets, last.slot, patch);
+            for (const change of nearby(prior)) {
+              if (done()) return false;
+              const both = replace(base, prior.slot, change);
+              if (!rollsFor(model, prefix, start.built.dice, both, start.sets, training)) continue;
+              if (await tryPair(dealt.slot, [{}, ...donors], both)) return true;
+              break;
+            }
+          }
         }
         return false;
       }
