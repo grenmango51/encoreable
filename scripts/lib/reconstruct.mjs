@@ -198,7 +198,7 @@ function publishedMoves(lines) {
       else if (lines.includes('|gametype|singles') && identSide(user) !== identSide(who)) {
         // A direct effect identifies the target. For an effect
         // on the opposing side, only one slot can represent it.
-        const direct = target === 'normal' && /^\|-(?:damage|sethp|start|unboost)\|/.test(next) && next.split('|')[2] === who;
+        const direct = target === 'normal' && /^\|-(?:damage|sethp|start|unboost|supereffective|resisted|crit)\|/.test(next) && next.split('|')[2] === who;
         const side = target === 'foeSide' && next.startsWith(`|-sidestart|${identSide(who)}: `);
         if (direct || side) lines[last] = `|move|${user}|${move}|${who}`;
       }

@@ -59,7 +59,7 @@ export default async ({ played, searchReplay }) => {
 
   // A later failure can hide the target of an earlier successful
   // move. A hit can also be followed by an immune release.
-  for (const move of ['Taunt', 'Stealth Rock', 'Pain Split', 'Night Shade']) {
+  for (const move of ['Taunt', 'Stealth Rock', 'Pain Split', 'Night Shade', 'Sludge Bomb']) {
     const user = move === 'Stealth Rock' ? { species: 'Mew', ability: 'Synchronize' } :
       { species: 'Gengar', ability: 'Cursed Body' };
     const actions = [['team 1', 'team 1'], ['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1']];
