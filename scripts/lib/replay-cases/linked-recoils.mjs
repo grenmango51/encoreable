@@ -50,4 +50,23 @@ export default async ({ played, searchReplay }) => {
   for (const set of slow.sets.flat()) set.level = 100;
   Object.assign(slow.sets[0][0], { nature: '', ivs: { atk: 0 } });
   await check({ ...slow, battleDate: '2026-12-07' }, 4);
+
+  // The target has healed to full. Fitting the next hit with a
+  // different defence needs another first roll for the same recoil.
+  const healed = played('gen3ou', [
+    [{ species: 'Skarmory', ability: 'Keen Eye', item: 'Leftovers', moves: ['Spikes'],
+      nature: 'Impish', evs: { hp: 252, def: 156 } }],
+    [{ species: 'Jirachi', ability: 'Serene Grace', nature: 'Adamant', moves: ['Double-Edge', 'Calm Mind'],
+      evs: { hp: 252, atk: 252 } }],
+  ], ['move 1', 'move 1'], [...Array(15).fill(['move 1', 'move 2']), ['move 1', 'move 1']], 0, '1,2,3,10');
+  for (const set of healed.sets.flat()) set.level = 100;
+  healed.sets[0][0].evs.def = 188;
+  clearCensus();
+  const start = await searchReplay({ ...healed, known: [false, false] }, null, { opening: 1 });
+  assert.equal(start.built.report.diffs[0].turn, 17);
+  assert.match(start.built.report.diffs[0].expected, /-damage\|p1a: Skarmory/);
+  const { built, work } = await start.more(() => true);
+  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  assert(work.rebuilds <= 4, String(work.rebuilds));
+  assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
 };
