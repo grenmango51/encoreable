@@ -3032,7 +3032,9 @@ function originClasses(validator, name) {
   const { dex } = validator;
   const species = dex.species.get(name);
   if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.prevo || species.battleOnly ||
-      species.gen < 6 || species.changesFrom || species.name !== species.baseSpecies) return;
+      species.changesFrom || species.requiredItem || species.requiredItems || species.requiredAbility) return;
+  // Use the source generations of the format itself. Its validator
+  // can allow earlier origins for the same species in National Dex.
   const accepts = n => {
     const set = { species: name, moves: [], level: 100, shiny: false, evs: TeamValidator.fillStats({ hp: 4 }, 0),
       ivs: statsWith((s, j) => n & bit(j) ? 31 : 0) };
