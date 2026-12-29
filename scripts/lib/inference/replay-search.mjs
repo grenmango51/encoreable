@@ -4979,10 +4979,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A later recovery can separate maxima that agreed on
       // both the hit and its share.
       if (want[1] === '-heal' && Number.isFinite(best.score[2]) && !done() &&
-          lines.slice(0, diff.index).some(line => line.startsWith('|faint|') ||
-            line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).of)) {
+          (tagsOf(diff.expected).of || lines.slice(0, diff.index).some(line => line.startsWith('|faint|') ||
+            line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).of))) {
         const read = await hitsOf(best, diff), end = read.lines.at(-1);
-        if (end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
+        if (end?.shared?.dealt?.equal || end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
           await solveHits(best);
           if (further() || done()) return true;
         }
@@ -6350,7 +6350,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // both the damage shown and the HP the attacker carried on.
       const prior = spent || returned || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
-      const equal = end.step && sharedEarlier(read.lines, end);
+      const equal = end.shared?.dealt?.equal || end.step && sharedEarlier(read.lines, end);
       if (!prior?.who && !after && !equal) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
       const tryPair = async (slot, patches, from = start.sets) => {
@@ -6381,7 +6381,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const donors = nearby(dealt, Infinity), self = nearby(last);
         // The earlier equality can require a large simultaneous
         // change. Start at the far end of the compatible interval.
-        if (equal) donors.reverse();
+        if (equal && end.step) donors.reverse();
         if (await tryPair(last.slot, self) || await tryPair(dealt.slot, donors)) return true;
         for (const patch of self.slice(0, 3)) {
           if (await tryPair(dealt.slot, donors, replace(start.sets, last.slot, patch))) return true;

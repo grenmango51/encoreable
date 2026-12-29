@@ -651,12 +651,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // that whole number on both histories. An earlier roll on the
         // user can change it without changing any of the user's displays.
         let exact;
-        if (own && seen?.shown && line.shown && !seen.held && !line.held && seen.who !== line.who &&
+        if (own && seen?.shown && line.shown && !line.held && seen.who !== line.who &&
             seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
           line.equal = seen;
           // A full bar fixes the user's HP at its maximum. The ordinary
           // ratio fit already has that value, with no roll to reconsider.
-          if (seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
+          if (!seen.held && seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
             room: max => wholes(line, max), amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
             return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
@@ -1209,7 +1209,13 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     // changes can both vary while the earlier displays stay put.
     const previous = line.equal || lines[i - 1];
     if (line.equal) {
-      paired.set(line, { other: previous, amounts: (a, b) => [[b, b]] });
+      // A recovery can read the amount lost when the two HP values
+      // met. Use the same two integers for the hit and its share.
+      const gain = lines[i + 1];
+      if (gain?.shared?.dealt === line && gain.last === previous && gain.part) {
+        paired.set(line, { other: gain, amounts: (a, b) => a > b ?
+          [gain.part(a - b)].flat().map(x => [b, b + x]) : [] });
+      } else paired.set(line, { other: previous, amounts: (a, b) => [[b, b]] });
     } else if (ofRest && left === previous && left.who !== who) {
       paired.set(left, { other: line, amounts: (a, b) => a === left.last.now ? [[left.now, b + line.by]] :
         ofRest.sharesOf(a).map(x => [left.now, b + Math.sign(line.by) * x]) });
