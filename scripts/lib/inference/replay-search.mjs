@@ -1151,6 +1151,8 @@ export function withoutAttackingItems(trial, hits, maxima) {
   if (sources.length > 1) return { ...withItems(trial, sources, ''), sources };
 }
 
+const remembersMoves = item => item.onStart && item.condition?.onTryMove;
+
 // The same for each of its hits, up to a turn or in that one alone.
 export async function itemTimes(trial, slot, items, turn, wanted) {
   const asked = { slot, field: 'item', names: [...items] };
@@ -1189,7 +1191,7 @@ async function timesOf(trial, asked, turn, wanted) {
         if (field === 'item' && mon === source && id && previous === id && !asked[k].history) {
           asked[k].history = names.filter(name => {
             const item = b.dex.items.get(name);
-            return item.onStart && item.condition?.onTryMove && item.id !== mon.item;
+            return remembersMoves(item) && item.id !== mon.item;
           });
         }
         const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, spareMove(move), true)), field);
@@ -6949,6 +6951,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // A repeated attack can change power within the same turn.
+      // Let the simulator build the item's history from the start.
+      if (want[1] === '-damage' && Number.isFinite(best.score[2]) && !tagsOf(diff.expected).from) {
+        const before = [...(turns[diff.turn - 1] || []), ...turns[diff.turn].slice(0, diff.index)].filter(l => l.startsWith('|move|'));
+        const [, , who, move] = before.at(-1)?.split('|') || [];
+        const user = who && shownBy(who);
+        if (user?.items.length && !user.pinned && before.filter(l => l.startsWith(`|move|${who}|${move}|`)).length > 2) {
+          for (const item of validator.dex.items.all().filter(remembersMoves)) {
+            if (!canHold(validator, best.sets[user.s][user.i], item)) continue;
+            const trial = !done() && await test(replace(best.sets, user, { item: item.name }), best);
+            if (!trial) continue;
+            if (better(trial.score, next.score)) next = trial;
+            if (!further() && readable(trial)) await solveHits(trial);
+            if (further()) break experiments;
+          }
+        }
+      }
       // A hit can knock out a target whose percentage stayed the same
       // in the recording. Leave it more HP on the earlier hit and find
       // rolls for both, including when it switched out between them.
