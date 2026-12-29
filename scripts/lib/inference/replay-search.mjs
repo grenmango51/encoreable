@@ -4998,11 +4998,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const slot of earlier) if (!done() && await refitHeld([slot], '')) return true;
         return false;
       }
-      // A transfer can depend on the roll of a hit that printed no
-      // earlier recovery. Refit both HP histories first.
-      if (!retriedRolls && readable(best) && (await hitsOf(best, diff)).lines.at(-1)?.transfer) {
-        await solveHits(best);
-        if (further() || done()) return true;
+      if (readable(best)) {
+        const { lines: history } = await hitsOf(best, diff), last = history.at(-1);
+        if (last?.transfer) {
+          // A guessed item can make the giver's earlier drain fit
+          // at the wrong pair of maxima and give too much back here.
+          const source = last.gift.slot;
+          if (guessedHeal(source, best.sets) && parseInt(got[3]) > parseInt(want[3]) &&
+              history.some(line => line.slot === source && line.shared?.sign > 0 && line.shared.dealt?.who === last.who) &&
+              await refitHeld([source], '')) return true;
+          // Even a hit without a printed recovery can matter here.
+          if (!retriedRolls) await solveHits(best);
+          if (further() || done()) return true;
+        }
       }
       const others = new Map(), same = (one, other) => identSide(one) === identSide(other) && identName(one) === identName(other);
       for (const [turn, before] of [...turns.slice(0, diff.turn), lines.slice(0, diff.index)].entries()) for (const [k, line] of before.entries()) {
