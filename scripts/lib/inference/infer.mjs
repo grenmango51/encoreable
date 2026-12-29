@@ -5480,10 +5480,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const spB = spreadsLeft(prunedBaseKn.get(`p${b.s + 1}:${b.i}`));
         const fullA = spA === spreadsLeft(blank.get(`p${a.s + 1}:${a.i}`)) ? 0 : 1;
         const fullB = spB === spreadsLeft(blank.get(`p${b.s + 1}:${b.i}`)) ? 0 : 1;
-        // An earlier last turn makes a full cover cheaper. Break
-        // ties in its favour before spending the shared budget.
-        const last = x => refBase.moveInfoByPid.get(`p${x.s + 1}:${x.i}`)?.lastTurn ?? Infinity;
-        return fullA - fullB || spB - spA || last(a) - last(b);
+        return fullA - fullB || spB - spA;
       });
       const groupEvents = eventsNow(), groupStart = readingEvents();
       const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
@@ -5497,6 +5494,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
         });
+        const full = refBase.wantTurns.length - 1;
+        const scoutCost = readingEvents() - groupStart;
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           const { items, statefulItems, abilities } = scout[pid];
@@ -5517,10 +5516,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // after its last active turn in the rebuild, even if a later
           // interaction might narrow its spread further.
           const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
-          const full = refBase.wantTurns.length - 1;
           const end = last + 1 < full ? last + 1 : Infinity;
           const started = groups.length;
-          let cost = 0, turnsRead = 0;
+          let cost = scoutCost, turnsRead = full;
           let union = task.union;
           const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
@@ -5540,11 +5538,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               if (abilities) hidden[pid] = { abilities };
             }
             // A long battle can exhaust the allowance before the last
-            // group. After the first read, share the remaining events
+            // group. Starting with the scout, share the remaining events
             // between the groups at the observed cost per turn.
             const began = readingEvents();
-            const affordable = cost ? Math.floor((until - began) * turnsRead / (cost * (groups.length + 1))) : Infinity;
-            const beforeTurn = Math.max(2, affordable) < Math.min(end, full) ? Math.max(2, affordable) : end;
+            const share = (until - began) / (groups.length + 1);
+            const stop = cost ? Math.max(2, Math.floor(share * turnsRead / cost)) : Infinity;
+            const beforeTurn = stop < Math.min(end, full) ? stop : end;
             if (beforeTurn < end) count('closed item group prefixes shortened');
             else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
