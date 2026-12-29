@@ -421,12 +421,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (used) Object.assign(hit, { computed: { turn: used.turn, at: used.at, target: owners.get(used.target) },
         reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
     }
+    // Match inside the hit's turn. A later turn's damage can never
+    // be the line we want, even when it names the same target.
+    const damage = Map.groupBy(lines.filter(l => l.kind === '-damage'), l => l.turn);
     for (const hit of hits) {
       const who = `${hit.target.side.id} ${hit.target.name}`;
-      const line = lines.find(x => x.at >= hit.at && x.kind === '-damage' && x.who === who);
+      const line = damage.get(hit.turn)?.find(x => x.at >= hit.at && x.who === who);
       // Something else can have changed what the hit took: a Focus Sash, a cap.
-      if (line?.turn === hit.turn && line.now === Math.max(0, hit.hp - hit.amount)) line.hit ??= hit;
-      else if (line?.held && line.turn === hit.turn && hit.amount >= hit.hp) line.hit ??= hit;
+      if (line && line.now === Math.max(0, hit.hp - hit.amount)) line.hit ??= hit;
+      else if (line?.held && hit.amount >= hit.hp) line.hit ??= hit;
       // A share of the HP it had is the same share of any other (Super Fang).
       if (line?.hit === hit && !line.held && hit.asked?.size === 1 && hit.asked.has(hit.target)) line.portion = shareStep(hit.hp, -hit.amount);
     }
@@ -439,8 +442,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Asked for later too, when this battle has been cleared away.
     const { format, dex, p1: { team: [{ species }] } } = stream.battle;
     const cutting = kind => halves[kind] ??= cutsIn({ format, dex, species })[kind];
-    const latest = new Map();
-    for (const line of lines) {
+    const latest = new Map(), byTurn = Map.groupBy(hits, hit => hit.turn);
+    let previousHit;
+    for (const [i, line] of lines.entries()) {
       const last = latest.get(line.who), max = line.max || last?.max;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.reversed = reversedDrains.has(line.at - 1);
@@ -448,7 +452,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (heal && line.kind === (heal.reversed ? '-damage' : '-heal')) line.healed = heal;
       // A silent heal can instead belong to the holder leaving
       // the field after another Pokemon took contact damage.
-      const from = lines[lines.indexOf(line) - 1];
+      const from = lines[i - 1];
       const gift = from?.kind === '-damage' && heal?.source === from.who && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
       // When the preceding loss used the last HP, the following
@@ -481,8 +485,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // maximum. Off a knockout it goes by the HP that was left, and off a hit that was
       // held at 1 HP by all but that one. Struggle's, printed in lower case, is a share of
       // its own maximum.
-      const own = shares && hits.findLast(x => x.at < line.at && x.turn === line.turn && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
-      const before = shares && lines.slice(0, lines.indexOf(line)).findLast(x => x.hit), broken = own?.behind && before?.hit !== own && own;
+      const own = shares && byTurn.get(line.turn)?.findLast(x => x.at < line.at && `${x.source?.side.id} ${x.source?.name}` === line.who && x.amount > 0);
+      const broken = own?.behind && previousHit?.hit !== own && own;
       if (broken && last && line.now) {
         line.cover = broken;
         // A hit on an intact Substitute still has a visible share.
@@ -493,7 +497,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
       }
       // No line shows a hit on a Substitute, so the one before it is another's.
-      const dealt = !broken && before;
+      const dealt = shares && !broken && previousHit;
       // When both faint only the target may have fainted in the
       // replay. Keep the link, but the clipped loss says nothing about rounding.
       if (dealt?.turn === line.turn && (!dealt.now || dealt.held) && last && (line.now || shown?.[0]) && !cutAt) {
@@ -575,6 +579,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }
         line.shown = line.own.shown = shown;
       }
+      if (line.hit) previousHit = line;
       latest.set(line.who, line);
     }
     const behind = ({ stay, shift, shown }) => {
