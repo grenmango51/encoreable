@@ -415,6 +415,18 @@ function combineKeys(dst, src, union) {
   return moved;
 }
 
+function sameMask(x, y) {
+  if (x.length !== y.length) return false;
+  let i = 0;
+  if (x instanceof Uint8Array && y instanceof Uint8Array && x.length >= KEYS) {
+    const a = new DataView(x.buffer, x.byteOffset, x.length);
+    const b = new DataView(y.buffer, y.byteOffset, y.length);
+    for (; i + 4 <= x.length; i += 4) if (a.getUint32(i) !== b.getUint32(i)) return false;
+  }
+  for (; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
 /** Keep `kn`'s flat and key summary equal to the union of its surviving natures. */
 export function syncKnowledge(kn) {
   if (!kn?.natures) return;
@@ -423,18 +435,21 @@ export function syncKnowledge(kn) {
   kn.ties = {};
   let first = true;
   let allBudgeted = true;
-  let summaryHasTies = false;
+  let summaryHasTies = false, full = false;
   for (const sub of kn.natures.values()) {
     if (!sub.dom.atk.includes(1) || !sub.dom.spa.includes(1) || !sub.dom.spe.includes(1) || !sub.keys.includes(1)) continue;
     if (!sub.budgeted) allBudgeted = false;
     if (first) {
       kn.keys.set(sub.keys);
+      full = sameMask(sub.keys, FULL_KEYS_TEMPLATE);
       for (const s of FLAT) kn.dom[s].set(sub.dom[s]);
       kn.ties = cloneTies(sub.ties);
       summaryHasTies = hasTies(kn.ties);
       first = false;
     } else if (!summaryHasTies && !hasTies(sub.ties)) {
-      combineKeys(kn.keys, sub.keys, true);
+      // Once the first nature covers every affordable key, no
+      // budgeted mask can add a key. Its flat values still count.
+      if (!full || !sub.budgeted) combineKeys(kn.keys, sub.keys, true);
       for (const s of FLAT) {
         const dd = kn.dom[s], sd = sub.dom[s];
         for (let v = 0; v < SPAN; v++) if (sd[v]) dd[v] = 1;
@@ -1543,23 +1558,12 @@ function pairedCount(keys, dom, ties) {
 /** Whether two natures' knowledge of one Pokemon leaves the same spreads.
  * Pair ties held by key are not compared: two with any count as different. */
 export function sameNatureKnowledge(a, b) {
-  const same = (x, y) => {
-    if (x.length !== y.length) return false;
-    let i = 0;
-    if (x instanceof Uint8Array && y instanceof Uint8Array && x.length >= KEYS) {
-      const a = new DataView(x.buffer, x.byteOffset, x.length);
-      const b = new DataView(y.buffer, y.byteOffset, y.length);
-      for (; i + 4 <= x.length; i += 4) if (a.getUint32(i) !== b.getUint32(i)) return false;
-    }
-    for (; i < x.length; i++) if (x[i] !== y[i]) return false;
-    return true;
-  };
   const ta = a.ties || {};
   const tb = b.ties || {};
   if (!!a.known !== !!b.known || !!a.spent !== !!b.spent || ta[KEYED] || tb[KEYED]) return false;
   const names = Object.keys(ta);
-  return names.length === Object.keys(tb).length && FLAT.every(s => same(a.dom[s], b.dom[s]))
-    && same(a.keys, b.keys) && names.every(n => tb[n] && same(ta[n], tb[n]));
+  return names.length === Object.keys(tb).length && FLAT.every(s => sameMask(a.dom[s], b.dom[s]))
+    && sameMask(a.keys, b.keys) && names.every(n => tb[n] && sameMask(ta[n], tb[n]));
 }
 
 /** The whole spreads left for one Pokemon, counted the way it is assumed to spend. */
