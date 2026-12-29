@@ -16767,7 +16767,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     },
     result() {
       state.watchReal('the result');
-      const packTables = by => (by ? Object.fromEntries(Object.entries(by).map(([n, t]) => [n, Array.from(t)])) : undefined);
+      // The order reader already shares each Speed table among natures
+      // and sorts. Keep that sharing in this pass's read-only result.
+      const packed = new Map();
+      const pack = table => {
+        if (!packed.has(table)) packed.set(table, Array.from(table));
+        return packed.get(table);
+      };
+      const packTables = by => Object.fromEntries(Object.entries(by).map(([n, t]) => [n, pack(t)]));
       // An unresolved question outside a registered proof leaves its
       // dependencies unknown, so there is no evidence to return.
       if (hiddenTaint) {
@@ -16811,7 +16818,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // In the order they were applied: every HP event as the battle ran, then
         // the whole-path check, then speed order, which needs every turn's sort.
         orders: speedOrders.map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: Array.from(r.tf), ts: Array.from(r.ts),
+          fast: r.fast.id, slow: r.slow.id, tf: pack(r.tf), ts: pack(r.ts),
           ...(r.actors ? { actors: r.actors } : {}),
           ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
           ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
@@ -16819,7 +16826,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         })),
         // The order the rebuild itself ran in: no evidence, only what a guess must keep for its dice to play again.
         scaffoldOrders: (speed?.scaffold() || []).map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: Array.from(r.tf), ts: Array.from(r.ts),
+          fast: r.fast.id, slow: r.slow.id, tf: pack(r.tf), ts: pack(r.ts),
           ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
           ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
           ...(r.strict ? { strict: true } : {}), turn: r.turn,
