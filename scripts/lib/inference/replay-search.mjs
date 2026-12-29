@@ -5841,7 +5841,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (announcements >= 16 || done()) return false;
         // With all of them known by now, the last one still tells how the hit it was given for misses.
         const sets = replace(base.sets, slot, { [field]: value });
-        const trial = await test(sets, base) || !weighed && !choices.length && await test(sets, base, 'again');
+        // Removing a guessed recovery can remove a tie in earlier
+        // turns too. Follow its dice as for a change of Speed.
+        const retry = !value && item && kind === '-heal' ? 'speeds' : undefined;
+        const trial = await test(sets, base, retry) || !weighed && !choices.length && await test(sets, base, 'again');
         if (!trial) continue;
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
@@ -7678,7 +7681,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Only the trial has what an item did to another one (Rocky Helmet): its holder was only
       // guessed to have it. An item can keep that away as well (Protective Pads), but few hold one.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
-      if (/^item: /.test(cause) && giver && giver !== got[2] && await tryAnnouncement(best)) break experiments;
+      if (/^item: /.test(cause) && (giver && giver !== got[2] || got[1] === '-heal' && want[1] !== '-heal') && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause)) {
         // A silent alternative may change a hit before the first
