@@ -4,7 +4,7 @@ import { verifiedReplay } from '../reconstruct.mjs';
 
 export default async ({ played }) => {
   // Either the move or the terrain has the only other callback.
-  // When both do, the intermediate move state is unobserved.
+  // With both, the intermediate move is observed as well.
   for (const [species, ability, move, atk, isolated] of [
     ['Umbreon', 'Synchronize', 'Knock Off', 8, true],
     ['Indeedee', 'Psychic Surge', 'Rock Slide', 0, true],
@@ -21,6 +21,7 @@ export default async ({ played }) => {
     assert(r.complete && !r.warnings.length);
     assert(r.events.some(e => e.damage));
     assert.equal(!!r.census.counts['EV isolated field or move listeners'], isolated);
+    assert.equal(!!r.census.counts['EV intermediate listener inputs'], !isolated);
     const attacker = r.pokemon.find(p => p.id === 'p2:0');
     for (const { sets } of [game, other]) {
       const [s] = sets[1];

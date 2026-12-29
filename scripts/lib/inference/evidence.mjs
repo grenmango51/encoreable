@@ -6623,6 +6623,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // and category at the callback, and whether the critical ratio is read only
   // after fixing the observed result. A further listener can make
   // the order matter, even if the answer does not.
+  const apart = (a, b) => battle.comparePriority({ ...a, speed: 0, effectOrder: 0 }, { ...b, speed: 0, effectOrder: 0 });
   function isolatedListeners(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
     const types = new Map(['onSourceModifyDamage', 'onBasePower', 'onModifyCritRatio', 'onModifyMove', 'onModifyAtk', 'onModifySpA']
@@ -6638,6 +6639,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (guard.field === 'flags' ? !move.flags || move.flags[guard.value] : move[guard.value]) seen.add(guard);
       }
     };
+    // Every intermediate move matters when the simulator can place
+    // an item between two other listeners. Observe the temporary
+    // callbacks on the event list only. The move's own callback can
+    // be inserted later, so also read both edges of the whole event.
+    function observeBetween(name, handlers, move) {
+      for (const handler of handlers) {
+        const callback = handler.callback;
+        if (typeof callback !== 'function') continue;
+        handler.callback = function (...args) {
+          observe(name, move);
+          try { return callback.apply(this, args); }
+          finally { observe(name, move); }
+        };
+      }
+    }
     let reading;
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
@@ -6650,7 +6666,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       observe(name, move);
       const parent = reading;
-      reading = { event, handlers: null };
+      reading = { event, move, handlers: null };
       finding = name;
       try { return run.apply(this, arguments); }
       finally {
@@ -6660,26 +6676,40 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // runEvent can prepend the move's own handler to the array
         // returned by findEventHandlers. Read the final list, never
         // just the ability and field effects that were found first.
-        const seen = types.get(name), only = handlers?.[0];
-        if (!handlers || handlers.length > 1) seen.add(null);
-        else if (only) {
-          const prior = seen.listener;
-          if (name !== 'onBasePower' ||
-              !(only.effectHolder === battle.field || (only.effectHolder === target &&
-                (only.effect === move || only.effect.effectType === 'Ability'))) ||
-              (prior && (prior.callback !== only.callback || prior.effectHolder !== only.effectHolder ||
-                battle.comparePriority(prior, only)))) seen.add(null);
-          else seen.listener = only;
+        const seen = types.get(name);
+        const defence = name === 'onSourceModifyDamage';
+        if (!handlers || (handlers.length && !defence && name !== 'onBasePower')) seen.add(null);
+        else if (handlers.length && !seen.has(null)) {
+          for (const h of handlers) {
+            if (h.effectHolder === battle.field) continue;
+            const kind = h.effect.effectType;
+            if (h.effectHolder === target && (h.effect === move || kind === 'Ability' || (defence && kind === 'Item'))) continue;
+            if (defence && h.effectHolder === source && kind === 'Ability') continue;
+            seen.add(null);
+          }
+          // Reordering a tie could change which listener saw which
+          // input. Demand separation even with equal holder Speeds.
+          for (let i = 0; i < handlers.length; i++) {
+            for (let j = 0; j < i; j++) if (!apart(handlers[i], handlers[j])) seen.add(null);
+          }
+          const prior = seen.listeners;
+          if (!prior) seen.listeners = handlers;
+          else if (prior.length !== handlers.length || prior.some((h, i) =>
+            h.effectHolder !== handlers[i].effectHolder || battle.comparePriority(h, handlers[i]))) seen.add(null);
         }
-        // A single other listener can only leave the item before it
-        // or after it. Keep the move as seen on both sides of that call.
         observe(name, move);
       }
     });
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
       const handlers = find.apply(this, args);
       if (finding) {
-        if (reading.event === args[1]) reading.handlers = handlers;
+        if (reading.event === args[1]) {
+          reading.handlers = handlers;
+          if ((finding === 'onBasePower' && (handlers.length > 1 || reading.move.onBasePower !== undefined)) ||
+              (finding === 'onSourceModifyDamage' && handlers.length > 1)) {
+            observeBetween(finding, handlers, reading.move);
+          }
+        }
         finding = null;
       }
       return handlers;
@@ -6773,22 +6803,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const field = guard?.field === 'flags' || guard?.field === 'fields';
           const inactive = guard && (field ? moveTests(name).has(guard) && !seen.has(guard) : !seen.has(guard.value));
           if (inactive) {
-            const other = seen.listener;
-            // Do not overlook a new draw to settle a tied handler
-            // order. Ask Showdown with both listeners on the same holder.
-            const item = other && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
-            // A field effect has no holder Speed to compare with
-            // this candidate. Require separation even at equal Speed.
-            const distinct = other && (other.effectHolder === battle.field
-              ? battle.comparePriority({ ...other, speed: 0, effectOrder: 0 }, { ...item, speed: 0, effectOrder: 0 })
-              : other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item));
-            if (!other || distinct) {
-              if (other?.effectHolder === battle.field || other?.effect.effectType === 'Move') count('EV isolated field or move listeners');
+            const others = seen.listeners;
+            const item = others && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
+            const defence = others && name === 'onSourceModifyDamage';
+            if (!others || others.every(h => (defence || h.effectHolder === battle.field ||
+                (h.effectHolder === p && h.speed === item.speed)) && apart(h, item))) {
+              if (defence) count('EV inactive defence listeners');
+              else if (others?.length > 1) count('EV intermediate listener inputs');
+              else if (others && (others[0].effectHolder === battle.field || others[0].effect.effectType === 'Move')) {
+                count('EV isolated field or move listeners');
+              }
               // Earlier generations can apply a type-specific item
               // at the stat event instead of the power event.
               const stat = name === 'onModifyAtk' || name === 'onModifySpA';
               if (stat) count('EV inactive stat listeners');
-              if (stat || guard.field !== 'type') discount?.add(id);
+              if (stat || defence || guard.field !== 'type') discount?.add(id);
               if (field) count('EV inactive move fields');
               return 0;
             }
@@ -7049,7 +7078,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
           const power = types?.get('onBasePower');
-          if (power?.listener && !power.has(null)) forPrepared.listener?.();
+          if (power?.listeners && !power.has(null)) forPrepared.listener?.(power.listeners.length);
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             const names = dedupItems && slots[k].kind === 'item' ? looked.get(slots[k].rec.pokemon) : null;
@@ -13169,7 +13198,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const covered = row => row && (knockout ? Math.max(...row) >= enough : loss > 0 && row.has(loss));
     const seen = verifyHidden() && prep.slots.map(() => new Set());
     let verifying = false;
-    let extended = false;
+    // A hit extended by cached answers or by observing an
+    // intermediate callback uses spare branches and stat rows.
+    let spare = null;
     let standing = null;
     if (!ev && !fixedDamage) {
       if (target.kn.known) {
@@ -13194,11 +13225,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // few branches. Charge that table separately so it cannot use
       // the last ordinary branches needed by a later, cheaper hit.
       // Discounts are a scheduling estimate only, never evidence.
-      if (!extended && saved > 0 && pending <= budget.branches && budget !== forDiscount) {
+      if (!spare && saved > 0 && pending <= budget.branches && budget !== forDiscount) {
         if (pending + budget.discount + saved > budget.branches) budget = forDiscount;
         else budget.discount += saved;
       }
-      const room = extended ? forCached : budget;
+      const room = spare || budget;
       if (pending > room.branches) count('EV preparations over the branch budget before a batch');
       else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > room.rows) {
         count('EV preparations over the row budget before a batch');
@@ -13236,7 +13267,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           abilityRows--;
         } else if (!verifying) {
           if (ev && target.kn.known && state.overBudget()) throw UNRESOLVED_DRY;
-          const room = extended ? forCached : budget;
+          const room = spare || budget;
           if (!room.rows) {
             count('EV preparations over the row budget');
             throw UNRESOLVED_DRY;
@@ -13256,7 +13287,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit }, ctx, ({ branch, effect, hasEvent, watchEvent, assign }) => {
       if (effect !== branch.move) throw UNRESOLVED_DRY;
       if (!verifying) {
-        const room = extended ? forCached : budget;
+        const room = spare || budget;
         if (!room.branches) {
           count('EV preparations over the branch budget');
           throw UNRESOLVED_DRY;
@@ -13277,7 +13308,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const probe = row => verifying || !knockout || !row.some(n => n >= enough);
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
-      if (hasEvent && !verifying && budget.reused > budget.probes) extended = true;
+      if (hasEvent && !verifying && budget.reused > budget.probes) spare = forCached;
       for (const [value, row] of rows) {
         const all = new Set(row);
         if (changed) for (const n of row) for (const y of changed.get(n) || []) all.add(y);
@@ -13311,7 +13342,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A table that needs the other listener to be checked used to
     // exhaust this allowance before touching any item rows. Preserve
     // it for later hits that needed only the move type.
-    const listener = () => { if (budget === forTyped) budget = forListener; };
+    const listener = length => {
+      if (length > 1) spare ||= forDiscount;
+      else if (budget === forTyped) budget = forListener;
+    };
     const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null,
       moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener };
     const ask = assign => {
@@ -13353,7 +13387,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }
     if (fixedDamage) return reader.fixedDamage(hit, aggregate.get(null));
-    const separate = extended || budget.skipped || budget === forStanding || budget === forDiscount || hit.modifiedMove;
+    const separate = !!spare || budget.skipped || budget === forStanding || budget === forDiscount || hit.modifiedMove;
     const held = amounts.size > 1 ? { amounts, slot: prep.slots[holder] } : null;
     const original = byAbility?.size > 1 ? { amounts: byAbility, slot: prep.slots[ability] } : null;
     return reader.damage(hit, [input], ([value]) => {

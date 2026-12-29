@@ -47,10 +47,19 @@ export default async ({ played }) => {
     const part = line.part;
     line.part = value => { asked++; return part(value); };
   }
+  // A new spread supplies its own damage rows. Read the recorded
+  // transformations once per hit, even on a hit that also recoils.
+  let rows = 0;
+  const hits = history.lines.flatMap(line => line.hit || []);
+  for (const hit of hits) {
+    const steps = hit.steps;
+    Object.defineProperty(hit, 'steps', { get() { rows++; return steps; } });
+  }
   const model = new Battle({ formatid });
   try {
     const pins = rollsFor(model, { ...history, jointRolls: true }, replay.dice, sets, sets, trainingFor(formatid));
     assert.deepEqual(pins?.subs, {});
+    assert(rows && rows <= hits.length, String(rows));
     assert(asked && asked <= shares.length * ROLLS, String(asked));
   } finally { model.destroy(); }
 };
