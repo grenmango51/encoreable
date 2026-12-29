@@ -1884,13 +1884,14 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
           if (!found || far < found.far || far === found.far && v < found.v) found = { v, iv, far };
         }
       }
-      // With the EV budget spent on other stats, the two end IVs
-      // can straddle the goal with no points left to get there.
-      if (!found && training.evs && s === stat) {
+      // The end IVs can straddle the goal at zero EVs. This also
+      // happens on a stat we're preserving when the new nature no
+      // longer lowers it.
+      if (!found && training.evs) {
         for (const iv of training.ivsOf(set, s)) {
           const now = value(s, nature, 0, iv);
           if (now < least || now > most) continue;
-          const far = Math.abs(now - wanted);
+          const far = s === stat ? Math.abs(now - wanted) : 0;
           if (!found || far < found.far) found = { v: 0, iv, far };
         }
       }
@@ -6188,8 +6189,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const input of (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
+        // An uninvested attack can already have its lowest IV.
+        // Try a nature that lowers it while retaining the other stats.
+        const natures = [set.nature];
+        if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
+          for (const nature of model.dex.natures.all()) if (nature.minus === stat && nature.name !== set.nature) natures.push(nature.name);
+        }
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
-          heldSpread(model, set, stat, value + delta, [set.nature], training));
+          heldSpread(model, set, stat, value + delta, natures, training));
         if (await tryPair(slot, patches)) return true;
         // The fit can miss a roll on a much earlier hit where this
         // stat played no part. Keep the replayed HP and dice up to
