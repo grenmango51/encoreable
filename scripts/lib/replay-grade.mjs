@@ -2,6 +2,42 @@
  * Truth is consulted in a separate pass. No guesses, saved dice or search
  * outcomes from the generator are supplied to the inference. */
 import fs from 'node:fs';
+import { Session } from 'node:inspector';
+
+const sample = () => {
+  const session = new Session();
+  session.connect();
+  session.post('Profiler.enable');
+  session.post('Profiler.setSamplingInterval', { interval: 6000 });
+  session.post('Profiler.start');
+  let at = performance.now();
+  return end => {
+    const ms = performance.now() - at;
+    if (ms < 120000 && !end) return;
+    session.post('Profiler.stop', {}, (error, { profile } = {}) => {
+      if (!profile) return;
+      const parents = new Map(), frames = new Map(), counts = new Map();
+      for (const { id, children, callFrame } of profile.nodes) {
+        for (const x of children || []) parents.set(x, id);
+        frames.set(id, (callFrame.functionName || '?') + '@' + callFrame.url.split('/').at(-1) + ':' + (callFrame.lineNumber + 1));
+      }
+      for (const id of profile.samples) {
+        const path = [];
+        for (let f = id; f; f = parents.get(f)) {
+          const label = frames.get(f);
+          if (!path.length || /mjs:/.test(label)) path.push(label);
+          if (path.length >= 5) break;
+        }
+        const key = path.join(' ');
+        counts.set(key, 1 + (counts.get(key) || 0));
+      }
+      fs.writeSync(2, 'SAMPLE ' + Math.round(ms) + ' ' + profile.samples.length + ' ' + JSON.stringify([...counts].sort((a,b) => b[1]-a[1]).slice(0,32)) + '\n');
+      if (!end) session.post('Profiler.start');
+      else session.disconnect();
+      at = performance.now();
+    });
+  };
+};
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { battleLines } from './protocol.mjs';
@@ -469,12 +505,16 @@ export async function gradeReplay(spec, trace = false, detail = null, budgetScal
     row.battle = battle || fingerprint(observed);
     if (played) Object.assign(row, { ended, cap, followed, slots });
     const tail = [];
+    const finish = sample();
     const inf = await inferSpreads({ ...inputs, budgetScale, onProgress(message) {
+      finish(false);
       // A worker's console waits for an event loop the search seldom reaches.
       if (trace) fs.writeSync(2, `${message}\n`);
       tail.push(String(message).slice(0, 260));
       if (tail.length > 4) tail.shift();
     } });
+    finish(true);
+    fs.writeSync(2, 'COUNT ' + JSON.stringify(inf.census?.counts) + '\n');
     row.events = inf.work?.events;
     row.rebuildEvents = inf.census?.counts?.['rebuilds events'] ?? 0;
     row.probes = inf.work?.probes;
