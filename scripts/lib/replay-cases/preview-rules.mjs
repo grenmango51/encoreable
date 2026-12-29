@@ -48,6 +48,20 @@ export default async ({ played, readOff, searchReplay, bench }) => {
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 
+  // The first team can make an item forme legal without covering
+  // the base species in the second team's preview.
+  for (const [base, item] of [['Dialga', 'Adamant Crystal'], ['Palkia', 'Lustrous Globe']]) {
+    const id = base.toLowerCase(), format = `gen9nationaldex@@@+pokemon:${id}origin,+pokemon:${id}`;
+    const battle = played(format, [
+      [{ species: base + '-Origin', ability: 'Pressure', item, moves: ['Protect'] }],
+      [{ species: base, ability: 'Pressure', moves: ['Earth Power'] }],
+    ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0);
+    battle.formatid = formatWhenPlayed('gen9nationaldex', battle.observed);
+    assert.equal(battle.formatid, format);
+    const sets = readOff(battle);
+    assert.deepEqual(sets.map(team => team[0].species), [base + '-Origin', base]);
+  }
+
   for (const [species, ability, format] of [
     ['Landorus', 'Sand Force', 'gen9ou@@@+pokemon:landorus'],
     ['Landorus-Therian', 'Intimidate', 'gen9ou'],
