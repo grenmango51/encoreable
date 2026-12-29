@@ -7497,7 +7497,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           validator.dex.items.get(got[3]).onDamage;
         if (!missedBy && !held) return false;
         const pair = reads.readings(missedBy ? missedBy.target : shownBy(want[2])).filter(r => r.calculation);
-        if (pair.length === 2 && pair[0].slot !== pair[1].slot) {
+        if (pair.length === 2 && pair[0].slot === pair[1].slot) {
+          if (pair[0].stat === pair[1].stat) return false;
+          // Both inputs can belong to the same set. Free the points
+          // from one before raising the other under a single nature.
+          const [high, low] = pair[0].raises === Boolean(missedBy?.more) ? pair : pair.slice().reverse();
+          const { slot } = high, set = best.sets[slot.s][slot.i], { dex } = validator;
+          const nature = options.sets[slot.s][slot.i].nature ||
+            dex.natures.all().find(n => n.plus === high.stat && n.minus === low.stat)?.name;
+          const lowered = extremes(slot, set, low.stat, dex, nature, training)[1];
+          const raised = lowered && extremes(slot, { ...set, ...lowered }, high.stat, dex, nature, training)[0];
+          return raised && tryChange(slot, raised);
+        }
+        if (pair.length === 2) {
           const [a, b] = pair.map(({ slot, stat, raises }) => ({ slot, stat,
             patch: extremes(slot, best.sets[slot.s][slot.i], stat, validator.dex,
               options.sets[slot.s][slot.i].nature, training)[raises === Boolean(missedBy?.more) ? 0 : 1] }));

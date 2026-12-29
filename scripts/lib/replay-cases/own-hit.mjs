@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+
+export default async ({ played, readOff, searchReplay }) => {
+  // The target returns at 1%. Its own Attack and Defence must leave
+  // it alive on the very same display while preserving the earlier hit.
+  const game = played('gen9ou', [
+    [{ species: 'Whimsicott', gender: 'M', level: 1, ability: 'Prankster', moves: ['Endeavor'] },
+      { species: 'Pachirisu', gender: 'M', ability: 'Volt Absorb', nature: 'Timid', moves: ['Quick Attack'], evs: { spe: 252 } },
+      { species: 'Shroodle', gender: 'F', level: 1, ability: 'Prankster', moves: ['Foul Play'] }],
+    [{ species: 'Torkoal', gender: 'F', ability: 'Drought', nature: 'Bold', moves: ['Sunny Day'],
+      evs: { hp: 252, def: 252 }, ivs: { atk: 0 } },
+    { species: 'Pelipper', gender: 'F', ability: 'Drizzle', moves: ['Roost'] }],
+  ], ['team 123', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'move 1'], ['move 1', 'move 1'],
+    ['switch 3', 'switch 2'], ['move 1', 'switch 2']], 0, '1,2,3,1');
+  assert.equal(game.observed.filter(l => l === '|-damage|p2a: Torkoal|1/100').length, 2);
+  const sets = [game.sets[0], readOff(game)[1]];
+  const { built, work } = await searchReplay({ ...game, sets, known: [true, false] }, null, { opening: 8, pause: true });
+  assert(built.report.complete, JSON.stringify([built.report.diffs[0], work]));
+};
