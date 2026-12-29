@@ -4200,7 +4200,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A move can take the larger of two stats of its user (Tera Blast), and what it sets off tells
     // which one (Weak Armor). Where that went the other way in the trial, the user was trained for it.
-    const tryTurned = async () => {
+    const tryTurned = async (earlier = false) => {
       // The move line itself can show which comparison won. The target's
       // stats can matter just as much as the user's, even on a called move.
       if (sameMove(want, got) && want[4] === got[4] && tagsOf(diff.expected).anim !== tagsOf(diff.actual).anim) {
@@ -4265,8 +4265,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const { dex } = validator, line = [...(turns[diff.turn] || []).slice(0, Math.max(0, diff.index))].findLast(l => opensMoveAct(l));
       const [, kind, who, name] = String(line).split('|'), move = kind === 'move' && dex.moves.get(name);
-      if (!move || !['atk', 'spa'].every(stat => new RegExp(`getStat\\(["']${stat}["']`).test(String(move.onModifyMove)))) return false;
-      const slot = slots.find(x => x.side === identSide(who) && x.name === identName(who)), set = slot && best.sets[slot.s][slot.i];
+      const compares = move => move?.onModifyMove && ['atk', 'spa'].every(stat => new RegExp(`getStat\\(["']${stat}["']`).test(String(move.onModifyMove)));
+      let slot;
+      if (earlier) {
+        // A previous hit can fit only by weakening the same defence
+        // this hit needs raised. Retry its user on the other attack
+        // before spending the search on the current two participants.
+        if (tagsOf(diff.expected).from || !best.sets.some(team => team.some(set =>
+          set.moves.some(name => compares(dex.moves.get(name)))))) return false;
+        const { lines } = await hitsOf(best, diff);
+        const last = lines.at(-1), defence = last?.hit?.reads[1];
+        if (!defence) return false;
+        const prior = lines.findLast(({ hit, slot }) => slot === last.slot && hit?.reads[1]?.stat === defence.stat &&
+          hit.reads[0]?.slot !== last.hit.reads[0]?.slot && hit.used && compares(dex.moves.get(hit.used.id)));
+        slot = prior?.hit.reads[0]?.slot;
+      } else if (compares(move)) {
+        slot = slots.find(x => x.side === identSide(who) && x.name === identName(who));
+      }
+      const set = slot && best.sets[slot.s][slot.i];
       if (!set || slot.pinned || options.sets[slot.s][slot.i].nature) return false;
       const model = new Battle({ formatid });
       try {
@@ -7318,7 +7334,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const transfer = want[1] === '-heal' && drained(turns[diff.turn]?.[diff.index - 1], diff.expected) ||
           want[1] === '-damage' && felled(diff, turns) && earlierDonor((await hitsOf(best, diff)).lines.at(-1));
         if (options.solveFirst || (transfer || best.score[0] >= LATE) && readable(best)) await solve();
-        if (further() || await chase()) break experiments;
+        if (further() || want[1] === '-damage' && await tryTurned(true) || await chase()) break experiments;
         const model = new Battle({ formatid });
         try { if (await chase([...returned, ...await swaps(model)])) break experiments; } finally { model.destroy(); }
         await solve();
