@@ -4909,16 +4909,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (linked && !fixed && !done() && !further()) await chase();
       return further();
     };
-    // What a Leech Seed gives goes by the maximum of the one it is taken from, whoever gets it. Where
-    // that is too much for one of them, another can have got more than its share (Big Root).
+    const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
-      if (!giver || done()) return false;
-      if (lines[diff.index - 1].includes('|0 fnt') && readable(best) &&
-          (await hitsOf(best, diff)).lines.at(-1)?.last?.gift?.slot) {
+      const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
+      if (!(giver || drain) || done()) return false;
+      if (lines[diff.index - 1]?.includes('|0 fnt') && readable(best) &&
+          donorOf((await hitsOf(best, diff)).lines.at(-1)?.last)?.who) {
         await solveHits(best);
         if (further() || done()) return true;
       }
+      // What a residual drain gives goes by the maximum of the one it is taken from.
+      // An earlier recipient may have got too much from a guessed healing item.
+      if (!giver) return false;
       const others = new Map(), same = (one, other) => identSide(one) === identSide(other) && identName(one) === identName(other);
       for (const [turn, before] of [...turns.slice(0, diff.turn), lines.slice(0, diff.index)].entries()) for (const [k, line] of before.entries()) {
         const who = k && line.startsWith('|-heal|') && drained(before[k - 1], line), [,, gets] = line.split('|');
@@ -6199,32 +6202,40 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
-      // One donor can still have HP when the next gives the last
-      // of its own. The two gains must use one recipient maximum.
-      const spent = earlierDonor(last) || last?.ofRest && last.last?.gift?.slot && last.last.gift;
+      // The preceding donor may have paid with all its remaining HP
+      // too. Keep each of the gains on one recipient maximum.
+      const previous = last?.ofRest && donorOf(last.last);
+      const spent = earlierDonor(last) || previous;
       const dealt = spent ? last.left : shared?.dealt;
-      if (!dealt?.slot || !last.slot) return;
-      const holders = spent ? [last, dealt, spent] : [last, dealt];
+      if (!dealt?.who || !last.slot) return;
+      const holders = new Map([[last.who, last], [dealt.who, dealt]]);
+      if (spent) {
+        holders.set(spent.who, spent);
+        for (let line = last.last; line?.turn === last.turn; line = line.last) {
+          const donor = donorOf(line);
+          if (!donor?.who) break;
+          holders.set(donor.who, donor);
+        }
+      }
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
       const prior = spent || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
-      if (!prior?.slot) return;
-      const participants = new Set([last.slot, dealt.slot, prior.slot]);
-      const lines = read.lines.filter(line => participants.has(line.slot));
-      const tryPair = async (slot, patches) => {
+      if (!prior?.who) return;
+      const lines = read.lines.filter(line => line.who === prior.who || holders.has(line.who));
+      const tryPair = async (slot, patches, from = start.sets) => {
         let trials = 0;
         for (const patch of patches) {
           if (!patch) continue;
-          const sets = replace(start.sets, slot, patch);
+          const sets = replace(from, slot, patch);
           const trial = await testFit(model, { lines, jointRolls: true }, start, sets, 'rolls');
           if (trial && reach(trial) || done()) return true;
           if (trial && ++trials >= 3) break;
         }
       };
-      for (const { slot, who } of holders) {
-        if (slot.pinned || slot.max) continue;
+      for (const { slot, who } of holders.values()) {
+        if (!slot || slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
         const maxima = nearbyHp(formatid, set, training, 12).filter(patch => {
@@ -6232,6 +6243,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
         if (await tryPair(slot, maxima)) return true;
+        // A knockout gives what an earlier hit left. The same display
+        // can hide one more HP under another defence, distinguishable
+        // only at a different maximum on the recipient.
+        const defence = slot === last.slot && previous && dealt.last?.hit?.reads[1];
+        if (dealt.slot && defence?.slot === dealt.slot && !dealt.slot.pinned) {
+          const target = start.sets[dealt.slot.s][dealt.slot.i];
+          for (const delta of [-1, 1]) {
+            const patch = heldSpread(model, target, defence.stat, defence.value + delta, [target.nature], training);
+            if (patch && await tryPair(slot, maxima, replace(start.sets, dealt.slot, patch))) return true;
+          }
+        }
         // A small recoil can need both the lowest attack and a
         // different HP maximum. The IV can still move at zero EVs.
         const attack = dealt.hit?.reads[0];
@@ -6245,7 +6267,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Either direction can be off by one. The return hit can
       // leave too little HP for the next recoil or recovery.
-      const reply = lines.findLast(line => line.slot === dealt.slot && line.shared?.dealt?.slot === last.slot);
+      const reply = lines.findLast(line => line.who === dealt.who && line.shared?.dealt?.who === last.who);
       for (const input of (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
