@@ -4978,7 +4978,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // What a residual drain gives goes by the maximum of the one it is taken from.
       // An earlier recipient may have got too much from a guessed healing item.
-      if (!giver) return false;
+      if (!giver) {
+        // A knockout can return HP that the target just took from
+        // the attacker. An earlier recipient's guessed healing item
+        // can have fixed the attacker's maximum at the wrong value.
+        if (!lines[diff.index - 1]?.includes('|0 fnt')) return false;
+        const { lines: history } = await hitsOf(best, diff), last = history.at(-1);
+        const prior = last?.ofRest && last.left?.last;
+        if (!prior?.transfer || prior.gift.who !== last.who) return false;
+        const earlier = new Set(history.filter(line => line.transfer && line.gift.who === last.who &&
+          line.who !== prior.who && guessedHeal(line.slot, best.sets)).map(line => line.slot));
+        for (const slot of earlier) if (!done() && await refitHeld([slot], '')) return true;
+        return false;
+      }
       // When it drained the recipient earlier this turn, refit those
       // rolls before trying unrelated changes to either spread.
       if (!retriedRolls && readable(best) && lines.slice(0, diff.index).some(line =>
