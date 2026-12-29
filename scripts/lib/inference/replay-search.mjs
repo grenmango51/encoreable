@@ -7734,8 +7734,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) break experiments;
         }
       }
-      // A refused HP comparison can need both maxima to change.
-      if (weighsHP(validator.dex, diff, turns)) {
+      // A refused comparison can need both maxima to change. So can
+      // a balance after an earlier transfer involving either partner.
+      const balance = want[1] === '-sethp' && Number.isFinite(best.score[2]) && await hitsOf(best, diff);
+      if (weighsHP(validator.dex, diff, turns) || balance && (balance.splits.length > 1 ||
+          balance.lines.some(line => line.transfer && balance.splits.at(-1)?.some(x => x.slot === line.slot)))) {
         await solveHits();
         if (further()) break experiments;
       }
