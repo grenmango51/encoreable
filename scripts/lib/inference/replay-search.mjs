@@ -8294,7 +8294,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               await tryChange(slot, { moves, hpType: undefined, ivs: { hp: training.ivCap } })) break experiments;
           const model = new Battle({ formatid }), likely = likelyHp(model, best, slot);
           model.destroy();
-          for (const patch of [...likely, ...nearbyHp(formatid, best.sets[slot.s][slot.i], training)].slice(0, 16)) {
+          // A whole run of neighbours can leave the same display.
+          // Try the farthest equally good maximum after the nearest.
+          if (likely.length > 16) likely.splice(1, 0, likely.pop());
+          if (likely.length < 16) likely.push(...nearbyHp(formatid, set, training));
+          for (const patch of likely.slice(0, 16)) {
             if (await tryChange(slot, patch)) break experiments;
           }
         }
