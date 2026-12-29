@@ -2024,9 +2024,9 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       }
       if (ability) keepDamageSupport(abilityStats, axes[0], ability, losses, starts,
         axes[0].rec === target && maxHP, maxima.indexOf(hit.target.maxhp));
-      // A hit recovered by skipping an earlier batch must not displace
-      // the shared reader's independent link to the HP history.
-      if (!afterSkippedBatch && !prepared) context.covered?.add(start);
+      // A hit recovered by skipping an earlier batch or by probing
+      // power cannot replace the shared reader's independent HP link.
+      if (!afterSkippedBatch && !prepared && !hit.move.basePowerCallback) context.covered?.add(start);
       events.push({
         turn: battle.turn, what: `${hit.source.name}'s ${hit.move.name} hit ${target.name}`,
         shown: `${previous.token} → ${current.token}`, damage: true,
