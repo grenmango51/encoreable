@@ -10040,7 +10040,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget, reversed: test?.flip });
         throw end;
       }));
       try {
@@ -13349,8 +13349,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const fixedCrit = target.kn.known && !hit.suppress && hit.draws.length === 2 &&
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
     const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
-    const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit, readImmunity }, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune }) => {
+    const replay = preparedReplay({ ...hit, preparation: prep, fixedCrit, readImmunity }, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune, reversed }) => {
       if (!verifying) {
+        // A table that used to stop at the miss must not displace
+        // a later hit or its independent link to the HP history.
+        if (reversed && !ev) spare = budget = forMiss;
         const room = spare || budget;
         if (!room.branches) {
           count('EV preparations over the branch budget');
