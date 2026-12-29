@@ -6001,16 +6001,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
-      if (!shared?.dealt?.slot || !last.slot) return;
-      const pair = [last, shared.dealt];
-      // A switch can put the preceding recoil on another target.
-      // Keep that target's damage rolls as well, so each roll fits
-      // both the damage shown and the HP the attacker carried on.
-      const prior = read.lines.findLast(line => line.slot === last.slot && line.shared !== shared && line.shared?.dealt?.slot);
-      if (!prior) return;
-      const participants = new Set([last.slot, shared.dealt.slot, prior.shared.dealt.slot]);
-      const lines = read.lines.filter(line => participants.has(line.slot));
-      const tryPair = async (slot, patches) => {
+      const tryPair = async (lines, slot, patches) => {
         let trials = 0;
         for (const patch of patches) {
           if (!patch) continue;
@@ -6020,6 +6011,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (trial && ++trials >= 3) break;
         }
       };
+      // A hit can take the last HP without changing the displayed
+      // percentage in the recording. Leave more HP on the earlier hit
+      // by changing its attacker and fitting both rolls together.
+      if (last?.hit && !last.now && last.shown[0] > 0 && last.shown[0] === last.last?.shown[0]) {
+        const lines = read.lines.filter(line => line.who === last.who);
+        const input = lines.findLast(line => line !== last && line.hit?.reads[0])?.hit.reads[0];
+        if (input?.slot && !input.slot.pinned) {
+          const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
+          const patches = [4, 8, 16, 32, 48, 64].map(delta =>
+            heldSpread(model, set, stat, value - delta, [set.nature], training));
+          if (await tryPair(lines, slot, patches)) return true;
+        }
+      }
+      if (!shared?.dealt?.slot || !last.slot) return;
+      const pair = [last, shared.dealt];
+      // A switch can put the preceding recoil on another target.
+      // Keep that target's damage rolls as well, so each roll fits
+      // both the damage shown and the HP the attacker carried on.
+      const prior = read.lines.findLast(line => line.slot === last.slot && line.shared !== shared && line.shared?.dealt?.slot);
+      if (!prior) return;
+      const participants = new Set([last.slot, shared.dealt.slot, prior.shared.dealt.slot]);
+      const lines = read.lines.filter(line => participants.has(line.slot));
       for (const { slot, who } of pair) {
         if (slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
@@ -6028,7 +6041,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = { ...set, ...patch };
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
-        if (await tryPair(slot, maxima)) return true;
+        if (await tryPair(lines, slot, maxima)) return true;
         // A small recoil can need both the lowest attack and a
         // different HP maximum. The IV can still move at zero EVs.
         const attack = shared.hit.reads[0];
@@ -6037,7 +6050,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const free = unread(slot, difference(start));
           const low = [{}, ...maxima.slice(0, 3)].map(patch =>
             heldEnd(model, { ...set, ...patch }, attack.stat, false, natures, training, free));
-          if (await tryPair(slot, low)) return true;
+          if (await tryPair(lines, slot, low)) return true;
         }
       }
       // Either direction can be off by one. The return hit can
@@ -6048,7 +6061,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
           heldSpread(model, set, stat, value + delta, [set.nature], training));
-        if (await tryPair(slot, patches)) return true;
+        if (await tryPair(lines, slot, patches)) return true;
       }
     };
     // An earlier hit may have taken its power from Speed. To change
