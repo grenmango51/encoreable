@@ -4213,28 +4213,22 @@ const stage2Question = (best, least = 1) => {
 // more narrowed for the events than reading fewer classes to the end.
 const QUICK_READ = { maxPasses: 1, naturePasses: false };
 
-function groupedItems(dex, items, separate, inert = null) {
+function groupedItems(dex, items, separate) {
   const groups = [];
   // Spread similar callbacks across groups so that the product
   // of relevant alternatives is likelier to fit for each hit.
   const signature = item => Object.keys(dex.items.get(item)).filter(k => k.startsWith('on')).sort().join();
-  const inertPool = [];
   const rest = [];
   for (const item of items) {
     if (separate.has(toID(item))) groups.push({ item });
-    else if (inert?.has(toID(item))) inertPool.push(item);
     else rest.push({ item, key: signature(item) });
   }
-  if (inertPool.length) groups.push({ pool: inertPool });
   rest.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   // The number of groups only orders the work. Each prepared hit
   // still checks its entire product of relevant answers or declines.
-  const nPools = Math.min(inertPool.length ? 6 : 7, rest.length);
-  if (nPools > 0) {
-    const pools = Array.from({ length: nPools }, () => []);
-    for (const [k, { item }] of rest.entries()) pools[k % pools.length].push(item);
-    for (const pool of pools) groups.push({ pool });
-  }
+  const pools = Array.from({ length: Math.min(7, rest.length) }, () => []);
+  for (const [k, { item }] of rest.entries()) pools[k % pools.length].push(item);
+  for (const pool of pools) groups.push({ pool });
   return groups;
 }
 
@@ -5096,7 +5090,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       if (settled.orders?.length) best.orders = settled.orders;
     }
-    const prunedBaseHiddenSig = JSON.stringify(prunedBaseHidden);
+    // Order-independent signature of a hidden equipment map so reordering a
+    // slot's surviving list without removing any item/ability does not trigger
+    // redundant Stage 2B rereads or break `sameHiddenAsFinal`.
+    const hiddenSig = h => JSON.stringify(Object.keys(h).sort().map(id => [
+      id,
+      h[id].items ? [...h[id].items].map(toID).sort() : null,
+      h[id].abilities ? [...h[id].abilities].map(toID).sort() : null,
+    ]));
+    const prunedBaseHiddenSig = hiddenSig(prunedBaseHidden);
     const preStage2BSpreads = new Map([...prunedBaseKn].filter(([, k]) => !k.known).map(([id, k]) => [id, spreadsLeft(k)]));
 
     // Stage 2B: Partition each fielded unknown Pokemon's surviving (item, ability) pairs into behavioral classes.
@@ -5405,7 +5407,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           surviving.push({
             items: cls.items, abilities: cls.abilities, knowledge: classKn, wide: isWide,
             ...(pre.orders?.length ? { orders: pre.orders } : {}),
-            reread: { inputLog: swapLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: JSON.stringify(classHidden) },
+            reread: { inputLog: swapLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: hiddenSig(classHidden) },
           });
           continue;
         }
@@ -5441,12 +5443,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           }
         }
         if (validUnion) {
-          // Preserve canonical usage order when filtering surviving equipment
-          // so unchanged lists keep identical hidden signatures (no false rereads).
-          const keepI = new Set(surviving.flatMap(c => c.items).map(toID));
-          const keepA = new Set(surviving.flatMap(c => c.abilities).map(toID));
-          const nextItems = items.filter(it => keepI.has(toID(it)));
-          const nextAbils = abilities.filter(a => keepA.has(toID(a)));
+          const nextItems = [...new Set(surviving.flatMap(c => c.items))];
+          const nextAbils = [...new Set(surviving.flatMap(c => c.abilities))];
           const narrowed = spreadNarrowed || nextItems.length < items.length || nextAbils.length < abilities.length;
           if (narrowed) stage2bChanged = true;
           count(`closed 2B split Pokemon, ${narrowed ? 'narrowed' : 'as wide'}`);
@@ -5493,7 +5491,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       for (const c of classes) {
         if (!c.reread || !withinStage2()) continue;
         const hidden = prunedHiddenOf(c.reread.candSets, pid, c.reread.holdsOne);
-        if (JSON.stringify(hidden) === c.reread.hiddenKey) continue;
+        if (hiddenSig(hidden) === c.reread.hiddenKey) continue;
         const rrEv = eventsNow();
         const res = await settleClosedFocus({
           inputLog: c.reread.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
@@ -5532,7 +5530,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const finalHidden = prunedHiddenOf(bestSets);
     const tfEv = eventsNow();
     if (stage2bChanged && withinStage2()) {
-      const sameHiddenAsFinal = JSON.stringify(finalHidden) === prunedBaseHiddenSig;
+      const sameHiddenAsFinal = hiddenSig(finalHidden) === prunedBaseHiddenSig;
       let unchangedSkipIds = null;
       if (sameHiddenAsFinal) {
         if (best.orders?.length) {
@@ -5597,7 +5595,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const agenda = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
           const { items, statefulItems, abilities } = scout[pid];
-          return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems, provedInertItems.get(pid)) };
+          return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
         const split = pool => [0, 1].map(parity => ({ pool: pool.filter((_, n) => n % 2 === parity) }));
         const refine = [], extra = [];
