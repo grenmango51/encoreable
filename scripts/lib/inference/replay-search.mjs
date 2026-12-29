@@ -6007,7 +6007,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const spent = earlierDonor(last);
       const dealt = spent ? last.left : shared?.dealt;
       if (!dealt?.slot || !dealt.hit || !last.slot) return;
-      const pair = [last, dealt];
+      const pair = spent ? [last, dealt, spent] : [last, dealt];
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
@@ -6030,7 +6030,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        const maxima = nearbyHp(formatid, set, training, 12).filter(patch => {
+        const maxima = nearbyHp(formatid, set, training, slot === spent?.slot ? Infinity : 12).filter(patch => {
           const changed = { ...set, ...patch };
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
