@@ -6149,12 +6149,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return further();
       } finally { model.destroy(); }
     };
-    const refitItems = async (model, start, again, settings) => {
+    const fitItems = async (model, start, again, settings) => {
       const changed = again.sources.reduce((sets, slot) => replace(sets, slot, { item: again.item }), start.sets);
       const other = await readHits(again, slots, turns, channel, difference(start));
       const patches = fitHits(model, other.hits, changed, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
         health: true, ...settings, paces: other.paces, ranks: other.ranks, chains: other.chains, splits: other.splits });
       const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), changed);
+      return { changed, other, sets };
+    };
+    const refitItems = async (model, start, again, settings) => {
+      const { changed, other, sets } = await fitItems(model, start, again, settings);
       const played = await testFit(model, other, { ...start, sets: changed }, sets);
       if (played && better(played.score, next.score)) next = played;
     };
@@ -6207,6 +6211,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (giver ? !last.slot || !giver.slot : !training.evs || !live && !fittedCovers.has(last?.slot)) return;
       const own = read.lines.filter(line => line.who === last.who);
       if (giver && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
+      const worn = giver && own.flatMap(line => line.remainder?.earlier || []).find(hit => hit.source !== last.cover.source);
+      // A healing item can explain the first drain only because the
+      // earlier hit took too much. Try strengthening the maker's defence
+      // instead, keeping one maximum for both Substitutes.
+      const defence = worn?.reads[1];
+      if (defence && defence.slot === giver.slot && !giver.slot.pinned && giver.slot.items.length &&
+          !last.remainder.earlier.length && guessedHeal(last.slot, start.sets)) {
+        const { slot, stat } = defence;
+        const key = 'onModify' + validator.dex.stats.shortNames[stat];
+        const bare = replace(start.sets, last.slot, { item: '' });
+        for (const item of validator.dex.items.all()) {
+          if (!item[key] || !canHold(validator, bare[slot.s][slot.i], item)) continue;
+          const again = withItems(withItems(start, [last.slot], ''), [slot], item.name);
+          const { other, changed, sets } = await fitItems(model, { ...start, sets: bare }, again, { health: false });
+          const evs = invest(sets[slot.s][slot.i].evs, stat, training.cap, training.budget, undefined, 'hp');
+          const bulky = replace(sets, slot, { evs });
+          const cover = { lines: coveredHistory(other.lines, last.who), jointRolls: true };
+          for (const patch of [{}, ...nearbyHp(formatid, bulky[slot.s][slot.i], training, 10)]) {
+            const trial = await testFit(model, cover, { ...start, sets: changed }, replace(bulky, slot, patch));
+            if (trial && reach(trial) && !readable(trial)) return true;
+            if (done()) return true;
+          }
+          if (further()) return true;
+        }
+      }
       const history = { lines: coveredHistory(own, last.who) };
       const both = { lines: coveredHistory(read.lines, last.who) };
       const trySpread = async sets => {
@@ -6275,8 +6304,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const maxima = possible(maker);
       // A third member can have struck a Substitute before the
       // drain. That attack may need to change with the new maximum.
-      const prior = giver ? own.flatMap(line => line.remainder?.earlier || [])
-        .find(hit => hit.source !== last.cover.source)?.reads[0] : last.cover.reads[0];
+      const prior = giver ? worn?.reads[0] : last.cover.reads[0];
       const values = giver ? [0, training.cap] : Array.from({ length: 8 }, (_, i) => Math.min((i + 1) * 32, training.cap));
       let tried = 0;
       for (const change of possible(last)) for (const other of maxima) {
