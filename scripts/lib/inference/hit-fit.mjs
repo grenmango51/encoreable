@@ -684,7 +684,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (!is[1]) return before && [before[0], Infinity];
           const after = wholes(line, max);
           return before && after && [before[0] - after[1], before[1] - after[0]];
-        }, amounts: hit.roll ? amountsOf(hit) : () => hit.faces || [hit.amount] } }) });
+        }, amounts: hit.roll ? rollsOf(hit) : () => hit.faces || [hit.amount] } }) });
     }
     const changeRange = gained => (was, is) => gained ?
       [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
@@ -791,7 +791,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (intact?.line.cover === hit && hit.maker.who === who && hit.maker.max === hit.max) {
           const { line, exact, change } = intact, size = shareStep(hit.max, hit.behind);
           const row = found.at(-1);
-          row.exact = { room: max => [1, size(max) - 1], amounts: amountsOf(hit) };
+          row.exact = { room: max => [1, size(max) - 1], amounts: rollsOf(hit) };
           exact.of = row.key;
           exact.amounts = amountsOf(hit, x => [change(x)].flat().map(Math.abs));
           line.intact = { who, slot: row.target, max: hit.max, body: hit.target.species.name, size, change };
@@ -1051,6 +1051,10 @@ function becomes(from, to) {
   }
 }
 
+// Keep the damage table with the recorded hit across spread trials.
+// A projected share has its own rounding and gets its own table.
+const rollsOf = hit => hit.rolls ??= amountsOf(hit);
+
 // What each roll of a hit takes at some other times the stats it had, by the same
 // changes that Showdown made to this one.
 function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, project) {
@@ -1160,7 +1164,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     // A proposed spread needs the same die but supplies its own
     // damage and share for each face through under.change.
     if (under) continue;
-    const times = simplest(hit.amount / hit.rolled, (hit.amount + 1) / hit.rolled), amounts = hit.raw && amountsOf(hit)?.(1);
+    const times = simplest(hit.amount / hit.rolled, (hit.amount + 1) / hit.rolled), amounts = hit.raw && rollsOf(hit)?.(1);
     const exact = amounts?.[hit.die.value] === hit.amount && amounts;
     hit.onFace = face => face === hit.die.value ? hit.amount : exact ? exact[face] : Math.floor(Math.floor(hit.base * (100 - face) / 100) * times + 1e-6);
   }
@@ -1427,9 +1431,9 @@ export function rollsFor(model, { lines, jointRolls }, dice, sets, before, train
   };
   const dealt = new Map(), amounts = hit => {
     if (!dealt.has(hit)) {
-      const [raises, against] = hit.reads, of = hit.raw && hit.roll ? amountsOf(hit) : !raises && !against && !hit.roll && (() => [hit.amount]);
+      const [raises, against] = hit.reads, of = hit.raw && hit.roll ? rollsOf(hit) : !raises && !against && !hit.roll && (() => [hit.amount]);
       const at = [raises, against].map(now), scale = hit.pace ? power(hit) : 1;
-      dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1) * scale, at, scale).map(x => [x].flat()));
+      dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1) * scale, at, scale));
     }
     return dealt.get(hit);
   };
@@ -1445,12 +1449,12 @@ export function rollsFor(model, { lines, jointRolls }, dice, sets, before, train
     if (hit?.asked?.size) return line.portion && [null, (face, hp) => line.portion(hp)];
     if (line.gains) return [null, () => line.gains.amountAt(now(line.gains.read))];
     const all = (hit || shared && part) && amounts(hit || shared.hit), at = face => all[all.length > 1 ? face : 0];
-    if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => at(face).map(x => -x)] : undefined;
+    if (hit) return all && (hit.die || all.length === 1) ? [hit.die, face => -at(face)] : undefined;
     if (line.intact && all && shared.hit.die) {
       const limit = line.intact.size(max(line.intact));
-      return [shared.hit.die, face => at(face).filter(x => x < limit).flatMap(line.intact.change)];
+      return [shared.hit.die, face => at(face) < limit ? line.intact.change(at(face)) : []];
     }
-    if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => at(face).flatMap(x => part(x))] : undefined;
+    if (shared) return all && part && (shared.hit.die || all.length === 1) ? [shared.hit.die, face => part(at(face))] : undefined;
     // With both sets chosen the donor has a single maximum. The broad range
     // in the stay allowed every donor and can give the wrong earlier rolls.
     if (line.transfer) return [null, () => line.transfer(max(line.gift))];
