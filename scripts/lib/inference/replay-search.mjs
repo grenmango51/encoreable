@@ -4741,9 +4741,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Recoil takes a share of the HP left after earlier drains.
       // Refit those hits without a guessed healing item on the fallen target.
       const fallen = from === 'Recoil' && felled(diff, turns);
-      if (!gained && !fallen && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
+      // A fixed hit can reveal that an earlier drain left too
+      // little HP. Retry the item on whoever gained from that hit.
+      let prior;
+      if (!from && want[1] === '-damage' && slots.some(slot => guessedHeal(slot, best.sets))) {
+        const acted = turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'));
+        if (shareName(diff.expected, acted, validator.dex)?.startsWith('hit ')) {
+          const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
+          prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
+            guessedHeal(line.slot, best.sets))?.slot;
+        }
+      }
+      const transfer = fallen || prior;
+      if (!gained && !transfer && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
           validator.dex.abilities.get(from.slice(9)).onSourceTryHeal)) return false;
-      const slot = !fallen && shownBy(want[2]), donor = (fallen || of) && shownBy(fallen || of);
+      const slot = !transfer && shownBy(want[2]), donor = prior || (fallen || of) && shownBy(fallen || of);
       // A heal from another stat can be cut at full HP. Scale the stat
       // by what Showdown offered before the cut, not the two percentages.
       if (slot && (!gained || !want[4] && !got[4])) {
@@ -4760,7 +4772,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           } finally { model.destroy(); }
         }
       }
-      if (!gained && !fallen) return false;
+      if (!gained && !transfer) return false;
       // A fixed recipient leaves the donor's maximum to explain the
       // return hit. Try the paired edit first in that case. Otherwise
       // a refit on the recipient can spare the wider search.
