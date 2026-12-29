@@ -30,14 +30,26 @@ export default async ({ played }) => {
 
   // At 100 Attack EVs the first loss fits one ability and the
   // second another. Neither ability explains both hits together.
-  const pair = (ability, atk) => play(ability, atk, true);
-  const losses = game => game.observed.filter(l => l.startsWith('|-damage|'));
-  const game = pair('Sheer Force', 4);
-  const first = losses(pair('Iron Fist', 100)), second = losses(pair('Guts', 100));
-  assert.deepEqual(losses(game), [first[0], second[1]]);
-  assert.notDeepEqual(losses(game), first);
-  assert.notDeepEqual(losses(game), second);
-  const both = await read(game, pair('Sheer Force', 0));
+  const checkPair = async pair => {
+    const losses = game => game.observed.filter(l => l.startsWith('|-damage|'));
+    const game = pair('Sheer Force', 4);
+    const first = losses(pair('Iron Fist', 100)), second = losses(pair('Guts', 100));
+    assert.deepEqual(losses(game), [first[0], second[1]]);
+    assert.notDeepEqual(losses(game), first);
+    assert.notDeepEqual(losses(game), second);
+    const both = await read(game, pair('Sheer Force', 0));
+    assert(!both.attacker.contains({ hp: 4, atk: 100 }, 'Adamant', { atk: 31 }));
+    return both;
+  };
+  const both = await checkPair((ability, atk) => play(ability, atk, true));
   assert.deepEqual(both.abilities, ['Sheer Force']);
-  assert(!both.attacker.contains({ hp: 4, atk: 100 }, 'Adamant', { atk: 31 }));
+
+  // The target changes forme before the first hit. The ordinary
+  // stat table leaves this to the shared reader, which compares
+  // every preparation through the target's Damage event.
+  await checkPair((ability, atk) => played('gen9nationaldex', [
+    [{ species: 'Slowbro', item: 'Slowbronite', ability: 'Regenerator', moves: ['Slack Off'],
+      evs: { hp: 252, def: 252 }, nature: 'Bold' }],
+    [{ species: 'Conkeldurr', ability, moves: ['Ice Punch', 'Drain Punch'], evs: { hp: 4, atk }, nature: 'Adamant' }],
+  ], ['team 1', 'team 1'], [['move 1 mega', 'move 1'], ['move 1', 'move 2']], 1));
 };
