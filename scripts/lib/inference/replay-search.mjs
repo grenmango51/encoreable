@@ -4635,6 +4635,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
+          // A changed defence can first miss long before the berry.
+          // Fit every hit up to the meal together, with its nature held.
+          if (!further() && training.evs && better(best.score, trial.score) && !done()) {
+            const read = await hitsOf(best, diff);
+            const fit = fitHits(model, read.hits, trial.sets, { training, only: slot, fixed: () => true,
+              near: true, health: true, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
+            if (fit.length && !fit.unfit && !fit.unpaced) {
+              const kept = await testFit(model, read, best, replace(trial.sets, slot, fit[0].patch));
+              if (kept && better(kept.score, next.score)) next = kept;
+              if (further()) return true;
+            }
+          }
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
           const fitted = !further() && readable(trial) ? await solveHits(trial, undefined, slot) : trial;
