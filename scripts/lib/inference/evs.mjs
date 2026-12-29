@@ -959,7 +959,9 @@ function readTypes({ battle, view, byIdent }) {
     } else if (immune) {
       // The target may have acquired an ability. Keep the union over
       // all Gen 3 abilities, asking Showdown once per distinct type.
-      const probe = Object.create(foe.pokemon), possible = new Map();
+      // The live ability can have a setter that writes through even
+      // when inherited. Give the probe its own field before trying IDs.
+      const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
       const abilities = dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
       for (const { type } of all) if (!possible.has(type)) {
         const attack = { ...move, type };
