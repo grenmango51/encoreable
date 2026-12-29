@@ -12932,7 +12932,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Never publish the union of a prefix of the assignments or rows.
   // Keep the existing allowance for a hidden defender even in games
   // where several opposing attacks reach their own limit first.
-  const preparationBudget = (branches = 128) => ({ branches, discount: 0, rows: 16_000, probes: 240_000 });
+  const preparationBudget = (branches = 128) => ({ branches, discount: 0, rows: 16_000, probes: 240_000, reused: 0 });
   const forDefender = preparationBudget(), forAttacker = preparationBudget();
   // A fixed hit asks one amount per assignment. Allow a second
   // preparation for the possible opening condition of a held item.
@@ -13184,7 +13184,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       count('EV preparations over the probe budget');
       throw UNRESOLVED_DRY;
     };
-    if (!verifying && starts.length * amounts.size > budget.probes) exhausted();
+    if (!verifying) {
+      // A table that only fits after reusing cached answers must
+      // not displace a later proof in the independent shared reader.
+      const size = starts.length * amounts.size;
+      if (size > budget.probes) exhausted();
+      if (size > budget.probes - budget.reused) budget.skipped = true;
+    }
     const changed = new Map();
     const undo = [];
     const fail = () => { throw UNRESOLVED_DRY; };
@@ -13196,10 +13202,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const restore = snapshot(battle);
     const query = (amount, max, hp, face, cache) => {
       const prior = hp > 0 && (cache.get(null) || cache.get(hp));
-      if (!verifying && (ev || !prior)) {
-        if (!budget.probes) exhausted();
-        if (ev && state.overBudget()) fail();
-        budget.probes--;
+      if (!verifying) {
+        if (!ev && prior) budget.reused++;
+        else {
+          if (!budget.probes) exhausted();
+          if (ev && state.overBudget()) fail();
+          budget.probes--;
+        }
+        if (budget.reused > budget.probes) budget.skipped = true;
       }
       if (prior) {
         count('EV Damage events reused');
