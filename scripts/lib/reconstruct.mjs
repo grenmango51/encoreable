@@ -656,7 +656,12 @@ export function partyMatchesDisguises(orderNames, unmaskedLines, rawLines, sideI
     }
     const m = /^(p[1-4])([a-d]): (.+)$/.exec(uParts[2] || '');
     if (!m || m[1] !== sideId) continue;
-    if (kind === '-terastallize' && hidden.has(m[3])) return true;
+    if (kind === '-terastallize' && hidden.has(m[3])) {
+      // A later disguise can still order the party, even though
+      // some last slots can now leave this user undisguised.
+      if (!forPreview) return true;
+      mayBeVisible = true;
+    }
     const pos = 'abcd'.indexOf(m[2]);
     const realName = m[3];
     if (kind === 'faint') {
@@ -1027,8 +1032,12 @@ export function trialDisguises(lines, sheets, side) {
   let tried = 0;
   for (const [at, line] of lines.entries()) {
     if (line !== revealed[at] || !/^\|(switch|drag)\|/.test(line)) continue;
-    const id = line.split('|')[2];
-    if (identSide(id) !== side || !copies.includes(identName(id))) continue;
+    const [, , id, , condition] = line.split('|');
+    if (identSide(id) !== side) continue;
+    // A hurt user can return as a teammate it has never copied
+    // before. The move lists alone need not distinguish them.
+    const hp = /^(\d+)\/(\d+)/.exec(condition || '');
+    if (!copies.includes(identName(id)) && !(hp && hp[1] !== hp[2])) continue;
     for (const user of users) {
       if (user.name === identName(seen.lines[at].split('|')[2])) continue;
       if (++tried > 16) return [];
