@@ -4983,10 +4983,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // What a residual drain gives goes by the maximum of the one it is taken from.
       // An earlier recipient may have got too much from a guessed healing item.
       if (!giver) return false;
-      // When it drained the recipient earlier this turn, refit those
-      // rolls before trying unrelated changes to either spread.
-      if (!retriedRolls && readable(best) && lines.slice(0, diff.index).some(line =>
-          line.startsWith(`|-heal|${giver}|`) && tagsOf(line).of === want[2])) {
+      // A transfer can depend on the roll of a hit that printed no
+      // earlier recovery. Refit both HP histories first.
+      if (!retriedRolls && readable(best) && (await hitsOf(best, diff)).lines.at(-1)?.transfer) {
         await solveHits(best);
         if (further() || done()) return true;
       }
@@ -6316,21 +6315,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const previous = last?.ofRest && donorOf(last.last);
       const spent = earlierDonor(last) || previous;
       // A later transfer can return part of the gains in the other
-      // direction. Fit that transfer with both targets of the drain.
-      const returned = last?.transfer && read.lines.findLast(line =>
-        line.who === last.gift.who && line.shared?.dealt?.who === last.who);
+      // direction. Even a donor that started at full HP can give.
+      const gift = last?.transfer && last.gift;
       // A later hit can miss before its recoil is even printed.
       // Keep the earlier rolls on the same pair while changing
       // the recipient's defence or the attacker's stat.
-      const direct = !spent && !shared && !returned && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
+      const direct = !spent && !shared && !gift && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
       const source = direct && read.lines.findLast(line => line.slot === direct && line.shared?.dealt?.slot === last.slot);
-      const dealt = returned ? last.gift : spent ? last.left : source ? last : shared?.dealt;
+      const dealt = gift || (spent ? last.left : source ? last : shared?.dealt);
       if (!dealt?.who || !last.slot) return;
       const holder = source || last;
       const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);
-      if (spent || returned) {
+      if (spent || gift) {
         if (spent) holders.set(spent.who, spent);
-        const end = returned ? last.gift : last;
+        const end = gift || last;
         for (let line = end.last; line?.turn === last.turn; line = line.last) {
           const donor = donorOf(line);
           if (!donor?.who) break;
@@ -6340,7 +6338,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
-      const prior = source || spent || returned || read.lines.findLast(line => line.slot === last.slot &&
+      const prior = source || spent || gift || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
       if (!prior?.who && !moreDonors) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
@@ -6366,11 +6364,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!slot || slot.pinned || slot.max) continue;
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        // A knockout gives what remained on the donor. The recipient
-        // can put every nearby donor maximum outside the observed
-        // recovery. Use the same amount table as the hit fit to skip
-        // directly to the nearest maxima that can print it.
-        const transfer = spent && slot === dealt.slot && read.hits.find(hit =>
+        // A knockout gives what remained on the donor. A later transfer
+        // can give a share of the donor's maximum instead. Use the same
+        // amount table as the hit fit to skip directly to maxima that
+        // could print the observed recovery.
+        const transfer = (spent || gift) && slot === dealt.slot && read.hits.find(hit =>
           hit.turn === last.turn && hit.index === last.index && hit.given?.slot === slot && hit.exact);
         const room = transfer && transfer.exact.room(last.max);
         const maxima = nearbyHp(formatid, set, training, room ? Infinity : 12).filter(patch => {
