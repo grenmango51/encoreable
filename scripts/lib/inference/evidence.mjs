@@ -13227,6 +13227,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   const forMiss = preparationBudget(), forHealth = preparationBudget();
   const forModifiedMove = preparationBudget(), forFirstHit = preparationBudget();
   let abilityRows = 4000;
+  let savedAttackRows = 0;
   function storedAlternatives(hit, knockout, reader = training, prep = prepLooked, context) {
     const target = byPokemon.get(hit.target);
     if (!prep?.start || !target) return;
@@ -13303,6 +13304,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         else budget.discount += saved;
       }
       const room = spare || budget;
+      // Each ordinary branch has 16,000 / 128 stat rows. A later
+      // exact hit may spend rows that earlier equipment masks saved,
+      // within the existing spare branch allowance for cached answers.
+      if (loss > 0 && !spare && pending > room.branches && pending <= forCached.branches &&
+          pending * 125 <= savedAttackRows) {
+        savedAttackRows -= pending * 125;
+        spare = forCached;
+        count('EV preparations funded by earlier stat rows');
+        return true;
+      }
       if (pending > room.branches) count('EV preparations over the branch budget before a batch');
       else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > room.rows) {
         count('EV preparations over the row budget before a batch');
@@ -13329,6 +13340,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const [j, value] of space.values.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
         if (earlier && !earlier(j)) {
+          if (loss > 0 && !spare && !covered(previous?.get(value))) savedAttackRows++;
           count('EV stat rows already excluded by equipment');
           continue;
         }
