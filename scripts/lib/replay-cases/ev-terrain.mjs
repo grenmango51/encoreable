@@ -12,6 +12,7 @@ export default async ({ played, readOff }) => {
   const game = play(252);
   const result = await inferSpreads({ ...game, sets: [game.sets[0], readOff(game)[1]], known: [true, false] });
   assert(result.complete);
+  assert(result.census.counts['hidden assignments sharing a restore'] > 0);
   assert(result.events.some(e => e.residual === '-heal'));
   const mon = result.pokemon.find(p => p.id === 'p2:0');
   const log = ({ observed }) => battleLines(observed).join('\n');
