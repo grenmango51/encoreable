@@ -2207,7 +2207,9 @@ function commonEquipment(axes, omitted, rec, kind) {
       while (parts.has(slot)) slot += '+';
       if (!slots.has(slot)) slots.set(slot, [...fixed, ...Array(stats.length - flat).fill(0n)]);
       parts.set(slot, [...prefix, masks.reduce((m, n) => m | n, 0n)]);
-      return slots.size <= 8;
+      // Many of these partitions merge across all maxima. Bound the
+      // scratch table here and apply the reading limit after merging.
+      return slots.size <= 16;
     }
     const key = col + ':' + masks.join();
     if (!classes.has(key)) {
@@ -2254,6 +2256,7 @@ function commonEquipment(axes, omitted, rec, kind) {
     }
     branches = [...merged.values()];
   }
+  if (branches.length > 8) return;
   return { axes: packedBranches(hp?.space, stats, products, branches) };
 }
 
