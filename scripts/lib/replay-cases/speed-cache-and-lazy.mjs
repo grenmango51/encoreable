@@ -20,7 +20,7 @@ export default async ({ played, bench }) => {
     [
       { species: 'Rillaboom', ability: 'Grassy Surge', nature: 'Adamant', evs: { hp: 32, atk: 32, spe: 2 }, moves: ['Grassy Glide', 'Protect', 'Wood Hammer'] },
       { species: 'Weezing', ability: 'Neutralizing Gas', nature: 'Bold', evs: { hp: 32, def: 32, spe: 2 }, moves: ['Protect', 'Sludge Bomb'] },
-      { species: 'Garchomp', ability: 'Rough Skin', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Protect', 'Earthquake'] },
+      { species: 'Sneasler', ability: 'Poison Touch', nature: 'Jolly', evs: { atk: 32, spe: 32, hp: 2 }, moves: ['Protect', 'Close Combat'] },
       ...bench.slice(0, 3),
     ],
   ], ['team 123456', 'team 123456'], [
@@ -28,7 +28,8 @@ export default async ({ played, bench }) => {
     ['switch 2', 'move 2'],   // Floatzel switches in vs Rillaboom Protect (lone move action)
     ['move 3', 'switch 2'],   // Floatzel Protect vs Weezing Neutralizing Gas (suppresses Swift Swim)
     ['switch 3', 'move 1'],   // Yanmega switches in (sole Residual Speed Boost handler!)
-    ['move 1', 'move 1'],     // Yanmega Protect + Speed Boost again vs Weezing Protect
+    ['move 1', 'switch 3'],   // Yanmega Protect vs Sneasler (hidden Unburden -> null speed table)
+    ['move 1', 'move 1'],     // Yanmega Protect vs Sneasler Protect (repeated null speed table)
     ['switch 3', 'switch 2'], // Floatzel returns (new effectOrder) vs Rillaboom returns
     ['move 1', 'move 2'],     // Aqua Jet vs Protect priority race
     ['move 3', 'move 1'],     // Floatzel Protect vs Grassy Glide (priority + terrain)
@@ -53,6 +54,7 @@ export default async ({ played, bench }) => {
       'p1:1': { items: ['choicescarf', 'laggingtail', 'ironball', ''], abilities: ['swiftswim', 'waterveil'] },
       'p2:0': { items: ['choicescarf', 'laggingtail', ''], abilities: ['grassysurge', 'overgrow'] },
       'p2:1': { items: ['choicescarf', ''], abilities: ['neutralizinggas', 'levitate'] },
+      'p2:2': { items: ['choicescarf', ''], abilities: ['poisontouch', 'unburden'] },
     };
 
     const sharedCache = new Map();
@@ -63,6 +65,8 @@ export default async ({ played, bench }) => {
       record: false, joints: false, hidden,
     });
     assert(sharedSim.__speedTables?.size > 0, 'state-keyed speed cache should populate on pureCache');
+    assert([...sharedSim.__speedTables.values()].includes(null),
+      'state-keyed speed cache should cache null results from stateful hidden speed abilities');
 
     // Second pass with a fixed nature must slice cached multi-nature tables and
     // match a fresh uncached pass identically under VERIFY_ROWS.

@@ -279,30 +279,29 @@ export function attachSpeed(battle, {
       lo: { owner: multi.lo.owner, table: multi.lo.tables[nat] },
     };
   };
-  const speedMemo = (prefixKey, rec, read, readKind = null) => {
+  const speedUnderCached = (rec, read, readKind) => {
     if (!speedInputs && speedCache && readKind && !rec.deps.spe && !rec.unmapped.has('spe') && speedCache.active()) {
-      if (!rec.kn.known) readNature(rec, SPEED_READ);
-      const natKey = rec.kn.known
-        ? 'K'
-        : rec.kn.nature
-          ? canonicalNatureName(rec.kn.nature)
-          : rec.kn.natures
-            ? (rec.kn.natures.size === 25 ? '*' : [...rec.kn.natures.keys()].sort().join(','))
-            : `F:${canonicalNatureName(rec.pokemon.set.nature || 'Serious')}`;
-      if (!rec.kn.known && rec.kn.nature) {
-        const starKey = speedCache.key(rec, readKind, '*');
-        const multi = starKey ? speedCache.get(starKey) : undefined;
-        const sliced = sliceMultiNature(multi, rec, natKey);
-        if (sliced !== undefined) {
-          if (verifyRows) {
-            const live = speedsUnder(rec, read);
-            if (!sameSpeedResult(sliced, live)) throw new Error(`VERIFY_ROWS speedCache slice mismatch for ${rec.id} (${natKey})`);
+      const base = speedCache.baseKey(rec, readKind);
+      if (base) {
+        const natKey = rec.kn.known
+          ? 'K'
+          : rec.kn.nature
+            ? canonicalNatureName(rec.kn.nature)
+            : rec.kn.natures
+              ? (rec.kn.natures.size === 25 ? '*' : [...rec.kn.natures.keys()].sort().join(','))
+              : `F:${canonicalNatureName(rec.pokemon.set.nature || 'Serious')}`;
+        if (!rec.kn.known && rec.kn.nature) {
+          const multi = speedCache.get(`*#${base}`);
+          const sliced = sliceMultiNature(multi, rec, natKey);
+          if (sliced !== undefined) {
+            if (verifyRows) {
+              const live = speedsUnder(rec, read);
+              if (!sameSpeedResult(sliced, live)) throw new Error(`VERIFY_ROWS speedCache slice mismatch for ${rec.id} (${natKey})`);
+            }
+            return sliced;
           }
-          return sliced;
         }
-      }
-      const skey = speedCache.key(rec, readKind, natKey);
-      if (skey) {
+        const skey = `${natKey}#${base}`;
         const hit = speedCache.get(skey);
         if (hit !== undefined) {
           if (verifyRows) {
@@ -312,10 +311,13 @@ export function attachSpeed(battle, {
           return hit;
         }
         const val = speedsUnder(rec, read);
-        if (val) speedCache.set(skey, val);
+        speedCache.set(skey, val);
         return val;
       }
     }
+    return speedsUnder(rec, read);
+  };
+  const speedMemo = (prefixKey, rec, read, readKind = null) => {
     if (!rec.deps.spe && !rec.unmapped.has('spe') && !rec.kn.known) {
       readNature(rec, SPEED_READ);
       if (rec.kn.nature) {
@@ -325,11 +327,11 @@ export function attachSpeed(battle, {
         if (sliced !== undefined) return sliced;
       }
       const key = `${prefixKey}|${rec.id}|${rec.kn.nature ? canonicalNatureName(rec.kn.nature) : (rec.kn.natures ? '*' : '')}`;
-      return memo(key, () => speedsUnder(rec, read));
+      return memo(key, () => speedUnderCached(rec, read, readKind));
     }
     const key = `${prefixKey}|${rec.id}${rec.deps.spe ? passKey : (rec.kn.known ? '|K' : '')}`;
     // Only a copied Speed's key names the natures it was read under.
-    return (rec.deps.spe ? natureMemo : memo)(key, () => speedsUnder(rec, read));
+    return (rec.deps.spe ? natureMemo : memo)(key, () => speedUnderCached(rec, read, readKind));
   };
   const speedTable = rec => speedMemo(`spe|${sortOrdinal}`, rec, () => rec.pokemon.getActionSpeed(), 'act');
 
@@ -450,18 +452,20 @@ export function attachSpeed(battle, {
   // `asked.priority`, and running `getActionSpeed()` inside `hidden.each` would
   // both recompute Speed for every move and record `onModifySpe`/`onModifyBoost`
   // lookups that force hidden speed items/abilities into priority alternatives.
+  // Installed once per Pokemon at `attachSpeed` init via `skipActionSpeed` so
+  // `Pokemon` objects never get per-call property adds/deletes (which would
+  // transition them into V8 dictionary mode and slow down `snapshot`).
+  let skipActionSpeed = false;
   const askMovePriority = (asked) => {
     if (battle.gen <= 4 || !asked.pokemon) {
       battle.getActionSpeed(asked);
       return asked.priority || 0;
     }
-    const p = asked.pokemon;
-    const orig = p.getActionSpeed;
-    p.getActionSpeed = () => 0;
+    skipActionSpeed = true;
     try {
       battle.getActionSpeed(asked);
     } finally {
-      p.getActionSpeed = orig;
+      skipActionSpeed = false;
     }
     return asked.priority || 0;
   };
@@ -543,13 +547,18 @@ export function attachSpeed(battle, {
     const moves = runHiddenPriorities(true);
     if (verifyRows) {
       const ref = runHiddenPriorities(false);
-      const norm = list => (!list ? null : {
-        list: [...list].sort((x, y) => `${x.id}|${x.priority}`.localeCompare(`${y.id}|${y.priority}`)),
-        ability: list.ability ? Object.fromEntries([...list.ability.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)])) : null,
-        held: list.held ? Object.fromEntries([...list.held.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)])) : null,
-      });
-      if (JSON.stringify(norm(moves)) !== JSON.stringify(norm(ref))) {
-        throw new Error(`VERIFY_ROWS hidden movePriorities mismatch on ${a.pokemon.fullname}`);
+      // Unstubbed `getActionSpeed()` can return `null` when a stateful
+      // Speed-only ability (e.g. Unburden, Slow Start) triggers `onModifySpe`
+      // without bearing on priority; whenever unstubbed succeeds, both must match.
+      if (ref !== null) {
+        const norm = list => (!list ? null : {
+          list: [...list].sort((x, y) => `${x.id}|${x.priority}`.localeCompare(`${y.id}|${y.priority}`)),
+          ability: list.ability ? Object.fromEntries([...list.ability.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)])) : null,
+          held: list.held ? Object.fromEntries([...list.held.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)])) : null,
+        });
+        if (JSON.stringify(norm(moves)) !== JSON.stringify(norm(ref))) {
+          throw new Error(`VERIFY_ROWS hidden movePriorities mismatch on ${a.pokemon.fullname}`);
+        }
       }
     }
     return moves;
@@ -765,6 +774,10 @@ export function attachSpeed(battle, {
       kind: initRaw ? 'raw' : 'act',
       read: initRaw ? () => p.storedStats.spe : () => p.getActionSpeed(),
     };
+    const origGetActionSpeed = p.getActionSpeed;
+    override(p, 'getActionSpeed', function () {
+      return skipActionSpeed ? 0 : origGetActionSpeed.call(this);
+    });
     const setSpecies = p.setSpecies;
     override(p, 'setSpecies', function (...args) {
       const out = setSpecies.apply(this, args);
