@@ -1242,7 +1242,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       };
       const pair = paired.get(line), other = pair ? all.indexOf(pair.other.who) : -1;
       const survives = !now && room?.[0] > 0 && (line.hit || line.shared);
-      const change = last && (under || survives || now && now !== max) && !line.held && changeAt(line);
+      // A drain that filled the bar in the trial can leave room on
+      // another roll of the same hit, even at the original maximum.
+      const change = last && (under || survives || now && (now !== max || line.shared)) && !line.held && changeAt(line);
+      const full = now === line.max && !(line.shared && change);
       const together = other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other]);
       const share = together && ((state, changes, die, face) => {
         const whole = maxOf(pair.other);
@@ -1258,7 +1261,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         for (const state of states.values()) share(state, state.changes);
       } else if (under) {
         const from = Math.max(1, Math.ceil((room?.[0] ?? now / line.max) * max - 1e-6));
-        if (now && line.now === line.max || line.held || !now && !change) for (const before of any()) add(line.held || !now ? now : max, before?.changes || 0, before);
+        if (now && full || line.held || !now && !change) for (const before of any()) add(line.held || !now ? now : max, before?.changes || 0, before);
         else if (!states || !change || line.max !== last.max) {
           // From any HP before it, to any that prints the line.
           for (const before of any()) for (let hp = from; hp <= Math.max(from, Math.floor((room?.[1] ?? 0) * max + 1e-6)); hp++) add(hp, before?.changes || 0, before);
@@ -1286,7 +1289,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
               else add(0, changes, state, die, face);
             }
             for (let by = least; by <= most; by++) {
-              if ((now || survives) && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, die, face);
+              if ((now || survives) && !full && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, die, face);
             }
           }
         }
@@ -1305,7 +1308,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         // Only the trial reached full HP. Keep the earlier rolls that
         // fit the amount Showdown offered before it capped the heal.
         for (const state of states.values()) add(state.hps[k] + line.by, state.changes, state);
-      } else if (!states || !last || max !== last.max || now === max || !now && !(survives && change) || line.kind === '-sethp') {
+      } else if (!states || !last || max !== last.max || full || !now && !(survives && change) || line.kind === '-sethp') {
         // From any HP before it. The rolls that led there still count.
         for (const before of any()) add(now, before?.changes || 0, before);
       }
@@ -1315,7 +1318,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         else for (let face = 0; face < ROLLS; face++) {
           if (!free(state, change[0], face)) continue;
           for (const by of change[1](face)) {
-            if (hp + by > 0) add(hp + by, state.changes + more(state, change[0], face), state, change[0], face);
+            if (hp + by > 0) add(Math.min(max, hp + by), state.changes + more(state, change[0], face), state, change[0], face);
           }
         }
       }

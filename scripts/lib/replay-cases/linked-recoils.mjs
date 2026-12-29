@@ -38,4 +38,16 @@ export default async ({ played, searchReplay }) => {
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[0][0].ivs.atk = 31;
   await check(game, 4);
+
+  // The guessed nature already has the lowest Attack IV. Lowering
+  // Attack further by nature needs a different IV to preserve Speed.
+  const slow = played('gen3ou', [
+    [{ species: 'Swampert', gender: 'M', ability: 'Torrent', nature: 'Bold', moves: ['Rest'],
+      evs: { hp: 248, def: 216, spd: 44 }, ivs: { atk: 8, spe: 15 } }],
+    [{ species: 'Jirachi', ability: 'Serene Grace', nature: 'Bold', moves: ['Rest'],
+      evs: { hp: 252, def: 252, spe: 4 } }],
+  ], ['move 1', 'move 1'], Array(22).fill(['move 1', 'move 1']), 0, '1,2,3,2');
+  for (const set of slow.sets.flat()) set.level = 100;
+  Object.assign(slow.sets[0][0], { nature: '', ivs: { atk: 0 } });
+  await check({ ...slow, battleDate: '2026-12-07' }, 4);
 };

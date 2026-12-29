@@ -1908,13 +1908,14 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
           if (!found || far < found.far || far === found.far && v < found.v) found = { v, iv, far };
         }
       }
-      // With the EV budget spent on other stats, the two end IVs
-      // can straddle the goal with no points left to get there.
-      if (!found && training.evs && s === stat) {
+      // The end IVs can straddle the goal at zero EVs. This also
+      // happens on a stat we're preserving when the new nature no
+      // longer lowers it.
+      if (!found && training.evs) {
         for (const iv of training.ivsOf(set, s)) {
           const now = value(s, nature, 0, iv);
           if (now < least || now > most) continue;
-          const far = Math.abs(now - wanted);
+          const far = s === stat ? Math.abs(now - wanted) : 0;
           if (!found || far < found.far) found = { v: 0, iv, far };
         }
       }
@@ -6312,8 +6313,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const input of (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
+        // An uninvested attack can already have its lowest IV.
+        // Try a nature that lowers it while retaining the other stats.
+        const natures = [set.nature];
+        if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
+          for (const nature of model.dex.natures.all()) if (nature.minus === stat && nature.name !== set.nature) natures.push(nature.name);
+        }
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
-          heldSpread(model, set, stat, value + delta, [set.nature], training));
+          heldSpread(model, set, stat, value + delta, natures, training));
         if (await tryPair(slot, patches)) return true;
       }
     };
@@ -7049,6 +7056,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // An optional move can make Showdown lower an IV used on this
+      // hit. Try the opening spread without that move before changing it.
+      if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
+        const set = teams[slot.s][slot.i], moves = !slot.pinned && withoutFillers(set);
+        const ivs = moves && training.settled(set).ivs;
+        if (!ivs || ivs === set.ivs) continue;
+        const hit = (await hitsOf(best, diff)).hits.find(hit => hit.key === position);
+        if (![hit?.raises, hit?.against].some(read => read?.slot === slot && ivs[read.stat] < training.ivCap)) continue;
+        const patch = { moves, hpType: undefined }, shorter = { ...set, ...patch };
+        if (training.settled(shorter) === shorter && await tryChange(slot, patch)) break experiments;
+      }
       // A repeated attack can change power within the same turn.
       // Let the simulator build the item's history from the start.
       if (want[1] === '-damage' && Number.isFinite(best.score[2]) && !tagsOf(diff.expected).from) {
