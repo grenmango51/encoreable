@@ -6946,11 +6946,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
-      // An optional move can make Showdown lower IVs on the opening
-      // spread. Try that spread without the fillers before changing it.
-      if (best.sets === teams && training.evs && readable(best)) for (const slot of relevant) {
+      // An optional move can make Showdown lower an IV used on this
+      // hit. Try the opening spread without that move before changing it.
+      if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
         const set = teams[slot.s][slot.i], moves = !slot.pinned && withoutFillers(set);
-        if (!moves || training.settled(set) === set) continue;
+        const ivs = moves && training.settled(set).ivs;
+        if (!ivs || ivs === set.ivs) continue;
+        const hit = (await hitsOf(best, diff)).hits.find(hit => hit.key === position);
+        if (![hit?.raises, hit?.against].some(read => read?.slot === slot && ivs[read.stat] < training.ivCap)) continue;
         const patch = { moves, hpType: undefined }, shorter = { ...set, ...patch };
         if (training.settled(shorter) === shorter && await tryChange(slot, patch)) break experiments;
       }
