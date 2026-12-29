@@ -4761,6 +4761,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Contact can trigger a held item in only one log. A move
       // modifier can also let a hit through a protection effect.
       const shown = tagsOf(String(d.expected));
+      // A modifier of the attack may suppress the attacker's own
+      // item after a hit. Try the other abilities and refit the hit.
+      if (base === best && want[1] === '-damage' && shown.from?.startsWith('item: ') && shown.from !== tags.from &&
+          validator.dex.items.get(shown.from.slice(6)).onAfterMoveSecondarySelf) {
+        const by = shownBy(want[2]);
+        if (by && !by.pinned && by.abilities.length) {
+          const current = base.sets[by.s][by.i].ability;
+          if (validator.dex.abilities.get(current).onModifyMove && await trySecondaries(base,
+            by.abilities.filter(a => a !== current).map(ability => replace(base.sets, by, { ability })))) return true;
+        }
+      }
       const held = shown.of && reacts(shown.from);
       const stopped = base === best && want[1] === '-activate' && want[3]?.startsWith('move: ') &&
         validator.dex.moves.get(want[3].slice(6)).condition?.onTryHit;
