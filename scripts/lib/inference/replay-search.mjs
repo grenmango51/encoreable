@@ -7199,6 +7199,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Restoring the targets can displace an item that
           // accounted for an earlier hit. Refit it with the new item.
           if (!further() && readable(trial)) await solveHits(trial);
+          // Restoring a missing end-of-turn effect can put it ahead of another.
+          if (!further() && closing(difference(trial)) && await tryOrder(trial)) break experiments;
           if (!further() && (arriving(difference(trial)) || actorsOf(difference(trial)).includes(slot))) await placed({ trial, moved: [] });
           if (further()) break experiments;
         }
