@@ -6,7 +6,7 @@
  * decides, and what it still gets wrong bounds the next one.
  */
 import { createRequire } from 'module';
-import { battleLines, heldBefore } from '../protocol.mjs';
+import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, opensMoveAct, tagsOf } from '../reconstruct.mjs';
 import { bodyOf, hpAt } from '../replay-teams.mjs';
 import { withDice } from '../rng-control.mjs';
@@ -381,8 +381,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
       }
     }
-    const log = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
-    const shownBy = (turn, i) => battleLines(extractChannelMessages(log.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
+    const raw = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
+    // Match the exact HP to the revealed participant, as the search
+    // does for the observed turns. Hide the public twin of each split
+    // so it cannot start a second stay. Keep the simulator's offsets.
+    const log = raw.some(line => line.startsWith('|replace|')) ?
+      unmaskIllusion(raw.map((line, i) => raw[i - 2]?.startsWith('|split|') ? '' : line)).lines : raw;
+    const shownBy = (turn, i) => battleLines(extractChannelMessages(raw.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
     // A server says more about a battle before it starts (|rated|) than the simulator.
     const opened = log.indexOf('|start'), told = (turns[0] || []).indexOf('|start');
     const ahead = opened < 0 || told < 0 ? 0 : told - shownBy(0, opened);
@@ -640,7 +645,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           line.equal = seen;
           // A full bar fixes the user's HP at its maximum. The ordinary
           // ratio fit already has that value, with no roll to reconsider.
-          if (seen.shown[0] < 1) exact = { room: max => wholes(line, max), amounts: times => {
+          if (seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
+            room: max => wholes(line, max), amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
             return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
           } };
@@ -1239,19 +1245,30 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           // From any HP before it, to any that prints the line.
           for (const before of any()) for (let hp = from; hp <= Math.max(from, Math.floor((room?.[1] ?? 0) * max + 1e-6)); hp++) add(hp, before?.changes || 0, before);
         }
+        // Under one spread a rolled hit or its share has the same
+        // amounts at every starting HP. An unrolled change may instead
+        // ask for the current HP, so keep those separate.
+        const die = change?.[0], ranges = [];
+        const range = (face, hp) => {
+          const values = [change[1](face, hp)].flat();
+          return [Math.min(...values), Math.max(...values)];
+        };
         // The rolls that knock it out are those that take all that is left.
         for (const state of change ? states?.values() || [] : []) {
           const hp = state.hps[k];
           if (hp === null) continue;
-          for (let face = 0; face < (change[0] ? ROLLS : 1); face++) {
-            if (change[0] && !free(state, change[0], face)) continue;
-            const changes = state.changes + (change[0] ? more(state, change[0], face) : 0), [least, most] = [change[1](face, hp)].flat().sort((a, b) => a - b).reduce(([low], x) => [low ?? x, x], []);
+          const fixed = die && state.open?.find(x => x[0] === die)?.[1];
+          const end = !die ? 1 : fixed == null ? ROLLS : fixed + 1;
+          for (let face = fixed ?? 0; face < end; face++) {
+            if (die && !free(state, die, face)) continue;
+            const changes = state.changes + (die ? more(state, die, face) : 0);
+            const [least, most] = die ? (ranges[face] ??= range(face, hp)) : range(face, hp);
             if (!now && hp + least <= 0) {
-              if (together) share(state, changes, change[0], face);
-              else add(0, changes, state, change[0], face);
+              if (together) share(state, changes, die, face);
+              else add(0, changes, state, die, face);
             }
             for (let by = least; by <= most; by++) {
-              if ((now || survives) && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, change[0], face);
+              if ((now || survives) && line.now !== line.max && !line.held && hp + by > 0) add(Math.min(max, hp + by), changes, state, die, face);
             }
           }
         }
@@ -1929,10 +1946,34 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     ties.push(tie);
     for (const chain of chains) chain.ties.push(tie);
   }
+  // Several targets can finish on the same remaining HP of the user.
+  // Their displays must allow one whole number, and where a hit from
+  // full HP left it, one of that hit's rolls must leave that number.
+  const copies = new Map();
+  for (const part of known.values()) {
+    const key = part.hit.exact.leftBy;
+    if (!key) continue;
+    if (!copies.has(key)) copies.set(key, []);
+    copies.get(key).push(part);
+  }
+  for (const [key, targets] of copies) {
+    if (targets.length < 2) continue;
+    const source = targets[0].hit.exact.full && known.get(key);
+    const ends = [...targets, ...(source ? [source] : [])].flatMap(part => part.ends);
+    const common = { ends, matches: () => {
+      const windows = targets.map(windowOf);
+      const hit = source && windowOf(source);
+      return amounts(windows[0]).flat().some(hp => windows.every(w => w.room && within(hp, w.room)) &&
+        (!hit || amountsAt(source).has(hit.whole - hp)));
+    } };
+    parts.push(common);
+    for (const state of new Set(ends.map(end => end.state))) state.hits.push(common);
+  }
   // How far a hit is, as a share, from what it took whatever its roll. Where some
   // rolls do it, a little for each that does not.
   const off = part => {
     scores++;
+    if (part.matches) return (part.wrong = part.matches() ? 0 : 0.03);
     if (part.pace) {
       const p0 = part.pace[0], p1 = part.pace[1];
       const fast = p0.speed ?? p0.by * Math.round(Math.exp(p0.table(p0.state.evs, p0.state.nature)));
@@ -2120,7 +2161,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // table input unchanged. Gear and dependent rolls can read more.
   // The wrong flags are refreshed in full before anyone reads them.
   const edited = (part, state, prevEvs, prevNature) => {
-    if (part.of || part.worn?.length) return off(part);
+    if (part.of || part.matches || part.worn?.length) return off(part);
     const ends = part.ends;
     for (let i = 0; i < ends.length; i++) {
       const { state: owner, stat } = ends[i];
