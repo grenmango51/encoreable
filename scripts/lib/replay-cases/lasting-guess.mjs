@@ -33,4 +33,22 @@ export default async ({ played, readOff, searchReplay }) => {
   const result = await searchReplay({ ...swapped, known: [false, false], maxTrials: 2 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
   assert(result.sets[1][0].item);
+
+  // The damage item can mimic both hits but ends the screen early.
+  // Restoring the extender needs both rolls at another Special Defence.
+  const powered = played('gen9ou', [
+    [{ species: 'Clefable', ability: 'Magic Guard', item: 'Light Clay', moves: ['Light Screen', 'Moonblast', 'Calm Mind'],
+      evs: { hp: 252, spa: 252 } }],
+    [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Defense Curl'], ivs: { spd: 0 }, evs: { hp: 252, def: 252 } }],
+  ], ['team 1', 'team 1'], [1, 2, 2, 3, 3].map(i => ['move ' + i, 'move 1']), 0, '1,2,3,1');
+  for (const set of powered.sets.flat()) set.level = 100;
+  const [[attacker], [target]] = powered.sets;
+  Object.assign(attacker, { item: 'Wise Glasses', boxes: readOff(powered)[0][0].boxes });
+  target.ivs.spd = 31;
+  const start = await searchReplay({ ...powered, known: [false, false] }, null, { opening: 1 });
+  assert.match(start.built.report.diffs[0].actual, /^\|-sideend\|/);
+  const fixed = await start.more(() => true);
+  assert(fixed.built.report.complete, JSON.stringify(fixed.built.report.diffs[0]));
+  assert.equal(fixed.sets[0][0].item, 'Light Clay');
+  assert(fixed.work.rebuilds <= 3, String(fixed.work.rebuilds));
 };

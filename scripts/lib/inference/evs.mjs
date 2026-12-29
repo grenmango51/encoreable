@@ -7,7 +7,7 @@
 import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
 import { oldDamageTurn, SWITCHES_TOGETHER } from '../older-logs.mjs';
-import { unmaskIllusion } from '../protocol.mjs';
+import { GIVES_ABILITY, unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { attachSpeed } from './speed.mjs';
@@ -916,16 +916,20 @@ function reaction(dex, line, target, id) {
 function readTypes({ battle, view, byIdent }) {
   const { dex } = battle;
   if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') || view.some(e => e.line.startsWith('|replace|'))) return;
-  const possibilities = new Map();
-  let turn = 0;
+  const possibilities = new Map(), changed = new Set();
+  const acquired = new Set();
+  let exchanged = false, turn = 0;
   for (const [i, { line }] of view.entries()) {
     const [, kind, who, name, target, from] = line.split('|');
     if (kind === 'turn') turn = Number(who);
-    // Keep the unchanged prefix. A volatile can waive a natural
-    // immunity even when neither Pokémon changed types.
     if (kind === '-transform' || kind === 'detailschange' || kind === '-formechange') break;
+    if (kind === '-ability' || kind === '-endability') acquired.add(identSide(who));
+    if (kind === '-activate' && GIVES_ABILITY.test(name)) exchanged = true;
+    // A changed type or waived immunity spoils the original target
+    // types on that side only. A volatile could pass to a teammate.
+    // The user's own type does not determine the move's IV-derived type.
     if (kind === '-start' && (/^type(?:add|change)\b/.test(name) ||
-      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) break;
+      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) changed.add(identSide(who));
     // Showdown runs ModifyMove on the acting Pokémon even when
     // another move called this one from a teammate's move pool.
     if (kind !== 'move' || !target || from && !from.startsWith('[from] move: ')) continue;
@@ -945,7 +949,7 @@ function readTypes({ battle, view, byIdent }) {
     // callbacks that print an immunity name the ability on that line.
     const immune = next === '|-immune|' + target;
     const reacts = effect === null && !immune && reaction(dex, next, target, move.id);
-    if (effect === null && !immune && !reacts) continue;
+    if (!reacts && (changed.has(identSide(target)) || effect === null && !immune)) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
       // The type input is the parity of each IV. Ask Showdown for
@@ -957,10 +961,14 @@ function readTypes({ battle, view, byIdent }) {
     if (reacts) {
       rows = all.filter(reacts);
     } else if (immune) {
-      // The target may have acquired an ability. Keep the union over
-      // all Gen 3 abilities, asking Showdown once per distinct type.
-      const probe = Object.create(foe.pokemon), possible = new Map();
-      const abilities = dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
+      // Use every ability of the original species. Once a copy or
+      // exchange could have occurred, allow all Gen 3 abilities.
+      // The live ability can have a setter that writes through even
+      // when inherited. Give the probe its own field before trying IDs.
+      const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
+      const original = battle.ruleTable.has('obtainableabilities') && !exchanged && !acquired.has(identSide(target));
+      const abilities = original ? Object.values(foe.startSpecies.abilities).map(a => dex.abilities.get(a)) :
+        dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
       for (const { type } of all) if (!possible.has(type)) {
         const attack = { ...move, type };
         possible.set(type, abilities.some(ability => {
@@ -1951,6 +1959,10 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     // some simulator roll fits, including rolls beyond the last HP.
     const starts = faint && [...losses.keys()];
     const enough = faint && Math.max(...starts);
+    // When every compatible HP pair needs the same loss, one matching
+    // roll supports them all. Private trials still need the roll indices.
+    const witness = faint ? n => n >= enough :
+      !context.suggest && losses.size === 1 ? n => losses.has(n) : null;
     const rolled = new Map();
     const link = links?.collect(axes, target, maxHP, { losses, faint, exits, previous: previousAt, line: lineAt });
     // A prepared pair runs this same projection once per assignment.
@@ -1964,7 +1976,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
         if (faint ? !knockouts : remaining <= reserved) return;
         if (faint) knockouts--;
         else remaining--;
-        let row = ask(values, enough);
+        let row = ask(values, witness);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
         if (faint) {
           const most = Math.max(...row);
@@ -2173,6 +2185,7 @@ function affordableEquipment(axes, kn) {
       starts: for (const h of row[hp] || [{ ev: 0, bit: 1n }]) {
         if (hp >= 0 && !(masks[hp] & h.bit)) continue;
         let spent = reserve + h.ev;
+        if (spent > kn.budget) continue;
         for (let i = 0; i < axes.length; i++) {
           if (i === hp) continue;
           const best = row[i].find(v => (masks[i] & v.bit) && (!links[i] || (links[i][v.i] & h.bit)));
@@ -2214,7 +2227,7 @@ function commonEquipment(axes, omitted, rec, kind) {
   }
   // Even with just HP and one defence, the item that permits the
   // maximum may not permit this defence at that same maximum.
-  if (axes.length < 3 && !stats[0].links) return;
+  if (axes.length < 2 || (axes.length < 3 && !stats[0].links)) return;
   // Split first on the flat stats. Only then distinguish maxima,
   // so an unchanged offensive mask can be counted once across them.
   const dependent = stats.findIndex(a => a.links);
@@ -2242,7 +2255,9 @@ function commonEquipment(axes, omitted, rec, kind) {
       while (parts.has(slot)) slot += '+';
       if (!slots.has(slot)) slots.set(slot, [...fixed, ...Array(stats.length - flat).fill(0n)]);
       parts.set(slot, [...prefix, masks.reduce((m, n) => m | n, 0n)]);
-      return slots.size <= 8;
+      // Many of these partitions merge across all maxima. Bound the
+      // scratch table here and apply the reading limit after merging.
+      return slots.size <= 16;
     }
     const key = col + ':' + masks.join();
     if (!classes.has(key)) {
@@ -2289,6 +2304,7 @@ function commonEquipment(axes, omitted, rec, kind) {
     }
     branches = [...merged.values()];
   }
+  if (branches.length > 8) return;
   return { axes: packedBranches(hp?.space, stats, products, branches) };
 }
 
@@ -2396,7 +2412,7 @@ function equipmentLinks(table, refused, events, turn, summaries, kind) {
 }
 
 function equipmentReading(rec, axes, omitted, kind) {
-  if (axes.length < 2) return;
+  if (!axes.length) return;
   axes.sort((a, b) => Number(b.stat === 'spe') - Number(a.stat === 'spe'));
   const reading = commonEquipment(axes, omitted, rec, kind) || { axes: equipmentPairs(axes, omitted) };
   if (reading.link || reading.axes.length) return { ...reading, pairs: {} };
@@ -2524,6 +2540,30 @@ function readTraining(context) {
       const space = spaceOf(rec, stat);
       const values = space.byForme?.get(rec.pokemon.species);
       return values && values !== space.values ? { ...space, values } : space;
+    },
+    // Only completed hits enter these maps. An unassigned slot
+    // represents every inert choice, even ones that were active on
+    // the earlier hit, so it must keep the entire input space.
+    earlierChoices(slot) {
+      if (!context.originalAbilities || context.suggest) return slot;
+      const table = slot.kind === 'item' ? heldStats : abilityStats;
+      const refused = new Set();
+      for (const { rec, possible } of table.values()) {
+        if (rec !== slot.rec) continue;
+        for (const [id, mask] of possible) if (id && !mask) refused.add(id);
+      }
+      if (!refused.size) return slot;
+      const ids = slot.ids.filter(id => !refused.has(id));
+      return ids.length && ids.length < slot.ids.length ? { ...slot, ids } : slot;
+    },
+    earlierRows(rec, stat, item, ability) {
+      if (!context.originalAbilities || context.suggest) return;
+      const space = spaceOf(rec, stat);
+      const held = item ? heldStats.get(space)?.possible.get(item) : undefined;
+      const innate = ability ? abilityStats.get(space)?.possible.get(ability) : undefined;
+      if (held === undefined && innate === undefined) return;
+      const mask = (held ?? -1n) & (innate ?? -1n);
+      return i => mask & storedBit(i);
     },
     // getBestStat with unmodified=true reads each stat separately.
     // Sort each input by the simulator's getStat under each nature,

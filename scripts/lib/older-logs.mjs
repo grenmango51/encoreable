@@ -32,15 +32,28 @@ const from = (lines, start, test) => {
 };
 
 // Showdown says when Pursuit catches a Pokemon on its way out, but did not around
-// September 2026: there only the move made ahead of its turn tells, and the
-// announcement goes back before it, and before the Mega Evolution that it was told with.
+// September 2026. A move made ahead of its turn or a refusal before
+// the opponent's chosen switch puts the announcement before both
+// the attempted move and any Mega Evolution that went with it.
 const CAUGHT = /^\|move\|[^|]*\|Pursuit\|([^|]*)\|\[from\] ?(?:move: )?Pursuit$/;
 const EVOLVED = /^\|(?:detailschange|-mega|-burst|-terastallize)\|/;
 function caught(lines) {
   const told = new Set(), out = [];
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     if (/^\|(turn|switch)\|/.test(line)) told.clear();
-    const target = CAUGHT.exec(line)?.[1];
+    let target = CAUGHT.exec(line)?.[1];
+    // Before aa17ca0fa a stopped interception could leave only
+    // the refusal. In singles a voluntary switch cannot otherwise
+    // follow it at the very start of a turn.
+    if (line.startsWith('|cant|') && lines[i + 1]?.startsWith('|switch|') && !lines[i + 1].includes('[from]') &&
+        lines.includes('|gametype|singles') && playedBefore(lines, Date.UTC(2026, 8, 12, 2, 2, 40))) {
+      const slot = lines[i + 1].split('|')[2].slice(0, 3);
+      let j = i - 1;
+      while (EVOLVED.test(lines[j]) || lines[j] === '|' || lines[j]?.startsWith('|t:|')) j--;
+      if (lines[j]?.startsWith('|turn|') && slot !== line.split('|')[2].slice(0, 3)) {
+        target = out.findLast(l => /^\|(?:switch|drag|replace)\|/.test(l) && l.split('|')[2].startsWith(slot))?.split('|')[2];
+      }
+    }
     if (target && !told.has(target)) {
       const user = line.split('|')[2], since = out.findLastIndex(line => NEXT_ACTION.test(line)) + 1;
       const evolved = out.findIndex((line, i) => i >= since && EVOLVED.test(line) && line.split('|')[2] === user);
@@ -911,6 +924,27 @@ function bitten(lines) {
   return told.size ? lines.flatMap((line, i) => told.get(i) || [line]) : lines;
 }
 
+// A published log can rename a player and a matching nickname
+// only in the actor column. A self-target shows both spellings.
+// Never rename a teammate who actually appeared under that name.
+function namedPlayers(lines) {
+  if (!lines.includes('|gametype|singles')) return lines;
+  const pair = lines.find(l => /^\|move\|(p[12]a): [^|]+\|[^|]+\|\1: /.test(l) && l.split('|')[2] !== l.split('|')[4]);
+  if (!pair) return lines;
+  const [, , actor, , target] = pair.split('|');
+  if (!lines.some(l => l.startsWith(`|player|${actor.slice(0, 2)}|${actor.slice(5)}|`)) ||
+      lines.some(l => /^\|(?:switch|drag|replace)\|/.test(l) && l.split('|')[2] === target)) return lines;
+  let active;
+  return lines.map(line => {
+    const p = line.split('|');
+    if (/^(?:switch|drag|replace)$/.test(p[1]) && p[2].slice(0, 3) === actor.slice(0, 3)) active = p[2];
+    if (active !== actor) return line;
+    if (p[2] === actor && p.length === 4 && !p[3] && /^-(?:supereffective|resisted|crit)$/.test(p[1])) p.pop();
+    if (p[1] === 'move' && p[4] === target) p[4] = actor;
+    return p.map(field => field === '[of] ' + target ? '[of] ' + actor : field).join('|');
+  });
+}
+
 // A room given its tournament's name after the battle began prints it there.
 function named(lines) {
   const start = lines.indexOf('|start');
@@ -1682,5 +1716,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
