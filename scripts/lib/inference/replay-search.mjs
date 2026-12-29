@@ -4743,10 +4743,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The new item may change how much the preceding hit took.
       const tags = tagsOf(String(d.actual)), source = got[1] === '-activate' ? got[3] : tags.from;
       const triggered = /^ability: (.+)$/.exec(source)?.[1];
-      const reaction = triggered && validator.dex.abilities.get(triggered).onDamagingHit;
+      // Contact can trigger a held item in only one log. A move
+      // modifier can also let a hit through a protection effect.
+      const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
+      const shown = tagsOf(String(d.expected));
+      const held = shown.of && reacts(shown.from);
+      const stopped = base === best && want[1] === '-activate' && want[3]?.startsWith('move: ') &&
+        validator.dex.moves.get(want[3].slice(6)).condition?.onTryHit;
+      const reaction = held || stopped || reacts(source) || triggered && validator.dex.abilities.get(triggered).onDamagingHit;
       if (!reaction && !flinch && (base === best || !possibleSecondary(got, d))) return false;
-      const others = [], target = reaction && tags.of || got[2];
-      for (const move of hitsBeforeEffect(target, d)) {
+      const others = [], target = held ? shown.of : stopped ? want[2] : reaction && tags.of || got[2];
+      const hits = hitsBeforeEffect(target, d);
+      const last = stopped && turns[d.turn][d.index - 1]?.split('|');
+      if (last?.[1] === 'move' && last[4] === target) hits.push(last);
+      for (const move of hits) {
         if (!reaction && !validator.dex.moves.get(move[3]).secondaries?.length) continue;
         const by = shownBy(move[2]);
         if (!by || by.pinned) continue;
@@ -4756,6 +4766,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             others.push(replace(base.sets, by, { ability }));
           }
         }
+        if (held && by.items.includes('') && set.item) others.push(replace(base.sets, by, { item: '' }));
         if (reaction && by.items.length) for (const item of validator.dex.items.all()) {
           if (item.onModifyMove && item.name !== set.item && canHold(validator, set, item)) {
             others.push(replace(base.sets, by, { item: item.name }));
@@ -5803,13 +5814,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Changing the item on a slot whose choice Showdown refused can
     // disturb a previous turn. Repair that earlier order or hit while
     // the new item is still in place. None of this is an exclusion.
+    // A named refusal also needs a legal choice. A guessed item
+    // can leave the simulator offering only a different move.
+    const named = want[1] === 'cant' && want[4] && got[1] === 'move' && got[2] === want[2] &&
+      got[3] !== want[4] && shownBy(want[2]);
     const mendRefused = async () => {
       for (const { slot, patch } of refusedFor(best)) if (await tryChange(slot, patch)) return true;
       // A forced Struggle can also hide a transformation: Showdown
       // omits the option, and the user may faint before showing a move.
       const struggled = got[1] === '-activate' && got[3] === 'move: Struggle' ? shownBy(got[2]) :
         ['-terastallize', '-mega'].includes(want[1]) && unsaid(diff.turn, want[2]) && shownBy(want[2]);
-      for (const id of struggled ? [`${struggled.side}:${struggled.i}`] : diff.refused || []) {
+      const slot = named || struggled;
+      for (const id of slot ? [`${slot.side}:${slot.i}`] : diff.refused || []) {
         const refused = relevant.find(slot => `${slot.side}:${slot.i}` === id);
         if (!refused) continue;
         const current = best.sets[refused.s][refused.i];
@@ -5852,6 +5868,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         let free = await test(replace(best.sets, refused, { item: '' }), best, 'refusal');
         if (!free) continue;
         if (free.built.report.complete) { next = free; return true; }
+        if (named && readable(free)) {
+          await solveHolding(free, undefined, [id + ':item']);
+          if (further() || done()) return true;
+        }
         // Both guessed items can have raised Speed. Removing the
         // one that locked a choice then leaves its rival too early.
         if (paceOf(free, refused) === 'late') {
@@ -7677,7 +7697,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A refused choice names the slot to change. Start there once the ordinary
       // edits have had their turn: a sweep over items leaves nothing for it.
-      if (chaining && diff.refused?.length) {
+      if (named || chaining && diff.refused?.length) {
         mended = true;
         if (await mendRefused()) break experiments;
       } else if (chaining) {
