@@ -6059,10 +6059,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
-    const refitHeld = async (holders, item) => {
+    const refitHeld = async (holders, item, settings) => {
       const model = new Battle({ formatid });
       try {
-        await refitItems(model, best, withItems(best, holders, item));
+        await refitItems(model, best, withItems(best, holders, item), settings);
         return further();
       } finally { model.destroy(); }
     };
@@ -7217,12 +7217,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!hits.some(h => h.turn === diff.turn && h.index === diff.index && h.raises?.slot === slot)) continue;
           const bare = await test(replace(best.sets, slot, { item: '' }), best);
           if (bare && better(bare.score, next.score)) next = bare;
-          if (bare && behind(bare) && !done()) {
-            const model = new Battle({ formatid });
-            try {
-              await refitBare(model, best, { ...withItems(best, [slot], ''), sources: [slot] }, { near: true });
-            } finally { model.destroy(); }
-          }
+          if (bare && behind(bare) && !done()) await refitHeld([slot], '', { near: true });
           if (further() || done()) break experiments;
         }
       }
