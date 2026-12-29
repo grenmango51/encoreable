@@ -6312,11 +6312,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (trial && ++trials >= (after ? 6 : 3)) break;
         }
       };
-      const nearby = ({ slot, who }) => {
+      const nearby = ({ slot, who }, limit = 12) => {
         if (!slot || slot.pinned || slot.max) return [];
         const set = training.settled(start.sets[slot.s][slot.i]), missed = read.missedHP(who);
         const species = bodyIn(model, slot, set);
-        return nearbyHp(formatid, set, training, 12).filter(patch => {
+        return nearbyHp(formatid, set, training, limit).filter(patch => {
           const changed = { ...set, ...patch };
           return !missed(hpAt(model, species, changed, changed.evs.hp));
         });
@@ -6324,7 +6324,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The final hit may have taken the donor's full HP. Try both
       // maxima with the earlier rolls that still fit the recovery.
       if (after && dealt.slot) {
-        const donors = nearby(dealt), self = nearby(last);
+        // Even a small difference in the share can put the donor
+        // well outside the nearest few maxima. Screen all of them
+        // against the rolls before sending a team to the simulator.
+        const donors = nearby(dealt, Infinity), self = nearby(last);
         if (await tryPair(last.slot, self) || await tryPair(dealt.slot, donors)) return true;
         for (const patch of self.slice(0, 3)) {
           if (await tryPair(dealt.slot, donors, replace(start.sets, last.slot, patch))) return true;
