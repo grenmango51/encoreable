@@ -2098,11 +2098,12 @@ function keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, atMaximu
 // try every nature at every surviving maximum. The cheapest allowed
 // pair per simulator value suffices: we leave unrelated links free.
 function affordableEquipment(axes, kn) {
-  const costs = axes.map(({ stat, space }) => space.sets.map(({ byPair }) => {
+  const costs = axes.map(({ stat, space }) => space.sets.map(({ byPair, natures }) => {
+    const pairs = kn.conditional[stat]?.find(g => g.natures.includes(natures[0]))?.pairs || kn.pairs[stat];
     const seen = new Uint8Array(space.values.length), values = [];
     let at = 0;
     for (let ev = 0; ev <= kn.cap; ev++) {
-      const mask = kn.pairs[stat]?.[ev] ?? allIVs;
+      const mask = pairs?.[ev] ?? allIVs;
       for (let iv = 0; iv <= kn.ivCap; iv++, at++) {
         const i = byPair[at];
         if (seen[i] || !(mask & bit(iv))) continue;
@@ -2112,18 +2113,28 @@ function affordableEquipment(axes, kn) {
     }
     return values;
   }));
+  // A stat the equipment never touched can already require EVs.
+  // Reserve only its proved minimum under this same nature.
+  const other = Object.keys(kn.pairs).filter(stat => !axes.some(a => a.stat === stat));
   const profiles = new Map(), hp = axes.findIndex(a => a.stat === 'hp');
   for (const name of axes[0].space.sets.flatMap(g => g.natures)) {
     const indices = axes.map(a => a.space.sets.findIndex(g => g.natures.includes(name)));
-    profiles.set(indices.join(), indices.map((j, i) => costs[i][j]));
+    let reserve = 0;
+    for (const stat of other) {
+      const pairs = kn.conditional[stat]?.find(g => g.natures.includes(name))?.pairs || kn.pairs[stat];
+      const min = pairs.findIndex(Boolean);
+      reserve += min < 0 ? Infinity : min;
+    }
+    const key = indices.join();
+    if (!(profiles.get(key)?.reserve <= reserve)) profiles.set(key, { reserve, row: indices.map((j, i) => costs[i][j]) });
   }
   return id => {
     const masks = axes.map(a => a.possible.get(id) ?? -1n);
     const links = axes.map(a => a.links?.get(id));
-    for (const row of profiles.values()) {
+    for (const { reserve, row } of profiles.values()) {
       starts: for (const h of row[hp] || [{ ev: 0, bit: 1n }]) {
         if (hp >= 0 && !(masks[hp] & h.bit)) continue;
-        let spent = h.ev;
+        let spent = reserve + h.ev;
         for (let i = 0; i < axes.length; i++) {
           if (i === hp) continue;
           const best = row[i].find(v => (masks[i] & v.bit) && (!links[i] || (links[i][v.i] & h.bit)));
