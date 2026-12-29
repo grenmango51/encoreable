@@ -58,6 +58,9 @@ function score(built, channel) {
   // The right Pokemon using the right move is nearer than another one's turn, even
   // where it hits and the replay shows a miss.
   if (sameMove(want, got)) at[1] += 0.25;
+  // Hitting a Substitute without breaking it is closer to breaking
+  // it than bypassing it altogether, and conversely when it held.
+  if (missedCover({ expected, actual })) at[1] += 0.25;
   // The HP a Rocky Helmet left is no nearer to what recoil should have.
   if (want[2] && want[2] === got[2] && want[1] === got[1] && tagsOf(expected || '').from === tagsOf(actual || '').from) {
     const exact = channel === -1 || want[2].startsWith(`p${channel}`);
