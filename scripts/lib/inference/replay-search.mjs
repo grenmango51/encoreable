@@ -4967,12 +4967,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return further();
     };
     const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
+    // The first drain of a spread hit has no preceding donor. Fit its
+    // roll on both holders before the later gains depend on that HP.
+    const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
+    const moreDonors = drain && turns[diff.turn].slice(diff.index + 1).find(line =>
+      line.startsWith('|move|') || line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).from === 'drain')?.startsWith('|-heal|');
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
-      const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
       if (!(giver || drain) || done()) return false;
-      if (lines[diff.index - 1]?.includes('|0 fnt') && readable(best) &&
-          donorOf((await hitsOf(best, diff)).lines.at(-1)?.last)?.who) {
+      if (readable(best) && (moreDonors || lines[diff.index - 1]?.includes('|0 fnt') &&
+          donorOf((await hitsOf(best, diff)).lines.at(-1)?.last)?.who)) {
         await solveHits(best);
         if (further() || done()) return true;
       }
@@ -6332,8 +6336,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // both the damage shown and the HP the attacker carried on.
       const prior = spent || returned || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
-      if (!prior?.who) return;
-      const lines = read.lines.filter(line => line.who === prior.who || holders.has(line.who));
+      if (!prior?.who && !moreDonors) return;
+      const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
       const tryPair = async (slot, patches, from = start.sets) => {
         let trials = 0;
         for (const patch of patches) {

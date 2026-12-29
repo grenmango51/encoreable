@@ -22,6 +22,8 @@ export default async ({ played, searchReplay }) => {
     // The first hit can also fit with a lower Defence IV on Golduck.
     // The last drain needs both less HP and the higher Defence.
     [0, 44, 252, 152, 3],
+    // Here the first drain already needs another roll and maximum.
+    [0, 65, 252, 4, 4],
   ]) {
     const game = play(channel, seed, hp, donor);
     for (const set of game.sets.flat()) set.level = 100;
