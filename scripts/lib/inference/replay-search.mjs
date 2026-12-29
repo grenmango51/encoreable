@@ -3516,6 +3516,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const model = new Battle({ formatid });
           try {
             const step = await fitOrder(model, { trial: base, moved: [], tie: true });
+            // Meeting at one Speed can disturb the very hit that
+            // triggered the transfer. Refit it with the tie in place.
+            if (step && Number.isFinite(step.trial.score[2])) await solveHits(step.trial);
             if (step && better(step.trial.score, next.score)) next = step.trial;
             if (further()) return true;
           } finally { model.destroy(); }
@@ -4967,18 +4970,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return further();
     };
     const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
+    // The first drain of a spread hit has no preceding donor. Fit its
+    // roll on both holders before the later gains depend on that HP.
+    const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
+    const moreDonors = drain && turns[diff.turn].slice(diff.index + 1).find(line =>
+      line.startsWith('|move|') || line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).from === 'drain')?.startsWith('|-heal|');
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
-      const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
       if (!(giver || drain) || done()) return false;
-      if (lines[diff.index - 1]?.includes('|0 fnt') && readable(best) &&
-          donorOf((await hitsOf(best, diff)).lines.at(-1)?.last)?.who) {
+      if (readable(best) && (moreDonors || lines[diff.index - 1]?.includes('|0 fnt') &&
+          donorOf((await hitsOf(best, diff)).lines.at(-1)?.last)?.who)) {
         await solveHits(best);
         if (further() || done()) return true;
       }
       // What a residual drain gives goes by the maximum of the one it is taken from.
       // An earlier recipient may have got too much from a guessed healing item.
-      if (!giver) return false;
+      if (!giver) {
+        // A knockout can return HP that the target just took from
+        // the attacker. An earlier recipient's guessed healing item
+        // can have fixed the attacker's maximum at the wrong value.
+        if (!lines[diff.index - 1]?.includes('|0 fnt')) return false;
+        const { lines: history } = await hitsOf(best, diff), last = history.at(-1);
+        const prior = last?.ofRest && last.left?.last;
+        if (!prior?.transfer || prior.gift.who !== last.who) return false;
+        const earlier = new Set(history.filter(line => line.transfer && line.gift.who === last.who &&
+          line.who !== prior.who && guessedHeal(line.slot, best.sets)).map(line => line.slot));
+        for (const slot of earlier) if (!done() && await refitHeld([slot], '')) return true;
+        return false;
+      }
       // When it drained the recipient earlier this turn, refit those
       // rolls before trying unrelated changes to either spread.
       if (!retriedRolls && readable(best) && lines.slice(0, diff.index).some(line =>
@@ -6343,12 +6362,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // direction. Fit that transfer with both targets of the drain.
       const returned = last?.transfer && read.lines.findLast(line =>
         line.who === last.gift.who && line.shared?.dealt?.who === last.who);
-      // A later hit can miss before its recoil is even printed.
-      // Keep the earlier rolls on the same pair while changing
-      // the recipient's defence or the attacker's stat.
-      const direct = !spent && !shared && !returned && last?.hit?.roll && last.last?.now === last.max && last.hit.reads[0]?.slot;
-      const source = direct && read.lines.findLast(line => line.slot === direct && line.shared?.dealt?.slot === last.slot);
-      const dealt = returned ? last.gift : spent ? last.left : source ? last : shared?.dealt;
+      // The hit can miss before recoil is printed, or agree until
+      // the recipient heals again. Keep the rolls on both histories.
+      const strike = last?.hit ? last : last?.step && read.lines.findLast(line =>
+        line.slot === last.slot && (line.hit || line.shared || line.now === line.max));
+      const direct = !spent && !shared && !returned && strike?.hit?.roll &&
+        (strike === last ? strike.last?.now === strike.max : strike.turn < last.turn) && strike.hit.reads[0]?.slot;
+      const source = direct && read.lines.findLast(line => line.slot === direct &&
+        (strike === last ? line.shared?.dealt?.slot === last.slot : line.shared?.dealt === strike));
+      const dealt = returned ? last.gift : spent ? last.left : source ? strike : shared?.dealt;
       if (!dealt?.who || !last.slot) return;
       const holder = source || last;
       const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);
@@ -6366,8 +6388,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // both the damage shown and the HP the attacker carried on.
       const prior = source || spent || returned || read.lines.findLast(line => line.slot === last.slot &&
         line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
-      if (!prior?.who) return;
-      const lines = read.lines.filter(line => line.who === prior.who || holders.has(line.who));
+      if (!prior?.who && !moreDonors) return;
+      const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
+      // A recovery between a hit and the knockout can obscure the
+      // hit that set the donor's remaining HP. Follow the same HP
+      // history back across those steps, stopping at its first line.
+      const defenceBefore = donor => {
+        let line = donor.last;
+        while (line?.step) line = line.last;
+        return line?.hit?.reads[1];
+      };
       const tryPair = async (slot, patches, from = start.sets) => {
         let trials = 0;
         for (const patch of patches) {
@@ -6393,13 +6423,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const changed = { ...set, ...patch }, max = hpAt(model, species, changed, changed.evs.hp);
           if (room && !transfer.exact.amounts(max / transfer.given.value).flat().some(n => n >= room[0] && n <= room[1])) return false;
           return !missed(max);
-        }).slice(0, 12);
-        if (await tryPair(slot, maxima)) return true;
+        });
+        if (await tryPair(slot, maxima.slice(0, 12))) return true;
+        // The fit for the earlier hit can have lowered the donor's
+        // defensive IV to match the display at the old maximum. With
+        // less HP the same display can need the higher IV again.
+        // Try it across the full range allowed by the transfer.
+        const defence = room && training.evs && defenceBefore(dealt);
+        if (defence?.slot === slot) {
+          const { stat } = defence, iv = topIv(training, set, stat);
+          if (iv > (set.ivs?.[stat] ?? training.ivCap) && await tryPair(slot, maxima.map(patch => ({
+            ...patch, ivs: { ...patch.ivs, [stat]: iv },
+          })))) return true;
+        }
         // A knockout gives what an earlier hit left. The same display
         // can hide one more HP under another defence, distinguishable
         // only at a different maximum on the recipient.
         if (slot === last.slot && previous) for (const donor of holders.values()) {
-          const defence = donor.last?.hit?.reads[1], other = donor.slot;
+          const defence = defenceBefore(donor), other = donor.slot;
           if (donor.now || !other || other.pinned || defence?.slot !== other) continue;
           const target = start.sets[other.s][other.i];
           for (const delta of [-1, 1]) {
@@ -7196,6 +7237,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // A lower attack or defence can make an earlier hit and a
+      // later one agree. Check the recipient's whole HP history first.
+      const lowerForHits = async (start, lines, input, deltas, changeNature = false) => {
+        if (!input?.slot || input.slot.pinned) return false;
+        const { slot, stat, value } = input, set = start.sets[slot.s][slot.i], model = new Battle({ formatid });
+        try {
+          const natures = changeNature && !options.sets[slot.s][slot.i].nature ? model.dex.natures.all().map(n => n.name) : [set.nature];
+          const free = changeNature ? unread(slot, diff) : undefined;
+          let tried = 0;
+          for (const delta of deltas) {
+            const patch = heldSpread(model, set, stat, value - delta, natures, training, free);
+            if (!patch) continue;
+            const trial = await testFit(model, { lines, jointRolls: true }, start, replace(start.sets, slot, patch), 'rolls');
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (further() || done()) return true;
+            if (trial && changeNature && ++tried >= 4) break;
+          }
+        } finally { model.destroy(); }
+      };
       // A hit can knock out a target whose percentage stayed the same
       // in the recording. Leave it more HP on the earlier hit and find
       // rolls for both, including when it switched out between them.
@@ -7205,18 +7265,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const lines = last?.hit && last.turn === diff.turn && last.index === diff.index
           ? read.lines.filter(line => line.who === last.who) : [];
         const input = lines.findLast(line => line !== last && line.hit?.reads[0])?.hit.reads[0];
-        if (input?.slot && !input.slot.pinned) {
-          const { slot, stat, value } = input, set = best.sets[slot.s][slot.i], model = new Battle({ formatid });
-          try {
-            for (const delta of [4, 8, 16, 32, 48, 64]) {
-              const patch = heldSpread(model, set, stat, value - delta, [set.nature], training);
-              if (!patch) continue;
-              const trial = await testFit(model, { lines, jointRolls: true }, best, replace(best.sets, slot, patch), 'rolls');
-              if (trial && better(trial.score, next.score)) next = trial;
-              if (further() || done()) break experiments;
-            }
-          } finally { model.destroy(); }
-        }
+        if (await lowerForHits(best, lines, input, [4, 8, 16, 32, 48, 64])) break experiments;
       }
       // An expiry can come after both holders healed, even though its
       // holder healed first. Try the earlier duration draw with equal
@@ -7257,6 +7306,26 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const slot = shownBy(source.of || want[2]);
         if (slot && !slot.pinned && slot.items.includes(named) && best.sets[slot.s][slot.i].item !== named &&
             await fitItem(slot, named)) break experiments;
+      }
+      // A duration item may have given way to a damage item. Restore
+      // it with a change to the recipient of the hit that now misses.
+      if (training.evs && /^\|-(?:weather\|none|fieldend|sideend)\b/.test(diff.actual)) {
+        for (const by of slots) {
+          const set = best.sets[by.s][by.i];
+          for (const item of set.boxes?.assumedItems || []) {
+            if (done()) break experiments;
+            if (by.pinned || !item || set.item === item || !by.items.includes(item)) continue;
+            const trial = await test(replace(best.sets, by, { item }), best);
+            if (!trial) continue;
+            if (better(trial.score, next.score)) next = trial;
+            if (further()) break experiments;
+            if (!Number.isFinite(trial.score[2])) continue;
+            const read = await hitsOf(trial, difference(trial)), last = read.lines.at(-1);
+            if (last?.hit?.reads[0]?.slot !== by) continue;
+            const lines = read.lines.filter(line => line.who === last.who);
+            if (await lowerForHits(trial, lines, last.hit.reads[1], Array.from({ length: 48 }, (_, i) => i + 1), true)) break experiments;
+          }
+        }
       }
       // A silent transfer can leave an item unavailable for a later
       // removal or exchange. An unexpected transfer can also take

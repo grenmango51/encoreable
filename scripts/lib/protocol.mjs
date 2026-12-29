@@ -395,7 +395,7 @@ export function illusionStays(lines, sheets) {
 }
 
 // What leaves a Pokemon with another ability and says so with `|-activate|`.
-const GIVES_ABILITY = /^(?:(?:move: )?Skill Swap|ability: (?:Mummy|Lingering Aroma|Wandering Spirit))$/;
+export const GIVES_ABILITY = /^(?:(?:move: )?Skill Swap|ability: (?:Mummy|Lingering Aroma|Wandering Spirit))$/;
 
 /** One hit on its way out: Showdown leaves the Illusion of a Pokemon being called back as it is. */
 export const CALLED_BACK = /^\|-activate\|[^|]*\|move: Pursuit$/;
