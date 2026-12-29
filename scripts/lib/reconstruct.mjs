@@ -4107,6 +4107,12 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // reproduced, whatever the simulator is still waiting for.
     const divergence = lines => {
       const found = firstDivergence(wantHard, lines);
+      if (!found && plans[k].dragged) for (const { slot, actor, line } of plans[k].dragged) {
+        const chosen = battle.getSide(identSide(slot)).active[identSlot(slot)];
+        if (chosen && chosen.name !== identName(actor)) {
+          return { index: wantHard.indexOf(line), expected: actor, actual: slot + ': ' + chosen.name };
+        }
+      }
       const announced = abilityTurns.get(segments[k]);
       if (found || !announced) return found;
       const wrong = abilityDifference(announced, onChannel(slice, -1));
@@ -5829,6 +5835,19 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   const sheets = plain ? null : sheetsOf(formatid, packedTeams, channel, guessed);
   const unmasked = unmaskWithSheet(lines, sheets, forced, trialPlan);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
+  // A random replacement can draw the real teammate and print the
+  // same entrance. If a later reveal settles it, retry that draw
+  // while still on the turn that picked the wrong Pokemon.
+  if (lines.some(l => l.startsWith('|drag|')) && lines.some(l => l.startsWith('|replace|'))) {
+    const revealed = splitTurns(unmaskIllusion(lines).lines);
+    for (const [k, turn] of fullSegments.entries()) for (const [i, line] of turn.entries()) {
+      if (!line.startsWith('|drag|') || revealed[k][i] === line) continue;
+      const slot = line.split('|')[2].slice(0, 3);
+      if (turn.slice(i + 1).some(l => l.startsWith('|swap|') ||
+          /^\|(?:switch|drag|replace|faint)\|/.test(l) && l.split('|')[2].startsWith(slot))) continue;
+      (fullPlans[k].dragged ||= []).push({ slot, actor: revealed[k][i].split('|')[2], line });
+    }
+  }
   recoverChargeTargets(fullPlans);
   recoverRepeatedTargets(fullPlans, splitTurns(unmasked.lines));
   const segLimit = throughTurn === null ? fullSegments.length : Math.min(fullSegments.length, throughTurn + 1);
@@ -5838,7 +5857,9 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
 
   const state0 = {
     reveal: revealOrder(unmasked.lines),
-    sizes: teamSizes(lines),
+    // Older headers count the preview before the cut. Use the same
+    // picked sizes for choosing a party as for comparing the log.
+    sizes: teamSizes(battleLines(fullSegments[0])),
     disguises: unmasked.disguises,
     sheets, previews: plain ? new Map() : null,
     rawLines: lines,
