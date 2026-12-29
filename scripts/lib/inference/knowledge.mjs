@@ -390,6 +390,31 @@ function cloneSingle(kn) {
   };
 }
 
+// The HP/defence masks are one byte per key. Join or intersect four
+// independent 0/1 flags at once, leaving the tail and any non-binary
+// filter to the byte loop. A view can start partway into a buffer.
+function combineKeys(dst, src, union) {
+  let k = 0, moved = false;
+  if (dst instanceof Uint8Array && src instanceof Uint8Array && dst.buffer !== src.buffer &&
+      dst.length === KEYS && src.length === KEYS) {
+    const a = new DataView(dst.buffer, dst.byteOffset, KEYS);
+    const b = new DataView(src.buffer, src.byteOffset, KEYS);
+    for (; k + 4 <= KEYS; k += 4) {
+      const was = a.getUint32(k), mask = b.getUint32(k);
+      if ((was | mask) & 0xfefefefe) break;
+      const next = union ? was | mask : was & mask;
+      if (next !== was) { a.setUint32(k, next); moved = true; }
+    }
+  }
+  for (; k < KEYS; k++) {
+    if (union ? src[k] && dst[k] !== 1 : dst[k] && !src[k]) {
+      dst[k] = union ? 1 : 0;
+      moved = true;
+    }
+  }
+  return moved;
+}
+
 /** Keep `kn`'s flat and key summary equal to the union of its surviving natures. */
 export function syncKnowledge(kn) {
   if (!kn?.natures) return;
@@ -409,8 +434,7 @@ export function syncKnowledge(kn) {
       summaryHasTies = hasTies(kn.ties);
       first = false;
     } else if (!summaryHasTies && !hasTies(sub.ties)) {
-      const dst = kn.keys, src = sub.keys;
-      for (let k = 0; k < KEYS; k++) if (src[k]) dst[k] = 1;
+      combineKeys(kn.keys, sub.keys, true);
       for (const s of FLAT) {
         const dd = kn.dom[s], sd = sub.dom[s];
         for (let v = 0; v < SPAN; v++) if (sd[v]) dd[v] = 1;
@@ -480,7 +504,7 @@ function intersectSingle(kn, keys, flat, ties = {}, support = null, keepBuilt = 
           }
         }
       } else {
-        for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !keys[k]) { kn.keys[k] = 0; moved = true; }
+        moved = combineKeys(kn.keys, keys, false);
       }
     } else if (!fullKeys) {
       if (!keepBuilt) {
@@ -497,7 +521,7 @@ function intersectSingle(kn, keys, flat, ties = {}, support = null, keepBuilt = 
           for (const k of keys) INTERSECT_KEEP[k] = 1;
         }
       }
-      for (let k = 0; k < KEYS; k++) if (kn.keys[k] && !INTERSECT_KEEP[k]) { kn.keys[k] = 0; moved = true; }
+      moved = combineKeys(kn.keys, INTERSECT_KEEP, false);
     }
   }
   for (const s of FLAT) {
@@ -979,7 +1003,7 @@ function uniteSingleKnowledge(kn, other, link = true) {
     }
     if (Object.keys(outKeyed).length) ties[KEYED] = outKeyed;
   }
-  for (let k = 0; k < KEYS; k++) if (other.keys[k]) kn.keys[k] = 1;
+  combineKeys(kn.keys, other.keys, true);
   for (const s of FLAT) for (let v = 0; v < SPAN; v++) if (other.dom[s][v]) kn.dom[s][v] = 1;
   kn.ties = ties;
 }

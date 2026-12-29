@@ -3009,6 +3009,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const replayed = await test(trial.sets, trial, 'redraw');
         if (replayed && better(replayed.score, trial.score)) trial = replayed;
       }
+      // A hidden choice can restore the right actor but expose a
+      // flinch at the same line. Keep that choice while trying protection.
+      if (trial && patch.moves && base === best && level(trial.score, best.score) && want[1] === 'move' &&
+          got[2] !== want[2] && difference(trial).actual === `|cant|${want[2]}|flinch` && await trySparing(trial)) return true;
       // Dropping a late guessed move can also undo an earlier order.
       const shorter = patch.moves && patch.moves.length < base.sets[slot.s][slot.i].moves.length;
       if (trial && (shorter || patch.item) && base === best && !other && !trial.built.report.complete) {
@@ -5123,6 +5127,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       line.startsWith('|move|') || line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).from === 'drain')?.startsWith('|-heal|');
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
+      // Two HP displays agreeing on a single amount can expose a
+      // guessed healing item that fit the earlier transfers.
+      if (want[1] === '-sethp' && got[1] === '-sethp' && Number.isFinite(best.score[2])) {
+        const pair = splitOff(best, diff, turns, channel);
+        for (const name of pair?.times.keys() || []) {
+          const slot = shownBy(name);
+          if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
+        }
+      }
       // A later recovery can separate maxima that agreed on
       // both the hit and its share.
       if (want[1] === '-heal' && Number.isFinite(best.score[2]) && !done() &&
