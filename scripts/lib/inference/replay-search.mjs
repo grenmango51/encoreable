@@ -4728,6 +4728,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const linked = order === 'guided' && from === 'drain' && guessedHeal(donor, best.sets);
       const fixed = !slot || slot.pinned;
       if (linked && fixed && await chase()) return true;
+      // When a transfer already gave too much, fit both maxima before
+      // trying an item that can increase the heal even further.
+      if (gained && parseInt(got[3]) > parseInt(want[3]) && drained(turns[diff.turn][diff.index - 1], diff.expected)) {
+        await solveHits(best, [[true, true], [true, false]]);
+        if (further()) return true;
+      }
       const items = fixed || !slot.items.length ? [] :
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
