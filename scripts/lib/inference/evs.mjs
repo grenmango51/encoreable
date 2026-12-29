@@ -1953,6 +1953,10 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     // some simulator roll fits, including rolls beyond the last HP.
     const starts = faint && [...losses.keys()];
     const enough = faint && Math.max(...starts);
+    // When every compatible HP pair needs the same loss, one matching
+    // roll supports them all. Private trials still need the roll indices.
+    const witness = faint ? n => n >= enough :
+      !context.suggest && losses.size === 1 ? n => losses.has(n) : null;
     const rolled = new Map();
     const link = links?.collect(axes, target, maxHP, { losses, faint, exits, previous: previousAt, line: lineAt });
     // A prepared pair runs this same projection once per assignment.
@@ -1966,7 +1970,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
         if (faint ? !knockouts : remaining <= reserved) return;
         if (faint) knockouts--;
         else remaining--;
-        let row = ask(values, enough);
+        let row = ask(values, witness);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
         if (faint) {
           const most = Math.max(...row);
@@ -2530,6 +2534,30 @@ function readTraining(context) {
       const space = spaceOf(rec, stat);
       const values = space.byForme?.get(rec.pokemon.species);
       return values && values !== space.values ? { ...space, values } : space;
+    },
+    // Only completed hits enter these maps. An unassigned slot
+    // represents every inert choice, even ones that were active on
+    // the earlier hit, so it must keep the entire input space.
+    earlierChoices(slot) {
+      if (!context.originalAbilities || context.suggest) return slot;
+      const table = slot.kind === 'item' ? heldStats : abilityStats;
+      const refused = new Set();
+      for (const { rec, possible } of table.values()) {
+        if (rec !== slot.rec) continue;
+        for (const [id, mask] of possible) if (id && !mask) refused.add(id);
+      }
+      if (!refused.size) return slot;
+      const ids = slot.ids.filter(id => !refused.has(id));
+      return ids.length && ids.length < slot.ids.length ? { ...slot, ids } : slot;
+    },
+    earlierRows(rec, stat, item, ability) {
+      if (!context.originalAbilities || context.suggest) return;
+      const space = spaceOf(rec, stat);
+      const held = item ? heldStats.get(space)?.possible.get(item) : undefined;
+      const innate = ability ? abilityStats.get(space)?.possible.get(ability) : undefined;
+      if (held === undefined && innate === undefined) return;
+      const mask = (held ?? -1n) & (innate ?? -1n);
+      return i => mask & storedBit(i);
     },
     // getBestStat with unmodified=true reads each stat separately.
     // Sort each input by the simulator's getStat under each nature,
