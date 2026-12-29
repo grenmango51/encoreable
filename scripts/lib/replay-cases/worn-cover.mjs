@@ -67,14 +67,19 @@ export default async ({ played, searchReplay }) => {
   // breaks. No earlier hit or other HP display can supply this roll.
   await refit(await read(148, 172, 0, '1,2,3,1', []), await read(148, 172, 0, '1,2,3,4', []), false);
   // The same hidden roll can be visible only through recoil.
-  const recoil = seed => {
+  const recoil = (seed, turn = 2, hp = 4) => {
     const game = played('gen3ou', [
       [{ species: 'Skarmory', gender: 'M', ability: 'Keen Eye', nature: 'Impish', moves: ['Substitute', 'Spikes'], evs: { hp: 252, def: 252 } }],
-      [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp: 4, atk: 252 } }],
-    ], ['move 1', 'move 2'], [['move 2', 'move 1']], 0, seed);
-    return history(game, 2);
+      [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp, atk: 252 } }],
+    ], ['move 1', 'move 2'], Array(turn - 1).fill(['move 2', 'move 1']), 0, seed);
+    return history(game, turn);
   };
   await refit(recoil('1,2,3,1'), recoil('1,2,3,7'), false);
+  // Both leave Slowbro at 93% when the Substitute breaks on turn
+  // four. The next recoil needs another roll from before it broke.
+  const from = recoil('1,2,3,10', 5, 100), to = recoil('1,2,3,5', 5, 100);
+  from.game.seed = to.game.seed = '1,2,3,10';
+  await refit(from, to);
   // A roll that breaks the Substitute can show the same recoil as
   // one that leaves it up. The new roll must reproduce both lines.
   const survives = (seed, hp = 252) => history(played('gen3ou', [

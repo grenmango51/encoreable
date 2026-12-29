@@ -1146,7 +1146,12 @@ export function coveredHistory(lines, who) {
 export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const last = lines.at(-1), live = last?.cover && last.cover.amount < last.cover.behind;
   if (live && !last.shared) lines = lines.with(-1, sharedCover(last));
-  else if (!under && last?.remainder) lines = withCover(lines);
+  else if (!under && last) {
+    // The share on breaking a Substitute can leave several exact HP
+    // values behind the same display. A later hit can separate them.
+    const end = lines.findLast(line => line.who === last.who && (line.remainder || line.now === line.max || !line.last));
+    if (end?.remainder) lines = withCover(lines, end);
+  }
   // Long replays try many spreads against the same history. Look up
   // only the rolls at this hit, keeping the draw order for repeated hits.
   const draws = Map.groupBy((dice || []).filter(d => !d.chance && d.from === ROLLS && d.to === -1), d => d.at);
