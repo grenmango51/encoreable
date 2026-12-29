@@ -13605,6 +13605,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (hit.tryPair) return;
         return storedAlternatives(hit, knockout);
       }
+      // A lookup made only inside getDamage can still distinguish
+      // the assignments. Retry that unanswered row from preparation
+      // so each assignment supplies a complete table of its own.
+      if (!hit.tryPair && !reader.proposing && !fixedDamage && prepLooked.start &&
+          byPokemon.get(source).kn.known !== byPokemon.get(target).kn.known) {
+        hit.retry = () => storedAlternatives({ ...hit, modifiedMove: true }, knockout);
+      }
     } else if (!collect && !reader.outgoing && handlers().length) return;
     const undo = [];
     let dependent = false;
@@ -13924,7 +13931,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (hit && hit.source === source && hit.move === effect && hit.real === damage[0]) {
         if (prepLooked) prepLooked.spreads++;
         pendingHits.delete(target);
-        const apply = independent(() => trainingRows(hit), null) || (hit.tryPair && independent(hit.tryPair, null));
+        const row = independent(() => trainingRows(hit), UNRESOLVED_DRY);
+        const retry = hit.tryPair || (row === UNRESOLVED_DRY && hit.retry);
+        const apply = row && row !== UNRESOLVED_DRY ? row : retry && independent(retry, null);
         const before = target.hp;
         const start = battle.log.length;
         const result = origSpread.call(this, damage, targetArray, source, effect, instafaint);
