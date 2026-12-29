@@ -7623,7 +7623,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     || ('basePower' in v && 'category' in v && 'id' in v)
   ));
 
-  function serState(val, seen = new Set()) {
+  function serState(val, seen = new Set(), skipOrder = false) {
     if (val === null || val === undefined) return val === null ? 'n' : 'u';
     const t = typeof val;
     if (t === 'number' || t === 'boolean' || t === 'string') return JSON.stringify(val);
@@ -7640,16 +7640,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     seen.add(val);
     let out;
     if (Array.isArray(val)) {
-      out = `[${val.map(x => serState(x, seen)).join(',')}]`;
+      out = `[${val.map(x => serState(x, seen, skipOrder)).join(',')}]`;
     } else if (ArrayBuffer.isView(val)) {
       out = `T[${Array.from(val).join(',')}]`;
     } else if (val instanceof Set) {
-      out = `S[${[...val].map(x => serState(x, seen)).join(',')}]`;
+      out = `S[${[...val].map(x => serState(x, seen, skipOrder)).join(',')}]`;
     } else if (val instanceof Map) {
-      out = `M[${[...val].map(([k, v]) => `${serState(k, seen)}:${serState(v, seen)}`).join(',')}]`;
+      out = `M[${[...val].map(([k, v]) => `${serState(k, seen, skipOrder)}:${serState(v, seen, skipOrder)}`).join(',')}]`;
     } else {
-      const keys = Object.keys(val).filter(k => k !== 'battle' && (!moveLike || k !== 'moveHitData')).sort();
-      out = `{${keys.map(k => `${k}:${serState(val[k], seen)}`).join(',')}}`;
+      const keys = Object.keys(val).filter(k => k !== 'battle' && (!skipOrder || k !== 'effectOrder') && (!moveLike || k !== 'moveHitData')).sort();
+      out = `{${keys.map(k => `${k}:${serState(val[k], seen, skipOrder)}`).join(',')}}`;
     }
     seen.delete(val);
     return out;
@@ -16614,11 +16614,78 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (cut) events.push({ turn: battle.turn, what: `${what}: ${best}`, cuts: [cut] });
   }
 
+  // Speed tables in Champions formats depend only on the target's Speed-relevant
+  // battle state, active field/side modifiers, active Pokemon abilities/volatiles
+  // (e.g. Neutralizing Gas, Cloud Nine, Mega Sol), and live hidden equipment slots.
+  // Keying by state lets repeated turns, duplicate updateSpeed/queue.sort calls,
+  // and Stage 2B swap passes reuse exact tables without re-running hidden probes.
+  const MAX_SPEED_CACHE = 4096;
+  const speedStateStore = !ev && !readTraining && pureCache
+    ? (pureCache.__speedTables ||= new Map()) : null;
+  const speedCache = !speedStateStore ? null : {
+    active: () => !checkingHidden && !hiddenTaint,
+    get: key => speedStateStore.get(key),
+    set: (key, val) => {
+      if (checkingHidden || hiddenTaint || !val) return;
+      if (!speedStateStore.has(key) && speedStateStore.size >= MAX_SPEED_CACHE) evictOldest(speedStateStore);
+      speedStateStore.set(key, val);
+    },
+    key: (rec, readKind, natKey) => {
+      const p = rec.pokemon;
+      if (p.transformed) return null;
+      ownReads++;
+      try {
+        const own = rec.kn.known ? '' : rec.ownStat('spe', p.species);
+        const ivSpe = p.set.ivs?.spe ?? 31;
+        if (readKind === 'raw') {
+          return `raw|${battle.format.id}|${rec.id}|${natKey}|${p.species.id}|${p.level}|${ivSpe}|${p.storedStats.spe}|${own}`;
+        }
+        const b = p.boosts;
+        const sideConds = Object.keys(p.side.sideConditions).sort().join(',');
+        const pseudo = Object.keys(battle.field.pseudoWeather).sort().join(',');
+        const actP = battle.activePokemon;
+        const actTag = actP ? `${actP.fullname}:${ownReadAbility(actP)}` : '';
+        const eff = battle.effect;
+        const effTag = eff ? `${eff.effectType}:${eff.id}` : '';
+        const actives = [];
+        for (const side of battle.sides) {
+          for (const q of side.active) {
+            if (!q || q.fainted) continue;
+            actives.push(
+              `${side.id}${q.position}:${q.species.id}:${ownReadAbility(q)}:${ownReadItem(q)}:${q.transformed ? 1 : 0}:${q.abilityState?.[MOVED] ? 1 : 0}:${serState(q.abilityState, new Set(), true)}:${Object.keys(q.volatiles).sort().join(',')}`
+            );
+          }
+        }
+        let hTag = 'H0';
+        if (hiddenSlots.length) {
+          const slots = liveSlotsNow(false);
+          hTag = slots.length
+            ? `H:${slots.map(s => `${s.rec.id}:${s.kind}:${s.ids.join(',')}`).join(';')}`
+            : 'H1';
+        }
+        return [
+          'act', battle.format.id, rec.id, natKey,
+          p.species.id, p.level, ivSpe, p.storedStats.spe, own,
+          p.status, `${b.atk},${b.def},${b.spa},${b.spd},${b.spe},${b.accuracy},${b.evasion}`,
+          ownReadItem(p), ownReadAbility(p), `${p.isActive ? 1 : 0}${p.fainted ? 1 : 0}`,
+          serState(p.volatiles, new Set(), true),
+          serState(p.abilityState, new Set(), true),
+          p.abilityState?.[MOVED] ? 1 : 0,
+          serState(p.itemState, new Set(), true),
+          sideConds, battle.field.weather, battle.field.terrain, pseudo,
+          actTag, effTag, actives.join('|'), hTag,
+        ].join('#');
+      } finally {
+        ownReads--;
+      }
+    },
+  };
+
   // Speed and priority under items and abilities the log never showed
   // (`speed.mjs`): each read under every one that bears on it.
   const speed = ev ? null : attachSpeed(battle, {
     state, sync, memo, natureMemo, readNature, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label: named, measure, cutOf, note, depOf, ownValue,
-    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised,
+    unmaskedAfter, frames, passKey, hidden: hiddenForSpeed, couldBeDisguised, speedCache,
   });
   // The speed orders the last `finish` read, handed on so later rounds keep
   // them between the two Pokemon and not only as bounds on each.
