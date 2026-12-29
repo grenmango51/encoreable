@@ -78,4 +78,22 @@ export default async ({ played, readOff, searchReplay }) => {
   assert.equal(repaired.sets[0][0].item, 'Light Clay');
   assert.notEqual(repaired.sets[1][2].ability, 'Friend Guard');
   assert(repaired.work.rebuilds <= 11, String(repaired.work.rebuilds));
+
+  // Both recipients need to take the same two spread attacks
+  // without the damage item that would end the screen early.
+  const spread = played('gen9doublesou', [
+    [{ species: 'Clefable', ability: 'Magic Guard', item: 'Light Clay', moves: ['Light Screen', 'Dazzling Gleam', 'Calm Mind'],
+      evs: { hp: 252, spa: 252, spe: 6 } }, partner('Slowbro', 'Own Tempo')],
+    [partner('Blissey', 'Natural Cure', 'Defense Curl'), partner('Florges', 'Flower Veil', 'Wish')]
+      .map(set => ({ ...set, ivs: { spd: 0 } })),
+  ], ['team 12', 'team 12'], [1, 2, 2, 3, 3].map(i => ['move ' + i + ', move 2', 'move 2, move 2']), 0, '1,2,3,2');
+  for (const set of spread.sets.flat()) set.level = 100;
+  for (const set of spread.sets[1]) set.ivs.spd = 31;
+  Object.assign(spread.sets[0][0], { item: 'Wise Glasses', boxes: readOff(spread)[0][0].boxes });
+  const early = await searchReplay({ ...spread, known: [false, false] }, null, { opening: 1 });
+  assert.match(early.built.report.diffs[0].actual, /^\|-sideend\|/);
+  const together = await early.more(() => true);
+  assert(together.built.report.complete, JSON.stringify(together.built.report.diffs[0]));
+  assert.equal(together.sets[0][0].item, 'Light Clay');
+  assert(together.work.rebuilds <= 12, String(together.work.rebuilds));
 };
