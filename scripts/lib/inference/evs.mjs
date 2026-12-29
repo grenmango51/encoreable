@@ -886,22 +886,49 @@ export function healthDisplays(mon, exact, max) {
   } finally { Object.assign(mon, saved); }
 }
 
+// Did the announced ability's TryHit callback even get past its
+// checks on the move? Only a silent return using the move ID and type
+// alone rules a type out. Any read of battle state or attempt to emit
+// an effect leaves it possible.
+function reaction(dex, line, target, id) {
+  const [, kind, who, detail] = line?.split('|') || [];
+  if (who !== target) return;
+  const effect = kind === '-start' ? detail : kind === '-immune' || kind === '-heal' ? tagsOf(line).from : '';
+  if (!effect?.startsWith('ability: ')) return;
+  const ability = dex.abilities.get(effect.slice(9));
+  // Leave the source open if another callback could have announced it.
+  if (!ability.onTryHit || Object.keys(ability).some(k => k.startsWith('on') && k !== 'onTryHit' && k !== 'onEnd')) return;
+  const unknown = () => { throw new Error('unknown TryHit input'); };
+  const blank = () => new Proxy({}, { get: unknown });
+  const battle = blank(), foe = blank(), user = blank();
+  return ({ type }) => {
+    try {
+      const move = new Proxy({ id, type }, { get: (obj, key) => Object.hasOwn(obj, key) ? obj[key] : unknown() });
+      return ability.onTryHit.call(battle, foe, user, move) !== undefined;
+    } catch { return true; }
+  };
+}
+
 // In Gen 3 the validator requires the IV-derived type. The attack's
 // printed effectiveness can constrain it even when its power, category,
-// item and the damage roll are all unknown. Read only direct hits on
+// item and the damage roll are all unknown. Read only hits on
 // unchanged types and keep every type with the same Dex answer.
-function readTypes({ battle, view, byIdent, events }) {
+function readTypes({ battle, view, byIdent }) {
   const { dex } = battle;
-  if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') ||
-    view.some(({ line }) => /^\|(?:-transform|detailschange|-formechange|replace)\||\|-start\|[^|]*\|type(?:add|change)\b/.test(line))) return;
+  if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') || view.some(e => e.line.startsWith('|replace|'))) return;
   const possibilities = new Map();
   let turn = 0;
   for (const [i, { line }] of view.entries()) {
     const [, kind, who, name, target, from] = line.split('|');
     if (kind === 'turn') turn = Number(who);
-    // A volatile can waive a natural immunity even at the same types.
-    if (kind === '-start' && dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity) return;
-    if (kind !== 'move' || from || !target) continue;
+    // Keep the unchanged prefix. A volatile can waive a natural
+    // immunity even when neither Pokémon changed types.
+    if (kind === '-transform' || kind === 'detailschange' || kind === '-formechange') break;
+    if (kind === '-start' && (/^type(?:add|change)\b/.test(name) ||
+      dex.conditions.get(name.replace(/^move: /, '')).onNegateImmunity)) break;
+    // Showdown runs ModifyMove on the acting Pokémon even when
+    // another move called this one from a teammate's move pool.
+    if (kind !== 'move' || !target || from && !from.startsWith('[from] move: ')) continue;
     const move = dex.moves.get(name);
     if (!/\.hpType\b/.test(String(move.onModifyMove))) continue;
     const named = id => byIdent.get(`${identSide(id)}:${identName(id)}`);
@@ -917,7 +944,8 @@ function readTypes({ battle, view, byIdent, events }) {
     // A bare immunity is Showdown's runImmunity result here. TryHit
     // callbacks that print an immunity name the ability on that line.
     const immune = next === '|-immune|' + target;
-    if (effect === null && !immune) continue;
+    const reacts = effect === null && !immune && reaction(dex, next, target, move.id);
+    if (effect === null && !immune && !reacts) continue;
     const { types } = foe.startSpecies;
     const all = possibilities.get(user)?.rows || sequence(1 << STAT_IDS.length).map(n => {
       // The type input is the parity of each IV. Ask Showdown for
@@ -926,7 +954,9 @@ function readTypes({ battle, view, byIdent, events }) {
       return { n, type: dex.getHiddenPower(ivs).type };
     });
     let rows;
-    if (immune) {
+    if (reacts) {
+      rows = all.filter(reacts);
+    } else if (immune) {
       // The target may have acquired an ability. Keep the union over
       // all Gen 3 abilities, asking Showdown once per distinct type.
       const probe = Object.create(foe.pokemon), possible = new Map();
@@ -945,6 +975,10 @@ function readTypes({ battle, view, byIdent, events }) {
     }
     possibilities.set(user, { rows, turn, name });
   }
+  return possibilities;
+}
+
+function applyTypes(possibilities, events) {
   for (const [rec, { rows, turn, name }] of possibilities) {
     if (!rows.length || rows.length === 1 << STAT_IDS.length) continue;
     const { kn } = rec, before = evSummary(kn);
@@ -2098,32 +2132,47 @@ function keepEquipment(byStatSpace, rec, slot, space, stat, own, masks, atMaximu
 // try every nature at every surviving maximum. The cheapest allowed
 // pair per simulator value suffices: we leave unrelated links free.
 function affordableEquipment(axes, kn) {
-  const costs = axes.map(({ stat, space }) => space.sets.map(({ byPair }) => {
+  // The same nature has to cover the announced highest stat too.
+  // Leave the wider damage products and IV links out of this check.
+  const highest = kn.axes?.filter(a => a.width);
+  const rows = profilesOf({ ...kn, axes: highest?.length ? highest : null, link: null, ivClasses: null });
+  const costs = new Map(), hp = axes.findIndex(a => a.stat === 'hp');
+  const prices = (space, group, pairs) => {
+    if (!costs.has(group)) costs.set(group, new Map());
+    const cache = costs.get(group);
+    if (cache.has(pairs)) return cache.get(pairs);
     const seen = new Uint8Array(space.values.length), values = [];
     let at = 0;
     for (let ev = 0; ev <= kn.cap; ev++) {
-      const mask = kn.pairs[stat]?.[ev] ?? allIVs;
+      const mask = pairs?.[ev] ?? allIVs;
       for (let iv = 0; iv <= kn.ivCap; iv++, at++) {
-        const i = byPair[at];
+        const i = group.byPair[at];
         if (seen[i] || !(mask & bit(iv))) continue;
         seen[i] = 1;
         values.push({ ev, i, bit: storedBit(i) });
       }
     }
+    cache.set(pairs, values);
     return values;
-  }));
-  const profiles = new Map(), hp = axes.findIndex(a => a.stat === 'hp');
-  for (const name of axes[0].space.sets.flatMap(g => g.natures)) {
-    const indices = axes.map(a => a.space.sets.findIndex(g => g.natures.includes(name)));
-    profiles.set(indices.join(), indices.map((j, i) => costs[i][j]));
+  };
+  const profiles = [];
+  for (const { names, row, min, cost } of rows) {
+    const reserve = cost - axes.reduce((v, a) => v + min[a.stat], 0);
+    const seen = new Set();
+    for (const name of names[0] ? names : axes[0].space.sets.flatMap(g => g.natures)) {
+      const indices = axes.map(a => a.space.sets.findIndex(g => g.natures.includes(name)));
+      if (seen.has(indices.join())) continue;
+      seen.add(indices.join());
+      profiles.push({ reserve, row: axes.map((a, i) => prices(a.space, a.space.sets[indices[i]], row[a.stat])) });
+    }
   }
   return id => {
     const masks = axes.map(a => a.possible.get(id) ?? -1n);
     const links = axes.map(a => a.links?.get(id));
-    for (const row of profiles.values()) {
+    for (const { reserve, row } of profiles) {
       starts: for (const h of row[hp] || [{ ev: 0, bit: 1n }]) {
         if (hp >= 0 && !(masks[hp] & h.bit)) continue;
-        let spent = h.ev;
+        let spent = reserve + h.ev;
         for (let i = 0; i < axes.length; i++) {
           if (i === hp) continue;
           const best = row[i].find(v => (masks[i] & v.bit) && (!links[i] || (links[i][v.i] & h.bit)));
@@ -2452,6 +2501,9 @@ function readTraining(context) {
     rec.startSpecies = rec.pokemon.species;
     rec.flat = { spe: Uint8Array.of(1) };
   }
+  // Ask runImmunity before later turns can change the probe's
+  // types or volatiles. Apply the result only after the taint check.
+  const typing = !context.suggest && readTypes(context);
   const heldStats = new Map(), abilityStats = new Map(), orders = new Map();
   const refused = new Map(), refusedAbilities = new Map();
   // A private HP trial returns its proposals before the order pass.
@@ -2739,7 +2791,7 @@ function readTraining(context) {
       if (context.originalAbilities && abilityStats.size) {
         equipmentLinks(abilityStats, refusedAbilities, events, battle.turn, context.summaries, 'ability');
       }
-      readTypes(context);
+      if (typing) applyTypes(typing, events);
     },
     result: () => ({ checks, events, refused, refusedAbilities, hiddenTaint: tainted(),
       item: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
