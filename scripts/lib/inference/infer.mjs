@@ -5606,11 +5606,12 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
         });
         const split = pool => [0, 1].map(parity => ({ pool: pool.filter((_, n) => n % 2 === parity) }));
-        const refine = [], extra = [], unfinished = [];
-        // A pool of one still allows the rebuild's item. If that
-        // leaves every spread open, finish the earlier partition by
-        // asking just its unread classes about individual natures.
-        const finish = ({ s, i, pid, abilities }, cutoff, natures = false) => {
+        const refine = [], extra = [], unfinished = agenda.slice();
+        // Keep the classes already narrower than half the holder's
+        // spreads. Ask about each remaining item with every ability,
+        // reading individual natures only after the faster passes.
+        const finish = ({ s, i, pid, abilities }, natures = false) => {
+          const cutoff = spreadsLeft(prunedBaseKn.get(pid)) / 2;
           const classes = equipClasses.get(pid) || [];
           const broad = classes.filter(c => spreadsLeft(c.knowledge) >= cutoff);
           const items = new Set(broad.flatMap(c => c.items));
@@ -5622,14 +5623,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             else uniteKnowledge(union, c.knowledge);
           }
           const groups = [...items].map(item => ({ item }));
-          (natures ? unfinished : extra).push({ s, i, pid, abilities, groups, union, natures });
+          return { s, i, pid, abilities, groups, union, natures };
         };
-        targets: while (agenda.length || refine.length || extra.length || unfinished.length) {
+        targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length)) {
           // A holder can enter and leave without taking or dealing a
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || unfinished.shift();
+          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), true);
+          if (!task) continue;
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
           const before = spreadsLeft(base);
@@ -5685,7 +5687,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               // unread. If even after splitting the remaining work has
               // halved, try to finish it now. Otherwise let the other
               // holders go first. Only the entire cover can narrow.
-              if (!task.retry && pool?.length === 1 && withinGroups()) finish(task, before, true);
               if (pool?.length > 1) {
                 count('closed item groups split');
                 groups.unshift(...split(pool));
@@ -5735,7 +5736,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             // A split can leave one or two items accounting for most
             // of the uncertainty. Read those with fixed items, keeping
             // every other class in the cover, including unread ones.
-            if (task.retry && next.left * 2 >= before && withinGroups()) finish(task, before / 2);
+            if (task.retry && next.left * 2 >= before && withinGroups()) {
+              const last = finish(task);
+              if (last) extra.push(last);
+            }
             continue;
           }
           prunedBaseKn.set(pid, bound);
