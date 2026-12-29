@@ -5123,6 +5123,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       line.startsWith('|move|') || line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).from === 'drain')?.startsWith('|-heal|');
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
+      // Two HP displays agreeing on a single amount can expose a
+      // guessed healing item that fit the earlier transfers.
+      if (want[1] === '-sethp' && got[1] === '-sethp' && Number.isFinite(best.score[2])) {
+        const { splits } = await hitsOf(best, diff);
+        for (const { slot } of splits.at(-1) || []) {
+          if (guessedHeal(slot, best.sets) && !done() && await refitHeld([slot], '')) return true;
+        }
+      }
       // A later recovery can separate maxima that agreed on
       // both the hit and its share.
       if (want[1] === '-heal' && Number.isFinite(best.score[2]) && !done() &&
