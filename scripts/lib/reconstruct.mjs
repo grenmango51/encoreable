@@ -3004,7 +3004,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   // first, before its first hit; the observed turn's `|-hitcount|` for its
   // target says which faces of that die print it. Loaded Dice throws another
   // die after a low count, so its holder's count is searched in full.
-  let samplingTarget = null;
+  let samplingTarget = null, statSample;
   const origSample = battle.sample;
   battle.sample = function (items) {
     if (!st.dry) {
@@ -3017,6 +3017,29 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
     }
     const i = st.draws;
     const sampled = origSample.call(this, items);
+    // Several stats can be sampled before any of them is printed.
+    // Retry a different stat on the list Showdown actually offered.
+    // The next list may change, so only guide it after the first fits.
+    const holder = typeof sampled === 'string' && battle.effectState?.target;
+    if (!st.dry && at.k === turn && holder?.boosts && Object.hasOwn(holder.boosts, sampled) &&
+        items[faceOf(i)] === sampled && items.every(stat => Object.hasOwn(holder.boosts, stat))) {
+      const now = standing();
+      if (now) {
+        if (statSample?.at !== now.from || statSample.holder !== holder) {
+          const announced = now.wantHard[now.from] === `|-ability|${holder}|${battle.effect?.name}|boost`;
+          statSample = { at: now.from, holder, next: now.from + Number(announced) };
+        }
+        const [, kind, actor, stat] = String(now.wantHard[statSample.next]).split('|');
+        if (actor === String(holder) && (kind === '-boost' || kind === '-unboost')) {
+          if (stat === sampled) statSample.next++;
+          else {
+            const face = items.indexOf(stat);
+            if (face >= 0) out.set(i, { reps: [face], groups: new Map(), wrong: true, suggestion: true });
+            statSample.next = -1;
+          }
+        }
+      }
+    }
     // A wide draw can select a move. Try the face Showdown offered for
     // the very next call in the log, retaining the usual fallback faces.
     if (!st.dry && at.k === turn && frame?.emitted && frame.preMove?.callsMove &&
