@@ -7560,8 +7560,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (stageMemo) stageMemo.inModify = true;
             try {
               cached.push(withRoll(r, () => origModify.call(this, base, pokemon, target, move, suppress), hit.draws));
-              // One roll already supports every starting HP for this knockout.
-              if (cachedStages?.enough && cached.at(-1) >= cachedStages.enough) break;
+              // A single roll can witness the requested exact loss
+              // or cover every starting HP for a knockout.
+              if (cachedStages?.witness?.(cached.at(-1))) break;
             } finally {
               if (stageMemo) stageMemo.inModify = false;
             }
@@ -13331,7 +13332,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           room.rows--;
         }
-        const row = ask([value], verifying ? undefined : enough);
+        // An exact recipient needs no other outcome once this
+        // assignment supplied the observed loss. A Damage event
+        // still needs all raw amounts for its own projection.
+        const row = ask([value], verifying ? undefined : enough, !verifying && !hasEvent && loss);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
         if (extra) addAmounts(support, value, row);
         else rows.set(value, row);
@@ -13631,7 +13635,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const post = {
       get(base) {
         const row = cache.get(base);
-        if (row?.length < ROLLS && (!stage.enough || row.at(-1) < stage.enough)) return;
+        if (row?.length < ROLLS && !stage.witness?.(row.at(-1))) return;
         if (row) reused = true;
         return row;
       },
@@ -13662,8 +13666,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }, null, standing);
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
-      const rowAt = (patches, enough) => {
-        stage.enough = enough;
+      const rowAt = (patches, enough, exact) => {
+        stage.witness = enough ? n => n >= enough : exact > 0 ? n => n === exact : null;
         let n = 0, alternative = 0;
         reused = false;
         // The equipment check can repeat this row several times
@@ -13683,12 +13687,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         try {
           const row = dryRow(hit, patches, post, stage);
           if (dependent || n !== (reused ? 0 : row.length)) return null;
+          if (exact > 0 && !reused && row.length < ROLLS) count('EV exact loss rolls saved', ROLLS - row.length);
           if ((reused || row.length < ROLLS) && VERIFY_ROWS) {
             n = 0;
             const replay = () => dryRow(hit, patches, new Map());
             const ref = ev ? verifyAlternatives(replay, 'EV row verification events') : replay();
             if (dependent || n !== ROLLS || row.some((value, i) => value !== ref[i]) ||
-                (row.length < ROLLS && !row.some(value => value >= enough))) {
+                (row.length < ROLLS && !stage.witness?.(row.at(-1)))) {
               throw new Error('VERIFY_ROWS changed a stored stat damage row');
             }
           }
@@ -13712,9 +13717,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!inputs.length || check?.[face.value] !== real) return;
       fixed = true;
       if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
-      return (collect || reader.damage)(hit, inputs, (values, enough) => {
+      return (collect || reader.damage)(hit, inputs, (values, enough, exact) => {
         const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
-        return rowAt(patches, enough);
+        return rowAt(patches, enough, exact);
       });
     } finally {
       rowRun = previous;
