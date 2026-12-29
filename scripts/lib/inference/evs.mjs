@@ -1346,7 +1346,7 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
           if (narrowed.apply()) chains.get(target).rows = rows;
         } else if (drain) {
           (context.responses ??= new Map()).set(taken.at, losses);
-        }
+        } else target.lastPair?.restrict(taken.at, losses);
       }
       if (!target.kn.known && support.size < foe.values.length) {
         project(target, 'hp', foe, foe.values.map(max => support.has(max)));
@@ -1369,9 +1369,9 @@ function responseReader(context, spaceOf, displaysFor, chains, links, drain = fa
 function residualReader(context, spaceOf, displaysFor, chains) {
   const { battle, events, tainted, suggest } = context;
   // Extra post-move questions must leave the end-of-turn budget intact.
-  const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800, other: 4800 };
+  const remaining = { knockout: 4800, counter: 4800, residual: 4800, move: 4800, terrain: 4800, weather: 4800, condition: 4800, cost: 4800, heal: 4800, other: 4800 };
   return (rec, effect, ask, afterMove, { counter, holder, transfer } = {}) => {
-    const weather = effect.effectType === 'Weather';
+    const weather = effect.effectType === 'Weather', terrain = effect.effectType === 'Terrain';
     const condition = effect.effectType === 'Condition';
     const move = effect.effectType === 'Move';
     if (move && suggest?.outgoing) return;
@@ -1384,7 +1384,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
     const { line, at, before, previous, after, tags } = change;
     const faint = after.token === '0';
     const budget = holder ? 'other' : faint ? 'knockout' : counter ? 'counter' : move ? (healing ? 'heal' : 'cost') :
-      condition ? 'condition' : weather ? 'weather' : afterMove ? 'move' : 'residual';
+      condition ? 'condition' : terrain ? 'terrain' : weather ? 'weather' : afterMove ? 'move' : 'residual';
     if (!remaining[budget]) return;
     if ((!transfer && tags.of !== (holder && String(holder))) || (afterMove && after.kind !== '-damage')) return;
     if (transfer) {
@@ -1396,7 +1396,7 @@ function residualReader(context, spaceOf, displaysFor, chains) {
       if (after.kind !== '-damage' || !faint && !line.split('|')[3]?.split(' ').includes(effect.id) ||
           (counter ? battle.dex.conditions.get(tags.from || '').effectType !== 'Status' : tags.from !== effect.id)) return;
     } else {
-      const from = move ? undefined : weather || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
+      const from = move ? undefined : weather || terrain || condition ? effect.name : `${effect.effectType.toLowerCase()}: ${effect.name}`;
       if (tags.from !== from || move && after.kind !== (healing ? '-heal' : '-damage')) return;
     }
     const space = spaceOf(rec, 'hp');
@@ -1631,7 +1631,7 @@ function damageLinks() {
             earlier.some(n => (before.get(first)?.get(n) ?? 0n) & storedBit(h)))) return;
         if (!((cells[pos] ?? -1n) & storedBit(k))) throw new Error('VERIFY_ROWS lost a compatible maximum');
       },
-      apply() {
+      apply(allowed) {
         const witness = cells[other.own * width + own.own] ?? -1n;
         if (!(witness & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
         count('EV stat pair rows retained', asked);
@@ -1644,7 +1644,18 @@ function damageLinks() {
           if (faint) knockouts -= size;
           else room -= size;
         }
-        target.lastPair = ends && { link, ends, rolls, line };
+        // The second HP display limits the same total, whether the
+        // response runs inside the hit or just after it. Only tested
+        // pairs have rows. Every other pair keeps its former support.
+        const restrict = (at, allowed) => {
+          if (at !== line) return;
+          const fits = row => row.reduce((bits, n) => allowed.has(n) ? bits | masks.get(n) : bits, 0n);
+          const control = rolls[other.own * width + own.own];
+          if (control && !(fits(control) & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
+          rolls.forEach((row, i) => { link.cells[i] &= fits(row); });
+        };
+        target.lastPair = ends && { link, ends, rolls, line, restrict };
+        if (allowed && ends) restrict(line, allowed);
       },
     };
   }
@@ -1973,7 +1984,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       } else {
         for (const { rec, stat, space, alive } of axes) project(rec, stat, space, alive);
         if (maxHP) project(target, 'hp', maxHP, hpAlive);
-        link?.apply();
+        link?.apply(context.responses?.get(lineAt));
       }
       if (held) {
         // Only a completed projection and a damage line inside this

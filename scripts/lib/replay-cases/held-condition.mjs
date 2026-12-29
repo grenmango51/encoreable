@@ -23,6 +23,14 @@ export default async ({ played, readOff, searchReplay }) => {
   assert.deepEqual(weights.map(h => [...h.weights.keys()]), [[], ['Metronome'], []]);
   assert.deepEqual(await itemWeights({ built }, slot, 2, Infinity, items), weights[1].weights);
 
+  // Swapping away the holder's item must also take away the
+  // condition it installed on entry. The real hit keeps it.
+  const held = await reconstruct({ ...real, packedTeams: real.sets.map(t => Teams.pack(t)) });
+  assert(held.report.complete);
+  const reverse = await itemTimes({ built: held }, slot, ['', ...items], 3);
+  assert.deepEqual(reverse.map(h => [...h.weights.keys()]), [[], ['', 'Leftovers'], []]);
+  assert.equal(reverse[1].weights.get(''), weights[1].held / reverse[1].held);
+
   // The earlier hit still has to play after a change of item.
   const hidden = readOff(real)[0];
   const { ability, moves, nature, evs } = real.sets[0][0];

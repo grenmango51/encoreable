@@ -134,6 +134,27 @@ const copySet = set => ({
   ...(set.ivs && { ivs: TeamValidator.fillStats(set.ivs, 31) }),
 });
 
+// Before 07479e17a the DLC2 event tables did not restrict these IVs.
+// Showdown checks event sets under Obtainable Misc, a format-wide rule.
+// Put its normal validator back on every unrelated set.
+const DLC_EVENTS = new Set(['gougingfire', 'ragingbolt', 'ironboulder', 'ironcrown', 'terapagos']);
+const EARLY_EVENTS = 'Early Event IVs Mod';
+Dex.data.Rulesets[toID(EARLY_EVENTS)] = {
+  effectType: 'Rule', name: EARLY_EVENTS, desc: 'Preserves other event restrictions before the DLC2 event tables',
+  onValidateSet(set, format) {
+    if (DLC_EVENTS.has(toID(set.species))) return;
+    const rules = format.customRules.filter(r => r !== '!obtainablemisc' && r !== toID(EARLY_EVENTS));
+    const validator = TeamValidator.get(format.id + (rules.length ? '@@@' + rules.join() : ''));
+    return validator.validateSet(copySet(set), {});
+  },
+};
+
+export function eventIVsWhenPlayed(formatid, date, lines) {
+  if (!(date < Date.UTC(2024, 0, 11, 19, 36, 16)) || !formatid.startsWith('gen9') || formatid.includes('!obtainablemisc')) return formatid;
+  if (!lines.some(l => l.startsWith('|poke|') && DLC_EVENTS.has(toID(l.split('|')[3]?.split(',')[0])))) return formatid;
+  return formatid + (formatid.includes('@@@') ? ',' : '@@@') + '!obtainablemisc,' + toID(EARLY_EVENTS);
+}
+
 export function legalSet(validator, set) {
   return !validator.validateSet(copySet(set), {})?.length;
 }
