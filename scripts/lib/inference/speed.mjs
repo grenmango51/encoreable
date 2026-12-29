@@ -2091,6 +2091,15 @@ export function attachSpeed(battle, {
     // stays at the independent bounds already read.
     const cells = pairs.length * pairs[0][0].rec.flat.spe.length * pairs[0][1].rec.flat.spe.length;
     if (cells > budget) return;
+    // Repeated turns often ask exactly the same question. Number the
+    // simulator rows once so we can compare both whole item profiles
+    // and individual orders without comparing tables again.
+    const rowsByValue = new Map();
+    const rowId = ({ p, table }) => {
+      const key = p + ':' + table.join();
+      if (!rowsByValue.has(key)) rowsByValue.set(key, rowsByValue.size);
+      return rowsByValue.get(key);
+    };
     const profiles = side => {
       const orders = pairs.map(pair => pair[side]), { rec } = orders[0];
       const read = orders.filter(o => o.speed);
@@ -2110,20 +2119,29 @@ export function attachSpeed(battle, {
           return { p: best(...ps), table: Float64Array.from(rows[0].table, (_, i) => best(...rows.map(r => r.table[i]))) };
         });
         if (profile.some(row => !row || row.table.length !== rec.flat.spe.length)) return;
-        const key = allowed.join('') + '|' + profile.map(({ p, table }) => p + ':' + table.join()).join('|');
-        if (!classes.has(key)) classes.set(key, { profile, allowed, supported: new Uint8Array(allowed.length) });
+        const rows = profile.map(rowId);
+        const key = allowed.join('') + '|' + rows.join();
+        if (!classes.has(key)) classes.set(key, { profile, rows, allowed, supported: new Uint8Array(allowed.length) });
         byItem.set(id, classes.get(key));
       }
       return { rec, held, domain, byItem, classes: [...classes.values()], live: new Uint8Array(rec.flat.spe.length) };
     };
     const a = profiles(0), b = profiles(1);
     if (!a || !b) return;
-    const cost = cells * a.classes.length * b.classes.length;
+    // An order must agree in direction, priority and every Speed
+    // for every class on both sides before it can stand for another.
+    const classes = [...a.classes, ...b.classes], orders = new Map();
+    for (const [k, [first]] of pairs.entries()) {
+      const key = first.fast + ':' + classes.map(c => c.rows[k]).join();
+      if (!orders.has(key)) orders.set(key, k);
+    }
+    const cost = orders.size * a.live.length * b.live.length * a.classes.length * b.classes.length;
     if (cost > budget) return;
     for (const left of a.classes) for (const right of b.classes) {
       const checks = [];
       let possible = true;
-      for (const [k, [first]] of pairs.entries()) {
+      for (const k of orders.values()) {
+        const [first] = pairs[k];
         const [x, y] = [left.profile[k], right.profile[k]];
         const [fast, slow] = first.fast ? [x, y] : [y, x];
         if (fast.p < slow.p) { possible = false; break; }
