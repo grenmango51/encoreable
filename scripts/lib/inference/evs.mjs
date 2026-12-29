@@ -2937,6 +2937,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
     }
   }
+  console.log('WitnessInfo',JSON.stringify({issues, inputLog:built.inputLog, channel, known}));
+  for (const {id, used, kn} of units) if (!kn.known && !acceptsEVs(kn,...packedSpread(used))) {
+    console.log('Rejected',id,JSON.stringify(used),Object.keys(kn),JSON.stringify(kn.axes?.map(x=>x.stat)),!!kn.link,
+      acceptsEVs({...kn, link:null, axes:null},...packedSpread(used)), JSON.stringify(events.map(e=>e.what)));
+  }
   if (units.some(({ kn, used }) => !kn.known && !acceptsEVs(kn, ...packedSpread(used)))) {
     issues.push('The stat reading disagreed with its own replay witness, so the ranges were left open.');
     events = [];
