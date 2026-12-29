@@ -4122,6 +4122,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     logAt = battle.log.length;
 
     const { wantHard, gotHard } = compare(k, slice);
+    if (k === 3 && gotHard.length > 3) {
+      const lineup = battle.sides.map(s => s.active.map(p => p && [p.name,p.speed,p.item,p.ability,p.set.nature,p.set.evs.spe,p.set.ivs.spe]));
+      const seen = globalThis.oldPlays ||= new Set();
+      const key = JSON.stringify([lineup,gotHard[3]]);
+      if(seen.size<70 && !seen.has(key)) {
+        console.error('LINEUP', key, JSON.stringify(battle.inputLog.slice(-4)), JSON.stringify(gotHard));
+        seen.add(key);
+      }
+    }
     // A refused choice is often the echo of a line that already went wrong: a
     // Pokemon knocked out that the replay shows standing is then asked to be
     // replaced, and nothing was. That line is a die the search can move; only a
