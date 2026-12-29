@@ -289,6 +289,26 @@ function hpModifier(src) {
     (obj === holder && (key === 'hp' || key === 'maxhp') || obj === m[4] && key === 'type') ? '' : field);
   return /^[\s\d.<>=!&|*/+-]+$/.test(test);
 }
+// A power callback can be part of an ordinary dry row when it
+// consults only public state or instrumented equipment questions.
+// Account for every reference to the simulator and its arguments.
+// A history field, a move slot, a stat, or passing a holder to
+// another function leaves the power to the shared reader.
+function publicPower(src) {
+  const match = /^basePowerCallback\((\w+),\s*(\w+)(?:,\s*(\w+))?\)\s*\{([\s\S]*)\}$/.exec(src);
+  if (!match) return false;
+  const [, user, target, move, body] = match;
+  const rest = body.replace(/\b(\w+)\.(\w+)(\(\)|\(["']\w+["']\))?/g, (expr, actor, key, call) => {
+    if (actor === 'this' && key === 'debug') return '';
+    if (actor === move && key === 'basePower') return '';
+    if (actor !== user && actor !== target) return expr;
+    if (key === 'item' || key === 'status') return '';
+    if (key === 'hasAbility' && call || (key === 'getWeight' || key === 'positiveBoosts') && call === '()') return '';
+    return expr;
+  });
+  const blocked = new Set([user, target, move, 'this', 'arguments']);
+  return !rest.match(/\b\w+\b/g)?.some(word => blocked.has(word));
+}
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
@@ -305,6 +325,7 @@ function getFnMeta(fn) {
   meta = {
     moveGuard: tg ? { field: tg[2], value: tg[3] } :
       field ? { field: field[2] ? 'fields' : 'flags', value: field[2] || field[3] } : null,
+    publicPower: publicPower(src),
     hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
@@ -13550,7 +13571,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // move. Rewind through the simulator's callbacks under every hidden
     // assignment. A power callback may take the known user's own inputs,
     // never an unknown set's type or power from its provisional IVs.
-    if (!ev && !hit.modifiedMove && (move.onModifyMove || move.onModifyType || move.basePowerCallback)) {
+    if (!ev && !hit.modifiedMove && (move.onModifyMove || move.onModifyType ||
+        (move.basePowerCallback && !getFnMeta(move.basePowerCallback).publicPower))) {
       const known = byPokemon.get(source).kn.known;
       if (collect || reader.proposing || fixedDamage || !prepLooked?.start || !prepLooked.trainingSlots?.length ||
           (!move.onModifyMove && !move.onModifyType) || source.transformed || (!known && !byPokemon.get(target).kn.known) ||
