@@ -221,6 +221,9 @@ export function happinessFor(dex, moves) {
 /** Validate a copy. Showdown rewrites levels, formes and sometimes moves. */
 export function checkedTeam(formatid, team, side, { trial = false, noStart = false } = {}) {
   const copy = team.map(copySet);
+  // A published one-space name survives validation when the signs
+  // on either side are removed after Showdown trims the nickname.
+  for (const [i, set] of team.entries()) if (set.boxes && set.name === ' ') copy[i].name = '\u239b \u239b';
   const errors = TeamValidator.get(formatid).validateTeam(copy);
   if (errors?.length && trial) return null;
   if (errors?.length) throw Object.assign(new Error(
