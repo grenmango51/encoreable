@@ -3072,6 +3072,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
         if (!other && patch.ability && await keptAway(slot, trial)) return true;
+        // A newly selectable move may cost the holder protection
+        // from an earlier hit. Refit that hit with the choice available.
+        if (patch.moves && patch.item === '' && want[1] === 'cant' && !want[4]) {
+          await solveHits(trial);
+          if (further()) return true;
+        }
         retreats.push({ slot, trial });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
@@ -3418,12 +3424,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    // A guessed item can lock the user to a different move. Even a
+    // A guessed item can disable a move or lock in another. Even a
     // later Struggle can suggest a lock that hides this earlier choice.
     const trySelectable = async (base, slot, moves) => {
       if (await tryChange(slot, { moves }, base)) return true;
-      const item = base.sets[slot.s][slot.i].item;
-      return slot.items.length && validator.dex.items.get(item).isChoice && tryChange(slot, { moves, item: '' }, base);
+      const item = validator.dex.items.get(base.sets[slot.s][slot.i].item);
+      return slot.items.length && (item.isChoice || item.onDisableMove) && tryChange(slot, { moves, item: '' }, base);
     };
     const tryPriority = async (base, slot, later, line) => {
       if (!slot || slot.pinned) return false;
