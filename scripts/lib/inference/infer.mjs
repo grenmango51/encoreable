@@ -5517,8 +5517,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // after its last active turn in the rebuild, even if a later
           // interaction might narrow its spread further.
           const last = refBase.moveInfoByPid.get(pid)?.lastTurn ?? Infinity;
-          const beforeTurn = last + 1 < refBase.wantTurns.length - 1 ? last + 1 : Infinity;
+          const full = refBase.wantTurns.length - 1;
+          const end = last + 1 < full ? last + 1 : Infinity;
           const started = groups.length;
+          let cost = 0, turnsRead = 0;
           let union = task.union;
           const next = task.next ??= { s, i, pid, abilities, groups: [], retry: true, union: task.union && cloneOneKn(task.union) };
           while (groups.length) {
@@ -5537,11 +5539,20 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               hidden = prunedHiddenOf(candSets, pid, true);
               if (abilities) hidden[pid] = { abilities };
             }
-            if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
+            // A long battle can exhaust the allowance before the last
+            // group. After the first read, share the remaining events
+            // between the groups at the observed cost per turn.
+            const began = readingEvents();
+            const affordable = cost ? Math.floor((until - began) * turnsRead / (cost * (groups.length + 1))) : Infinity;
+            const beforeTurn = Math.max(2, affordable) < Math.min(end, full) ? Math.max(2, affordable) : end;
+            if (beforeTurn < end) count('closed item group prefixes shortened');
+            else if (beforeTurn < Infinity) count('closed item groups read through the last active turn');
             const read = await settleClosedFocus({
               inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid,
               hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, focusSet: focusSetFor(pid), beforeTurn, ...QUICK_READ,
             });
+            cost += readingEvents() - began;
+            turnsRead += Math.min(beforeTurn, full);
             // The limit stops the next group. A final group that
             // crossed it can still finish the cover on this pass.
             // As in the single-class pass, a completed empty prefix
