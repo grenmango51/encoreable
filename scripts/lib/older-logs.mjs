@@ -32,15 +32,28 @@ const from = (lines, start, test) => {
 };
 
 // Showdown says when Pursuit catches a Pokemon on its way out, but did not around
-// September 2026: there only the move made ahead of its turn tells, and the
-// announcement goes back before it, and before the Mega Evolution that it was told with.
+// September 2026. A move made ahead of its turn or a refusal before
+// the opponent's chosen switch puts the announcement before both
+// the attempted move and any Mega Evolution that went with it.
 const CAUGHT = /^\|move\|[^|]*\|Pursuit\|([^|]*)\|\[from\] ?(?:move: )?Pursuit$/;
 const EVOLVED = /^\|(?:detailschange|-mega|-burst|-terastallize)\|/;
 function caught(lines) {
   const told = new Set(), out = [];
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     if (/^\|(turn|switch)\|/.test(line)) told.clear();
-    const target = CAUGHT.exec(line)?.[1];
+    let target = CAUGHT.exec(line)?.[1];
+    // Before aa17ca0fa a stopped interception could leave only
+    // the refusal. In singles a voluntary switch cannot otherwise
+    // follow it at the very start of a turn.
+    if (line.startsWith('|cant|') && lines[i + 1]?.startsWith('|switch|') && !lines[i + 1].includes('[from]') &&
+        lines.includes('|gametype|singles') && playedBefore(lines, Date.UTC(2026, 8, 12, 2, 2, 40))) {
+      const slot = lines[i + 1].split('|')[2].slice(0, 3);
+      let j = i - 1;
+      while (EVOLVED.test(lines[j]) || lines[j] === '|' || lines[j]?.startsWith('|t:|')) j--;
+      if (lines[j]?.startsWith('|turn|') && slot !== line.split('|')[2].slice(0, 3)) {
+        target = out.findLast(l => /^\|(?:switch|drag|replace)\|/.test(l) && l.split('|')[2].startsWith(slot))?.split('|')[2];
+      }
+    }
     if (target && !told.has(target)) {
       const user = line.split('|')[2], since = out.findLastIndex(line => NEXT_ACTION.test(line)) + 1;
       const evolved = out.findIndex((line, i) => i >= since && EVOLVED.test(line) && line.split('|')[2] === user);
