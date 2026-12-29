@@ -6643,14 +6643,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // an item between two other listeners. Observe the temporary
     // callbacks on the event list only. The move's own callback can
     // be inserted later, so also read both edges of the whole event.
-    function observeBetween(handlers, move) {
+    function observeBetween(name, handlers, move) {
       for (const handler of handlers) {
         const callback = handler.callback;
         if (typeof callback !== 'function') continue;
         handler.callback = function (...args) {
-          observe('onBasePower', move);
+          observe(name, move);
           try { return callback.apply(this, args); }
-          finally { observe('onBasePower', move); }
+          finally { observe(name, move); }
         };
       }
     }
@@ -6677,11 +6677,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // returned by findEventHandlers. Read the final list, never
         // just the ability and field effects that were found first.
         const seen = types.get(name);
-        if (!handlers || (handlers.length && name !== 'onBasePower')) seen.add(null);
+        const defence = name === 'onSourceModifyDamage';
+        if (!handlers || (handlers.length && !defence && name !== 'onBasePower')) seen.add(null);
         else if (handlers.length && !seen.has(null)) {
           for (const h of handlers) {
-            if (h.effectHolder !== battle.field && !(h.effectHolder === target &&
-                (h.effect === move || h.effect.effectType === 'Ability'))) seen.add(null);
+            if (h.effectHolder === battle.field) continue;
+            const kind = h.effect.effectType;
+            if (h.effectHolder === target && (h.effect === move || kind === 'Ability' || (defence && kind === 'Item'))) continue;
+            if (defence && h.effectHolder === source && kind === 'Ability') continue;
+            seen.add(null);
           }
           // Reordering a tie could change which listener saw which
           // input. Demand separation even with equal holder Speeds.
@@ -6701,8 +6705,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (finding) {
         if (reading.event === args[1]) {
           reading.handlers = handlers;
-          if (finding === 'onBasePower' && (handlers.length > 1 || reading.move.onBasePower !== undefined)) {
-            observeBetween(handlers, reading.move);
+          if ((finding === 'onBasePower' && (handlers.length > 1 || reading.move.onBasePower !== undefined)) ||
+              (finding === 'onSourceModifyDamage' && handlers.length > 1)) {
+            observeBetween(finding, handlers, reading.move);
           }
         }
         finding = null;
@@ -6800,9 +6805,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (inactive) {
             const others = seen.listeners;
             const item = others && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
-            if (!others || others.every(h => (h.effectHolder === battle.field ||
+            const defence = others && name === 'onSourceModifyDamage';
+            if (!others || others.every(h => (defence || h.effectHolder === battle.field ||
                 (h.effectHolder === p && h.speed === item.speed)) && apart(h, item))) {
-              if (others?.length > 1) count('EV intermediate listener inputs');
+              if (defence) count('EV inactive defence listeners');
+              else if (others?.length > 1) count('EV intermediate listener inputs');
               else if (others && (others[0].effectHolder === battle.field || others[0].effect.effectType === 'Move')) {
                 count('EV isolated field or move listeners');
               }
@@ -6810,7 +6817,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               // at the stat event instead of the power event.
               const stat = name === 'onModifyAtk' || name === 'onModifySpA';
               if (stat) count('EV inactive stat listeners');
-              if (stat || guard.field !== 'type') discount?.add(id);
+              if (stat || defence || guard.field !== 'type') discount?.add(id);
               if (field) count('EV inactive move fields');
               return 0;
             }
