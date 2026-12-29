@@ -5274,7 +5274,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // can. Keep the new spread and try moving the other participant.
         if ((diff.turn === 0 || arriving(d) || earlier && isLater(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
-        if (readable(trial)) made.push(step);
+        if (readable(trial)) {
+          // A spread that wins the comparison can lose an earlier hit.
+          // Refit both together from the last trial that saw the comparison.
+          if (!made.length && behind(trial) && d.expected?.startsWith('|-damage|')) {
+            await solveSwapped(best);
+            if (further()) return [];
+          }
+          made.push(step);
+        }
         // Giving up Speed can reverse the order of two entrances
         // before the best stat is announced.
         if (now === 'spe' && arriving(d)) {
