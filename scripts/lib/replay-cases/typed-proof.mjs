@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { inferSpreads } from '../inference/infer.mjs';
 import { acceptsEVs, evSets, evSummary } from '../inference/evs.mjs';
 
-export default async ({ played }) => {
+export default async ({ played, readOff }) => {
   const match = (atk, hp = 30) => played('gen3ou', [
     [{ species: 'Zapdos', ability: 'Pressure', moves: ['Hidden Power Grass'],
       ivs: { hp, atk, def: 30, spa: 30, spd: 31, spe: 31 } }],
@@ -74,6 +74,17 @@ export default async ({ played }) => {
     const mon = immune(type).sets[0][0];
     assert.equal(acceptsEVs(immuneKn, mon.evs, mon.nature, mon.ivs), keep, type);
   }
+
+  // The spectator's equipment tracking installs an ability setter.
+  // Probing the first immunity must leave the real Levitate for the next.
+  const twice = played('gen3ou', [
+    [{ species: 'Nidoking', ability: 'Poison Point', moves: ['Hidden Power Fighting', 'Earthquake'] }],
+    [{ species: 'Gengar', ability: 'Levitate', moves: ['Mean Look'] }],
+  ], ['move 1', 'move 1'], [['move 2', 'move 1']], 0);
+  assert.equal(twice.observed.filter(l => l === '|-immune|p2a: Gengar').length, 2);
+  const spectator = await inferSpreads({ ...twice, sets: readOff(twice), known: [false, false] });
+  assert(spectator.complete);
+  assert.deepEqual(spectator.knowledge.get('p1:0').ivClasses, immuneKn.ivClasses);
 
   // The target can acquire that immunity even when its own
   // species has no such ability.
