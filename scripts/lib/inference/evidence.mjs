@@ -6547,6 +6547,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // and category at the callback, and whether the critical ratio is read only
   // after fixing the observed result. A further listener can make
   // the order matter, even if the answer does not.
+  const apart = (a, b) => battle.comparePriority({ ...a, speed: 0, effectOrder: 0 }, { ...b, speed: 0, effectOrder: 0 });
   function isolatedListeners(fn) {
     const run = battle.runEvent, find = battle.findEventHandlers;
     const types = new Map(['onSourceModifyDamage', 'onBasePower', 'onModifyCritRatio', 'onModifyMove']
@@ -6562,6 +6563,21 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (guard.field === 'flags' ? !move.flags || move.flags[guard.value] : move[guard.value]) seen.add(guard);
       }
     };
+    // Every intermediate move matters when the simulator can place
+    // an item between two other listeners. Observe the temporary
+    // callbacks on the event list only. The move's own callback can
+    // be inserted later, so also read both edges of the whole event.
+    function observeBetween(handlers, move) {
+      for (const handler of handlers) {
+        const callback = handler.callback;
+        if (typeof callback !== 'function') continue;
+        handler.callback = function (...args) {
+          observe('onBasePower', move);
+          try { return callback.apply(this, args); }
+          finally { observe('onBasePower', move); }
+        };
+      }
+    }
     let reading;
     checkingTypes = types;
     const restoreRun = override(battle, 'runEvent', function (event, target, source, move, amount, onEffect, fastExit) {
@@ -6573,7 +6589,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       observe(name, move);
       const parent = reading;
-      reading = { event, handlers: null };
+      reading = { event, move, handlers: null };
       finding = name;
       try { return run.apply(this, arguments); }
       finally {
@@ -6583,26 +6599,35 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // runEvent can prepend the move's own handler to the array
         // returned by findEventHandlers. Read the final list, never
         // just the ability and field effects that were found first.
-        const seen = types.get(name), only = handlers?.[0];
-        if (!handlers || handlers.length > 1) seen.add(null);
-        else if (only) {
-          const prior = seen.listener;
-          if (name !== 'onBasePower' ||
-              !(only.effectHolder === battle.field || (only.effectHolder === target &&
-                (only.effect === move || only.effect.effectType === 'Ability'))) ||
-              (prior && (prior.callback !== only.callback || prior.effectHolder !== only.effectHolder ||
-                battle.comparePriority(prior, only)))) seen.add(null);
-          else seen.listener = only;
+        const seen = types.get(name);
+        if (!handlers || (handlers.length && name !== 'onBasePower')) seen.add(null);
+        else if (handlers.length && !seen.has(null)) {
+          for (const h of handlers) {
+            if (h.effectHolder !== battle.field && !(h.effectHolder === target &&
+                (h.effect === move || h.effect.effectType === 'Ability'))) seen.add(null);
+          }
+          // Reordering a tie could change which listener saw which
+          // input. Demand separation even with equal holder Speeds.
+          for (let i = 0; i < handlers.length; i++) {
+            for (let j = 0; j < i; j++) if (!apart(handlers[i], handlers[j])) seen.add(null);
+          }
+          const prior = seen.listeners;
+          if (!prior) seen.listeners = handlers;
+          else if (prior.length !== handlers.length || prior.some((h, i) =>
+            h.effectHolder !== handlers[i].effectHolder || battle.comparePriority(h, handlers[i]))) seen.add(null);
         }
-        // A single other listener can only leave the item before it
-        // or after it. Keep the move as seen on both sides of that call.
         observe(name, move);
       }
     });
     const restoreFind = override(battle, 'findEventHandlers', function (...args) {
       const handlers = find.apply(this, args);
       if (finding) {
-        if (reading.event === args[1]) reading.handlers = handlers;
+        if (reading.event === args[1]) {
+          reading.handlers = handlers;
+          if (finding === 'onBasePower' && (handlers.length > 1 || reading.move.onBasePower !== undefined)) {
+            observeBetween(handlers, reading.move);
+          }
+        }
         finding = null;
       }
       return handlers;
@@ -6695,17 +6720,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const field = guard?.field === 'flags' || guard?.field === 'fields';
           const inactive = guard && (field ? moveTests(name).has(guard) && !seen.has(guard) : !seen.has(guard.value));
           if (inactive) {
-            const other = seen.listener;
-            // Do not overlook a new draw to settle a tied handler
-            // order. Ask Showdown with both listeners on the same holder.
-            const item = other && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
-            // A field effect has no holder Speed to compare with
-            // this candidate. Require separation even at equal Speed.
-            const distinct = other && (other.effectHolder === battle.field
-              ? battle.comparePriority({ ...other, speed: 0, effectOrder: 0 }, { ...item, speed: 0, effectOrder: 0 })
-              : other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item));
-            if (!other || distinct) {
-              if (other?.effectHolder === battle.field || other?.effect.effectType === 'Move') count('EV isolated field or move listeners');
+            const others = seen.listeners;
+            const item = others && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
+            if (!others || others.every(h => (h.effectHolder === battle.field ||
+                (h.effectHolder === p && h.speed === item.speed)) && apart(h, item))) {
+              if (others?.length > 1) count('EV intermediate listener inputs');
+              else if (others && (others[0].effectHolder === battle.field || others[0].effect.effectType === 'Move')) {
+                count('EV isolated field or move listeners');
+              }
               if (guard.field !== 'type') discount?.add(id);
               if (field) count('EV inactive move fields');
               return 0;
@@ -6955,7 +6977,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             }
           }
           const power = types?.get('onBasePower');
-          if (power?.listener && !power.has(null)) forPrepared.listener?.();
+          if (power?.listeners && !power.has(null)) forPrepared.listener?.();
           for (let k = 0; k < slots.length; k++) {
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
