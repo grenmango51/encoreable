@@ -57,7 +57,7 @@ function caught(lines) {
     if (target && !told.has(target)) {
       const user = line.split('|')[2], since = out.findLastIndex(line => NEXT_ACTION.test(line)) + 1;
       const evolved = out.findIndex((line, i) => i >= since && EVOLVED.test(line) && line.split('|')[2] === user);
-      out.splice(evolved < 0 ? out.length : evolved, 0, `|-activate|${target}|move: Pursuit`);
+      out.splice(evolved < 0 ? beforeMoving(out, out.length, user) : evolved, 0, `|-activate|${target}|move: Pursuit`);
     }
     const pokemon = target || /^\|-activate\|([^|]*)\|move: Pursuit$/.exec(line)?.[1];
     if (pokemon) told.add(pokemon);
