@@ -6185,12 +6185,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // A knockout gives what an earlier hit left. The same display
         // can hide one more HP under another defence, distinguishable
         // only at a different maximum on the recipient.
-        const defence = slot === last.slot && previous && dealt.last?.hit?.reads[1];
-        if (dealt.slot && defence?.slot === dealt.slot && !dealt.slot.pinned) {
-          const target = start.sets[dealt.slot.s][dealt.slot.i];
+        if (slot === last.slot && previous) for (const donor of holders.values()) {
+          const defence = donor.last?.hit?.reads[1], other = donor.slot;
+          if (donor.now || !other || other.pinned || defence?.slot !== other) continue;
+          const target = start.sets[other.s][other.i];
           for (const delta of [-1, 1]) {
             const patch = heldSpread(model, target, defence.stat, defence.value + delta, [target.nature], training);
-            if (patch && await tryPair(slot, maxima, replace(start.sets, dealt.slot, patch))) return true;
+            if (patch && await tryPair(slot, maxima, replace(start.sets, other, patch))) return true;
           }
         }
         // A small recoil can need both the lowest attack and a
