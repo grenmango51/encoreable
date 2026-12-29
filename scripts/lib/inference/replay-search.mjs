@@ -4726,6 +4726,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // when the target's item is in plain view.
     const tryModified = async (base = best) => {
       const d = difference(base), got = String(d.actual).split('|');
+      // The move user's ability can suppress the user's item after
+      // the hit. Another holder's guessed item can hide the same line.
+      const user = base === best && want[1] === '-damage' && shownBy(want[2]);
+      if (user && !user.pinned && user.abilities.length) {
+        const set = base.sets[user.s][user.i], { dex } = validator;
+        if (set.item && tagsOf(d.expected).from === `item: ${set.item}` && dex.items.get(set.item).onAfterMoveSecondarySelf &&
+            dex.abilities.get(set.ability).onModifyMove) {
+          const other = got[1] === '-enditem' && shownBy(got[2]);
+          const sets = other && !other.pinned && other.items.length && base.sets[other.s][other.i].item === got[3] ?
+            replace(base.sets, other, { item: '' }) : base.sets;
+          const edits = user.abilities.filter(a => a !== set.ability).map(ability => replace(sets, user, { ability }));
+          if (await trySecondaries(base, edits)) return true;
+        }
+      }
       // A modifier of the move's priority can also change which
       // targets it reaches. An immunity may start with a hint.
       if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
