@@ -82,13 +82,25 @@ export default async ({ played, searchReplay }) => {
   exact.sets[0][0].evs.def = 252;
   exact.sets[1][0].boxes = {};
   exact.pin = { id: 'p2:0', evs: exact.sets[1][0].evs };
-  for (const [game, line, limit] of [
+  // Lowering Attack for the final hit on Espeon also changes
+  // Skarmory's hit before the switch. Both rolls must fit recoil.
+  const switched = played('gen3ou', [
+    [{ ...healed.sets[0][0], gender: 'F', evs: { hp: 252, def: 252 } }, exact.sets[0][0]],
+    [{ ...healed.sets[1][0], evs: { hp: 252, atk: 244 } }],
+  ], ['move 1', 'move 1'], [['switch 2', 'move 1'], ...Array(15).fill(['move 1', 'move 2']),
+    ['move 1', 'move 1']], -1, '1,2,3,21');
+  for (const set of switched.sets.flat()) set.level = 100;
+  switched.sets[1][0].evs.atk = 252;
+  switched.sets[0][1].boxes = {};
+  switched.pin = { id: 'p1:1', evs: switched.sets[0][1].evs };
+  for (const [game, line, limit, turn = 17] of [
     [healed, /-damage\|p1a: Skarmory/, 4], [later, /-heal\|p1a: Celebi\|87\/100/, 3],
     [exact, /-damage\|p1a: Espeon\|213\/334/, 3],
+    [switched, /-damage\|p1a: Espeon\|217\/334/, 3, 18],
   ]) {
     clearCensus();
     const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
-    assert.equal(start.built.report.diffs[0].turn, 17);
+    assert.equal(start.built.report.diffs[0].turn, turn);
     assert.match(start.built.report.diffs[0].expected, line);
     const { built, work } = await start.more(() => true);
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
