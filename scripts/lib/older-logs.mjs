@@ -1290,10 +1290,16 @@ function freed(lines) {
 
 function fallen(lines) {
   // A Destiny Bond used to announce itself even when the attacker
-  // had already fainted. In singles both combatants are accounted for.
-  if (lines.includes('|gen|9') && lines.includes('|gametype|singles')) {
+  // had already fainted. In doubles the preceding faint can instead
+  // be a partner. Check that the Pokémon using the move fell first.
+  if (lines.includes('|gen|9')) {
+    const singles = lines.includes('|gametype|singles');
     for (let i = 2; i < lines.length; i++) {
       if (!lines[i].endsWith('|move: Destiny Bond') || !lines[i - 2].startsWith('|faint|')) continue;
+      if (!singles) {
+        const move = lines.slice(0, i - 2).findLast(l => /^\|(?:move|turn|switch)\|/.test(l));
+        if (!move?.startsWith('|move|') || lines[i - 2] !== `|faint|${move.split('|')[2]}`) continue;
+      }
       const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
       if (holder && lines[i] === `|-activate|${holder}|move: Destiny Bond`) lines = lines.toSpliced(i--, 1);
     }
