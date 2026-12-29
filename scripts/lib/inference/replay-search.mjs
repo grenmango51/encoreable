@@ -1116,6 +1116,11 @@ function withEach(b, mon, names, ask, field = 'item') {
   const { itemState, ability, abilityState } = mon, state = `${field}State`, lines = b.log.length;
   return offDice(b, () => names.map((name) => {
     const id = toID(name);
+    // The old item can act through a condition it installed on entry.
+    // Leave it out of the dry swap. restoreItems puts it back for the hit.
+    if (field === 'item' && id !== mon.item && mon.volatiles[mon.item]?.sourceEffect === mon.getItem()) {
+      delete mon.volatiles[mon.item];
+    }
     Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
     try { return ask(); } finally {
       Object.assign(mon, { itemState, ability, abilityState });
