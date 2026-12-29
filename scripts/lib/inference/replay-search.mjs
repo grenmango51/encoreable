@@ -7324,6 +7324,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (last?.hit?.reads[0]?.slot !== by) continue;
             const lines = read.lines.filter(line => line.who === last.who);
             if (await lowerForHits(trial, lines, last.hit.reads[1], Array.from({ length: 48 }, (_, i) => i + 1), true)) break experiments;
+            // An ally can reduce only the later hit. Ask which ability
+            // changes that hit, and refit the earlier hits it affects.
+            if (validator.format.gameType !== 'doubles' || !last.slot) continue;
+            const allies = slots.filter(slot => !slot.pinned && slot.s === last.slot.s && slot !== last.slot)
+              .map(slot => ({ slot, field: 'ability', names: slot.abilities.filter(a => a !== trial.sets[slot.s][slot.i].ability) }))
+              .filter(({ names }) => names.length);
+            if (!allies.length) continue;
+            const weights = await timesOf(trial, allies, last.turn, at => at === last.hit.at);
+            for (const [k, rows] of weights.entries()) for (const { weights } of rows) for (const ability of weights.keys()) {
+              if (done()) break experiments;
+              const other = await test(replace(trial.sets, allies[k].slot, { ability }), trial);
+              if (!other) continue;
+              if (better(other.score, next.score)) next = other;
+              if (!further() && readable(other)) await solveHits(other);
+              if (further()) break experiments;
+            }
           }
         }
       }
