@@ -5678,12 +5678,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
               }
               continue targets;
             }
-            // The whole slot needs a complete cover, but a class
-            // entirely inside this group already has one. The read
-            // left all of this holder's abilities open.
-            const covered = new Set(pool || [item]);
-            for (const c of equipClasses.get(pid) || []) {
-              if (c.items.every(name => covered.has(name))) c.knowledge = clampTo(read.focusKn, c.knowledge);
+            // The whole slot needs a complete cover. A subset of a
+            // class can already keep this group's bound, since the read
+            // left all its abilities open. Leave the other items alone.
+            const covered = new Set(pool || [item]), classes = equipClasses.get(pid) || [];
+            for (const c of classes) {
+              const items = c.items.filter(name => covered.has(name));
+              if (!items.length) continue;
+              if (items.length < c.items.length) {
+                classes.push({ ...c, items: c.items.filter(name => !covered.has(name)) });
+                c.items = items;
+              }
+              c.knowledge = clampTo(read.focusKn, c.knowledge);
             }
             if (!union) union = cloneOneKn(read.focusKn);
             else uniteKnowledge(union, read.focusKn);
