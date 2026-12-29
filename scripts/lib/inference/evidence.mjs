@@ -282,7 +282,7 @@ const PURE_BEFORE_VETO_RE = /\b(?:chainModify|modify|damage|heal|boost|sethp|set
 // Recognize a single constant modifier guarded only by the holder's
 // displayed HP inputs and the move type. Showdown evaluates the test.
 function hpModifier(src) {
-  const m = /^(onModify\w+|onSourceModifyDamage)\(\w+,\s*(\w+)(?:,\s*(\w+),\s*(\w+))?\)\s*\{\s*if\s*\(([^(){};]+)\)\s*\{\s*(?:this\.debug\(["'][\w ]+["']\);\s*)?return this\.chainModify\([\d.]+\);\s*\}\s*\}$/.exec(src);
+  const m = /^(onModify\w+|onBasePower|onSourceModifyDamage)\(\w+,\s*(\w+)(?:,\s*(\w+),\s*(\w+))?\)\s*\{\s*if\s*\(([^(){};]+)\)\s*\{\s*(?:this\.debug\(["'][\w ]+["']\);\s*)?return this\.chainModify\([\d.]+\);\s*\}\s*\}$/.exec(src);
   if (!m || !m[5].includes('.hp')) return false;
   const holder = m[1] === 'onSourceModifyDamage' ? m[3] : m[2];
   const test = m[5].replace(/["']\w+["']/g, '').replace(/(\w+)\.(\w+)/g, (field, obj, key) =>
@@ -13046,7 +13046,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const ids = slots.find(s => s.rec === rec && s.kind === 'ability')?.ids ?? [ownReadAbility(holder)];
     if (!ids.some(id => {
       const effect = battle.dex.abilities.get(id);
-      const modifiers = defence ? [effect.onSourceModifyDamage] : [effect.onModifyAtk, effect.onModifySpA];
+      const modifiers = defence ? [effect.onSourceModifyDamage] : [effect.onModifyAtk, effect.onModifySpA, effect.onBasePower];
       return modifiers.some(fn => typeof fn === 'function' && getFnMeta(fn).hpModifier);
     })) return null;
     const starts = defence ? defence.map(([maxhp, hp]) => ({ hp, maxhp })) : reader.attackerHP?.(rec);
@@ -13057,7 +13057,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { id, target, source, effect } = battle.event;
       if (defence) {
         if (id !== 'ModifyDamage' || source !== holder) return false;
-      } else if ((id !== 'ModifyAtk' && id !== 'ModifySpA') || target !== holder) return false;
+      } else if ((id !== 'ModifyAtk' && id !== 'ModifySpA' && id !== 'BasePower') || target !== holder) return false;
       if (battle.effectState?.target !== holder || battle.effect?.effectType !== 'Ability' || typeof effect?.type !== 'string') return false;
       const name = defence ? 'onSource' + id : 'on' + id;
       const fn = resolveCallback(holder, battle.effect, name);
