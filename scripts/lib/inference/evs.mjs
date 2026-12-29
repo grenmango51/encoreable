@@ -34,6 +34,7 @@ export function intersectEVs(kn, other) {
       kn.ivClasses = other.ivClasses;
       if (other.ivClassMask) kn.ivClassMask = other.ivClassMask;
       if (other.ivTransfer) kn.ivTransfer = other.ivTransfer;
+      if (other.ivTransferLinks) kn.ivTransferLinks = other.ivTransferLinks;
     } else if (kn.ivClassMask === other.ivClassMask && !kn.ivTransfer && !other.ivTransfer) {
       kn.ivClasses = kn.ivClasses.filter(n => other.ivClasses.includes(n));
     }
@@ -185,28 +186,7 @@ function profilesOf(kn) {
     }
   }
   if (!kn.ivClasses) return result;
-  // Each IV tuple belongs to one pattern. A transfer can add
-  // possibilities only to patterns the ordinary sources missed.
-  // Combine products equal in all but one coordinate, so even a set
-  // allowed by several sources is counted exactly once.
-  const mask = kn.ivClassMask ?? 0xaaaaaaaa;
-  const product = (n, allowed) => STAT_IDS.map((_, j) =>
-    ((n & bit(j) ? mask : ~mask) & (allowed?.[j] ?? allIVs)) >>> 0);
-  let classes = kn.ivClasses.map(n => product(n));
-  if (kn.ivTransfer) {
-    for (let n = 0; n < 1 << STAT_IDS.length; n++) {
-      if (!kn.ivClasses.includes(n)) classes.push(product(n, kn.ivTransfer));
-    }
-  }
-  for (const [j] of STAT_IDS.entries()) {
-    const groups = new Map();
-    for (const row of classes) {
-      const key = row.with(j, 0).join(), prior = groups.get(key);
-      if (prior) prior[j] = (prior[j] | row[j]) >>> 0;
-      else groups.set(key, row);
-    }
-    classes = [...groups.values()];
-  }
+  const classes = ivProducts(kn);
   const classesFor = new Map();
   const select = (row, value) => {
     if (value === allIVs) return row;
@@ -231,6 +211,46 @@ function profilesOf(kn) {
     if (cost <= kn.budget) joined.push({ names: p.names, row, min, cost });
   }
   return joined;
+}
+
+function mergeProducts(classes) {
+  for (const [j] of STAT_IDS.entries()) {
+    const groups = new Map();
+    for (const row of classes) {
+      const key = row.with(j, 0).join(), prior = groups.get(key);
+      if (prior) prior[j] = (prior[j] | row[j]) >>> 0;
+      else groups.set(key, row);
+    }
+    classes = [...groups.values()];
+  }
+  return classes;
+}
+
+function ivProducts(kn) {
+  // A transfer can add possibilities only to patterns the ordinary
+  // sources missed. Keep a disjoint union so evSets can add it.
+  const mask = kn.ivClassMask ?? 0xaaaaaaaa;
+  const product = (n, allowed) => STAT_IDS.map((_, j) =>
+    ((n & bit(j) ? mask : ~mask) & (allowed?.[j] ?? allIVs)) >>> 0);
+  const ordinary = mergeProducts(kn.ivClasses.map(n => product(n)));
+  if (!kn.ivTransfer) return ordinary;
+  const rest = sequence(1 << STAT_IDS.length).filter(n => !kn.ivClasses.includes(n));
+  let rows = mergeProducts(rest.map(n => product(n, kn.ivTransfer)));
+  for (const [i, j, support] of kn.ivTransferLinks || []) {
+    const next = [];
+    for (const row of rows) {
+      // Split only where one IV permits a different set of partners.
+      const groups = new Map();
+      for (let bits = row[i]; bits; bits &= bits - 1) {
+        const value = bits & -bits;
+        const partners = (row[j] & support[31 - Math.clz32(value)]) >>> 0;
+        if (partners) groups.set(partners, ((groups.get(partners) || 0) | value) >>> 0);
+      }
+      for (const [partners, values] of groups) next.push(row.with(i, values).with(j, partners));
+    }
+    rows = mergeProducts(next);
+  }
+  return ordinary.concat(rows);
 }
 
 // A link keeps the HP maximum and one other stored stat together.
@@ -375,7 +395,11 @@ export function acceptsEVs(kn, evs, nature = null, ivs = null) {
   if (ivs && kn.ivClasses) {
     const mask = kn.ivClassMask ?? 0xaaaaaaaa;
     const n = STAT_IDS.reduce((n, s, j) => n | ((mask >>> (ivs[s] ?? kn.ivCap) & 1) << j), 0);
-    if (!kn.ivClasses.includes(n) && !kn.ivTransfer?.every((m, j) => m & bit(ivs[STAT_IDS[j]] ?? kn.ivCap))) return false;
+    if (!kn.ivClasses.includes(n)) {
+      const values = STAT_IDS.map(s => ivs[s] ?? kn.ivCap);
+      if (!kn.ivTransfer?.every((m, j) => m & bit(values[j]))) return false;
+      if (kn.ivTransferLinks?.some(([i, j, support]) => !(support[values[i]] & bit(values[j])))) return false;
+    }
     kn = { ...kn, ivClasses: null, axes: kn.axes?.length ? kn.axes : null };
   }
   const exact = nature && ivs && kn.axes?.length ? acceptsSet(kn, evs, nature, ivs) : undefined;
@@ -3077,8 +3101,8 @@ function eventInputs(validator, set) {
 function originClasses(validator, name) {
   const { dex } = validator;
   const species = dex.species.get(name);
-  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.prevo || species.battleOnly ||
-      species.changesFrom || species.requiredItem || species.requiredItems || species.requiredAbility) return;
+  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.battleOnly ||
+      species.requiredItem || species.requiredItems || species.requiredAbility) return;
   // Use the source generations of the format itself. Its validator
   // can allow earlier origins for the same species in National Dex.
   const accepts = n => {
@@ -3089,20 +3113,43 @@ function originClasses(validator, name) {
   if (accepts(0)) return;
   const classes = sequence(1 << STAT_IDS.length).filter(accepts);
   if (!classes.length) return;
-  if (!dex.species.getPokemonGoData(species.id)) return { ivClasses: classes };
-  // In the pinned transfer validator the least restrictive probe
-  // for one IV uses a non-shiny level 100 set with all other IVs
-  // maximal. Leave any further relations between pairs open.
+  // The transfer validator can follow an earlier forme or
+  // evolution even when this species has no transfer data itself.
+  // Ask about the exact starting forme, leaving a rewrite open.
+  const source = { species: name, moves: [], ability: species.abilities[0], level: 100, shiny: false };
+  if (validator.validateForme(source).length || source.species !== name ||
+      validator.getValidationSpecies(source).outOfBattleSpecies.id !== species.id) return;
+  const transfer = ivs => validator.validatePokemonGo(species, { ...source, ivs }, validator.allSources(species));
+  const problems = transfer(TeamValidator.fillStats(null, 31));
+  if (problems === null) return { ivClasses: classes };
+  if (problems.length) return;
+  // With the pinned validator the least restrictive probe for one
+  // IV has every other IV maximal. Probe pairs on small tables below.
   const ivTransfer = STAT_IDS.map(stat => {
     let mask = 0;
     for (let iv = 0; iv <= 31; iv++) {
-      const set = { species: name, level: 100, shiny: false, ivs: TeamValidator.fillStats({ [stat]: iv }, 31) };
-      const problems = validator.validatePokemonGo(species, set, validator.allSources(species));
-      if (problems && !problems.length) mask |= bit(iv);
+      if (!transfer(TeamValidator.fillStats({ [stat]: iv }, 31))?.length) mask |= bit(iv);
     }
     return mask >>> 0;
   });
-  if (ivTransfer.every(m => m & bit(31))) return { ivClasses: classes, ivTransfer };
+  if (ivTransfer.every(m => m & bit(31))) return { ivClasses: classes, ivTransfer, transfer };
+}
+
+// Starting from the single-IV masks, ask the validator which pairs
+// still work with the remaining four IVs maximal. Only transfers
+// need this table. The other sources do not change.
+function transferLinks(transfer, masks) {
+  const values = masks.map(mask => sequence(31).filter(iv => mask & bit(iv)));
+  const links = [];
+  for (const [i, first] of STAT_IDS.entries()) for (let j = 0; j < i; j++) {
+    const support = Array(32).fill(masks[j]);
+    for (const a of values[i]) for (const b of values[j]) {
+      const ivs = TeamValidator.fillStats({ [first]: a, [STAT_IDS[j]]: b }, 31);
+      if (transfer(ivs)?.length) support[a] = (support[a] & ~bit(b)) >>> 0;
+    }
+    if (support.some(m => m !== masks[j])) links.push([i, j, support]);
+  }
+  return links;
 }
 
 export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
@@ -3292,7 +3339,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     }
   }
   // Apply this joint constraint once, after the individual rows.
-  for (const [rec, classes] of patterns) {
+  for (const [rec, { transfer, ...classes }] of patterns) {
     const { kn, used } = rec;
     if (kn.ivClasses) continue;
     // A branch or a second partner can multiply the number of
@@ -3300,8 +3347,11 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const axes = kn.axes || [];
     const linked = new Set(axes.filter(a => a.groups.some(g => g.support.length > 1)).map(a => a.stat));
     if (kn.link) linked.add(kn.link.stat);
-    if ((linked.size > 1 || axes.some(a => a.branch > 0 || a.by)) && profilesOf(kn).length > 320) continue;
+    const multiple = linked.size > 1 || axes.some(a => a.branch > 0 || a.by);
+    const size = (multiple || transfer) && profilesOf({ ...kn, axes }).length;
+    if (multiple && size > 320) continue;
     const joint = { ...kn, axes, ...classes, ivClassMask: bit(kn.ivCap) };
+    if (transfer && size <= 24) joint.ivTransferLinks = transferLinks(transfer, joint.ivTransfer);
     if (!acceptsEVs(joint, ...packedSpread(used))) continue;
     const before = lastSummary(kn, summaries);
     Object.assign(kn, joint);
@@ -3323,6 +3373,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       delete kn.ivClasses;
       delete kn.ivClassMask;
       delete kn.ivTransfer;
+      delete kn.ivTransferLinks;
       Object.assign(kn, evKnowledge(training, kn.known));
     }
   }
