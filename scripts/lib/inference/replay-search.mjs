@@ -3068,6 +3068,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       else if (trial && base === best && Number.isFinite(trial.score[2]) &&
         (trial.score[0] < best.score[0] || resume && trial.score[1] < best.score[1])) {
         if (!other && patch.ability && await keptAway(slot, trial)) return true;
+        // A newly selectable move may cost the holder protection
+        // from an earlier hit. Refit that hit with the choice available.
+        if (patch.moves && patch.item === '' && want[1] === 'cant' && !want[4]) {
+          await solveHits(trial);
+          if (further()) return true;
+        }
         retreats.push({ slot, trial });
       } else if (trial && base === freed?.base && !other && Number.isFinite(trial.score[2])) freed.trials.push({ slot, trial });
       else if (trial && base === best && !other) {
