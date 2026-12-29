@@ -43,15 +43,24 @@ function caught(lines) {
     if (/^\|(turn|switch)\|/.test(line)) told.clear();
     let target = CAUGHT.exec(line)?.[1];
     // Before aa17ca0fa a stopped interception could leave only
-    // the refusal. In singles a voluntary switch cannot otherwise
-    // follow it at the very start of a turn.
-    if (line.startsWith('|cant|') && lines[i + 1]?.startsWith('|switch|') && !lines[i + 1].includes('[from]') &&
-        lines.includes('|gametype|singles') && playedBefore(lines, Date.UTC(2026, 8, 12, 2, 2, 40))) {
-      const slot = lines[i + 1].split('|')[2].slice(0, 3);
-      let j = i - 1;
-      while (EVOLVED.test(lines[j]) || lines[j] === '|' || lines[j]?.startsWith('|t:|')) j--;
-      if (lines[j]?.startsWith('|turn|') && slot !== line.split('|')[2].slice(0, 3)) {
-        target = out.findLast(l => /^\|(?:switch|drag|replace)\|/.test(l) && l.split('|')[2].startsWith(slot))?.split('|')[2];
+    // the refusal, followed by either a voluntary switch at the
+    // start of the turn or the replacement a pivot requested.
+    if (line.startsWith('|cant|')) {
+      const next = lines[from(lines, i + 1, l => l === '|' || l.startsWith('|t:|'))];
+      const slot = next?.startsWith('|switch|') && next.split('|')[2].slice(0, 3);
+      if (slot && slot !== line.split('|')[2].slice(0, 3) && lines.includes('|gametype|singles') &&
+          playedBefore(lines, Date.UTC(2026, 8, 12, 2, 2, 40))) {
+        let j = i - 1;
+        while (EVOLVED.test(lines[j]) || lines[j] === '|' || lines[j]?.startsWith('|t:|')) j--;
+        if (lines[j]?.startsWith('|turn|') && !next.includes('[from]')) {
+          target = out.findLast(l => /^\|(?:switch|drag|replace)\|/.test(l) && l.split('|')[2].startsWith(slot))?.split('|')[2];
+        }
+        // A pivot can request its replacement before interception.
+        // Match it to the last action, including the printed source.
+        if (next.includes('[from]')) {
+          const [, kind, who, move] = out.findLast(l => NEXT_ACTION.test(l))?.split('|') || [];
+          if (kind === 'move' && who.startsWith(slot) && next.endsWith('|[from] ' + move) && Dex.moves.get(move).selfSwitch) target = who;
+        }
       }
     }
     if (target && !told.has(target)) {
@@ -1017,10 +1026,10 @@ function returned(lines) {
 // A Terastallized Pokemon was also given its type in a line that nobody saw, each time it
 // came in and at the end of a turn, until 21 December 2022. The switch
 // details followed on 27 December (a9933742e). Some tournament games
-// still lack them through 7 January.
+// still lack them through 8 January.
 // A missing type can then also mean someone else in disguise.
 function crowned(lines) {
-  if (!playedBefore(lines, Date.UTC(2023, 0, 8))) return lines;
+  if (!playedBefore(lines, Date.UTC(2023, 0, 9))) return lines;
   const early = playedBefore(lines, Date.UTC(2022, 11, 22));
   const changed = new Map(), id = who => who?.replace(/^(p[1-4])[a-d]/, '$1');
   if (!early) {

@@ -490,12 +490,14 @@ async function* fitSpreads(trial, targets, options, work, finished, forOrder = f
 // The first clue to an earlier draw can be an announcement between
 // actions, with no HP change for the ordinary backtrack to follow.
 // Try short draws in reverse order and keep the other pins as guesses.
-function* priorDraws({ dice, pins }, turn) {
+function* priorDraws({ dice, pins }, turn, duration = false) {
   if (!dice || !pins) return;
   let left = 8;
   for (let j = dice.length - 1; j >= 0; j--) {
     const { i, mark, from, to, chance, value } = dice[j];
-    if (chance || mark >= turn || mark < 1 || from < 0) continue;
+    // For a duration, try draws with an explicit range before spending
+    // the whole budget on target choices and ties.
+    if (chance || mark >= turn || mark < 1 || from < 0 || duration && to < 0) continue;
     const low = to < 0 ? 0 : from, high = to < 0 ? from : to;
     if (high - low > 8) continue;
     for (let face = low; face < high; face++) {
@@ -2294,7 +2296,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     options = { ...options, sets };
   }
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(),
-    retries: { redraw: new WeakMap(), full: new WeakMap(), failed: new Map() }, trialPlan: {} };
+    retries: { redraw: new WeakMap(), full: new WeakMap(), failed: new Map(), size: 0 }, trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best;
@@ -2593,11 +2595,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (short) count('repeated retries reused');
       work.reused++;
     } else {
-      // Retain a bounded window of failures, leaving long logs and
-      // complete witnesses out of the cache.
-      if (short && !built.report.complete && built.rawLog.length + built.dice.length < 1024) {
-        if (retries.failed.size >= 256) retries.failed.delete(retries.failed.keys().next().value);
+      // A repeated redraw of a long prefix can be the most expensive
+      // one. Charge a slot per 1024 log lines and draws, sharing the
+      // same space as short failures. Never cache complete witnesses.
+      if (short && !built.report.complete) {
+        const size = result => Math.max(1, Math.ceil((result.rawLog.length + result.dice.length) / 1024));
         retries.failed.set(input, built);
+        retries.size += size(built);
+        while (retries.size > 256) {
+          const [oldKey, old] = retries.failed.entries().next().value;
+          retries.size -= size(old);
+          retries.failed.delete(oldKey);
+        }
       }
       work.rebuilds++;
       for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
@@ -2812,14 +2821,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const returning = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] &&
       turns[diff.turn].slice(0, diff.index).some(line => line.startsWith('|switch|' + want[2] + '|'));
     const earlierHit = (returning || order === 'repair') && best.score[2] >= -2 && best.score[2] < 0;
+    const lock = sameEffect && want[1] === 'move' && got[1] === 'move';
     // A lock ending early can hide a second mismatch at the very
     // same line, such as a guessed recovery item on the target.
     const earlyFatigue = got.includes('[fatigue]') && !want.includes('[fatigue]');
-    if (diff.turn > 1 && (earlyFatigue || options.maxTrials == null && (earlierHit || announcement(want[1]) !== announcement(got[1])))) {
-      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn);
+    const changed = earlierHit || announcement(want[1]) !== announcement(got[1]);
+    if (diff.turn > 1 && (lock || earlyFatigue || options.maxTrials == null && changed)) {
+      const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn, lock);
       for (const pins of guesses) {
         if (done()) break;
-        let trial = await test(best.sets, { built: { ...best.built, pins } }, returning ? 'rolls' : 'prior');
+        const base = { built: { ...best.built, pins } };
+        let trial = await test(best.sets, base, returning ? 'rolls' : 'prior');
+        // Ending a lock sooner can expose a condition the holder's
+        // real ability prevented. Keep the new duration for that trial.
+        if (lock && trial && !trial.built.report.complete && difference(trial).actual?.startsWith('|-start|' + want[2] + '|')) {
+          const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2]));
+          for (const ability of slot && !slot.pinned ? slot.abilities : []) {
+            if (done()) break;
+            if (ability === best.sets[slot.s][slot.i].ability || !validator.dex.abilities.get(ability).onTryAddVolatile) continue;
+            const spared = await test(replace(best.sets, slot, { ability }), base, 'prior');
+            if (spared && better(spared.score, best.score)) { trial = spared; break; }
+          }
+        }
         // A roll that leaves the right HP for a later heal can upset
         // recoil. An earlier recoil can depend on the HP of whoever
         // made the Substitute that broke, even after it was passed.
@@ -6532,13 +6555,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           holders.set(donor.who, donor);
         }
       }
-      // A switch can put the preceding recoil on another target.
-      // Keep that target's damage rolls as well, so each roll fits
-      // both the damage shown and the HP the attacker carried on.
-      const prior = source || spent || gift || read.lines.findLast(line => line.slot === last.slot &&
-        line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
+      // A switch can put an earlier recoil on a different target.
+      // Keep that target's rolls with the attacker's HP, even when
+      // the new hit is the first difference in the replay.
+      const prior = spent || gift || read.lines.findLast(line => line.slot === holder.slot &&
+        line.shared !== shared && line.shared?.dealt?.slot && (!source || line.shared.dealt.slot !== dealt.slot))?.shared.dealt;
       const equal = end.shared?.dealt?.equal || end.step && sharedEarlier(read.lines, end);
-      if (!prior?.who && !after && !equal && !moreDonors) return;
+      if (!source && !prior?.who && !after && !equal && !moreDonors) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
       // A recovery between a hit and the knockout can obscure the
       // hit that set the donor's remaining HP. Follow the same HP

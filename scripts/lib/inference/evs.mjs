@@ -1119,7 +1119,7 @@ function rememberLoss(ends, hp, loss, bit) {
 // of those paths, even with a recovery or other observed callback in
 // between. Keep only the union at the maximum after a gap, and match
 // exact endpoints when a different input follows immediately.
-function healthPath(chains, rec, maximum, previous, at, input, roll) {
+function healthPath(chains, rec, maximum, previous, at, input, roll, maxima = maximum.values) {
   const prior = chains.get(rec);
   // A callback between hits can carry each earlier loss to a new
   // exact HP. Publish the new endpoints only with its completed path.
@@ -1190,7 +1190,8 @@ function healthPath(chains, rec, maximum, previous, at, input, roll) {
       return mask;
     },
     apply() {
-      const { maxhp, hp } = rec.pokemon;
+      const { hp } = rec.pokemon;
+      const maxhp = maximum.values[maxima.indexOf(rec.pokemon.maxhp)];
       const control = next.get(maxhp)?.get(hp);
       if (!control || axis && !(control & storedBit(axis.own))) return false;
       if (reached && (reached[maximum.values.indexOf(maxhp)] & storedBit(prior.axis.own))) {
@@ -1859,6 +1860,17 @@ function supportDamage(axes, hpAlive, losses, link, ask) {
   return hpAlive;
 }
 
+// Keep the initial maximum as the history key. Use the current
+// forme's simulator result only for the display and the control.
+function currentMaxima(rec, space) {
+  const p = rec.pokemon;
+  if (space.species === p.species) return space.values;
+  const values = space.byForme?.get(p.species);
+  if (!values || values[space.own] !== p.maxhp || p.transformed) return;
+  if (new Set(values).size !== values.length || new Set(space.values).size !== values.length) return;
+  return values;
+}
+
 // For a direct hit, pair the simulator's rolls with every
 // loss the two HP displays can mean. A cap or a refused row discards
 // the entire projection.
@@ -1877,15 +1889,21 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const faint = !context.suggest && hit.target.hp <= hit.real;
     if (tainted() || !(faint ? knockouts : remaining)) return;
     // A changed target needs its own fresh HP display. priorHealth
-    // stops at the last change. Only use an exact known recipient
-    // whose announced forme also agrees with the simulator.
+    // stops at the last change. For an unknown recipient, keep the
+    // original indices only with a one-to-one map of maxima.
     const changed = !unchanged(target);
-    if (changed && !(target.kn.known && target.exact && currentForme?.(target))) return;
+    if (changed) {
+      if (!currentForme?.(target)) return;
+      if (target.kn.known ? !target.exact : context.suggest || inputs.length !== 1 || inputs[0].rec !== target) return;
+    }
     const axes = [];
     for (const { rec, stat } of inputs) {
       const p = rec.pokemon;
       if (rec.unmapped.has(stat) || rec.deps[stat]) return;
-      if (!unchanged(rec) && !(target.kn.known && inputs.length === 1 && hit.source === p && currentForme?.(rec))) return;
+      if (!unchanged(rec)) {
+        const participant = target.kn.known ? hit.source : hit.target;
+        if (inputs.length !== 1 || participant !== p || !currentForme?.(rec)) return;
+      }
       const own = p.storedStats[stat];
       if (own !== battle.statModify(p.species.baseStats, p.set, stat)) return;
       const space = spaceOf(rec, stat);
@@ -1909,7 +1927,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const priorHP = priorHealth(context, target, i);
     if (!priorHP) return;
     const { before: previous, previous: previousAt } = priorHP;
-    if (changed && previous.token !== target.pokemon.hp + '/' + target.pokemon.maxhp) return;
+    if (changed && target.kn.known && previous.token !== target.pokemon.hp + '/' + target.pokemon.maxhp) return;
     let current, lineAt;
     for (let j = i; j < view.length; j++) {
       const hp = hpLine(view[j].line);
@@ -1924,14 +1942,15 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const shared = context.suggest && previous.kind === '-sethp';
     if (shared && context.suggest?.at !== lineAt) return;
     const maxHP = target.kn.known ? null : spaceOf(target, 'hp');
-    const maxima = maxHP?.values || [target.pokemon.maxhp];
+    const maxima = maxHP ? currentMaxima(target, maxHP) : [target.pokemon.maxhp];
+    if (!maxima) return;
     if (maxHP && target.pokemon.maxhp !== target.pokemon.baseMaxhp) return;
     const losses = new Map();
     // With one input every row is evaluated, so current HP can be
     // followed too. With two inputs, keep unasked pairs open.
     const roll = context.suggest && hit.rollAt != null ? { at: hit.rollAt, rows: [] } : null;
     const path = maxHP && axes.length === 1 && axes[0].rec === target ?
-      healthPath(chains, target, maxHP, previousAt, lineAt, axes[0], roll) : null;
+      healthPath(chains, target, maxHP, previousAt, lineAt, axes[0], roll, maxima) : null;
     // A hit with two unknown stats cannot extend the one-stat path,
     // but its starting HP must still be a reachable end of that path.
     const earlier = !context.suggest && !path && maxHP && chains.get(target);
@@ -1948,7 +1967,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
       if (shared && max !== target.pokemon.maxhp) continue;
       const displays = displaysFor(target, max);
       const starts = shared ? [target.pokemon.hp] :
-        path ? path.starts(max, displays, previous.token) :
+        path ? path.starts(maxHP.values[i], displays, previous.token) :
         earlier && earlier.at === previousAt ? earlier.next.get(max)?.keys() : displays.get(previous.token);
       for (const first of starts || []) {
         for (const last of faint ? [0] : displays.get(current.token) || []) {
@@ -2469,7 +2488,7 @@ function readTraining(context) {
   const spaceOf = (rec, stat) => {
     const key = rec.id + '|' + stat;
     if (!inputs.has(key)) {
-      const formes = ['spe', 'atk', 'spa'].includes(stat) ? changes.get(rec)?.map(x => x.forme).filter(Boolean) : null;
+      const formes = changes.get(rec)?.map(x => x.forme).filter(Boolean);
       const space = inputSpace(battle, rec, stat, formes);
       // A pinned investment may leave several IVs. Start with all
       // and only the maxima those pairs produce.
@@ -2720,7 +2739,9 @@ function readTraining(context) {
       if (!d || d.after.kind !== '-damage' || d.tags.from || (knockout && d.after.token !== '0')) return;
       const space = spaceOf(target, 'hp');
       const starts = [];
-      for (const [j, max] of space.values.entries()) {
+      const maxima = currentMaxima(target, space);
+      if (!maxima) return;
+      for (const [j, max] of maxima.entries()) {
         if (space.allowed && !space.allowed[j]) continue;
         const displays = displaysFor(target, max);
         if (d.after.token !== '0' && !displays.has(d.after.token)) continue;
