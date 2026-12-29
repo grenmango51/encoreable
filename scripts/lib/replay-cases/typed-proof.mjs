@@ -75,6 +75,23 @@ export default async ({ played, readOff }) => {
     assert.equal(acceptsEVs(immuneKn, mon.evs, mon.nature, mon.ivs), keep, type);
   }
 
+  // A natural immunity and a copied one look the same on the hit.
+  // Allow the borrowed ability only after it could have been copied.
+  for (const [type, foe, copied] of [
+    ['Electric', { species: 'Swampert', ability: 'Torrent', moves: ['Curse'] }, false],
+    ['Ground', { species: 'Porygon2', ability: 'Trace', moves: ['Recover'] }, true],
+  ]) {
+    const hit = played('gen3ou', [
+      [{ species: 'Gengar', ability: 'Levitate', moves: ['Hidden Power ' + type] }], [foe],
+    ], ['move 1', 'move 1'], [], 2);
+    assert(hit.observed.includes('|-immune|p2a: ' + foe.species));
+    const reading = await inferSpreads({ ...hit, known: [false, true] });
+    assert(reading.complete);
+    const kept = reading.knowledge.get('p1:0'), user = hit.sets[0][0];
+    assert(acceptsEVs(kept, user.evs, user.nature, user.ivs));
+    assert.equal(acceptsEVs(kept, user.evs, user.nature, floating.sets[0][0].ivs), copied);
+  }
+
   // The spectator's equipment tracking installs an ability setter.
   // Probing the first immunity must leave the real Levitate for the next.
   const twice = played('gen3ou', [

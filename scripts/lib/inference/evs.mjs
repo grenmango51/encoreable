@@ -7,7 +7,7 @@
 import { fullEvs, packedSpread, STAT_IDS } from './knowledge.mjs';
 import { battleDateOf, forcedBefore, illusionEntrances } from '../replay-source.mjs';
 import { oldDamageTurn, SWITCHES_TOGETHER } from '../older-logs.mjs';
-import { unmaskIllusion } from '../protocol.mjs';
+import { GIVES_ABILITY, unmaskIllusion } from '../protocol.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { attachSpeed } from './speed.mjs';
@@ -917,11 +917,14 @@ function readTypes({ battle, view, byIdent }) {
   const { dex } = battle;
   if (dex.gen !== 3 || !battle.ruleTable.has('obtainablemisc') || view.some(e => e.line.startsWith('|replace|'))) return;
   const possibilities = new Map(), changed = new Set();
-  let turn = 0;
+  const acquired = new Set();
+  let exchanged = false, turn = 0;
   for (const [i, { line }] of view.entries()) {
     const [, kind, who, name, target, from] = line.split('|');
     if (kind === 'turn') turn = Number(who);
     if (kind === '-transform' || kind === 'detailschange' || kind === '-formechange') break;
+    if (kind === '-ability' || kind === '-endability') acquired.add(identSide(who));
+    if (kind === '-activate' && GIVES_ABILITY.test(name)) exchanged = true;
     // A changed type or waived immunity spoils the original target
     // types on that side only. A volatile could pass to a teammate.
     // The user's own type does not determine the move's IV-derived type.
@@ -958,12 +961,14 @@ function readTypes({ battle, view, byIdent }) {
     if (reacts) {
       rows = all.filter(reacts);
     } else if (immune) {
-      // The target may have acquired an ability. Keep the union over
-      // all Gen 3 abilities, asking Showdown once per distinct type.
+      // Use every ability of the original species. Once a copy or
+      // exchange could have occurred, allow all Gen 3 abilities.
       // The live ability can have a setter that writes through even
       // when inherited. Give the probe its own field before trying IDs.
       const probe = Object.create(foe.pokemon, { ability: { writable: true } }), possible = new Map();
-      const abilities = dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
+      const original = battle.ruleTable.has('obtainableabilities') && !exchanged && !acquired.has(identSide(target));
+      const abilities = original ? Object.values(foe.startSpecies.abilities).map(a => dex.abilities.get(a)) :
+        dex.abilities.all().filter(a => a.gen <= dex.gen && !a.isNonstandard);
       for (const { type } of all) if (!possible.has(type)) {
         const attack = { ...move, type };
         possible.set(type, abilities.some(ability => {
