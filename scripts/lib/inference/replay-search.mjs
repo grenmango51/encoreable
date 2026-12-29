@@ -5640,6 +5640,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const model = new Battle({ formatid });
           try {
             if (await tryLater(model, trial)) return true;
+            // With the entrance silent, another guessed ability can
+            // still put the wrong move first at the same line.
+            await ranked(model, step, 1);
+            if (further()) return true;
             // Taking off a guessed item can expose a wrong order at the
             // very same line. Try the empty slot with the right Speed
             // before a different item locks its holder into this move.
