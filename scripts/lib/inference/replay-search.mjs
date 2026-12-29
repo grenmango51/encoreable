@@ -2938,11 +2938,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const replayed = await test(trial.sets, trial, 'redraw');
         if (replayed && better(replayed.score, trial.score)) trial = replayed;
       }
-      // An item that improves the damage can put the attacker
-      // behind its target. Fit their order with that item still on.
-      if (trial && patch.item && base === best && !other && hitItems.get(slot)?.includes(patch.item) &&
+      // An item that fits a hit or the loss of a guessed low-priority
+      // move can change an earlier order. Keep the edit and refit Speed.
+      const shorter = patch.moves && patch.moves.length < base.sets[slot.s][slot.i].moves.length;
+      if (trial && base === best && !other && (shorter && behind(trial) || patch.item && hitItems.get(slot)?.includes(patch.item)) &&
           !trial.built.report.complete && actorsOf(difference(trial)).includes(slot)) {
-        const paced = await placed({ trial, moved: [`${slot.side}:${slot.i}:item`] });
+        const paced = await placed({ trial, moved: [`${slot.side}:${slot.i}:${shorter ? 'moves' : 'item'}`] });
         if (paced && !further()) await solveHits(paced.trial);
         if (further()) return true;
       }
