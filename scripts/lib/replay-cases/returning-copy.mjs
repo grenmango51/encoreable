@@ -30,4 +30,22 @@ export default async ({ played }) => {
     assert.deepEqual(inTodaysLines(older), lines);
     assert.deepEqual(inTodaysLines(lines), lines);
   }
+
+  // Both entrants start the same ability. Only the original waits
+  // until after the copy and its effect have both been announced.
+  const leads = played('gen9doublesou', [
+    [{ species: 'Flamigo', ability: 'Costar', moves: ['Protect'] },
+      { species: 'Krookodile', ability: 'Anger Point', moves: ['Protect'] }],
+    [{ species: 'Porygon2', ability: 'Trace', moves: ['Protect'] },
+      { species: 'Snorlax', ability: 'Immunity', moves: ['Protect'] }],
+  ], ['team 12', 'team 12'], [], 0, '1,2,3,4').observed;
+  const dated = leads.map(l => l.startsWith('|t:|') ? '|t:|1734600000' : l);
+  const i = dated.findIndex(l => l.includes('|[from] ability: Trace|'));
+  const [copy, effect, original] = dated.slice(i, i + 3);
+  assert(effect.startsWith('|-copyboost|p2a:') && original.startsWith('|-copyboost|p1a:'));
+  const told = copy.replace('|Trace|[from]', '|[from]');
+  for (const old of [[original, effect, told], [effect, told, original]]) {
+    assert.deepEqual(inTodaysLines(dated.toSpliced(i, 3, ...old)), dated);
+  }
+  assert.deepEqual(inTodaysLines(leads), leads);
 };
