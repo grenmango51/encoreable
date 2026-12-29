@@ -31,4 +31,19 @@ export default async ({ played }) => {
   ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 1'], ['move 2', 'move 2']], 1);
   const { events } = await read(hurt('', 28, 24), hurt('Charcoal', 32, 244));
   assert(!events.some(e => e.damage && e.turn === 3));
+
+  // The earlier generation asks the HP question in BasePower.
+  // The full bar settles it, the two identical 34% bars do not.
+  const early = (item, spa) => played('gen3ou', [
+    [{ species: 'Snorlax', ability: 'Immunity', moves: ['Curse'], nature: 'Careful', evs: { hp: 252, spd: 252 } }],
+    [{ species: 'Charizard', ability: 'Blaze', item, moves: ['Flamethrower'], nature: 'Modest', evs: { spa, spe: 252 } }],
+  ], ['move 1', 'move 1'], [], 1);
+  const first = await read(early('', 220), early('Scope Lens', 216));
+  assert(!first.attacker.contains({ spe: 252 }, 'Modest', { spa: 0 }));
+  const later = (item, hp, spa, seed) => played('gen3ou', [
+    [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Seismic Toss', 'Soft-Boiled'], nature: 'Calm', evs: { hp: 252, spd: 252 } }],
+    [{ species: 'Charizard', ability: 'Blaze', item, moves: ['Swords Dance', 'Flamethrower'], nature: 'Modest', evs: { hp, spa } }],
+  ], ['move 1', 'move 1'], [['move 1', 'move 1'], ['move 2', 'move 2']], 1, '1,2,3,' + seed);
+  const last = await read(later('', 12, 4, 17), later('Charcoal', 16, 248, 6));
+  assert(!last.events.some(e => e.damage && e.turn === 3));
 };
