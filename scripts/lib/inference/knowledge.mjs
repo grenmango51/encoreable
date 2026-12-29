@@ -1540,11 +1540,39 @@ function pairedCount(keys, dom, ties) {
   return { total, spent };
 }
 
+/** Whether two natures' knowledge of one Pokemon leaves the same spreads.
+ * Pair ties held by key are not compared: two with any count as different. */
+export function sameNatureKnowledge(a, b) {
+  const same = (x, y) => {
+    if (x.length !== y.length) return false;
+    let i = 0;
+    if (x instanceof Uint8Array && y instanceof Uint8Array && x.length >= KEYS) {
+      const a = new DataView(x.buffer, x.byteOffset, x.length);
+      const b = new DataView(y.buffer, y.byteOffset, y.length);
+      for (; i + 4 <= x.length; i += 4) if (a.getUint32(i) !== b.getUint32(i)) return false;
+    }
+    for (; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
+  };
+  const ta = a.ties || {};
+  const tb = b.ties || {};
+  if (!!a.known !== !!b.known || !!a.spent !== !!b.spent || ta[KEYED] || tb[KEYED]) return false;
+  const names = Object.keys(ta);
+  return names.length === Object.keys(tb).length && FLAT.every(s => same(a.dom[s], b.dom[s]))
+    && same(a.keys, b.keys) && names.every(n => tb[n] && same(ta[n], tb[n]));
+}
+
 /** The whole spreads left for one Pokemon, counted the way it is assumed to spend. */
 export function spreadsLeft(kn, keys, dom) {
   if (kn.natures && keys === undefined && dom === undefined) {
-    let sum = 0;
-    for (const sub of kn.natures.values()) sum += spreadsLeft(sub);
+    // Neighbouring natures often have identical inputs. Reuse a
+    // count only inside this call, before any mask can change.
+    let sum = 0, last, count;
+    for (const sub of kn.natures.values()) {
+      if (!last || !sameNatureKnowledge(last, sub)) count = spreadsLeft(sub);
+      sum += count;
+      last = sub;
+    }
     return sum;
   }
   if (keys === undefined && !hasTies(kn.ties)) {
