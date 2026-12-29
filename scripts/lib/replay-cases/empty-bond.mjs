@@ -16,4 +16,21 @@ export default ({ played }) => {
     assert.deepEqual(inTodaysLines(observed), observed);
     if (attacker < target) assert.deepEqual(inTodaysLines(observed.toSpliced(target + 1, 0, bond)), observed);
   }
+  // The other faint can be the attacker's or the holder's partner's.
+  // Only in the former case has the announcement disappeared.
+  for (const move of ['Misty Explosion', 'Dazzling Gleam']) {
+    const { observed } = played('gen9doublesou', [
+      [{ species: 'Hatterene', ability: 'Magic Bounce', moves: [move], item: 'Life Orb', evs: { spa: 252, hp: 252 } },
+        { species: 'Toxapex', ability: 'Regenerator', moves: ['Protect'] }],
+      [{ species: 'Goomy', level: 5, ability: 'Sap Sipper', moves: ['Tackle'], item: move === 'Misty Explosion' ? 'Focus Sash' : '' },
+        { species: 'Iron Valiant', level: 80, ability: 'Quark Drive', item: 'Booster Energy',
+          evs: { spe: 252, atk: 252, hp: 4 }, moves: ['Destiny Bond'] }],
+    ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1 1, move 1']], 0);
+    const bond = '|-activate|p2b: Iron Valiant|move: Destiny Bond';
+    const target = observed.indexOf('|faint|p2b: Iron Valiant');
+    assert(observed[target - 1]?.startsWith('|faint|'));
+    assert.equal(observed.includes(bond), move === 'Dazzling Gleam');
+    assert.deepEqual(inTodaysLines(observed), observed);
+    if (!observed.includes(bond)) assert.deepEqual(inTodaysLines(observed.toSpliced(target + 1, 0, bond)), observed);
+  }
 };
