@@ -2964,7 +2964,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (base) {
         const was = base.sets[slot.s][slot.i];
         if (toID(was.item) === toID(set.item) || toID(was.ability) !== toID(set.ability)) return trial;
-      } else if (kind !== '-ability' || actual.split('|')[3] !== set.ability) return trial;
+      } else if (!(kind === '-ability' && actual.split('|')[3] === set.ability) &&
+          !(expected?.startsWith('|switch|') && tagsOf(actual).from === 'ability: ' + set.ability)) return trial;
       const abilities = sparing.get(key) || slot.abilities.filter(ability => toID(ability) !== toID(set.ability));
       sparing.set(key, []);
       for (const ability of abilities) {
@@ -3000,7 +3001,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const edit of Array.isArray(other) ? other : [other]) sets = replace(sets, edit.slot, edit.patch);
       }
       let trial = await test(sets, base);
-      if (patch.item !== undefined && !patch.ability && !other) trial = await sparedByAbility(trial, base);
+      // Fixing which side switches first can expose a guessed
+      // ability of the departing Pokemon at the very same line.
+      if (trial && want[1] === 'switch' && got[1] === 'switch' && level(trial.score, best.score)) trial = await sparedByAbility(trial);
+      else if (patch.item !== undefined && !patch.ability && !other) trial = await sparedByAbility(trial, base);
       // A replacement item can put an earlier HP line back at a
       // mismatch we already solved by redrawing. Give the changed
       // team the same opportunity before changing its investments.
