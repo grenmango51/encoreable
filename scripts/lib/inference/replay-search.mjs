@@ -1569,9 +1569,15 @@ function drained(before, heal) {
   if (kind === '-damage' && heal.startsWith('|-heal|') && !tagsOf(heal).from && tagsOf(before).of === heal.split('|')[2]) return who;
 }
 // Whom, and what HP it was shown with before that took the last of it.
-function drainedBy(before, heal, tokens) {
-  const who = drained(before, heal), key = who && `${identSide(who)} ${identName(who)}`;
-  return who && { who: key, last: /\|0 fnt/.test(before) && tokens.get(key) };
+function drainedBy(before, heal, tokens, shares) {
+  const donor = drained(before, heal);
+  if (!donor) return;
+  const who = `${identSide(donor)} ${identName(donor)}`;
+  if (/\|0 fnt/.test(before)) return { who, last: tokens.get(who) };
+  // When fitting one donor, keep the others' amounts where the
+  // simulator always lost the same HP. A knockout can give less.
+  const amount = shares.get(constant(`${shareName(before)} ${who}`));
+  return { who, other: amount && { amount } };
 }
 
 const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
@@ -1773,7 +1779,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       shown.push(line);
       names.push(shareName(line, acted, battle.dex));
       times.push(count(p, names.at(-1)));
-      gifts.push(drainedBy(before, line, tokens));
+      gifts.push(drainedBy(before, line, tokens, shares));
     }
     if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
     before = line;
@@ -1826,7 +1832,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       if (!all.length && parseFloat(token) > 0) wrong++;
       if (!held?.length || !all.length) continue;
       const simple = fractions.get(names[i]), sign = p[1] === '-heal' ? 1 : -1;
-      const gift = gifts[i] && given?.get(gifts[i].who);
+      const gift = gifts[i] && given && (given.get(gifts[i].who) || gifts[i].other);
       if (simple || gift) {
         // Any less simple share would blur whether half of an odd maximum is cut
         // down or up. The last of its HP can be less than a whole share.
@@ -5219,8 +5225,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // a guessed Speed item even if the rival's set is known.
         if (stat !== 'spe' || raced >= 2 || paceOf(trial, slot) !== 'early') continue;
         raced++;
-        if (slot.items.length && dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe &&
-            await tryChange(slot, { item: '' }, trial)) return [];
+        if (slot.items.length && dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) {
+          const freed = !done() && await test(replace(trial.sets, slot, { item: '' }), trial);
+          if (freed && better(freed.score, next.score)) next = freed;
+          // The order can now be right but the new nature changed an
+          // earlier hit. Refit it without giving up the nature again.
+          if (freed && !further() && readable(freed)) await solveHits(freed, [[false, true], [true, true]], slot);
+          if (further()) return [];
+        }
         const rival = mover(d.expected, d);
         if (!rival || rival.pinned) continue;
         const model = new Battle({ formatid });
@@ -6018,19 +6030,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
+    // Two successive knockouts can transfer the HP from the first
+    // into the recoil of the second.
+    const earlierDonor = last => last?.ofRest && last.left?.last?.left;
     // A series of recoils or drains can need another maximum even
     // when each hit fits. Keep one roll for both HP changes before changing
     // any of the other participants in a long chain of hits.
     const solveShares = async (model, read, start, reach) => {
       const last = read.lines.at(-1), shared = last?.shared || last?.step && last.last?.shared;
-      if (!shared?.dealt?.slot || !last.slot) return;
-      const pair = [last, shared.dealt];
+      const spent = earlierDonor(last);
+      const dealt = spent ? last.left : shared?.dealt;
+      if (!dealt?.slot || !dealt.hit || !last.slot) return;
+      const pair = [last, dealt];
       // A switch can put the preceding recoil on another target.
       // Keep that target's damage rolls as well, so each roll fits
       // both the damage shown and the HP the attacker carried on.
-      const prior = read.lines.findLast(line => line.slot === last.slot && line.shared !== shared && line.shared?.dealt?.slot);
-      if (!prior) return;
-      const participants = new Set([last.slot, shared.dealt.slot, prior.shared.dealt.slot]);
+      const prior = spent || read.lines.findLast(line => line.slot === last.slot &&
+        line.shared !== shared && line.shared?.dealt?.slot)?.shared.dealt;
+      if (!prior?.slot) return;
+      const participants = new Set([last.slot, dealt.slot, prior.slot]);
       const lines = read.lines.filter(line => participants.has(line.slot));
       const tryPair = async (slot, patches) => {
         let trials = 0;
@@ -6053,7 +6071,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (await tryPair(slot, maxima)) return true;
         // A small recoil can need both the lowest attack and a
         // different HP maximum. The IV can still move at zero EVs.
-        const attack = shared.hit.reads[0];
+        const attack = dealt.hit.reads[0];
         if (attack?.slot === slot && slot === last.slot && !set.evs[attack.stat]) {
           const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
           const free = unread(slot, difference(start));
@@ -6064,8 +6082,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Either direction can be off by one. The return hit can
       // leave too little HP for the next recoil or recovery.
-      const reply = lines.findLast(line => line.slot === shared.dealt.slot && line.shared?.dealt?.slot === last.slot);
-      for (const input of shared.hit.reads.concat(reply?.shared.hit.reads || [])) {
+      const reply = lines.findLast(line => line.slot === dealt.slot && line.shared?.dealt?.slot === last.slot);
+      for (const input of dealt.hit.reads.concat(reply?.shared.hit.reads || [])) {
         if (!input?.slot || input.slot.pinned) continue;
         const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
         const patches = [-1, 1, -4, 4, -8, 8, -16, 16].map(delta =>
@@ -7258,7 +7276,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Late in a long battle any change to one set moves a hit somewhere before it, so the
         // spreads for all of them together come first.
         // A transfer can need both maxima and the hits preceding it.
-        const transfer = want[1] === '-heal' && drained(turns[diff.turn]?.[diff.index - 1], diff.expected);
+        const transfer = want[1] === '-heal' && drained(turns[diff.turn]?.[diff.index - 1], diff.expected) ||
+          want[1] === '-damage' && felled(diff, turns) && earlierDonor((await hitsOf(best, diff)).lines.at(-1));
         if (options.solveFirst || (transfer || best.score[0] >= LATE) && readable(best)) await solve();
         if (further() || await chase()) break experiments;
         const model = new Battle({ formatid });
