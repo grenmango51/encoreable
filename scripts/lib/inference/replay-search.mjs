@@ -4820,6 +4820,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
           const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
           if (further()) return made;
+          // A guessed Speed item can force every ordinary choice ahead
+          // of the hit. Keep the flinch source and let the simulator
+          // choose again without speeding up the recipient.
+          if (held && !target.pinned && target.items.length && got[1] === 'move' && got[2] !== want[2] &&
+              dex.items.get(held.item).onModifySpe && await tryChange(target, { item: '' }, trial)) return made;
           // A guessed late move can put the flinch after a knockout.
           // Refit Speed for the moves actually shown with this item.
           const moves = held && !target.pinned && got[1] === 'move' && got[2] !== want[2] && withoutFillers(held);
