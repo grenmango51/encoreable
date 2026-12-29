@@ -7229,6 +7229,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const by of slots) {
           const set = best.sets[by.s][by.i];
           for (const item of set.boxes?.assumedItems || []) {
+            if (done()) break experiments;
             if (by.pinned || !item || set.item === item || !by.items.includes(item)) continue;
             const trial = await test(replace(best.sets, by, { item }), best);
             if (!trial) continue;
