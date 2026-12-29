@@ -3468,22 +3468,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // With an ordinary one it can still be in the wrong place by its Speed alone.
-      const ordinary = [...kinds.values()].sort((a, b) => Math.abs(places(a.id)[1]) - Math.abs(places(b.id)[1]))
-        .slice(0, 2).map(move => [...required, move.name]);
-      const earlier = !later && line[1] === 'cant' && !line[4] && base === best;
-      if (earlier && required.length && optional.some(m => places(m)[1] < 0)) ordinary.unshift(required);
+      const ordinary = [...kinds.values()].sort((a, b) => Math.abs(places(a.id)[1]) - Math.abs(places(b.id)[1])).slice(0, 2);
       const model = ordinary.length && new Battle({ formatid });
       if (model) try {
-        for (const moves of ordinary) {
-          const trial = !done() && await test(replace(base.sets, slot, { moves }), base, 'prior');
-          if (!trial) continue;
-          if (better(trial.score, next.score)) next = trial;
+        for (const move of ordinary) {
+          const trial = !done() && await test(replace(base.sets, slot, { moves: [...required, move.name] }), base, 'prior');
           const moved = [`${slot.side}:${slot.i}:swap`];
-          const paced = !further() && await inPlace(model, { trial, moved });
+          const paced = trial && await inPlace(model, { trial, moved });
           // An ordinary choice in place of a late one can get ahead
           // of the previous actor. Keep it while fitting that actor's item.
-          if (earlier && !further() && !paced && trial.score[0] === diff.turn && trial.score[1] < diff.index &&
-              difference(trial).actual === diff.expected) {
+          if (!paced && !further() && trial && !later && base === best && line[1] === 'cant' && !line[4] &&
+              trial.score[0] === diff.turn && trial.score[1] < diff.index && difference(trial).actual === diff.expected) {
             const rival = actorsOf(difference(trial))[0];
             if (rival && !rival.pinned && await tryRival(model, { trial, moved, rival })) return true;
           }
