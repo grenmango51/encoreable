@@ -1512,7 +1512,7 @@ function missedHit({ built }, diff, turns, slots) {
   const struck = drain || (recoil ? dealt?.[2] : who);
   // A share of the hit is shown out of the maximum of the one it goes to. The
   // hit itself was shown right, so the share also goes by the other maximum.
-  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps,
+  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps, unchanged: before === share(wanted),
     ...(struck !== who && { shares: widened(ratio, lost, hidden) }) };
 }
 
@@ -6824,6 +6824,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
     experiments: {
+      // A hit can knock out a target whose percentage stayed the same
+      // in the recording. Leave it more HP on the earlier hit and find
+      // rolls for both, including when it switched out between them.
+      if (want[1] === '-damage' && got[1] === want[1] && got[2] === want[2] && got[3] === '0 fnt' &&
+          missedHit(best, diff, turns, slots)?.unchanged) {
+        const read = await hitsOf(best, diff), last = read.lines.at(-1);
+        const lines = last?.hit && last.turn === diff.turn && last.index === diff.index
+          ? read.lines.filter(line => line.who === last.who) : [];
+        const input = lines.findLast(line => line !== last && line.hit?.reads[0])?.hit.reads[0];
+        if (input?.slot && !input.slot.pinned) {
+          const { slot, stat, value } = input, set = best.sets[slot.s][slot.i], model = new Battle({ formatid });
+          try {
+            for (const delta of [4, 8, 16, 32, 48, 64]) {
+              const patch = heldSpread(model, set, stat, value - delta, [set.nature], training);
+              if (!patch) continue;
+              const trial = await testFit(model, { lines, jointRolls: true }, best, replace(best.sets, slot, patch), 'rolls');
+              if (trial && better(trial.score, next.score)) next = trial;
+              if (further() || done()) break experiments;
+            }
+          } finally { model.destroy(); }
+        }
+      }
       // An expiry can come after both holders healed, even though its
       // holder healed first. Try the earlier duration draw with equal
       // action Speeds so the simulator can interleave the effects.
@@ -7544,7 +7566,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           validator.dex.items.get(got[3]).onDamage;
         if (!missedBy && !held) return false;
         const pair = reads.readings(missedBy ? missedBy.target : shownBy(want[2])).filter(r => r.calculation);
-        if (pair.length === 2 && pair[0].slot !== pair[1].slot) {
+        if (pair.length === 2 && pair[0].slot === pair[1].slot) {
+          if (pair[0].stat === pair[1].stat) return false;
+          // Both inputs can belong to the same set. Free the points
+          // from one before raising the other under a single nature.
+          const [high, low] = pair[0].raises === Boolean(missedBy?.more) ? pair : pair.slice().reverse();
+          const { slot } = high, set = best.sets[slot.s][slot.i], { dex } = validator;
+          const nature = options.sets[slot.s][slot.i].nature ||
+            dex.natures.all().find(n => n.plus === high.stat && n.minus === low.stat)?.name;
+          const lowered = extremes(slot, set, low.stat, dex, nature, training)[1];
+          const raised = lowered && extremes(slot, { ...set, ...lowered }, high.stat, dex, nature, training)[0];
+          return raised && tryChange(slot, raised);
+        }
+        if (pair.length === 2) {
           const [a, b] = pair.map(({ slot, stat, raises }) => ({ slot, stat,
             patch: extremes(slot, best.sets[slot.s][slot.i], stat, validator.dex,
               options.sets[slot.s][slot.i].nature, training)[raises === Boolean(missedBy?.more) ? 0 : 1] }));
