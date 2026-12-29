@@ -1102,7 +1102,12 @@ export function delayedOrder(header, lines) {
     if (lines[end] === `|-activate|${who}|move: Substitute|[damage]`) return { who, end: end + 1 };
     if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
     end++;
-    if (lines[end] === `|faint|${who}`) end++;
+    if (lines[end] === `|faint|${who}`) {
+      end++;
+      // A condition ending with the faint belongs to the same hit.
+      const [, kind, holder, name, tag] = lines[end]?.split('|') || [];
+      if (kind === '-end' && holder === who && tag === '[silent]' && Dex.abilities.get(name).condition?.onEnd) end++;
+    }
     return { who, end };
   }
   const pairs = [];
@@ -1442,7 +1447,8 @@ function unheld(lines) {
       const foe = field.get(to.slice(0, 3));
       if (!foe || foe.who !== to || foe.held || foe.behind || canTrap(foe)) continue;
       const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l) ||
-        l.startsWith(`|-enditem|${to}|`));
+        l.startsWith(`|-enditem|${to}|`) ||
+        l.startsWith(`|-activate|${to}|ability: `) && Dex.abilities.get(l.split('|')[3].slice(9)).onDamage);
       const trap = `|-activate|${to}|trapped`;
       if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
           !lines[hit + 1]?.startsWith('|replace|')) {
