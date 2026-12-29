@@ -1038,6 +1038,7 @@ export function trialDisguises(lines, sheets, side) {
   // The first user covering a move may already occupy another slot.
   // Revisit that guess too, but never a replacement the log settled.
   const revealed = unmaskIllusion(lines).lines;
+  const earlier = [];
   let tried = 0;
   for (const [at, line] of lines.entries()) {
     if (line !== revealed[at] || !/^\|(switch|drag)\|/.test(line)) continue;
@@ -1052,7 +1053,19 @@ export function trialDisguises(lines, sheets, side) {
       if (++tried > 16) return [];
       const guess = [[at, user.name]];
       const reading = unmaskIllusion(lines, own, new Map(guess)).lines;
-      if (reading[at] !== line && fits(reading)) return guess;
+      if (reading[at] === line) continue;
+      if (fits(reading)) return guess;
+      earlier.push(guess[0]);
+    }
+  }
+  // Two users can copy the same teammate in succession. Moving
+  // either entrance alone can still leave a fainted user on stage.
+  for (const [i, first] of earlier.entries()) {
+    for (const second of earlier.slice(i + 1)) {
+      if (first[0] === second[0] || lines[first[0]].split('|')[2] !== lines[second[0]].split('|')[2]) continue;
+      if (++tried > 16) return [];
+      const pair = [first, second];
+      if (fits(unmaskIllusion(lines, own, new Map(pair)).lines)) return pair;
     }
   }
   return [];
