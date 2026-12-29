@@ -363,6 +363,10 @@ export function attachSpeed(battle, {
     const origSwitchIn = battle.actions.switchIn;
     override(battle.actions, 'switchIn', function (pokemon, ...rest) {
       if (!state.dry && !state.ended) {
+        // Activating a new Pokemon changes the live field (e.g. Neutralizing
+        // Gas, Cloud Nine, or an `onAnyModifyBoost` hidden ability), so flush
+        // any already-active Pokemon's deferred `updateSpeed` before switching in.
+        flushActivePending();
         const rec = pokemon && byPokemon.get(pokemon);
         if (rec) shownLock.delete(rec);
       }
@@ -551,9 +555,17 @@ export function attachSpeed(battle, {
       // Speed-only ability (e.g. Unburden, Slow Start) triggers `onModifySpe`
       // without bearing on priority; whenever unstubbed succeeds, both must match.
       if (ref !== null) {
+        const normAbility = (ab) => {
+          if (!ab) return null;
+          const out = Object.fromEntries([...ab.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)]));
+          // Unstubbed `getActionSpeed()` can pull Speed-only abilities (e.g. Unaware's
+          // `onAnyModifyBoost`) into `action.ability` with identical priorities across
+          // every ability, which is equivalent to no ability-dependent priority split.
+          return new Set(Object.values(out).map(v => v.join(','))).size > 1 ? out : null;
+        };
         const norm = list => (!list ? null : {
           list: [...list].sort((x, y) => `${x.id}|${x.priority}`.localeCompare(`${y.id}|${y.priority}`)),
-          ability: list.ability ? Object.fromEntries([...list.ability.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)])) : null,
+          ability: normAbility(list.ability),
           held: list.held ? Object.fromEntries([...list.held.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)])) : null,
         });
         if (JSON.stringify(norm(moves)) !== JSON.stringify(norm(ref))) {
@@ -750,17 +762,20 @@ export function attachSpeed(battle, {
     if (rec?.pendingSpeed) {
       const { key, read, kind, eager } = rec.pendingSpeed;
       rec.pendingSpeed = null;
-      rec.cachedSpeed = speedMemo(key, rec, read, kind);
-      if (verifyRows && eager !== undefined && !sameSpeedResult(rec.cachedSpeed, eager)) {
-        throw new Error(`VERIFY_ROWS lazy cachedSpeed mismatch for ${rec.id} (${key})`);
+      if (verifyRows && eager !== undefined) {
+        const now = speedsUnder(rec, read);
+        if (!sameSpeedResult(now, eager)) {
+          throw new Error(`VERIFY_ROWS lazy cachedSpeed mismatch for ${rec.id} (${key})`);
+        }
       }
+      rec.cachedSpeed = speedMemo(key, rec, read, kind);
     }
     return rec?.cachedSpeed || null;
   };
   const flushActivePending = () => {
     for (const side of battle.sides) {
       for (const p of side.active) {
-        const rec = p && !p.fainted && byPokemon.get(p);
+        const rec = p && byPokemon.get(p);
         if (rec?.pendingSpeed) resolveCachedSpeed(rec);
       }
     }
@@ -852,10 +867,12 @@ export function attachSpeed(battle, {
           const cached = it.rec && resolveCachedSpeed(it.rec);
           if (cached) top.entry.speeds.set(it.rec, cached);
         }
-      } else if (list.length > 0) {
-        // A single event handler (e.g. Speed Boost or Weather ending during
-        // Residual) can change Speed before a subsequent `Update` sort reads
-        // the previously cached `pokemon.speed`.
+      }
+      if (list.length > 0) {
+        // Any event handler dispatched after this sort (e.g. weather, Trick Room,
+        // or Tailwind expiring during Residual) can change Speed for active
+        // Pokemon that were not themselves in `list`, before a subsequent
+        // `Update` sort reads their previously cached `pokemon.speed`.
         flushActivePending();
       }
       if (frames && !queueSorting && !state.ended && top.entry.eventid === 'SwitchIn') readHandlerSort(list, comparator, true);
