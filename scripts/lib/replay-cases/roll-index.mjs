@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { fittingRolls, readHits } from '../inference/hit-fit.mjs';
+import { fittingRolls, readHits, rollsFor } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, ROLLS, splitTurns } from '../reconstruct.mjs';
+import { trainingFor } from '../replay-teams.mjs';
 
-const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
   // Many identical amounts, interleaved with other draws. Every hit
@@ -26,4 +27,30 @@ export default async ({ played }) => {
   assert(expected.length > 2 * turn);
   assert.deepEqual(lines.flatMap(line => line.hit ? [line.hit.die?.i] : []), expected.map(d => d.i));
   assert(reads <= dice.length, String(reads));
+
+  // Different starting HP can leave the same roll open. Evaluate
+  // its recoil once per face, even when both HP histories are in play.
+  const holder = spe => [{ species: 'Jirachi', ability: 'Serene Grace', nature: 'Bold', moves: ['Double-Edge'],
+    item: 'Leftovers', ivs: { atk: 0 }, evs: { hp: 244, def: 252, spe } }];
+  const other = played('gen3ou', [holder(4), holder(12)], ['move 1', 'move 1'],
+    Array.from({ length: 7 }, () => ['move 1', 'move 1']), 0, '1,2,3,6');
+  const { formatid, sets } = other;
+  const replay = await reconstruct({ ...other, seed: '1,2,3,6', packedTeams: sets.map(team => Teams.pack(team)) });
+  assert(replay.report.complete);
+  const observed = splitTurns(battleLines(other.observed));
+  const owners = slots.map(slot => ({ ...slot, name: sets[slot.s][0].species }));
+  const history = await readHits({ built: replay }, owners, observed, 0, { turn: 8, index: observed[8].length });
+  const shares = history.lines.filter(line => line.part);
+  assert.equal(shares.length, 16);
+  let asked = 0;
+  for (const line of shares) {
+    const part = line.part;
+    line.part = value => { asked++; return part(value); };
+  }
+  const model = new Battle({ formatid });
+  try {
+    const pins = rollsFor(model, { ...history, jointRolls: true }, replay.dice, sets, sets, trainingFor(formatid));
+    assert.deepEqual(pins?.subs, {});
+    assert(asked && asked <= shares.length * ROLLS, String(asked));
+  } finally { model.destroy(); }
 };
