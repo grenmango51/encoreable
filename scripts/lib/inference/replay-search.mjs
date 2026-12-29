@@ -4743,10 +4743,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The new item may change how much the preceding hit took.
       const tags = tagsOf(String(d.actual)), source = got[1] === '-activate' ? got[3] : tags.from;
       const triggered = /^ability: (.+)$/.exec(source)?.[1];
-      const reaction = triggered && validator.dex.abilities.get(triggered).onDamagingHit;
+      // Contact can trigger a held item in only one log. A move
+      // modifier can also let a hit through a protection effect.
+      const reacts = from => from?.startsWith('item: ') && validator.dex.items.get(from.slice(6)).onDamagingHit;
+      const shown = tagsOf(String(d.expected));
+      const held = shown.of && reacts(shown.from);
+      const stopped = base === best && want[1] === '-activate' && want[3]?.startsWith('move: ') &&
+        validator.dex.moves.get(want[3].slice(6)).condition?.onTryHit;
+      const reaction = held || stopped || reacts(source) || triggered && validator.dex.abilities.get(triggered).onDamagingHit;
       if (!reaction && !flinch && (base === best || !possibleSecondary(got, d))) return false;
-      const others = [], target = reaction && tags.of || got[2];
-      for (const move of hitsBeforeEffect(target, d)) {
+      const others = [], target = held ? shown.of : stopped ? want[2] : reaction && tags.of || got[2];
+      const hits = hitsBeforeEffect(target, d);
+      const last = stopped && turns[d.turn][d.index - 1]?.split('|');
+      if (last?.[1] === 'move' && last[4] === target) hits.push(last);
+      for (const move of hits) {
         if (!reaction && !validator.dex.moves.get(move[3]).secondaries?.length) continue;
         const by = shownBy(move[2]);
         if (!by || by.pinned) continue;
@@ -4756,6 +4766,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             others.push(replace(base.sets, by, { ability }));
           }
         }
+        if (held && by.items.includes('') && set.item) others.push(replace(base.sets, by, { item: '' }));
         if (reaction && by.items.length) for (const item of validator.dex.items.all()) {
           if (item.onModifyMove && item.name !== set.item && canHold(validator, set, item)) {
             others.push(replace(base.sets, by, { item: item.name }));
