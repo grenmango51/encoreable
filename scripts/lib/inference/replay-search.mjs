@@ -4865,6 +4865,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const by = kind === 'move' && shownBy(who);
         if (by && !by.pinned && by.abilities.length) {
           const move = validator.dex.moves.get(name), set = base.sets[by.s][by.i];
+          // The user's ability can change which targets the move
+          // reaches. Try it before replacing the target's item,
+          // which can be needed for that Pokemon's own later hits.
+          if (got[1] === '-immune' && want[1] !== got[1]) {
+            for (const ability of by.abilities) {
+              if (ability !== set.ability && validator.dex.abilities.get(ability).onModifyMove &&
+                  await tryChange(by, { ability })) return true;
+            }
+          }
           // A simple ability change gets its own order refit in
           // swaps. Speed alone cannot undo a guessed priority item.
           if (by.items.length && validator.dex.items.get(set.item).onFractionalPriority) {
