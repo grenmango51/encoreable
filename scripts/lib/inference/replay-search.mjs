@@ -4733,7 +4733,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const source = tagsOf(diff.expected).from;
       if (source && !(want[1] === '-status' && source.startsWith('ability: '))) return false;
       const others = [];
-      if (!slot.pinned && slot.items.length && spares(dex.items.get(set.item))) {
+      const protectedByItem = !slot.pinned && slot.items.length && spares(dex.items.get(set.item));
+      if (protectedByItem) {
         // If removing the protection exposes an earlier secondary,
         // try changing the earlier attacker with the item still off.
         const bare = !done() && await test(replace(base.sets, slot, { item: '' }), base);
@@ -4748,7 +4749,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // A secondary can be lost when the move is prepared or when the
-      // target receives it. Changing either ability alone can leave it out.
+      // target receives it. Its item can hide the same secondary.
       const moves = want[1] === 'cant' ? hitsBeforeEffect() :
         [turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'))?.split('|')];
       for (const move of moves) {
@@ -4760,6 +4761,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const ability of [...from, null]) {
           const sets = ability ? replace(base.sets, by, { ability }) : base.sets;
           for (const target of to) others.push(replace(sets, slot, { ability: target }));
+          if (ability && protectedByItem) others.push(replace(sets, slot, { item: '' }));
           if (ability) others.push(sets);
         }
       }
