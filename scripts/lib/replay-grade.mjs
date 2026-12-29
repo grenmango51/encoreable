@@ -15,7 +15,7 @@ import { plantRecipe, PLANT_DATE } from './replay-plants.mjs';
 import { inferSpreads } from './inference/infer.mjs';
 import { clearCensus, eventsNow } from './inference/census.mjs';
 import { searchReplay } from './inference/replay-search.mjs';
-import { fullEvs, packedSpread, containsSpread, STAT_IDS } from './inference/knowledge.mjs';
+import { fullEvs, packedSpread, containsSpread, STAT_IDS, spreadsLeft } from './inference/knowledge.mjs';
 import { indexJoints, linksAllow } from './inference/joints.mjs';
 import { closedUsageFor, outsideUsageFields } from './inference/usage.mjs';
 import { trainingFor, replayMovePool } from './replay-teams.mjs';
@@ -307,6 +307,13 @@ function gradeEvidence(inf, inputs, truth, witness) {
       });
       if (!p.seen) continue;
       stats.seen++;
+      if (!evs && eq?.classes?.length) {
+        const readings = eq.classes.map(c => [
+          c.items.length * c.abilities.length, spreadsLeft(c.knowledge),
+          c.items.includes(real.item) && c.abilities.includes(real.ability) ? 1 : 0,
+        ]);
+        (stats.covered ??= {})[id] = readings;
+      }
       if (p.from > p.spreads) stats.narrower++;
       // EV totals count vectors, not their IV/nature combinations.
       // A useful stored-stat bound need not remove a whole vector.
