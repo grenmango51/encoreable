@@ -13339,10 +13339,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
           room.rows--;
         }
-        // An exact recipient needs no other outcome once this
-        // assignment supplied the observed loss. A Damage event
-        // still needs all raw amounts for its own projection.
-        const row = ask([value], verifying ? undefined : enough, !verifying && !hasEvent && loss);
+        // Raw damage stays possible alongside every Damage event
+        // outcome. Once a roll supports the sole observed loss,
+        // this assignment needs no other amount or event.
+        const row = ask([value], verifying ? undefined : enough, !verifying && loss);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) throw UNRESOLVED_DRY;
         if (extra) addAmounts(support, value, row);
         else rows.set(value, row);
@@ -13380,7 +13380,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (!rows) throw UNRESOLVED_DRY;
       // We retain raw hits as well as Damage outcomes. A raw roll
       // already covering every start needs no extra support.
-      const probe = row => verifying || !knockout || !row.some(n => n >= enough);
+      const probe = row => verifying || !(knockout ? row.some(n => n >= enough) : loss > 0 && row.includes(loss));
       const changed = hasEvent ? watchEvent(() =>
         trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
       if (hasEvent && !verifying && budget.reused > budget.probes) spare = forCached;
