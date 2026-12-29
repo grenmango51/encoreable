@@ -13361,7 +13361,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     } else if (!collect && !reader.outgoing && handlers().length) return;
     const undo = [];
     let dependent = false;
-    const readers = new Map();
+    const inputs = [];
     let fixed = false;
     const uncertain = () => { dependent = true; };
     // Two rows with equal inputs to modifyDamage can share its roll
@@ -13397,8 +13397,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           share = false;
           cache.clear();
         }
-        if (!fixed && !readers.has(rec)) readers.set(rec, stat);
-        if (readers.get(rec) !== stat) uncertain();
+        // Two stored inputs to the same hit can belong to one holder.
+        // Freeze them after the control row. Equipment alternatives
+        // and trial proposals still expect one stat per holder.
+        for (const input of inputs) if (input.rec === rec && input.stat === stat) return;
+        if (fixed || inputs.length === 2 || ((collect || reader.proposing) && inputs[0]?.rec === rec)) uncertain();
+        else inputs.push({ rec, stat });
       }, null, standing);
       clone.willCrit = hit.crit;
       hit.hitData = carriedHitData(move, target);
@@ -13429,16 +13433,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         trainingRoll = uncertain;
         try {
           const row = dryRow(hit, [], new Map());
-          if (!dependent && !readers.size && Number.isInteger(real) && real > 0 && row.every(n => n === real)) {
+          if (!dependent && !inputs.length && Number.isInteger(real) && real > 0 && row.every(n => n === real)) {
             return collect ? collect(hit, [], () => row) : reader.fixedDamage(hit, new Set(row));
           }
           return;
         } finally { trainingRoll = null; }
       }
       const check = rowAt([]);
-      if (!readers.size || check?.[face.value] !== real) return;
+      if (!inputs.length || check?.[face.value] !== real) return;
       fixed = true;
-      const inputs = Array.from(readers, ([rec, stat]) => ({ rec, stat }));
       if (inputs.some(({ rec }) => rec.pokemon !== source && rec.pokemon !== target)) return;
       return (collect || reader.damage)(hit, inputs, (values, enough) => {
         const patches = inputs.map(({ rec, stat }, i) => ({ pokemon: rec.pokemon, stats: { [stat]: values[i] } }));
@@ -16871,7 +16874,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     },
     result() {
       state.watchReal('the result');
-      const packTables = by => (by ? Object.fromEntries(Object.entries(by).map(([n, t]) => [n, Array.from(t)])) : undefined);
+      // The order reader already shares each Speed table among natures
+      // and sorts. Keep that sharing in this pass's read-only result.
+      const packed = new Map();
+      const pack = table => {
+        if (!packed.has(table)) packed.set(table, Array.from(table));
+        return packed.get(table);
+      };
+      const packTables = by => Object.fromEntries(Object.entries(by).map(([n, t]) => [n, pack(t)]));
       // An unresolved question outside a registered proof leaves its
       // dependencies unknown, so there is no evidence to return.
       if (hiddenTaint) {
@@ -16915,7 +16925,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // In the order they were applied: every HP event as the battle ran, then
         // the whole-path check, then speed order, which needs every turn's sort.
         orders: speedOrders.map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: Array.from(r.tf), ts: Array.from(r.ts),
+          fast: r.fast.id, slow: r.slow.id, tf: pack(r.tf), ts: pack(r.ts),
           ...(r.actors ? { actors: r.actors } : {}),
           ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
           ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
@@ -16923,7 +16933,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         })),
         // The order the rebuild itself ran in: no evidence, only what a guess must keep for its dice to play again.
         scaffoldOrders: (speed?.scaffold() || []).map(r => ({
-          fast: r.fast.id, slow: r.slow.id, tf: Array.from(r.tf), ts: Array.from(r.ts),
+          fast: r.fast.id, slow: r.slow.id, tf: pack(r.tf), ts: pack(r.ts),
           ...(r.tfByNature ? { tfByNature: packTables(r.tfByNature) } : {}),
           ...(r.tsByNature ? { tsByNature: packTables(r.tsByNature) } : {}),
           ...(r.strict ? { strict: true } : {}), turn: r.turn,
