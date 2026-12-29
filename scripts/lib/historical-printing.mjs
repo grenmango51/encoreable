@@ -274,7 +274,9 @@ const traps = move => /\.runTrappingImmunity\(/.test(move.onTryImmunity);
 export const earlierHint = (lines, date) => date < Date.UTC(2026, 10, 24, 18, 37, 48) &&
   lines.some((line, i) => line.startsWith('|move|') &&
     (lines[i + 1]?.startsWith('|-hint|') && lines[i + 1].includes('Prankster') ||
-      line.endsWith('||[still]') && lines[i + 1]?.startsWith('|-fail|') && lines.includes('|gametype|doubles')) &&
+      // A called or reflected move names its source after the empty target.
+      line.endsWith('|[still]') && line.split('|')[4] === '' &&
+      lines[i + 1]?.startsWith('|-fail|') && lines.includes('|gametype|doubles')) &&
     traps(Dex.moves.get(line.split('|')[3])));
 
 function earlyHint(battle) {

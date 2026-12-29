@@ -216,12 +216,21 @@ function profilesOf(kn) {
       (_, i) => (row?.[i] ?? allIVs) & value));
     return cache.get(value);
   };
-  return result.flatMap(p => classes.flatMap(group => {
-    const row = statsWith((s, j) => select(p.row[s], group[j]));
-    const min = statsWith(s => row[s]?.findIndex(Boolean) ?? 0);
-    const cost = STAT_IDS.reduce((sum, s) => sum + (min[s] < 0 ? Infinity : min[s]), 0);
-    return cost <= kn.budget ? [{ names: p.names, row, min, cost }] : [];
-  }));
+  const minima = new Map();
+  const joined = [];
+  for (const p of result) for (const group of classes) {
+    const row = {}, min = {};
+    let cost = 0;
+    for (const [j, s] of STAT_IDS.entries()) {
+      const kept = row[s] = select(p.row[s], group[j]);
+      if (!minima.has(kept)) minima.set(kept, kept?.findIndex(Boolean) ?? 0);
+      min[s] = minima.get(kept);
+      cost += min[s] < 0 ? Infinity : min[s];
+      if (cost > kn.budget) break;
+    }
+    if (cost <= kn.budget) joined.push({ names: p.names, row, min, cost });
+  }
+  return joined;
 }
 
 // A link keeps the HP maximum and one other stored stat together.
@@ -417,36 +426,73 @@ export function evSeeds(kn, evs, preferred, ivs) {
 function evDomains(kn, counting = false) {
   const profiles = profilesOf(kn);
   const masks = statsWith(() => kn.axes ? Array(kn.cap + 1).fill(0n) : new Uint32Array(kn.cap + 1));
-  // A profile per HP input makes thousands of them. Mark those in words, and
-  // put the words of an EV together once.
-  const words = Math.ceil(profiles.length / 32);
-  const marks = kn.axes && statsWith(() => new Uint32Array((kn.cap + 1) * words));
-  // The spread counter charges the budget itself. Truncating a mask
-  // separately for each profile at the last affordable EV would split
-  // equivalent states. Keep the affordable marginals separately here.
-  const affordable = counting && marks && statsWith(() => new Uint8Array(kn.cap + 1));
   const ivs = statsWith(() => 0);
   const link = !kn.axes && kn.link && linkedDomains(kn, profiles, masks, ivs);
-  for (const [i, { row, min, cost }] of profiles.entries()) {
-    for (const s of link?.other || STAT_IDS) {
-      const last = Math.min(kn.cap, kn.budget - cost + min[s]), mine = row[s];
-      const into = marks ? marks[s] : masks[s], width = marks ? words : 1, at = marks ? i >> 5 : 0;
-      for (let ev = min[s]; ev <= (affordable ? kn.cap : last); ev++) {
-        const kept = mine ? mine[ev] : allIVs;
+  // When counting spreads the budget is charged later, so the end
+  // of a profile's affordable range must not split equivalent masks.
+  const affordable = counting && kn.axes && statsWith(() => new Uint8Array(kn.cap + 1));
+  for (const s of link?.other || STAT_IDS) {
+    if (kn.axes) {
+      markProfiles(kn, profiles, s, masks[s], ivs, affordable?.[s]);
+      continue;
+    }
+    for (const [i, { row, min, cost }] of profiles.entries()) {
+      const last = Math.min(kn.cap, kn.budget - cost + min[s]);
+      for (let ev = min[s]; ev <= last; ev++) {
+        const kept = row[s]?.[ev] ?? allIVs;
         if (!kept) continue;
-        into[ev * width + at] |= 1 << i;
-        if (ev > last) continue;
-        if (affordable) affordable[s][ev] = 1;
+        masks[s][ev] |= 1 << i;
         ivs[s] |= kept;
       }
     }
   }
-  if (marks && words) for (const s of STAT_IDS) for (let ev = 0; ev <= kn.cap; ev++) {
-    const row = Array.from(marks[s].subarray(ev * words, (ev + 1) * words), n => n.toString(16).padStart(8, '0'));
-    masks[s][ev] = BigInt('0x' + row.reverse().join(''));
-  }
   const values = statsWith(s => sequence(kn.cap + 1).filter(v => (affordable || masks)[s][v]));
   return { profiles, masks, ivs, values, link };
+}
+
+// A hit can split thousands of profiles that still share a stat's
+// row. Scan it once and toggle each profile only at range boundaries.
+// The most generous budget on the row gives its full marginal.
+function markProfiles(kn, profiles, stat, masks, ivs, affordable) {
+  const width = Math.ceil(profiles.length / 32);
+  if (!width) return;
+  const changes = new Uint32Array((kn.cap + 1) * width);
+  const rows = new Map();
+  for (const [i, { row, min, cost }] of profiles.entries()) {
+    const mine = row[stat];
+    if (!rows.has(mine)) {
+      const ranges = [];
+      for (let ev = min[stat]; ev <= kn.cap; ev++) {
+        if (mine && !mine[ev]) continue;
+        const first = ev;
+        while (ev < kn.cap && (!mine || mine[ev + 1])) ev++;
+        ranges.push([first, ev]);
+      }
+      rows.set(mine, { ranges, last: 0 });
+    }
+    const last = Math.min(kn.cap, kn.budget - cost + min[stat]);
+    const entry = rows.get(mine);
+    entry.last = Math.max(entry.last, last);
+    for (const [lo, hi] of entry.ranges) {
+      if (!affordable && lo > last) break;
+      changes[lo * width + (i >> 5)] |= 1 << i;
+      const end = affordable ? hi : Math.min(hi, last);
+      if (end < kn.cap) changes[(end + 1) * width + (i >> 5)] |= 1 << i;
+    }
+  }
+  for (const [mine, { last }] of rows) {
+    for (let ev = 0; ev <= last; ev++) {
+      const kept = mine?.[ev] ?? allIVs;
+      if (kept && affordable) affordable[ev] = 1;
+      ivs[stat] |= kept;
+    }
+  }
+  let mask = 0n;
+  for (let ev = 0; ev <= kn.cap; ev++) {
+    const row = changes.subarray(ev * width, (ev + 1) * width);
+    if (row.some(Boolean)) mask ^= BigInt('0x' + Array.from(row, n => n.toString(16).padStart(8, '0')).reverse().join(''));
+    masks[ev] = mask;
+  }
 }
 
 export function evValues(kn) {
@@ -3032,7 +3078,9 @@ function originClasses(validator, name) {
   const { dex } = validator;
   const species = dex.species.get(name);
   if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.prevo || species.battleOnly ||
-      species.gen < 6 || species.changesFrom || species.name !== species.baseSpecies) return;
+      species.changesFrom || species.requiredItem || species.requiredItems || species.requiredAbility) return;
+  // Use the source generations of the format itself. Its validator
+  // can allow earlier origins for the same species in National Dex.
   const accepts = n => {
     const set = { species: name, moves: [], level: 100, shiny: false, evs: TeamValidator.fillStats({ hp: 4 }, 0),
       ivs: statsWith((s, j) => n & bit(j) ? 31 : 0) };
@@ -3247,14 +3295,12 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
   for (const [rec, classes] of patterns) {
     const { kn, used } = rec;
     if (kn.ivClasses) continue;
-    // Keep the expansion to at most one varying partner per HP.
-    // Leave larger products open instead of multiplying every
-    // branch or independent axis by all the validator patterns.
+    // A branch or a second partner can multiply the number of
+    // products. Leave a large table open before expanding any IVs.
     const axes = kn.axes || [];
-    if (axes.some(a => a.branch > 0 || a.by)) continue;
     const linked = new Set(axes.filter(a => a.groups.some(g => g.support.length > 1)).map(a => a.stat));
     if (kn.link) linked.add(kn.link.stat);
-    if (linked.size > 1) continue;
+    if ((linked.size > 1 || axes.some(a => a.branch > 0 || a.by)) && profilesOf(kn).length > 320) continue;
     const joint = { ...kn, axes, ...classes, ivClassMask: bit(kn.ivCap) };
     if (!acceptsEVs(joint, ...packedSpread(used))) continue;
     const before = lastSummary(kn, summaries);

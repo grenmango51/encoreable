@@ -24,4 +24,22 @@ export default async ({ played, searchReplay }) => {
   assert.deepEqual(battleLines(play(then, 1, 'Mismagius').observed), battleLines(play(then, 2, 'Mismagius').observed));
   const result = await searchReplay({ ...game, known: [true, true], maxTrials: 1 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
+
+  // The secondary use names its source even when it omits the target.
+  const reflect = id => played(id, [
+    [{ species: 'Gengar', ability: 'Cursed Body', moves: ['Mean Look'] },
+      { species: 'Slowpoke', ability: 'Own Tempo', moves: ['Amnesia'] }],
+    [{ species: 'Hatterene', ability: 'Magic Bounce', moves: ['Calm Mind'] },
+      { species: 'Cloyster', ability: 'Skill Link', moves: ['Protect'] }],
+  ], ['team 12', 'team 12'], [['move 1 1, move 1', 'move 1, move 1']], 0);
+  const current = battleLines(reflect(format).observed);
+  const hit = current.indexOf('|-immune|p1a: Gengar');
+  assert(hit > 0);
+  const bounced = current.toSpliced(hit - 1, 2,
+    '|move|p2a: Hatterene|Mean Look||[from] ability: Magic Bounce|[still]', '|-fail|p2a: Hatterene');
+  const earlier = reflect(formatWhenPlayed(format, ['|t:|1787202200', ...bounced]));
+  assert.deepEqual(battleLines(earlier.observed), bounced);
+  assert.equal(formatWhenPlayed(format, ['|t:|1798256081', ...bounced]), format);
+  const restored = await searchReplay({ ...earlier, known: [true, true], maxTrials: 1 });
+  assert(restored.built.report.complete, JSON.stringify(restored.built.report.diffs[0]));
 };
