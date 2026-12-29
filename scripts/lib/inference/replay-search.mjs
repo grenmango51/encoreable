@@ -5262,20 +5262,39 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // After a preparation, Showdown can mark the animation as the miss.
       if (!['move', '-anim'].includes(want[1]) || [1, 2, 3].some(i => want[i] !== got[i]) ||
         reached(want).length >= reached(got).length) return made;
+      const attempt = async (base, slot, patch) => {
+        const trial = !done() && await test(replace(base.sets, slot, patch), base);
+        if (!trial) return;
+        if (better(trial.score, next.score)) next = trial;
+        if (!further() && readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] });
+        return trial;
+      };
+      const bases = [best];
       for (const { s, i, field } of await sureOf(best, diff.turn, want[2])) {
         const slot = slots.find(x => x.s === s && x.i === i);
         if (!slot || slot.pinned) continue;
         const held = best.sets[s][i][field];
         for (const value of (field === 'ability' ? slot.abilities : slot.items.length ? ['', ...slot.items].slice(0, 6) : []).filter(x => toID(x) !== toID(held))) {
-          const trial = !done() && await test(replace(best.sets, slot, { [field]: value }), best);
-          if (!trial) continue;
-          if (better(trial.score, next.score)) next = trial;
+          const trial = await attempt(best, slot, { [field]: value });
           if (further()) return made;
-          if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${field}`] });
+          if (!trial) continue;
+          const d = difference(trial);
+          if (d.turn === diff.turn && d.index === diff.index && d.actual === diff.actual) bases.push(trial);
+        }
+      }
+      const { dex } = validator, at = standing(diff, turns, slots), dodges = effect => effect.onModifyAccuracy;
+      // Even after giving up a guaranteed hit, the attack can still
+      // need its user's own accuracy modifier to miss.
+      const user = at.get(want[2].slice(0, 3));
+      if (user && !user.pinned) for (const ability of user.abilities) {
+        if (!dex.abilities.get(ability).onSourceModifyAccuracy) continue;
+        for (const base of bases) {
+          if (base.sets[user.s][user.i].ability === ability) continue;
+          await attempt(base, user, { ability });
+          if (further()) return made;
         }
       }
       // Or the one it missed has what makes others miss (Bright Powder).
-      const { dex } = validator, at = standing(diff, turns, slots), dodges = effect => effect.onModifyAccuracy;
       const spread = reached(got).filter(place => place && !reached(want).includes(place)).map(place => at.get(place));
       for (const slot of new Set(spread.length ? spread : [slots.find(x => x.side === identSide(want[4] || '') && x.name === identName(want[4] || ''))])) {
         const set = slot && !slot.pinned && best.sets[slot.s][slot.i];
@@ -5286,11 +5305,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           dex.items.all().find(item => dodges(item) && canHold(validator, set, item));
         const abilities = slot.abilities.filter(ability => ability !== set.ability && dodges(dex.abilities.get(ability)));
         for (const patch of [...abilities.map(ability => ({ ability })), ...item ? [{ item: item.name }] : []]) {
-          const trial = !done() && await test(replace(best.sets, slot, patch), best);
-          if (!trial) continue;
-          if (better(trial.score, next.score)) next = trial;
+          await attempt(best, slot, patch);
           if (further()) return made;
-          if (readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] });
         }
       }
       return made;
