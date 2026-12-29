@@ -2798,7 +2798,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const returning = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] &&
       turns[diff.turn].slice(0, diff.index).some(line => line.startsWith('|switch|' + want[2] + '|'));
     const earlierHit = (returning || order === 'repair') && best.score[2] >= -2 && best.score[2] < 0;
-    if (options.maxTrials == null && diff.turn > 1 && (earlierHit || announcement(want[1]) !== announcement(got[1]))) {
+    // A lock ending early can hide a second mismatch at the very
+    // same line, such as a guessed recovery item on the target.
+    const earlyFatigue = got.includes('[fatigue]') && !want.includes('[fatigue]');
+    if (diff.turn > 1 && (earlyFatigue || options.maxTrials == null && (earlierHit || announcement(want[1]) !== announcement(got[1])))) {
       const guesses = earlierHit ? earlierHitPins(best.built, diff.turn, want[2]) : priorDraws(best.built, diff.turn);
       for (const pins of guesses) {
         if (done()) break;
@@ -2825,7 +2828,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }
           }
         }
-        if (trial && better(trial.score, best.score)) {
+        if (trial && (better(trial.score, best.score) ||
+            earlyFatigue && level(trial.score, best.score) && !difference(trial).actual?.endsWith('|[fatigue]'))) {
           best = trial;
           continue search;
         }
