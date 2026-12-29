@@ -6646,7 +6646,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           // simulator was already given. A direct item lookup or any
           // other callback still brings this assignment into the table.
           if (forPrepared?.fixedCrit && name === 'onModifyCritRatio' && meta?.pureRatio) {
-            discount?.();
+            discount?.add(id);
             count('EV isolated ratio listeners skipped');
             return 0;
           }
@@ -6658,7 +6658,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             // order. Ask Showdown with both listeners on the same holder.
             const item = other && battle.resolvePriority({ effect: info.effect, effectHolder: p }, name);
             if (!other || (other.effectHolder === p && other.speed === item.speed && battle.comparePriority(other, item))) {
-              if (guard.field === 'category') discount?.();
+              if (guard.field === 'category') discount?.add(id);
               return 0;
             }
           }
@@ -6862,6 +6862,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const checkTypes = forPrepared?.canFit && (training || (ev && forPrepared.source));
     const pending = checkTypes && slots.some(s => s.kind === 'ability')
       ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
+    // Count items, not callback visits. The same item can be inert
+    // for several abilities but active for the last one.
+    const discounts = checkTypes && slots.map(s => s.kind === 'item' ? new Set() : null);
+    let priced = 0;
     const seen = new Set();
     hiddenSafe++;
     try {
@@ -6871,7 +6875,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (forPrepared?.canFit) {
           // Each larger product still includes every assignment visited.
           const legal = hasItemClause ? combos.filter(c => itemClauseOk(slots, c)) : combos;
-          if (!forPrepared.canFit(legal.length - seen.size)) return false;
+          let saved = 0;
+          if (discounts && discounts.some((d, k) => d && rel[k].size)) {
+            const full = rel.reduce((n, ids, k) => n * (1 + ids.size + (discounts[k]?.size || 0)), 1);
+            saved = full - combos.length - priced;
+            priced += saved;
+          }
+          if (!forPrepared.canFit(legal.length - seen.size, saved)) return false;
         }
         let grew = false;
         for (const combo of combos) {
@@ -6888,6 +6898,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (broad?.size && !broad.has(null) && forPrepared.reserve) {
             const all = new Map(types);
             all.delete('onBasePower');
+            all.delete('onModifyCritRatio');
             const sizes = slots.map(sl => 1 + sl.ids.filter(id => id && bearing(sl, id, looked, forPrepared, all)).length);
             if (sizes.some((n, k) => n > 1 && slots[k].kind === 'ability')) {
               forPrepared.reserve(sizes.reduce((a, b) => a * b, 1) - 1);
@@ -6899,7 +6910,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             if (combo[k] !== '') continue;
             for (const id of slots[k].ids) {
               if (!id || rel[k].has(id)) continue;
-              const b = bearing(slots[k], id, looked, forPrepared, types, forPrepared?.discount);
+              const b = bearing(slots[k], id, looked, forPrepared, types, discounts?.[k]);
               if (b === 2) {
                 // A later reading can try items with their real state from
                 // the start. Only a hint for partitioning: the original
@@ -6912,6 +6923,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                 return false;
               }
               if (b !== 1) continue;
+              discounts?.[k]?.delete(id);
               if (pending?.[k]) pending[k].add(id);
               else { rel[k].add(id); grew = true; }
             }
@@ -6920,7 +6932,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         if (!grew && pending) {
           for (const [k, items] of pending.entries()) {
             if (!items?.size) continue;
-            for (const id of items) rel[k].add(id);
+            for (const id of items) { rel[k].add(id); discounts[k].delete(id); }
             items.clear();
             grew = true;
           }
@@ -12977,13 +12989,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // or knockout shortcut the same input space is read in full on
     // every branch. Leave the budget for later hits if this table
     // already needs more than remains.
-    const canFit = (pending, pricing = false) => {
+    const canFit = (pending, saved) => {
       // Skipping inert listeners can make a large table fit by a
       // few branches. Charge that table separately so it cannot use
       // the last ordinary branches needed by a later, cheaper hit.
       // Discounts are a scheduling estimate only, never evidence.
-      if (!pricing && pending > 1 && pending <= budget.branches && pending <= forDiscount.branches &&
-          pending + budget.discount > budget.branches) budget = forDiscount;
+      if (saved > 0 && pending <= budget.branches && budget !== forDiscount) {
+        if (pending + budget.discount + saved > budget.branches) budget = forDiscount;
+        else budget.discount += saved;
+      }
       if (pending > budget.branches) count('EV preparations over the branch budget before a batch');
       else if (!knockout && !loss && !fixedDamage && pending * aggregate.size > budget.rows) {
         count('EV preparations over the row budget before a batch');
@@ -13088,15 +13102,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }, !ev && target.kn.known && (() => { if (!verifying && !hit.modifiedMove) budget = forMiss; }));
     if (!replay) return;
     const reserve = !ev && target.kn.known && !hit.modifiedMove && (size => {
-      if (!canFit(size, true)) budget = forTyped;
+      if (!canFit(size)) budget = forTyped;
     });
     // A table that needs the other listener to be checked used to
     // exhaust this allowance before touching any item rows. Preserve
     // it for later hits that needed only the move type.
     const listener = () => { if (budget === forTyped) budget = forListener; };
-    const discount = () => { budget.discount++; };
     const mode = { fixedCrit, source: (target.kn.known || fixedDamage) ? hit.source : null,
-      moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener, discount };
+      moveStreak: prep.moveStreak ?? 5, canFit, reserve, listener };
     const ask = assign => {
       replay(assign, true, 1);
       if (mode.source) for (const [slot, id] of assign) {
