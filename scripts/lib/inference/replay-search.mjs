@@ -5606,10 +5606,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const natures = options.sets[slot.s][slot.i].nature ? [set.nature] :
             [set.nature, ...dex.natures.all().filter(n => n.plus === stat).map(n => n.name)];
           const ask = () => getBestStat.call(probe, unboosted, unmodified);
-          for (const nature of natures) for (const part of [0, 1, 2, 3, 4]) {
+          // A previous order can have left the announced stat
+          // below what even full investment can rescue.
+          const current = this.set.ivs[stat];
+          const high = training.evs && current < training.ivCap ? training.ivsOf(set, stat).at(-1) : current;
+          const values = high > current ? [current, high] : [current];
+          for (const targetIV of values) for (const nature of natures) for (const part of [0, 1, 2, 3, 4]) {
             for (const rest of [set.evs, { ...set.evs, [now]: 0 }]) {
               const evs = invest(rest, stat, Math.max(rest[stat], Math.round(training.cap * part / 4)), training.budget, now);
-              const patch = { nature, evs }, next = { ...this.set, ...patch, ivs: { ...this.set.ivs } };
+              const patch = { nature, evs }, next = { ...this.set, ...patch, ivs: { ...this.set.ivs, [stat]: targetIV } };
               probe.storedStats = b.spreadModify(this.species.baseStats, next);
               const lowered = new Map();
               let rival = ask();
@@ -5623,7 +5628,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (rival !== stat) continue;
               // Keep as much of each IV and investment as the
               // comparison permits. Earlier hits can depend on both.
-              let changed = 0;
+              let changed = Number(targetIV !== current);
               for (const [s, spent] of lowered) {
                 for (const iv of training.ivsOf(set, s).toReversed()) {
                   if (iv > this.set.ivs[s]) continue;
