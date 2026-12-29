@@ -6281,14 +6281,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               // The comparison can be the line that failed. In that case
               // a hit can give way before the order does on a faster spread.
               const highest = read.turned?.first?.stat === 'spe' && read.turned.slot;
-              // Raising the defence here can force the same change on
-              // an earlier attacker that hit this target through it.
+              // Raising this defence can mean an earlier attacker also
+              // needs more power to reproduce its hit on the same target.
               const ranked = new Set();
-              if (hit) for (const other of read.hits) {
-                if (other !== hit && (!hurt || other.target !== hurt || other.against?.stat !== hit.against?.stat)) continue;
-                const raised = other.raises;
-                if (raised && read.ranks.some(rank => rank.slot === raised.slot && rank.first.stat === 'spe' &&
-                    rank.others.some(r => r.stat === raised.stat))) ranked.add(raised.slot);
+              if (hit) for (const rank of read.ranks) {
+                if (rank.slot && rank.first.stat === 'spe' && read.hits.some(h => h.raises?.slot === rank.slot &&
+                    (h === hit || hurt && h.target === hurt && h.against?.stat === hit.against?.stat) &&
+                    rank.others.some(r => r.stat === h.raises.stat))) ranked.add(rank.slot);
               }
               for (const { fast, slow: { slot } } of read.paces) {
                 if (hurt && fast.slot === hurt && slot?.items.length && !slot.pinned &&
