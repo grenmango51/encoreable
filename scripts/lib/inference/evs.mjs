@@ -1809,7 +1809,12 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
   return (hit, inputs, rowsForHit, held, afterSkippedBatch, ability) => {
     const target = byPokemon.get(hit.target);
     const faint = !context.suggest && hit.target.hp <= hit.real;
-    if (tainted() || !unchanged(target) || !(faint ? knockouts : remaining)) return;
+    if (tainted() || !(faint ? knockouts : remaining)) return;
+    // A changed target needs its own fresh HP display. priorHealth
+    // stops at the last change. Only use an exact known recipient
+    // whose announced forme also agrees with the simulator.
+    const changed = !unchanged(target);
+    if (changed && !(target.kn.known && target.exact && currentForme?.(target))) return;
     const axes = [];
     for (const { rec, stat } of inputs) {
       const p = rec.pokemon;
@@ -1838,6 +1843,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     const priorHP = priorHealth(context, target, i);
     if (!priorHP) return;
     const { before: previous, previous: previousAt } = priorHP;
+    if (changed && previous.token !== target.pokemon.hp + '/' + target.pokemon.maxhp) return;
     let current, lineAt;
     for (let j = i; j < view.length; j++) {
       const hp = hpLine(view[j].line);
