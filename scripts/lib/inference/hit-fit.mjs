@@ -538,7 +538,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // read from the HP between two of them.
       if (gift && last && from.now && !cutAt) line.gift = from;
       const giver = wished(log[line.at], stream.battle.dex)?.replace(/^(p\d).: /, '$1 '), lender = giver && latest.get(giver);
-      if (lender?.max && last && !cutAt) line.gift = { who: giver, max: lender.max };
+      if (lender?.max && last && !cutAt) {
+        line.gift = lender;
+        line.delayed = true;
+      }
       // A drain or recoil on a broken Substitute reads what was left.
       // A previous hit from this attacker can have given it the same
       // displayed recovery under another maximum. Try scaling the hit
@@ -772,7 +775,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && FULL.test(tokenOf(line));
         const between = changeRange(gained), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
-        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, gift.at && portions.get(gift.at - 1));
+        // A delayed gift uses the giver's maximum, even though
+        // the change on its own previous line was unrelated.
+        const portion = !entry.delayed && gift.at && portions.get(gift.at - 1);
+        const step = gift.amounts || raisedStep(healed?.raised, given, dealt, portion);
         if (gift.at) entry.transfer = gained ? step : max => -step(max);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained,
           given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
@@ -967,7 +973,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
-    for (const { who, at, turn, index, now, max, last, held, stay, step, shown, portion, meets, ofRest, equal } of lines) {
+    for (const { who, at, turn, index, now, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed } of lines) {
       const slot = holders.get(who);
       if (!slot || !max) continue;
       let chain = open.get(who);
@@ -977,7 +983,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         open.set(who, chain);
         if (body && hpAt(stream.battle, stream.battle.dex.species.get(body), set, set.evs.hp) === max) chains.push(chain);
       }
-      const by = now - (last?.now ?? now), some = Math.abs(by), hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
+      // Compare a recovery with the amount offered before Showdown
+      // capped it. A different maximum can leave room for all of it.
+      const by = now - (last?.now ?? now), some = by > 0 && now === max && healed ? healed.amount : Math.abs(by);
+      const hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
       chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0,
         ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });

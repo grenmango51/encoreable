@@ -119,6 +119,11 @@ function announced(lines) {
   let user, move, target;
   return lines.flatMap((line, i) => {
     if (line.startsWith('|move|')) [user, move, target] = line.split('|').slice(2);
+    // Before 651b6fa85 the warning also printed on turns 253 and
+    // 254, when the attack could still resolve two turns later.
+    if (line === '|-hint|In Gen 8+, Future attacks will never resolve when used on the 255th turn or later.' &&
+        move && Dex.moves.get(move).flags.futuremove && lines[i + 1] === `|-start|${user}|move: ${move}` &&
+        /^\|turn\|25[34]$/.test(lines.slice(0, i).findLast(l => l.startsWith('|turn|')))) return [];
     // Before f2b3d0412 the target announced its ability in place of
     // the immunity. A copied ability has its own source tags.
     if (line === `|-ability|${target}|Good as Gold` && user !== target &&
