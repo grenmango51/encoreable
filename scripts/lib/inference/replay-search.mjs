@@ -5581,6 +5581,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           if (better(trial.score, next.score)) next = trial;
           const moved = [`${slot.side}:${slot.i}:swap`, ...(item === set.item ? [] : [`${slot.side}:${slot.i}:item`])];
+          // Removing a lock can change the relative order of two
+          // earlier hidden actions. Keep the newly selectable move
+          // while trying equipment on the actor that must go first.
+          if (!further() && item !== set.item && trial.score[0] < d.turn) {
+            const prior = difference(trial), rival = actorsOf(prior)[0];
+            if (rival && !rival.pinned && prior.expected?.startsWith('|cant|') &&
+                await tryRival(model, { trial, moved, rival })) return true;
+          }
           if (!further()) await inPlace(model, { trial, moved });
           if (further()) return true;
           if (requestOf(trial)?.lowest <= place(move)) break;
