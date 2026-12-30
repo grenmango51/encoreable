@@ -26,4 +26,16 @@ export default async ({ played }) => {
 
   // A priority that reads HP cannot use the witness's exact health.
   assert.deepEqual((await read(play('Talonflame', 'Gale Wings', 'Tailwind'))).sort(), ['Flame Body', 'Gale Wings']);
+
+  // The full simulator lookup asks about Chlorophyll too. Its
+  // priorities must agree with the accelerated reader's default.
+  const previous = process.env.ENCOREABLE_VERIFY_ROWS;
+  try {
+    process.env.ENCOREABLE_VERIFY_ROWS = '1';
+    const kept = await read(play('Whimsicott', 'Prankster', 'Tailwind'));
+    assert(kept.includes('Prankster'));
+  } finally {
+    if (previous === undefined) delete process.env.ENCOREABLE_VERIFY_ROWS;
+    else process.env.ENCOREABLE_VERIFY_ROWS = previous;
+  }
 };
