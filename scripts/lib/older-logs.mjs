@@ -458,6 +458,18 @@ function waited(lines) {
           continue;
         }
       }
+      // Before 3db46c58e a drop on entry could wait until the
+      // next turn's first update. The cure now closes the entry.
+      if (entered && told[1] === `|-clearnegativeboost|${holder}|[silent]`) {
+        const turn = out.findLastIndex(l => l !== '|' && !l.startsWith('|t:|'));
+        if (out[turn]?.startsWith('|turn|')) {
+          const entry = out.findLastIndex((l, k) => k < turn && NEXT_ACTION.test(l));
+          if (ENTERED.test(out[entry]) && out.slice(entry, turn).some(l => l.startsWith(`|-unboost|${holder}|`))) {
+            out.splice(turn, 0, ...told);
+            continue;
+          }
+        }
+      }
       // One picked up as the turn ended was used after the last of that, and is now a part of it.
       const ending = out.lastIndexOf('|upkeep');
       if (item === 'White Herb' && ending >= 0 && out.slice(ending + 1).every(line => line === '|')) out.splice(ending, 0, ...told);
