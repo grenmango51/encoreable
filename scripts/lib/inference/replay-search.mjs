@@ -2882,6 +2882,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const [, stopped, idle] = String(turns[d.turn][d.index - 1]).split('|');
     if (stopped === 'cant' && [want, got].some(p => p[1]?.startsWith('-') && p[2] === idle)) return true;
     if (want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && (!want[4] || missedChoice(d))) return true;
+    // A choice can still be queued after its user fainted.
+    if (failedOnlyIn(got, want) && turns[d.turn].slice(0, d.index).some(l => l.startsWith('|faint|'))) return true;
     if (!still.length && !silent) return false;
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
@@ -4758,6 +4760,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A failed move can omit the target whose ability it checked.
       // A side-wide callback can also check any active member.
       const move = validator.dex.moves.get(want[3]);
+      // A fainted Pokémon can still have a choice waiting in the
+      // queue. Its priority decides whether this move sees one left.
+      if ([move.onTry, move.onPrepareHit].some(fn => String(fn).includes('.queue.willAct('))) {
+        for (const line of turns[diff.turn].slice(0, diff.index)) {
+          if (!line.startsWith('|faint|')) continue;
+          const faint = line.split('|'), who = faint[2];
+          if (unsaid(diff.turn, who) && await tryPriority(best, shownBy(who), failedOnlyIn(got, want), faint)) return true;
+        }
+      }
       // A move that checks for an item can fail on an empty slot.
       // An exchange can require both slots empty.
       const exchange = /\.takeItem\(/.test(String(move.onHit));
@@ -5090,7 +5101,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const bare = !done() && await test(replace(best.sets, slot, { moves, item: '' }), best);
             if (!bare) continue;
             if (better(bare.score, next.score)) next = bare;
-            const fitted = !further() && readable(bare) && await solveHits(bare);
+            // Unlocking the target can expose a redirect on this
+            // turn or undo the order that required its old item.
+            if (!further() && level(bare.score, best.score) && await trySparing(bare)) return true;
+            const paced = !further() && bare.score[0] < diff.turn &&
+              await placed({ trial: bare, moved: [`${slot.side}:${slot.i}:item`] });
+            const start = paced?.trial || bare;
+            const fitted = !further() && readable(start) && await solveHits(start);
             if (fitted && !further()) await solveHolding(fitted);
             if (further()) return true;
           }
@@ -5297,7 +5314,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const same = got[1] === want[1] && got[2] === want[2] && (!hurt || from === tagsOf(d.expected).from);
       // A chosen move can reach its original target because the user
       // is immune to what would have drawn it away.
-      const redirected = differentTarget(want, got) && aimedMove(validator.dex, want[3]);
+      // A failure can hide the redirector's name altogether.
+      const hidden = failedOnlyIn(got, want) && want[4] && turns[d.turn].slice(0, d.index).some(l => {
+        const [, kind, , move] = l.split('|');
+        return kind === 'move' && validator.dex.moves.get(move).condition?.onFoeRedirectTarget;
+      });
+      const redirected = (differentTarget(want, got) || hidden) && aimedMove(validator.dex, want[3]);
       // A guessed item can cancel the ability announced on an immunity
       // line. Removing it can also upset an earlier order.
       const set = base.sets[slot.s][slot.i];
@@ -5632,11 +5654,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        // A healing item that fits here can change how much the
-        // same recipient got from a different opponent earlier.
-        if (trial && trial.score[0] < diff.turn && from === 'drain') {
+        // A healing item can affect more than one kind of recovery.
+        // Refit the earlier transfer and this heal under the same item.
+        if (trial && trial.score[0] < diff.turn) {
           const earlier = difference(trial).expected;
-          if (earlier?.startsWith('|-heal|') && tagsOf(earlier).from === from && shownBy(earlier.split('|')[2]) === slot) {
+          if (earlier?.startsWith('|-heal|') && shownBy(earlier.split('|')[2]) === slot) {
             if (await refitHeld([slot], item)) return true;
             continue;
           }
@@ -5803,7 +5825,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const held = target && best.sets[target.s][target.i];
       const alternatives = target && !target.pinned && mentionsFlinch(dex.abilities.get(held.ability)) ?
         target.abilities.filter(a => a !== held.ability) : [];
-      for (const slot of new Set(hitsBeforeEffect().map(move => shownBy(move[2])))) {
+      // A later flinch can have just one of these hits behind it.
+      // Prefer a change that can explain both, keeping the others.
+      const sources = [...new Set(hitsBeforeEffect().map(move => shownBy(move[2])))];
+      const alone = new Set();
+      if (sources.length > 1) for (let turn = diff.turn + 1; turn < turns.length; turn++) {
+        const index = turns[turn].indexOf(`|cant|${want[2]}|flinch`);
+        if (index < 0) continue;
+        const hits = hitsBeforeEffect(want[2], { turn, index });
+        if (hits.length === 1) alone.add(shownBy(hits[0][2]));
+      }
+      for (const slot of sources.sort((a, b) => alone.has(b) - alone.has(a))) {
         if (!slot || slot.pinned) continue;
         const set = best.sets[slot.s][slot.i];
         const patches = [...slot.items.length ? dex.items.all().filter(item => mentionsFlinch(item) && item.name !== set.item &&
