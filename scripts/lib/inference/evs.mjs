@@ -445,10 +445,39 @@ export function evSeeds(kn, evs, preferred, ivs) {
   return seeds.sort((a, b) => Number(b.nature === preferred) - Number(a.nature === preferred));
 }
 
+// IV classes can give the same EV vector many different witnesses.
+// Only the vector counter may share a bit for equal support on all six
+// stats. Keep every original row for the IV marginals, natures and sets.
+function vectorSupport() {
+  const ids = new Map(), keys = new Map();
+  return row => {
+    if (!ids.has(row)) {
+      const key = row ? String.fromCharCode(...Uint8Array.from(row, Boolean)) : '';
+      if (!keys.has(key)) keys.set(key, keys.size);
+      ids.set(row, keys.get(key));
+    }
+    return ids.get(row);
+  };
+}
+
+function indexVectors(profiles, limit) {
+  const support = vectorSupport(), vectors = new Map();
+  for (const p of profiles) {
+    const key = STAT_IDS.map(s => support(p.row[s])).join();
+    if (!vectors.has(key)) {
+      if (vectors.size === limit) return false;
+      vectors.set(key, vectors.size);
+    }
+    p.vector = vectors.get(key);
+  }
+  return true;
+}
+
 // For each value, the bit set names the profiles that can still afford
 // it when the other five stats take their least expensive allowed EVs.
-function evDomains(kn, counting = false) {
+function evDomains(kn, counting = false, limit = Infinity) {
   const profiles = profilesOf(kn);
+  if (counting && kn.ivClasses && profiles.length > ORIGIN_PROFILES && !indexVectors(profiles, limit)) return;
   const masks = statsWith(() => kn.axes ? Array(kn.cap + 1).fill(0n) : new Uint32Array(kn.cap + 1));
   const ivs = statsWith(() => 0);
   const link = !kn.axes && kn.link && linkedDomains(kn, profiles, masks, ivs);
@@ -478,11 +507,14 @@ function evDomains(kn, counting = false) {
 // row. Scan it once and toggle each profile only at range boundaries.
 // The most generous budget on the row gives its full marginal.
 function markProfiles(kn, profiles, stat, masks, ivs, affordable) {
-  const width = Math.ceil(profiles.length / 32);
+  const size = profiles[0]?.vector === undefined ? profiles.length :
+    profiles.reduce((n, p) => Math.max(n, p.vector + 1), 0);
+  const width = Math.ceil(size / 32);
   if (!width) return;
   const changes = new Uint32Array((kn.cap + 1) * width);
   const rows = new Map();
-  for (const [i, { row, min, cost }] of profiles.entries()) {
+  for (const [index, { row, min, cost, vector }] of profiles.entries()) {
+    const i = vector ?? index;
     const mine = row[stat];
     if (!rows.has(mine)) {
       const ranges = [];
@@ -672,15 +704,7 @@ function evCount(kn, { profiles, masks, link }) {
     // differ, and are still counted separately by evSets. The profiles
     // of one HP walk already share all their remaining rows.
     const remaining = STAT_IDS.filter(s => s !== 'hp' && !byHP.has(s));
-    const groups = new Map(), ids = new Map(), keys = new Map();
-    const support = row => {
-      if (!ids.has(row)) {
-        const key = row ? String.fromCharCode(...Uint8Array.from(row, Boolean)) : '';
-        if (!keys.has(key)) keys.set(key, keys.size);
-        ids.set(row, keys.get(key));
-      }
-      return ids.get(row);
-    };
+    const groups = new Map(), support = vectorSupport();
     for (let i = 0, end; i < profiles.length; i = end) {
       const { names, row } = profiles[i];
       for (end = i + 1; end < profiles.length && profiles[end].names === names; end++);
@@ -2389,7 +2413,10 @@ function commonEquipment(axes, omitted, rec, kind) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(id);
   }
-  if (groups.size < 2 || groups.size > 24) return;
+  if (!groups.size || groups.size > 24) return;
+  // Even a single remaining class can tighten a defence at a given
+  // maximum. The earlier HP path included the now excluded classes.
+  if (groups.size === 1 && (!omitted.size || !stats.some(a => a.links))) return;
   const fits = affordableEquipment(axes, rec.kn);
   const lost = [...groups].filter(([, ids]) => !fits(ids[0]));
   if (lost.length === groups.size || lost.some(([, ids]) => ids.includes(toID(rec.pokemon.set[kind])))) return;
@@ -3240,12 +3267,23 @@ function transferLinks(transfer, masks) {
 
 const ORIGIN_PROFILES = 320;
 
+// Try the populated product before forgetting origins. Bound the scratch
+// join by one EV pair table, then charge each distinct vector profile
+// and the state bound for spending all but the last stat as before.
+function fitsVectors(joint, profiles, size, budget) {
+  if (size * profiles.length > (joint.cap + 1) ** 2) return false;
+  const domains = evDomains(joint, true, budget);
+  if (!domains) return false;
+  const sizes = STAT_IDS.map(s => new Set(domains.masks[s]).size).sort((a, b) => a - b);
+  return sizes.slice(0, -1).reduce((a, b) => a * b, 1) <= 16_000;
+}
+
 // A wide reading cannot afford one product per distinct set of
 // partners. Group the nonmaximal IVs, giving each the union of the
 // answers for its group. The ordinary origins keep their own masks.
 // Choose the finest partition that fits the existing profile budget.
 function fitTransferLinks(joint, profiles, transfer) {
-  if (profiles.length > ORIGIN_PROFILES) return;
+  if (profiles.length * ivProducts(joint).length > (joint.cap + 1) ** 2) return;
   const links = transferLinks(transfer, joint.ivTransfer);
   if (!links.length || profiles.length <= 24) return links;
   const budget = ORIGIN_PROFILES * ivProducts(joint).length;
@@ -3261,7 +3299,9 @@ function fitTransferLinks(joint, profiles, transfer) {
       }
       return [i, j, wider];
     });
-    if (ivProducts({ ...joint, ivTransferLinks: groups }).length * profiles.length <= budget) return groups;
+    const test = { ...joint, ivTransferLinks: groups };
+    const width = ivProducts(test).length;
+    if (width * profiles.length <= budget || fitsVectors(test, profiles, width, budget)) return groups;
   }
 }
 
@@ -3271,20 +3311,18 @@ function fitTransferLinks(joint, profiles, transfer) {
 // Prefer forgetting a stat whose maximal IV is already possible
 // on most rows. This changes only which exclusions we forgo.
 function fitOrigins(joint, profiles) {
-  const budget = ORIGIN_PROFILES * ivProducts(joint).length;
+  const size = ivProducts(joint).length, budget = ORIGIN_PROFILES * size;
   if (profiles.length > budget) return false;
+  if (fitsVectors(joint, profiles, size, budget)) return true;
   const order = STAT_IDS.map((s, j) => ({
     j, free: profiles.filter(({ row }) => !row[s] || row[s].some(m => m & joint.ivClassMask)).length,
   })).sort((a, b) => b.free - a.free);
   for (const { j } of order) {
     joint.ivClasses = [...new Set(joint.ivClasses.flatMap(n => [n, n ^ bit(j)]))];
     if (joint.ivClasses.length === (1 << STAT_IDS.length)) return false;
-    if (profiles.length * ivProducts(joint).length > budget) continue;
-    // evCount can keep a separate state for every combination
-    // up to the last stat. Check that bound before committing.
-    const { masks } = evDomains(joint, true);
-    const sizes = STAT_IDS.map(s => new Set(masks[s]).size).sort((a, b) => a - b);
-    return sizes.slice(0, -1).reduce((a, b) => a * b, 1) <= 16_000;
+    const width = ivProducts(joint).length;
+    if (profiles.length * width > budget) continue;
+    return fitsVectors(joint, profiles, width, budget);
   }
   return false;
 }

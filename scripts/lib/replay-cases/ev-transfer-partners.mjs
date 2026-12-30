@@ -8,9 +8,9 @@ import { legalSet } from '../replay-teams.mjs';
 const { TeamValidator } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
-  // The damage reading has enough different HP and Defence profiles
-  // to make the full transfer product too large. Its attacks never
-  // enter the hit, so compare every pair against the set validator.
+  // Many HP and Defence profiles share EV support. Counting them
+  // separately used to force groups of adjacent transfer IVs. Neither
+  // attack enters the hit, so check every pair against the validator.
   const play = ivs => played('gen9ou', [
     [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Body Slam'] }],
     [{ species: 'Zapdos', ability: 'Pressure', moves: ['Agility'], ivs }],
@@ -27,7 +27,10 @@ export default async ({ played }) => {
   let matched = 0;
   for (let atk = 0; atk <= 31; atk++) for (let spa = 0; spa <= 31; spa++) {
     const ivs = { ...base, atk, spa };
-    if (!legalSet(validator, { ...set, ivs })) continue;
+    if (!legalSet(validator, { ...set, ivs })) {
+      assert(!target.contains(set.evs, set.nature, ivs), JSON.stringify(ivs));
+      continue;
+    }
     assert(verifiedReplay(game.observed, play(ivs).observed).match);
     assert(target.contains(set.evs, set.nature, ivs), JSON.stringify(ivs));
     matched++;

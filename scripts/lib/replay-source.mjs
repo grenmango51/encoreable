@@ -1770,18 +1770,25 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (h) lost.set(key, h);
     return h;
   };
-  // Whether a move takes the item of its user without a line (Natural Gift): Showdown's own
-  // callback is asked with every item.
+  // Which items the move can spend without a line. Keep the
+  // variants that Showdown's callback makes with each one.
   const spending = new Map();
   const spends = (move) => {
     if (!spending.has(move.id)) {
-      spending.set(move.id, Boolean(move.onPrepareHit) && dex.items.all().some((item) => {
+      const items = [];
+      if (move.onPrepareHit) for (const item of dex.items.all()) {
         let spent = false, told = false;
         const user = { ignoringItem: () => false, getItem: () => item, setItem: (id) => { spent = !id; } };
         const battle = { dex, debug() {}, runEvent() {}, add: () => { told = true; } };
-        try { move.onPrepareHit.call(battle, {}, user, { ...move }); } catch { return false; }
-        return spent && !told;
-      }));
+        const used = { ...move };
+        try { move.onPrepareHit.call(battle, {}, user, used); } catch { continue; }
+        if (!spent || told) continue;
+        // The type and power only order guesses. A failed type
+        // read must not undo the observed loss of the item.
+        try { move.onModifyType?.call(battle, used, user); } catch {}
+        items.push({ name: item.name, type: used.type, basePower: used.basePower });
+      }
+      spending.set(move.id, items);
     }
     return spending.get(move.id);
   };
@@ -2086,10 +2093,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (kind === 'move') {
       lastMover = sKey;
       lastMove = p[3];
-      if (sKey && tags.notarget === undefined && spends(dex.moves.get(p[3]))) {
+      const spent = sKey && tags.notarget === undefined && spends(dex.moves.get(p[3]));
+      if (spent?.length) {
         // One that failed may have failed before or after it took the item.
-        if (tags.still === undefined) loseItem(sKey);
-        else if (holding(sKey)) holding(sKey).maybeSpent = true;
+        if (tags.still === undefined) {
+          const owner = monOf(loseItem(sKey)?.origin);
+          if (owner && standIn) owner.spent = { name: p[3], items: spent };
+        } else if (holding(sKey)) holding(sKey).maybeSpent = true;
       }
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
@@ -2407,6 +2417,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       teraType: mon.teraType ? 'read' : 'assumed',
       ...(expandedFormat(formatid) && {
         shownMoves: mon.moves.slice(), entered: !!mon.name,
+        ...(mon.spent && { spent: mon.spent }),
         ...(mon.acquired && { acquired: [...mon.acquired] }),
         ...(mon.species.endsWith('-*') && {
           maskedForm: mon.species, species: 'assumed', ability: mon.ability ? 'read' : 'assumed',
