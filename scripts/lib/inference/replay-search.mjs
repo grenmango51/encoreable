@@ -5142,7 +5142,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Sparing the second recipient can expose the two actions in
         // the wrong order without advancing the matched line at all.
         if ((better(base.score, trial.score) || before.length && level(base.score, trial.score)) &&
-            actorsOf(difference(trial)).includes(by)) {
+            (actorsOf(difference(trial)).includes(by) || arriving(difference(trial)))) {
           const paced = await placed({ trial, moved: [`${by.side}:${by.i}:${Object.keys(patch)[0]}`] });
           if (further()) return true;
           if (paced) solved = await solveHits(paced.trial);
