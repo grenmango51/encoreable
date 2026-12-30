@@ -14659,9 +14659,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } else if (result && channelView(battle.log.slice(start), channel).length === 1) result();
       return out;
     };
-    // A public side condition tells on an item or ability both
-    // when it speaks and when it stays silent. An assignment needs
-    // one compatible entry HP. All other effects may vary freely.
+    // An announced side condition can identify an item or ability even
+    // when it did nothing on entry. Test the actual callback at every
+    // possible HP. One matching outcome keeps the entire assignment.
     const entryRows = [3200, 3200];
     function checkEntry(rec, handler, run) {
       const { effect, state: slot } = handler, p = rec.pokemon;
@@ -14675,8 +14675,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const start = battle.log.length;
       const tells = line => line === `|-activate|${p}|${announced.get(slot)}` ||
         line.startsWith(`|-damage|${p}|`) && line.split('|')[4] === '[from] ' + effect.name;
-      // Require a public entrance and a later turn boundary. Another
-      // ordering of the effects could have put the loss before this one.
+      // Only a later turn boundary confirms silence. Search from
+      // the public entrance in case the effects ran in another order.
       const last = view.findLast(e => e.at < start && (e.line.startsWith('|turn|') ||
         e.line.startsWith('|swap|') || e.line.startsWith(`|switch|${p}|`) || e.line.startsWith(`|drag|${p}|`)));
       if (!last || !/^\|(switch|drag)\|/.test(last.line)) return;
@@ -14695,6 +14695,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const keyOf = assign => assign.map(([, id]) => id).join('|');
       let drew, face;
       const ask = () => {
+        // withHidden resets the shared snapshot between assignments.
+        rowRun = { restore: null, depth: state.dry + 1 };
         for (const { hp, maxhp } of starts) {
           for (face of [false, true]) {
             if (!entryRows[budget]) uncertain();
@@ -14720,7 +14722,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           drew = true;
           return face;
         }));
-        watchState(slot, undo, uncertain, layers.get(slot) ? 'layers' : undefined);
+        watchState(slot, undo, uncertain, layers.has(slot) && layers.get(slot) === slot.layers ? 'layers' : undefined);
         checkingEntry = true;
         const alts = hiddenAlternatives(ask, slots, (assign, fn) => {
           results.set(keyOf(assign), withHidden(assign, fn));
@@ -14730,7 +14732,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         for (const candidate of own) {
           const index = slots.indexOf(candidate);
           const asked = new Set(alts.map(a => a[index][1]));
-          const kept = new Set(alts.filter(a => !results.get(keyOf(a))).map(a => a[index][1]));
+          const kept = new Set(alts.filter(a => results.get(keyOf(a)) !== true).map(a => a[index][1]));
           const rejected = candidate.ids.filter(id => !kept.has(asked.has(id) ? id : ''));
           if (rejected.includes(toID(p.set[candidate.kind]))) return;
           if (rejected.length) cuts.push([candidate, rejected]);
