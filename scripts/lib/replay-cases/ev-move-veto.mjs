@@ -14,8 +14,9 @@ export default async ({ played, searchReplay }) => {
     assert(result.complete);
     assert.deepEqual(result.warnings, []);
     const [set] = game.sets[1];
-    assert(result.pokemon.find(p => p.id === 'p2:0').contains(set.evs, set.nature, set.ivs));
-    return result.equipment.get('p2:0').items;
+    const mon = result.pokemon.find(p => p.id === 'p2:0');
+    assert(mon.contains(set.evs, set.nature, set.ivs));
+    return { mon, items: result.equipment.get('p2:0').items };
   };
   const wall = { species: 'Toxapex', ability: 'Regenerator', moves: ['Haze'], evs: { hp: 252, def: 252 } };
   const both = [['move 1', 'move 1'], ['move 1', 'move 2']];
@@ -25,7 +26,11 @@ export default async ({ played, searchReplay }) => {
   const attack = played('gen9ou', [[wall], [
     { species: 'Kingambit', ability: 'Defiant', moves: ['Iron Head', 'Swords Dance'], evs: { atk: 252 } },
   ]], lead, both, 1);
-  assert.deepEqual(await read(attack), ['']);
+  const attacker = await read(attack);
+  assert.deepEqual(attacker.items, ['']);
+  // This hit needs Choice Band at the bottom of the Attack range.
+  // A different item for the second move cannot rescue that spread.
+  assert(!attacker.mon.contains({ hp: 4, atk: 0 }, 'Modest', { atk: 0 }));
 
   // Suppression is hidden. Each of these alternative sets actually
   // plays both status moves despite the different request handlers.
@@ -34,7 +39,7 @@ export default async ({ played, searchReplay }) => {
   ]], lead, both, 1);
   const inactive = play('Iron Fist', '');
   for (const item of items.slice(1)) assert(verifiedReplay(inactive.observed, play('Klutz', item).observed).match);
-  assert.deepEqual(await read(inactive, ['Iron Fist', 'Klutz']), items);
+  assert.deepEqual((await read(inactive, ['Iron Fist', 'Klutz'])).items, items);
 
   // The first move itself disappears from its slot. A lock need
   // not persist until the next action even though nobody switched.
@@ -44,18 +49,23 @@ export default async ({ played, searchReplay }) => {
   ], lead, both, 1);
   const first = copy('');
   assert(verifiedReplay(first.observed, copy('Choice Band').observed).match);
-  assert((await read(first)).includes('Choice Band'));
+  assert((await read(first)).items.includes('Choice Band'));
 
   // The item was suppressed at the second request. At the third it
   // works again, but another Pokémon inserts an extra action which
   // the user never selected. Its move line has no source tag.
-  const again = item => played('gen9doublesou', [
-    [wall, { species: 'Slowbro', ability: 'Regenerator', moves: ['Calm Mind'] }],
+  const again = (item, flinch) => played('gen9doublesou', [
+    [wall, { species: 'Scizor', ability: 'Technician', moves: ['Swords Dance', 'Iron Head'] }],
     [{ species: 'Golurk', ability: 'Iron Fist', item, moves: ['Shadow Punch', 'Iron Defense'] },
       { species: 'Smeargle', ability: 'Own Tempo', moves: ['Magic Room', 'Instruct'], evs: { spe: 252 } }],
   ], ['team 12', 'team 12'], ['move 1 1, move 1', 'move 2, move 1', 'move 1 1, move 2 -1']
-    .map(choice => ['move 1, move 1', choice]), 1);
-  const forced = again('');
-  assert(verifiedReplay(forced.observed, again('Assault Vest').observed).match);
-  assert((await read(forced)).includes('Assault Vest'));
+    .map((choice, i) => [flinch && i === 2 ? 'move 1, move 2 1' : 'move 1, move 1', choice]), 1, '1,2,3,2');
+  // If the original action flinches, the inserted move is the only
+  // one this Pokémon shows on the turn.
+  for (const flinch of [true, false]) {
+    const forced = again('', flinch);
+    assert.equal(forced.observed.some(l => l.startsWith('|cant|p2a: Golurk|flinch')), flinch);
+    assert(verifiedReplay(forced.observed, again('Assault Vest', flinch).observed).match);
+    assert((await read(forced)).items.includes('Assault Vest'));
+  }
 };
