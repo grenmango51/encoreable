@@ -7542,7 +7542,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
+    const tryEarlierItems = async slot => {
+      if (!slot.items.length) return false;
+      reads ??= await inspectStats(best);
+      for (const id of reads.questions.get(`${slot.side}:${slot.i}`) || []) {
+        if (await tryChange(slot, { item: validator.dex.items.get(id).name })) return true;
+      }
+    };
     experiments: {
+      // A returning Pokémon can have needed its item to keep the
+      // ability Showdown checked when it left several turns ago.
+      const returning = ['switch', 'drag'].includes(want[1]) && want[1] === got[1] && want[2] === got[2] &&
+        Number.isFinite(best.score[2]) && shownBy(want[2]);
+      if (returning && !returning.pinned && validator.dex.abilities.get(best.sets[returning.s][returning.i].ability).onSwitchOut &&
+          await tryEarlierItems(returning)) break experiments;
       // An optional move can make Showdown lower an IV used on this
       // hit. Try the opening spread without that move before changing it.
       if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
@@ -8062,9 +8075,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // HP shown as one comes back is what it left with and what its ability gave it
       // on the way out (Regenerator).
       const returned = [];
-      if (chaining && ['switch', 'drag'].includes(want[1]) && want[1] === got[1] && want[2] === got[2] && Number.isFinite(best.score[2])) {
-        const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2])), model = new Battle({ formatid });
-        try { if (slot && !slot.pinned) returned.push(...await swaps(model, [slot])); } finally { model.destroy(); }
+      if (chaining && returning && !returning.pinned) {
+        const model = new Battle({ formatid });
+        try { returned.push(...await swaps(model, [returning])); } finally { model.destroy(); }
         if (further()) break experiments;
       }
       // Two effects of two Pokemon at the end of a turn or as they come in: nothing but who was faster.
@@ -8340,7 +8353,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (guided && await tryOrder(best)) break experiments;
       reads ??= await inspectStats(best);
-      const { equipment, questions } = reads;
+      const { equipment } = reads;
       // An item that matched an earlier hit can announce itself on the
       // very next line. Try other items with the same callbacks actually
       // consulted by Showdown before exploring unrelated holders.
@@ -8357,14 +8370,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if (!namesActor || field) {
-        for (const slot of slots) {
-          if (!slot.items.length) continue;
-          for (const id of questions.get(`${slot.side}:${slot.i}`) || []) {
-            if (await tryChange(slot, { item: validator.dex.items.get(id).name })) break experiments;
-          }
-        }
-      }
+      if (!namesActor || field) for (const slot of slots) if (await tryEarlierItems(slot)) break experiments;
       const extras = new Map(relevant.map(slot => [slot, slot.extraItems(equipment.get(`${slot.side}:${slot.i}`))]));
       const missedBy = missedHit(best, diff, turns, slots);
       // When changing either stat alone falls short, try both ends
