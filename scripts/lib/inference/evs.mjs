@@ -1085,13 +1085,13 @@ function readTypes({ battle, view, byIdent }) {
   return possibilities;
 }
 
-function applyTypes(possibilities, events) {
+function applyTypes(possibilities, events, summaries) {
   for (const [rec, { rows, turn, name }] of possibilities) {
     if (!rows.length || rows.length === (1 << STAT_IDS.length)) continue;
-    const { kn } = rec, before = evSummary(kn);
+    const { kn } = rec, before = lastSummary(kn, summaries);
     kn.ivClasses = rows.map(r => r.n);
     kn.axes ||= [];
-    events.push({ turn, what: `${rec.name}'s ${name} typing`, cuts: [cut(rec, before)] });
+    events.push({ turn, what: `${rec.name}'s ${name} typing`, cuts: [cut(rec, before, summaries)] });
   }
 }
 
@@ -2966,7 +2966,7 @@ function readTraining(context) {
       if (context.originalAbilities && abilityStats.size) {
         equipmentLinks(abilityStats, refusedAbilities, events, battle.turn, context.summaries, 'ability');
       }
-      if (typing) applyTypes(typing, events);
+      if (typing) applyTypes(typing, events, context.summaries);
     },
     result: () => ({ checks, events, refused, refusedAbilities, hiddenTaint: tainted(),
       item: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
