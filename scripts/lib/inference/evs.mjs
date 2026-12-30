@@ -1215,7 +1215,7 @@ function healthPath(chains, rec, maximum, previous, at, input, roll, maxima = ma
   // A callback between hits can carry each earlier loss to a new
   // exact HP. Publish the new endpoints only with its completed path.
   const pair = !input && rec.lastPair;
-  const ends = pair && pair.line === previous && pair.link.maximum === maximum ? new Map() : null;
+  const ends = pair?.ends && pair.line === previous && pair.link.maximum === maximum ? new Map() : null;
   const same = !input || prior?.axis?.space === input.space;
   const axis = input || prior?.axis;
   const next = new Map(), union = new Map();
@@ -1756,6 +1756,9 @@ function damageLinks() {
       note(i, j, row) {
         asked++;
         const pos = at(i, j);
+        // On a knockout the row already contains exactly the possible
+        // losses, capped at the HP the target could have had left.
+        if (faint) rolls[pos] = row;
         const earlier = before && old.rolls[pos];
         let support = 0n;
         // An unasked row has no history. A row without a matching
@@ -1809,8 +1812,8 @@ function damageLinks() {
           replies -= size;
           links.push({ maximum: hp, own: other, other: own, cells: back });
         };
-        target.lastPair = ends && { link, ends, rolls, line, restrict };
-        if (allowed && ends) restrict(line, allowed);
+        target.lastPair = { link, ends, rolls, line, restrict };
+        if (allowed) restrict(line, allowed);
       },
     };
   }
@@ -2077,6 +2080,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
     // some simulator roll fits, including rolls beyond the last HP.
     const starts = faint && [...losses.keys()];
     const enough = faint && Math.max(...starts);
+    const finishes = faint && new Map();
     // When every compatible HP pair needs the same loss, one matching
     // roll supports them all. Private trials still need the roll indices.
     const witness = faint ? n => n >= enough :
@@ -2097,8 +2101,9 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
         let row = ask(values, witness);
         if (!row?.length || row.some(n => !Number.isInteger(n) || n <= 0)) return;
         if (faint) {
-          const most = Math.max(...row);
-          row = starts.filter(hp => hp <= most);
+          const most = Math.min(enough, Math.max(...row));
+          if (!finishes.has(most)) finishes.set(most, starts.filter(hp => hp <= most));
+          row = finishes.get(most);
         }
         if (roll && (path || attacks)) roll.rows[i] = row;
         if (path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
