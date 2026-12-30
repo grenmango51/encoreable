@@ -143,9 +143,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (!bits.length && current && !current.steps) current.cuts.push(amount);
         return trunc(amount, ...bits);
       };
+      let offered;
       b.modify = function (value, ...by) {
         const made = modify.call(this, value, ...by);
         const apply = x => modify.call({ trunc }, x, ...by);
+        // A callback can modify its target's maximum just before it
+        // asks for a heal. Keep Showdown's rounding for other maxima.
+        offered = !current && this.event?.target?.maxhp === value ?
+          { event: this.event, at: this.log.length, made, apply } : null;
         // How effective a move is passes through here as well, by a factor of one.
         if (current?.steps && apply(4096) !== 4096) current.steps.push({ value, made, apply, rolled: current.roll !== undefined });
         // The same for the two stats themselves, the attacking one first.
@@ -313,6 +318,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             { share: amount / target.maxhp, fractional: !Number.isInteger(amount) } :
             times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
           clamped = null;
+          if (by === 'heal' && portion && offered && offered.event === this.event && target === this.event.target &&
+              offered.at === this.log.length && offered.made === amount) portion.offer = offered.apply;
+          offered = null;
           // Some give back a share of all that a move dealt, here with a single hit (Shell Bell).
           const { totalDamage } = this.activeMove || {}, dealt = totalDamage > 0 && amount > 0 ? hits.filter(x => x.used === this.activeMove && !x.behind) : [];
           if (portion && by === 'heal' && dealt.length === 1 && dealt[0].source === target && Object.values(this.effect || {}).some(fn => typeof fn === 'function' && /\.totalDamage\b/.test(String(fn)))) {
@@ -516,7 +524,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // and rounding of the simulator's move effect on each recipient.
         const fraction = heal?.fraction;
         const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
-        const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? undefined : portions.get(line.at - 1);
+        const portion = portions.get(line.at - 1);
+        const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? portion?.offer : portion;
         line.stay.steps.push(stepOf(max, clipped ? heal.amount : line.now - last.now, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
@@ -711,13 +720,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (own && seen?.shown && line.shown && !line.held && seen.who !== line.who &&
             seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
           line.equal = seen;
-          // A full bar fixes the user's HP at its maximum. The ordinary
-          // ratio fit already has that value, with no roll to reconsider.
-          if (!seen.held && seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
+          // A full bar needs no roll in the ratio fit. Keep the
+          // projection for other recipients of that same HP total.
+          if (!seen.held) line.copy = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
             room: max => wholes(line, max), amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
             return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
           } };
+          if (seen.shown[0] < 1) exact = line.copy;
         }
         const had = exact ? seen.shown : seen && behind(seen) || [other.hp / other.max, other.hp / other.max];
         // What it takes, or what it leaves where both are asked for, is the user's HP.
@@ -1102,9 +1112,9 @@ function shareStep(max, by, exact, near = false) {
 }
 
 // The same where something made more of that share once it was cut.
-function raisedStep(raised, max, by, ...rest) {
-  if (!raised) return shareStep(max, by, ...rest);
-  const step = shareStep(max, raised.value, ...rest);
+function raisedStep(raised, max, by, exact, near) {
+  const step = typeof exact === 'function' ? exact : shareStep(max, raised?.value ?? by, exact, near);
+  if (!raised) return step;
   return other => {
     const cut = step(other);
     return Array.isArray(cut) ? cut.map(raised.apply) : raised.apply(cut);
