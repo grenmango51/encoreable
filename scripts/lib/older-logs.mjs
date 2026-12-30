@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { HANDED_ON, dancedAlong, inTodaysWords } from './protocol.mjs';
 
-const { Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played. A server can run an older version than
@@ -494,6 +494,30 @@ function waited(lines) {
     out.push(lines[i]);
   }
   return [...out, ...used()];
+}
+
+// Before 7bb2fd186 an item and an ability reacting together on
+// one holder could run in either order. Ask today's comparator:
+// an item with its own priority can still come first.
+function simultaneousBoost(lines) {
+  if (!playedBefore(lines, SLOT_ORDER)) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const [, who, name] = /^\|-enditem\|([^|]+)\|([^|]+)(?:\|\[eat\]|\|\[of\] .*)?$/.exec(out[i]) || [];
+    if (!who) continue;
+    const at = from(out, i + 1, l => l.startsWith(`|-boost|${who}|`) && l.endsWith('|[from] item: ' + name));
+    const [, holder, boost] = /^\|-ability\|([^|]+)\|([^|]+)\|boost$/.exec(out[at]) || [];
+    if (holder !== who) continue;
+    const ability = Dex.abilities.get(boost), item = Dex.items.get(name);
+    const event = ['onAfterMoveSecondary', 'onAfterBoost'].find(key => ability[key] && item[key]);
+    if (!event) continue;
+    const order = effect => Battle.prototype.resolvePriority({ effect }, event);
+    if (Battle.prototype.comparePriority(order(ability), order(item)) >= 0) continue;
+    const end = from(out, at + 1, l => /^\|-(?:un)?boost\|[^|]+\|\w+\|\d+$/.test(l) && l.split('|')[2] === who);
+    if (end > at + 1) out.splice(i, 0, ...out.splice(at, end - at));
+    i = end - 1;
+  }
+  return out;
 }
 
 // An Air Balloon shows itself before Quark Drive and Protosynthesis start, since 29
@@ -1854,5 +1878,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
