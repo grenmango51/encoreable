@@ -5640,6 +5640,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
       const direct = want[1] === '-damage' && !tagsOf(diff.expected).from;
+      // Earlier targets can already require this much power. If
+      // the next one spent its bulk on Speed to beat the attacker,
+      // try slowing the attacker and refit the hits together.
+      if (direct && turns[diff.turn][diff.index - 1]?.startsWith('|-damage|') && parseFloat(want[3]) > parseFloat(got[3])) {
+        const read = await hitsOf(best, diff);
+        const hit = read.hits.find(h => h.key === `${diff.turn}|${diff.index}`), user = hit?.raises?.slot, target = hit?.target;
+        if (user?.items.length && !user.pinned && target && !target.pinned && best.sets[target.s][target.i].evs.spe &&
+            read.paces.some(p => p.fast.slot === target && p.slow.slot === user)) {
+          for (const [, item] of paceChanges(user, -1, best.sets)) {
+            if (done() || await refitHeld([user], item, { steps: 6000 })) return true;
+          }
+        }
+      }
       const component = direct ? null : connectedHistory(await hitsOf(best, diff));
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
