@@ -31,6 +31,27 @@ export default async ({ played, searchReplay }) => {
       assert(both[2 * side].contains(set.evs, set.nature, set.ivs ?? {}));
     }
   }
+  // The earlier drain links the two maxima. The later special hit
+  // therefore limits which HP and Special Attack inputs go together
+  // on Breloom, even though only Dondozo takes damage.
+  const follow = (hp, other) => played('gen9doublesou', [
+    [{ level: 60, species: 'Breloom', ability: 'Technician', moves: ['Substitute', 'Drain Punch', 'Energy Ball'],
+       item: 'Leftovers', nature: 'Modest', evs: { hp, spa: 252 } },
+     { level: 60, species: 'Dusclops', ability: 'Pressure', moves: ['Calm Mind'] }],
+    [{ level: 60, species: 'Dondozo', ability: 'Unaware', moves: ['Curse'], item: 'Leftovers',
+       nature: 'Naive', ivs: { spd: 0 }, evs: { hp: other } },
+     { level: 60, species: 'Slowking', ability: 'Own Tempo', moves: ['Calm Mind'] }],
+  ], ['team 12', 'team 12'], [['move 1, move 1', 'move 1, move 1'], ['move 2 1, move 1', 'move 1, move 1'],
+    ['move 3 1, move 1', 'move 1, move 1']], 0);
+  const later = follow(124, 120), linked = await read(later, [false, false]);
+  assert(!linked[0].contains({ hp: 92, spa: 128 }, 'Modest', {}));
+  for (const sample of [later, follow(92, 116), follow(60, 128)]) {
+    assert.deepEqual(battleLines(sample.observed), battleLines(later.observed));
+    for (const s of [0, 1]) {
+      const [set] = sample.sets[s];
+      assert(linked[2 * s].contains(set.evs, set.nature, set.ivs ?? {}));
+    }
+  }
   // Later hits on Dondozo restrict the attacker's maximum through
   // the earlier drain or recoil, even from the spectator's screen.
   for (const [species, ability, move, count] of [
