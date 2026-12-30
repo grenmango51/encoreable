@@ -5126,7 +5126,12 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     const previous = blamed && run.steer.get(blamed.i).previous;
     if (previous !== undefined) order = [...order.filter(d => d.i === previous), ...order.filter(d => d.i !== previous)];
     single: for (const draw of order) {
-      if ((subs[draw.i] !== undefined && draw.i !== previous) || !reach(draw)) continue;
+      // A pair can suppress one effect and expose another. If the
+      // endpoint tried for the last die only matched more fields,
+      // try its interior faces before giving up on the pair.
+      const endpoint = fieldTrial && commits.length > fieldTrial.at + 1 && commits.at(-1).i === draw.i &&
+        !draw.chance && draw.hi - draw.lo + 1 > ROLLS;
+      if ((subs[draw.i] !== undefined && draw.i !== previous && !endpoint) || !reach(draw)) continue;
       const same = v => run.steer?.get(draw.i)?.groups.get(v) || [v];
 
       let best = score;
