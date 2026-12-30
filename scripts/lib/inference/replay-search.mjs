@@ -5216,6 +5216,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // guessed healing item that fit the earlier transfers.
       if (want[1] === '-sethp' && got[1] === '-sethp' && Number.isFinite(best.score[2])) {
         const pair = splitOff(best, diff, turns, channel);
+        // A shared total can need changes on both sides, including
+        // earlier attacks that still have to fit one HP history.
+        if (pair && readable(best)) {
+          await solveHits(best, [[false, true], [true, true]]);
+          if (further() || done()) return true;
+        }
         for (const name of pair?.times.keys() || []) {
           const slot = shownBy(name);
           if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
