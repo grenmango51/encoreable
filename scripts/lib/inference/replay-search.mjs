@@ -5222,7 +5222,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Ask about the items checked there before a guess hides that check.
       const activated = got[1] === '-activate' && got[3]?.startsWith('move: ') && got[3] !== want[3];
       if (!slot || slot.pinned || before.includes(id)) return false;
-      const effect = got[1] === 'cant' ? got[3] === 'flinch' : possibleSecondary(got, d);
+      // On a stopped action [from] names what called the move.
+      // An earlier hit can still have caused the flinch.
+      const effect = got[1] === 'cant' ? got[3] === 'flinch' : !from && possibleSecondary(got, d);
       // A prevented weather loss can leave another loss on the same
       // holder, even with exactly the same displayed HP.
       const same = got[1] === want[1] && got[2] === want[2] && (!hurt || from === tagsOf(d.expected).from);
@@ -5234,7 +5236,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const set = base.sets[slot.s][slot.i];
       const immune = want[1] === '-immune' && want[2] === got[2] && got[1] === '-damage' &&
         tagsOf(d.expected).from === `ability: ${set.ability}` && set.item;
-      if (!activated && !redirected && !immune && (!hurt && (from || !effect) || same)) return false;
+      if (!activated && !redirected && !immune && (!hurt && !effect || same)) return false;
       // The replay shows the same effect on this entrant a little later.
       // Let the order search place it instead of hiding it with an item.
       if (arriving(d)) {
