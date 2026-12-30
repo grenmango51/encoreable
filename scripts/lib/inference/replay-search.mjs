@@ -5081,7 +5081,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const bare = !done() && await test(replace(best.sets, slot, { moves, item: '' }), best);
             if (!bare) continue;
             if (better(bare.score, next.score)) next = bare;
-            const fitted = !further() && readable(bare) && await solveHits(bare);
+            // Unlocking the target can expose a redirect on this
+            // turn or undo the order that required its old item.
+            if (!further() && level(bare.score, best.score) && await trySparing(bare)) return true;
+            const paced = !further() && bare.score[0] < diff.turn &&
+              await placed({ trial: bare, moved: [`${slot.side}:${slot.i}:item`] });
+            const start = paced?.trial || bare;
+            const fitted = !further() && readable(start) && await solveHits(start);
             if (fitted && !further()) await solveHolding(fitted);
             if (further()) return true;
           }
@@ -5288,7 +5294,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const same = got[1] === want[1] && got[2] === want[2] && (!hurt || from === tagsOf(d.expected).from);
       // A chosen move can reach its original target because the user
       // is immune to what would have drawn it away.
-      const redirected = differentTarget(want, got) && aimedMove(validator.dex, want[3]);
+      // A failure can hide the redirector's name altogether.
+      const hidden = failedOnlyIn(got, want) && want[4] && turns[d.turn].slice(0, d.index).some(l => {
+        const [, kind, , move] = l.split('|');
+        return kind === 'move' && validator.dex.moves.get(move).condition?.onFoeRedirectTarget;
+      });
+      const redirected = (differentTarget(want, got) || hidden) && aimedMove(validator.dex, want[3]);
       // A guessed item can cancel the ability announced on an immunity
       // line. Removing it can also upset an earlier order.
       const set = base.sets[slot.s][slot.i];
