@@ -277,6 +277,7 @@ const MAXHP_CHECK_RE = /\.maxhp\b/;
 const HEAL_CALL_RE = /\bheal\s*\(/;
 const PURE_RATIO_RE = /^\s*onModifyCritRatio\s*\(\s*(\w+)\s*\)\s*\{\s*return\s+\1\s*\+\s*\d+\s*;?\s*\}$/;
 const ANNOUNCED_PRIO_RE = /^onFractionalPriority\(\w+,\s*(\w+),[^)]*\)\s*\{([^{}]*)\{\s*if\s*\(\1\.eatItem\(\)\)\s*\{\s*this\.add\(["']-activate["'],\s*\1,[^;]*\);\s*return\s+[\d.]+;?\s*\}\s*\}\s*\}$/;
+const PURE_LOCK_AFTER_RE = /^onAfterMove\((\w+)\)\s*\{\s*\1\.addVolatile\(['"]([^'"]+)['"]\);\s*\}$/;
 const PURE_LOCK_MODIFY_RE = /^\s*onModifyMove\s*\([^)]*\)\s*\{\s*\w+\.addVolatile\(\s*['"]([^'"]+)['"]\s*\)\s*;?\s*\}$/;
 const PURE_BEFORE_VETO_RE = /\b(?:chainModify|modify|damage|heal|boost|sethp|setStatus|addVolatile|random|randomChance)\b|\bmove\.\w+\s*=/;
 // Recognize a single constant modifier guarded only by the holder's
@@ -7520,7 +7521,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // A holder can reveal a lock even if changing its item in the
   // whole replay makes an earlier hit diverge. Ask the item to
   // install its condition on a shown move, then ask the condition
-  // whether the next shown move could pass BeforeMove.
+  // whether the next shown move was offered for selection.
   const rejectLock = training?.rejectLock || (moveVetoes && !ev && !lenient && prefix.verifiedAll &&
     !disguiseCandidates?.size && ((rec, item) => {
       if (!moveVetoes.has(rec.id)) moveVetoes.set(rec.id, new Set());
@@ -7549,9 +7550,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       for (const id of slot.ids) {
         const item = battle.dex.items.get(id);
         const key = item.onModifyMove && getFnMeta(item.onModifyMove).pureLockCond;
-        const condition = key && battle.dex.conditions.get(key);
-        if (condition?.onBeforeMove && !condition.duration && isPureBeforeMoveVeto(condition)) {
-          locks.push({ id, item, condition });
+        const after = item.onAfterMove && PURE_LOCK_AFTER_RE.exec(String(item.onAfterMove))?.[2];
+        const condition = (key || after) && battle.dex.conditions.get(key || after);
+        if (condition?.onDisableMove && !condition.duration) {
+          locks.push({ item, condition, event: key ? 'ModifyMove' : 'AfterMove' });
         }
       }
       // The pinned item handler iterates slots independently. Don't
@@ -7570,30 +7572,60 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       choices.set(p, { slot, locks, disabling, original });
     }
     if (!choices.size) return;
+    function remember(offer, action, kind, p, target, move) {
+      // Only the two item callbacks which install a condition without
+      // any other work. Ask at their actual event, before the next request.
+      if (!shown(p, 1) || !move || action?.pokemon !== p || action.move?.id !== move.id ||
+          p.lastMove?.id !== move.id || !offer.original()) return;
+      if (kind === 'AfterMove' && action !== active.get(p)?.shown) return;
+      const locks = [];
+      for (const { item, condition, event } of offer.locks) {
+        if (event !== kind || ownReadItem(p) === item.id) continue;
+        const state = independent(() => guarded(() => withHidden([[offer.slot, item.id]], () => {
+          if (p.ignoringItem() || p.volatiles[condition.id]) return;
+          singleEvent.call(battle, event, item, p.itemState, p, target, move, kind === 'ModifyMove' ? move : undefined);
+          const lock = p.volatiles[condition.id];
+          if (lock?.move === move.id && !lock.duration) return { id: condition.id, target: p, move: lock.move, sourceEffect: item };
+        })), null);
+        if (state) locks.push({ item, effect: condition, state });
+      }
+      if (locks.length || kind === 'ModifyMove') active.set(p, {
+        turn: battle.turn, state: p.itemState, action, move: move.id, locks, shown: kind === 'AfterMove' && action,
+        stay: p.volatiles, moves: p.moveSlots, ids: p.moveSlots.map(s => s.id),
+      });
+    }
     // Ask at the actual request. A suppression can end before the
     // action, or start after the player was asked to choose.
     const requests = new WeakMap(), event = battle.runEvent;
     battle.runEvent = function (kind, p, ...args) {
-      const offer = !state.dry && !state.ended && (kind === 'DisableMove' || kind === 'OverrideAction') && choices.get(p);
-      if (offer && offer.disabling.length) {
-        if (kind === 'DisableMove') {
+      const offer = !state.dry && !state.ended && choices.get(p);
+      if (offer) {
+        if (kind === 'ModifyMove' || kind === 'AfterMove') {
+          remember(offer, current, kind, p, args[0], args[1]);
+        } else if (kind === 'DisableMove') {
           requests.delete(p);
-          if (p.isActive && shown(p) && offer.original() &&
+          const prior = active.get(p);
+          active.delete(p);
+          const tests = offer.disabling.map(item => ({ item, effect: item, state: p.itemState }));
+          // Switching replaces volatiles. A changed moveset can end a
+          // lock even though its holder stayed on the field.
+          if (prior?.shown && prior.turn + 1 === battle.turn && prior.state === p.itemState &&
+              prior.stay === p.volatiles && p.hasMove(prior.move) && prior.moves === p.moveSlots &&
+              prior.ids.every((id, i) => p.moveSlots[i]?.id === id)) tests.push(...prior.locks);
+          if (tests.length && p.isActive && shown(p) && offer.original() &&
               !battle.findEventHandlers(p, 'LockMove').length && !battle.findEventHandlers(p, 'SemiLockMove').length) {
             const denied = new Map();
-            for (const item of offer.disabling) {
+            for (const { item, effect, state } of tests) {
               if (ownReadItem(p) === item.id) continue;
               const ids = independent(() => guarded(() => withHidden([[offer.slot, item.id]], () => {
-                // The handler itself is fixed. Lookups made inside it
-                // still need the usual equipment check.
-                singleEvent.call(battle, 'DisableMove', item, p.itemState, p);
+                singleEvent.call(battle, 'DisableMove', effect, state, p);
                 return p.moveSlots.filter(m => m.disabled === true && m.disabledSource === item.name).map(m => m.id);
               })), null);
               if (ids?.length) denied.set(item.id, ids);
             }
             if (denied.size) requests.set(p, { turn: battle.turn, state: p.itemState, moves: p.moveSlots, denied });
           }
-        } else {
+        } else if (kind === 'OverrideAction') {
           const request = requests.get(p);
           if (request && request.turn === battle.turn && !battle.findEventHandlers(p, kind, args[0]).length) {
             request.move = args[1]?.id;
@@ -7620,47 +7652,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     battle.addMove = function (kind, p, name, ...rest) {
       const offer = !state.dry && !state.ended && kind === 'move' && choices.get(p);
       if (offer && battle.log.length < prefix.cutoffAt) {
-        const { slot, locks } = offer;
         const move = battle.activeMove;
         const displayed = shown(p);
-        const prior = active.get(p);
-        active.delete(p);
         if (move && current?.pokemon === p && current.move?.id === move.id && !current.sourceEffect &&
             !move.isZ && !move.isMax && !move.isExternal && !move.sourceEffect && !move.hasBounced &&
             !move.callsMove && p.hasMove(move.id) && p.lastMove?.id === move.id && offer.original() &&
             displayed?.at === battle.log.length && displayed.name === name && battle.dex.moves.get(name).id === move.id) {
           const req = requests.get(p);
           if (req && req.turn === battle.turn && req.state === p.itemState && req.moves === p.moveSlots && req.move === move.id) {
-            for (const [id, ids] of req.denied) if (ids.includes(move.id)) rejectLock(slot.rec, id);
+            for (const [id, ids] of req.denied) if (ids.includes(move.id)) rejectLock(offer.slot.rec, id);
           }
-          const later = shown(p, 1);
-          const next = new Map();
-          // Switching (even out and back in the same turn) replaces
-          // volatiles. A changed moveset can end a lock at DisableMove.
-          const same = prior && prior.state === p.itemState && prior.stay === p.volatiles &&
-            prior.turn + 1 === battle.turn && p.hasMove(prior.move) && prior.moves === p.moveSlots &&
-            prior.ids.every((id, i) => p.moveSlots[i]?.id === id);
-          for (const { id, item, condition } of locks) {
-            if ((!later && !same) || ownReadItem(p) === id) continue;
-            const key = condition.id;
-            const result = independent(() => guarded(() => withHidden([[slot, id]], () => {
-              if (p.ignoringItem() || p.volatiles[key]) return;
-              if (same && prior.next.has(id)) {
-                const state = { ...prior.next.get(id), target: p };
-                if (battle.singleEvent('BeforeMove', condition, state, p, battle.activeTarget, move) === false) return false;
-              }
-              if (!later) return;
-              singleEvent.call(battle, 'ModifyMove', item, p.itemState, p, battle.activeTarget, move, move);
-              const lock = p.volatiles[key];
-              if (lock?.move === move.id && !lock.duration) return { id: key, move: lock.move };
-            })), null);
-            if (result === false) rejectLock(slot.rec, id);
-            else if (result) next.set(id, result);
-          }
-          if (next.size) active.set(p, {
-            turn: battle.turn, state: p.itemState, move: move.id, next,
-            stay: p.volatiles, moves: p.moveSlots, ids: p.moveSlots.map(s => s.id),
-          });
+          const pending = active.get(p);
+          if (pending?.action === current) pending.shown = current;
         }
       }
       return add.call(this, kind, p, name, ...rest);

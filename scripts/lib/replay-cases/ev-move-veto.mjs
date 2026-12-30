@@ -4,12 +4,12 @@ import { verifiedReplay } from '../reconstruct.mjs';
 
 export default async ({ played, searchReplay }) => {
   const items = ['', 'Choice Band', 'Choice Scarf', 'Choice Specs', 'Assault Vest'];
-  const read = async (game, abilities = [game.sets[1][0].ability]) => {
+  const read = async (game, abilities = [game.sets[1][0].ability], pool = items) => {
     const replay = await searchReplay({ ...game, known: [true, true], maxTrials: 1 });
     const result = await inferEVs({ ...game, known: [true, false] }, replay, {
       fielded: [],
       candidatesFor: (s, i, field) => i ? [game.sets[s][i][field] || '']
-        : field === 'item' ? items.slice() : abilities.slice(),
+        : field === 'item' ? pool.slice() : abilities.slice(),
     });
     assert(result.complete);
     assert.deepEqual(result.warnings, []);
@@ -31,6 +31,14 @@ export default async ({ played, searchReplay }) => {
   // This hit needs Choice Band at the bottom of the Attack range.
   // A different item for the second move cannot rescue that spread.
   assert(!attacker.mon.contains({ hp: 4, atk: 0 }, 'Modest', { atk: 0 }));
+
+  // The earlier generation installs the condition after executing
+  // the move and only checks it at the request.
+  const earlier = played('gen3ou', [
+    [{ species: 'Skarmory', ability: 'Sturdy', moves: ['Spikes'] }],
+    [{ species: 'Claydol', ability: 'Levitate', moves: ['Shadow Ball', 'Reflect'] }],
+  ], both[0], both.slice(1), 1);
+  assert.deepEqual((await read(earlier, undefined, items.slice(0, 2))).items, ['']);
 
   // Suppression is hidden. Each of these alternative sets actually
   // plays both status moves despite the different request handlers.
