@@ -2602,10 +2602,13 @@ function readTraining(context) {
   const spaces = new Map();
   const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
     changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
-  const speedInputs = (rec, read, real) => {
-    const p = rec.pokemon;
-    if (rec.unmapped.has('spe') || rec.deps.spe || !currentForme(rec)) return null;
-    if (p.storedStats.spe !== battle.statModify(p.species.baseStats, p.set, 'spe')) return null;
+  const speedInputs = (actor, read, real) => {
+    const p = actor.pokemon;
+    if (actor.unmapped.has('spe')) return null;
+    const rec = actor.deps.spe?.owner || actor;
+    if (rec !== actor && (!context.originalAbilities || !p.transformed || rec.unmapped.has('spe') ||
+        rec.deps.spe || p.species !== rec.pokemon.species)) return null;
+    if (!currentForme(rec) || p.storedStats.spe !== battle.statModify(p.species.baseStats, rec.pokemon.set, 'spe')) return null;
     if (rec.kn.known) return { owner: rec.id, table: Float64Array.of(real), ownSpeed: real };
     if (!spaces.has(rec)) {
       const space = spaceOf(rec, 'spe');
