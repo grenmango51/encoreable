@@ -5222,7 +5222,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         // A shared total can need changes on both sides, including
         // earlier attacks that still have to fit one HP history.
-        if (pair && readable(best)) {
+        if (pair && !options.known.some(Boolean) && readable(best)) {
           await solveHits(best, [[false, true], [true, true]]);
           if (further() || done()) return true;
         }

@@ -2438,7 +2438,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
         together([[maxOf(other, side, { evs: { ...other.evs, hp }, nature: other.nature }), side], [maxOf(by, theirs, { evs: moved.get(by), nature: by.nature }), theirs]]));
       if (fit(other.evs.hp)) continue;
       const fits = [];
-      for (let hp = 0; hp <= cap; hp += step) if (fit(hp)) fits.push(hp);
+      for (let hp = other.least; hp <= cap; hp += step) if (fit(hp)) fits.push(hp);
       const evs = fits.length && paid(other, 'hp', pick(fits));
       if (!evs) return;
       moved.set(other, evs);
@@ -2515,7 +2515,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const evs = paid(state, 'hp', random() < 0.5 ? pick(printing(state)) : anywhere());
       if (!evs) continue;
       const max = maxOf(state, side, { evs, nature: state.nature }), fits = [];
-      for (let hp = 0; hp <= cap; hp += step) {
+      // With another share to match, the second participant can
+      // need a lower IV even when this pair fits at full IV.
+      const third = bound.get(state).some(t => t.other !== state2) || bound.get(state2).some(t => t.other !== state);
+      for (let hp = third ? state2.least : 0; hp <= cap; hp += step) {
         if (together([[max, side], [maxOf(state2, side2, { evs: { ...state2.evs, hp }, nature: state2.nature }), side2]])) fits.push(hp);
       }
       const evs2 = fits.length && paid(state2, 'hp', pick(fits));
