@@ -3801,18 +3801,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
-      // The move that replaced this choice still had to precede it.
-      // At the same priority, try changing that user's Speed too.
-      if (!later && line[1] === 'move') {
+      // A replacement or a stopped choice can share priority with
+      // the preceding move. Fit the earlier user's Speed as well.
+      if (!later && (line[1] === 'move' || line[1] === 'cant' && !line[4] && kinds.size)) {
         const d = difference(base);
-        const before = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|') && l.split('|')[4] === line[2]);
+        const before = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|') &&
+          (line[1] === 'cant' || l.split('|')[4] === line[2]));
         const by = before && mover(before, d);
-        if (by && by !== slot && !by.pinned) {
+        if (by && by !== slot) {
           const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
-          for (const patch of extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training)) {
-            if (known.includes(at) && await tryChange(by, patch, base)) return true;
-            for (const move of kinds.values()) if (places(move.id).includes(at) &&
-              await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+          // The ordinary choices below already try the earlier actor's item.
+          const matching = line[1] === 'cant' && at === 0 ? [] : [...kinds.values()].filter(move => places(move.id).includes(at));
+          const shown = line[1] === 'move' && known.includes(at);
+          // Speeding up the preceding actor can undo an earlier order.
+          // Try letting the hidden choice come later instead.
+          if (line[1] === 'cant' && set.evs.spe) {
+            const evs = invest(set.evs, 'spe', 0, training.budget);
+            for (const move of matching) {
+              if (await tryChange(slot, { moves: [...required, move.name], evs }, base)) return true;
+            }
+          }
+          const edits = !by.pinned && (shown || matching.length) ? extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training) : [];
+          for (const patch of edits) {
+            if (shown && await tryChange(by, patch, base)) return true;
+            for (const move of matching) {
+              if (await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+            }
           }
         }
       }
@@ -6019,13 +6033,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // but the move it had used before. Without that item its hits can need another one.
     const tryUnlocked = async (base = best) => {
       const diff = difference(base), got = String(diff.actual).split('|');
-      // Some moves are told before anyone acts (Focus Punch).
-      const move = got[1] === 'move' ? got[3] : got[1] === '-singleturn' && got[3]?.replace(/^move: /, '');
-      if (!move) return false;
-      const slot = actorsOf(diff)[1] || shownBy(got[2]), set = slot && base.sets[slot.s][slot.i];
+      // A choice can announce itself on the departing target before
+      // its user is stopped. Try releasing the opposing user's lock.
+      const triggered = got[1] === '-activate' && diff.expected?.startsWith('|switch|');
+      const move = got[1] === 'move' ? got[3] : (triggered || got[1] === '-singleturn') && got[3]?.replace(/^move: /, '');
+      if (!move || triggered && !validator.dex.moves.get(move).beforeTurnCallback) return false;
+      const who = triggered ? turns[diff.turn].slice(diff.index + 1).find(line =>
+        line.startsWith('|cant|') && identSide(line.split('|')[2]) !== identSide(got[2]))?.split('|')[2] : got[2];
+      if (!who) return false;
+      const slot = actorsOf(diff)[1] || shownBy(who), set = slot && base.sets[slot.s][slot.i];
       if (!set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
       const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
-        .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2]);
+        .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === who);
       if (before?.split('|')[3] !== move) return false;
       const trial = !done() && await test(replace(base.sets, slot, { item: '' }), base);
       if (!trial) return false;
