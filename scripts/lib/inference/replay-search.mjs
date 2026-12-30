@@ -5683,10 +5683,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // placed by (Unburden): every Speed fitted since goes by that.
       const { dex } = validator, paces = ability => [dex.abilities.get(ability), dex.abilities.get(ability).condition || {}]
         .some(x => x.onModifySpe || x.onModifyPriority || x.onFractionalPriority);
+      // Two that switch go by those they take the place of.
+      const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
+      const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) :
+        closing(diff) ? [want, got].map(p => pacedBy(p[2], diff, turns, slots)) : actors;
       const seen = new Set([...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
         .filter(line => line.startsWith('|move|')).map(line => line.split('|')[2]).map(who => identSide(who) + identName(who)));
       for (const slot of slots) {
-        if (slot.pinned || !seen.has(slot.side + slot.name) || !paces(best.sets[slot.s][slot.i].ability)) continue;
+        // A replacement reveals the outgoing Speed even of one
+        // knocked out before its first move.
+        if (!seen.has(slot.side + slot.name) && !(switching && two.includes(slot))) continue;
+        if (slot.pinned || !paces(best.sets[slot.s][slot.i].ability)) continue;
         // A different ability may announce itself before this order.
         // Another that leaves Speed alone can still fit the prefix.
         for (const ability of slot.abilities) {
@@ -5707,10 +5714,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) return true;
         }
       }
-      // Two that switch go by those they take the place of.
-      const switching = [want, got].every(p => p[1] === 'switch') && standing(diff, turns, slots);
-      const two = switching ? [want, got].map(p => switching.get(p[2].slice(0, 3))) :
-        closing(diff) ? [want, got].map(p => pacedBy(p[2], diff, turns, slots)) : actors;
       const pairs = [];
       for (const slot of new Set([...two, ...crossed])) {
         const set = slot && best.sets[slot.s][slot.i];
