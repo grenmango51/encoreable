@@ -498,8 +498,8 @@ function recoverChargeTargets(plans) {
 }
 
 /**
- * An Instruct repeats a move at the place its user had chosen. Where a foe had drawn
- * that one to itself (Rage Powder), only the repeated one shows the choice.
+ * A repeated move can reveal the target originally chosen before
+ * redirection. A lock can carry that choice over several turns.
  */
 function recoverRepeatedTargets(plans, segments) {
   const last = new Map();
@@ -513,7 +513,7 @@ function recoverRepeatedTargets(plans, segments) {
       if (kind !== 'move') continue;
       const action = Object.values(plans[t].actions).flat().find(x => x?.user === who && x.moveid === toID(what) && x.target === target);
       const before = last.get(who);
-      if (!instructed.delete(who)) last.set(who, action);
+      if (!instructed.delete(who) && tagsOf(line).from !== 'lockedmove') last.set(who, action);
       else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') && target.slice(0, 3) !== before.target?.slice(0, 3)) {
         Object.assign(before, { aimed: target, landsOn: t });
       }
