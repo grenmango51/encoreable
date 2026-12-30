@@ -3767,6 +3767,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1, disturbed };
         };
         let step = await meet();
+        // An unshown choice may already be faster than the next
+        // move. Slow it enough to follow the preceding move too,
+        // so it needn't choose a lower priority to get past it.
+        if (!step && pair.first && lines[0].startsWith('|cant|') && lines[1].startsWith('|move|')) {
+          const earlier = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|'))?.split('|')[2];
+          if (earlier && !who.includes(earlier)) {
+            const fixed = { side: identSide(earlier), name: identName(earlier) };
+            const before = await paces(trial, d.turn, { moves: true }, [fixed, actors[0]]);
+            if (before) {
+              pairs.push({ second: pair.first, tables: before.tables });
+              step = await meet();
+            }
+          }
+        }
         if (!step) return reached;
         if (closing && training.evs && pair.first && pair.second && pairs.length === 1 && better(base.score, step.trial.score)) {
           // Move the leader as far as possible to disturb the tie as little as possible.
@@ -3843,14 +3857,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               // The old item can have supplied some of the damage.
               // Refit those hits without losing either Speed change.
               const sets = replace(replace(base.sets, by, { ...fast, item }), first, { evs });
-              const placed = !done() && await test(sets, base);
-              if (placed && better(placed.score, next.score)) next = placed;
+              const initial = !done() && await test(sets, base);
+              if (initial && better(initial.score, next.score)) next = initial;
               if (further()) return true;
-              if (placed && Number.isFinite(placed.score[2])) {
-                for (const { slot, stat } of (await inspectStats(placed)).hints) {
+              if (initial && Number.isFinite(initial.score[2])) {
+                for (const { slot, stat } of (await inspectStats(initial)).hints) {
                   if (slot !== by || stat === 'spe') continue;
                   const evs = invest(fast.evs, stat, training.cap, training.budget, null, 'spe');
-                  if (await tryChange(by, { evs }, placed)) return true;
+                  const hit = !done() && await test(replace(sets, by, { evs }), initial);
+                  if (!hit || !better(hit.score, initial.score)) continue;
+                  if (better(hit.score, next.score)) next = hit;
+                  // The attack can still need a different IV or a
+                  // change on the second target of a spread hit.
+                  if (!further() && readable(hit)) {
+                    const fitted = await solveHits(hit, undefined, by);
+                    if (!further() && level(fitted.score, best.score)) await placed({ trial: fitted, moved: [] });
+                  }
+                  if (further()) return true;
                 }
               }
             }
