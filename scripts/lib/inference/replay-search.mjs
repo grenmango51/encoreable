@@ -5786,7 +5786,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Showdown gave the moves available at this request.
       const actor = `${slot.side}:${identSlot(got[2])}`;
       const requestOf = trial => trial.built.variantsTried?.hidden.find(p => p.key === actor);
-      const { lowest, disabled } = requestOf(base) || {};
+      const { lowest, disabled, prio } = requestOf(base) || {};
       if (lowest == null) return false;
       // A stopped choice can hide the move entirely. Only ask an
       // ability about priority when it has a move to inspect.
@@ -5814,9 +5814,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Removing every unusable filler still leaves an empty move slot.
       if (required.length >= 4) return false;
+      // A move that inspected this choice can rule out the slowest
+      // option. Try alternatives below the priority that got this far.
+      const checked = prio > lowest && turns[d.turn].slice(0, d.index).some(line => {
+        const [, kind, , move, to] = line.split('|');
+        return kind === 'move' && to === got[2] && /\.queue\.willMove\(/.test(String(dex.moves.get(move).onTry));
+      });
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
-        if (place(move) < lowest && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
+        if (place(move) < (checked ? prio : lowest) && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];
