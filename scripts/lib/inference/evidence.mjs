@@ -102,7 +102,7 @@ const EV_BUDGET = 1_000_000;
 const inputOf = set => Object.fromEntries(STAT_IDS.map(s =>
   [s, (set.ivs?.[s] ?? 31) + Math.floor((set.evs?.[s] ?? 0) / 4)]));
 let evReader;
-export async function evEvidence({ knowledge, natures, covered, holdDamage, ...options }) {
+export async function evEvidence({ knowledge, natures, covered, holdDamage, linkedOrigins, ...options }) {
   const size = EV_INPUTS;
   if (!evReader) {
     const hp = Uint8Array.from({ length: size }, (_, i) => i);
@@ -135,7 +135,7 @@ export async function evEvidence({ knowledge, natures, covered, holdDamage, ...o
   }
   const start = eventsNow();
   const result = await evReader.evidencePass({ ...options, knowledge: inputs, cache: new Map(), simCache: new Map(),
-    record: false, natureHits: { project: true, covered, holdDamage, until: start + EV_BUDGET } });
+    record: false, natureHits: { project: true, covered, holdDamage, linkedOrigins, until: start + EV_BUDGET } });
   count('EV shared reader events', eventsNow() - start);
   return result;
 }
@@ -339,6 +339,19 @@ function comparesHealth(src) {
     return pair.every(t => fields.has(t)) || (pair[0] === effect + '?.effectType' && /^["']\w+["']$/.test(pair[1]));
   })) return false;
   return /^\s*this\.add\(/.test(body) || /^\s*if\s*\(\s*(\w+)\.useItem\(\)/.exec(body)?.[1] === mon;
+}
+// Only the names in the simulator's own tests matter here. A missing
+// flag or different type leaves the listener's entire body unreachable.
+const TRY_FLAG = /^onTryHit\(\w+,\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\(\s*\1\.flags\[['"](\w+)['"]\](?:\s*&&\s*\w+ !== \w+ && this\.dex\.getImmunity\(["']\w+["'],\s*\w+\))?\)\s*\{[^{}]*\}\s*\}$/;
+const TRY_TYPE = /^onTryHit\((\w+),\s*(\w+),\s*(\w+)\)\s*\{\s*if\s*\(\s*(?:\1 !== \2 && )?\3\.type === ["'](\w+)["']\)\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\}$/;
+const ONLY_ACCURACY = /^onModifyAccuracy\((\w+)\)\s*\{\s*if\s*\(typeof \1 !== ["']number["']\) return;\s*(?:this\.debug\(["'][^"']*["']\);\s*)?return this\.chainModify\(\[\d+,\s*\d+\]\);\s*\}$/;
+function passedTest(name, fn, test) {
+  if (name === 'onNegateImmunity') return fn === false;
+  if (name === 'onModifyAccuracy') return ONLY_ACCURACY.test(String(fn));
+  const flag = TRY_FLAG.exec(String(fn))?.[2];
+  if (flag) return !test.flags.has(flag);
+  const type = TRY_TYPE.exec(String(fn))?.[4];
+  return type && !test.types.has(type);
 }
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
@@ -6611,6 +6624,86 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (target.abilityState !== was[1]) target.abilityState[MOVED] = true;
       return out;
     };
+    // Keep an isolated pass/fail question apart from callbacks that
+    // prepared the move itself. Record which listeners Showdown consulted
+    // in the actual step. A second lookup outside that step still counts.
+    // The damage rows and the Damage event make their own inquiries.
+    if (natureHits && !readTraining) {
+      for (const [step, name] of [
+        ['hitStepTryHitEvent', 'onTryHit'],
+        ['hitStepTypeImmunity', 'onNegateImmunity'],
+        ['hitStepAccuracy', 'onModifyAccuracy'],
+      ]) {
+        const run = actions[step];
+        actions[step] = function (targets, source, move) {
+          const prep = prepLooked;
+          if (!prep?.start || prep.frozen || state.dry || !move.spreadHit || move.smartTarget ||
+              !byPokemon.get(source)?.kn.known) return run.apply(this, arguments);
+          const names = prep.names;
+          prep.names = new Map();
+          const find = battle.findEventHandlers;
+          const test = { move, types: new Set(), flags: new Set() };
+          const observe = () => {
+            test.types.add(move.type);
+            for (const flag in move.flags) if (move.flags[flag]) test.flags.add(flag);
+          };
+          let isolated = true, found = false;
+          const restore = override(battle, 'findEventHandlers', function (...args) {
+            const handlers = find.apply(this, args);
+            if (name !== 'onTryHit') {
+              if (handlers.length) isolated = false;
+            } else if (found && args[1] === 'TryHit') {
+              isolated = false;
+            } else if (args[1] === 'TryHit' && Array.isArray(args[0])) {
+              if (args[0] !== targets || args[2] !== source) isolated = false;
+              found = true;
+              // Showdown sorts TryHit left to right, independently of
+              // Speed. A listener inserted anywhere in
+              // its ordered list must see its guard fail, even between
+              // two callbacks which change the move and change it back.
+              for (const handler of handlers) {
+                const callback = handler.callback;
+                if (typeof callback !== 'function') continue;
+                handler.callback = function (...params) {
+                  observe();
+                  try { return callback.apply(this, params); } finally { observe(); }
+                };
+              }
+            }
+            return handlers;
+          });
+          let results;
+          try {
+            observe();
+            results = run.apply(this, arguments);
+            return results;
+          } finally {
+            restore();
+            observe();
+            // The other two steps may change which targets are hit.
+            // Only a successful test of every target can be discounted.
+            isolated &&= name === 'onTryHit' ? found :
+              results?.length === targets.length && results.every(v => v === true);
+            for (const [p, seen] of prep.names) {
+              if (!names.has(p)) names.set(p, new Set());
+              for (const key of seen) {
+                if (isolated && key === name && targets.includes(p)) {
+                  prep.tests ||= new Map();
+                  if (!prep.tests.has(p)) prep.tests.set(p, new Map());
+                  const tests = prep.tests.get(p);
+                  if (!tests.has(name)) {
+                    tests.set(name, test);
+                    continue;
+                  }
+                }
+                names.get(p).add(key);
+              }
+            }
+            prep.names = names;
+          }
+        };
+      }
+    }
     const useMove = actions.useMove;
     actions.useMove = function (move, pokemon, options) {
       if (state.dry) return useMove.call(this, move, pokemon, options);
@@ -7103,7 +7196,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // or no ability. Each assignment is run once and what it looked up read off:
   // an item or ability that one asked bears on that assignment's way through.
   const itemEquiv = itemEquivMap(battle.dex);
-  function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false) {
+  function hiddenAlternatives(run, slots = liveSlots(), ask = (assign, run) => withHidden(assign, run), forPrepared = false, isolate = false) {
     if (!slots.length) return null;
     const rel = slots.map(() => new Set());
     // Without per-item attribution or Item Clause, mechanically identical items
@@ -7115,7 +7208,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Ask about the abilities with inert items first. Each assignment
     // contributes its own item lookups and type tests. Only then charge
     // the whole product, before spending rows needed by later hits.
-    const checkTypes = forPrepared?.canFit && (training || (ev && forPrepared.source));
+    const checkTypes = isolate || forPrepared?.canFit && (training || (ev && forPrepared.source));
     const pending = checkTypes && slots.some(s => s.kind === 'ability')
       ? slots.map(s => s.kind === 'item' ? new Set() : null) : null;
     // Count items, not callback visits. The same item can be inert
@@ -8573,11 +8666,27 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       hit.liveAt = liveSlots();
       const readied = hitPrep || new Map();
+      const isolated = prepLooked?.tests;
+      let passed = false;
+      const prepares = (slot, id) => {
+        if (bearing(slot, id, readied, true)) return true;
+        const p = slot.rec.pokemon;
+        const tests = isolated?.get(p);
+        if (!id || !tests) return false;
+        const info = infoOf(slot.kind, id);
+        for (const [name, test] of tests) {
+          if (!info.handlerNames.includes(name)) continue;
+          if (test.move !== move || info.unknownCond || info.conds.length ||
+              !passedTest(name, resolveCallback(p, info.effect, name), test)) return true;
+          passed = true;
+        }
+        return false;
+      };
       // Any Pokemon's, not only the user's or the target's: a third one's
       // ability can decide the weather Weather Ball is readied in.
       // Also the one that the move used up before it hit (Natural Gift): nobody holds it any more.
       const preparedBy = [...prepLooked?.unshown || [], ...liveSlots()].find(slot => [...slot.ids, toID(slot.kind === 'item' ? ownReadItem(slot.rec.pokemon) : ownReadAbility(slot.rec.pokemon))]
-        .some(id => bearing(slot, id, readied, true)));
+        .some(id => prepares(slot, id)));
       if (preparedBy) {
         hit.supported = false;
         if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
@@ -8595,7 +8704,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         note(what, 'an item or ability the log never showed could have readied the move otherwise, so it was not used');
         return hit;
       }
-      const alts = memoAlts(`halts|${ord}`, hit.liveAt, () => hiddenAlternatives(() => dryRow(hit, goingIn, new Map())));
+      const alts = memoAlts(`halts|${ord}`, hit.liveAt, () => hiddenAlternatives(
+        () => dryRow(hit, goingIn, new Map()), hit.liveAt, undefined, false, passed && ev));
+      // As with a replayed preparation, leave a larger table open.
+      if (passed && (alts?.length > PREPARED_LIMIT || natureHits.linkedOrigins?.has(T.id))) {
+        hit.supported = false;
+        return hit;
+      }
       if (alts === false || (alts && hit.backSets)) {
         hit.supported = false;
         note(what, 'an item or ability the log never showed could have changed it in a way a dry run cannot ask, so it was not used');
