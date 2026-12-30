@@ -4851,11 +4851,30 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const tryBystanders = async () => {
       const swings = ability => Object.keys(validator.dex.abilities.get(ability))
         .some(key => /^on(?:Ally|Any|Foe)(?:BasePower|Modify(?:Damage|Atk|Def|SpA|SpD))$/.test(key));
-      for (const slot of missedHit(best, diff, turns, slots) ? standing(diff, turns, slots).values() : []) {
+      const target = missedHit(best, diff, turns, slots)?.target;
+      if (!target) return false;
+      const active = new Set(standing(diff, turns, slots).values());
+      for (const slot of active) {
         if (!slot || slot.pinned || relevant.includes(slot)) continue;
         const now = best.sets[slot.s][slot.i].ability;
         for (const ability of slot.abilities) {
           if (toID(ability) !== toID(now) && (swings(ability) || swings(now)) && await tryChange(slot, { ability })) return true;
+        }
+      }
+      // An earlier hit may have needed protection from a partner
+      // that has since left. Refit that hit with the partner in place.
+      for (const slot of slots) {
+        if (slot.pinned || slot.side !== target.side || active.has(slot)) continue;
+        const now = best.sets[slot.s][slot.i].ability;
+        for (const ability of slot.abilities) {
+          if (toID(ability) === toID(now) || !swings(ability) && !swings(now)) continue;
+          const { hits } = await hitsOf(best, diff);
+          if (!hits.some(h => h.target === target && [...standing(h, turns, slots).values()].includes(slot))) break;
+          const trial = await test(replace(best.sets, slot, { ability }), best);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further() && readable(trial) && trial.score[0] < diff.turn) await solveHits(trial);
+          if (further() || done()) return true;
         }
       }
       return false;
