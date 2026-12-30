@@ -5003,7 +5003,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
-          const fitted = !further() && readable(trial) ? await solveHits(trial, undefined, slot) : trial;
+          const fitted = !further() && (readable(trial) || actorsOf(difference(trial)).length) ? await solveHits(trial, undefined, slot) : trial;
           if (further()) return true;
           // Removing confusion can expose a secondary or the attacker's
           // own item at the same line. Keep the eater's corrected spread.
