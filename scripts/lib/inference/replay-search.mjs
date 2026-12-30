@@ -192,6 +192,13 @@ function focus(diff, turns, slots, log = []) {
   if (!want[4] && got[4] && failedOnlyIn(want, got)) {
     for (const who of occupants(diff, turns).values()) read(who);
   }
+  // Redirection on a charge turn can send the release into the
+  // same position even after the redirector has left the field.
+  if (differentTarget(want, got) && diff.turn > 0) {
+    const turn = diff.turn - 1;
+    const index = turns[turn].findLastIndex(line => line.startsWith(`|-prepare|${want[2]}|${want[3]}`));
+    if (index >= 0) read(occupants({ turn, index }, turns).get(got[4].slice(0, 3)));
+  }
   read(leftWith(log, diff));
   if (diff.index < 0) {
     // At a refused request the shared prefix may be empty. Any active
