@@ -605,7 +605,14 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
         if (moves.length && !legal(candidate, moves)) continue;
         const bases = zOptions.filter(o => toID(o.item) === toID(item)).map(o => toID(o.move));
         if (bases.length && !moves.some(m => bases.includes(toID(m)))) {
-          const base = guesses.find(m => bases.includes(m.id) && legal(candidate, [...moves, m.name]));
+          // With only the powered move shown, its usual base can be
+          // chosen for its ordinary effect. Keep the same category
+          // but try a stronger legal base first.
+          let base = guesses.find(m => bases.includes(m.id) && legal(candidate, [...moves, m.name]));
+          if (!moves.length && base?.zMove?.basePower) for (const move of guesses) {
+            if (move.category === base.category && move.zMove?.basePower > base.zMove.basePower &&
+                bases.includes(move.id) && legal(candidate, [move.name])) base = move;
+          }
           if (!base) continue;
           candidate.moves.push(base.name);
         }
