@@ -5228,7 +5228,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const same = got[1] === want[1] && got[2] === want[2] && (!hurt || from === tagsOf(d.expected).from);
       // A chosen move can reach its original target because the user
       // is immune to what would have drawn it away.
-      const redirected = differentTarget(want, got) && aimedMove(validator.dex, want[3]);
+      // A failure can hide the redirector's name altogether.
+      const hidden = failedOnlyIn(got, want) && want[4] && turns[d.turn].slice(0, d.index).some(l => {
+        const [, kind, , move] = l.split('|');
+        return kind === 'move' && validator.dex.moves.get(move).condition?.onFoeRedirectTarget;
+      });
+      const redirected = (differentTarget(want, got) || hidden) && aimedMove(validator.dex, want[3]);
       // A guessed item can cancel the ability announced on an immunity
       // line. Removing it can also upset an earlier order.
       const set = base.sets[slot.s][slot.i];
