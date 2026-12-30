@@ -6657,7 +6657,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             } else if (args[1] === 'TryHit' && Array.isArray(args[0])) {
               if (args[0] !== targets || args[2] !== source) isolated = false;
               found = true;
-              // TryHit takes an array. A listener inserted anywhere in
+              // Showdown sorts TryHit left to right, independently of
+              // Speed. A listener inserted anywhere in
               // its ordered list must see its guard fail, even between
               // two callbacks which change the move and change it back.
               for (const handler of handlers) {
@@ -8675,10 +8676,6 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const info = infoOf(slot.kind, id);
         for (const [name, test] of tests) {
           if (!info.handlerNames.includes(name)) continue;
-          // Stat Point equipment passes already budget a separate
-          // reading of each class. Let the target's own class handle
-          // a hit with unresolved equipment on that target.
-          if (!ev && (T.kn.known || hit.liveAt.some(s => s.rec === T))) return true;
           if (test.move !== move || info.unknownCond || info.conds.length ||
               !passedTest(name, resolveCallback(p, info.effect, name), test)) return true;
           passed = true;
