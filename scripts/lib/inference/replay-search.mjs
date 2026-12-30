@@ -2261,7 +2261,9 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         const near = fitting?.length ? fitting : !failed && field.first || all;
         patches = slot === end.slot && !end.meets ? near.slice(0, 12) : end.step ? near.toReversed() : near;
       } else if (failed) {
-        const fitting = moreDonors && field.fitting?.(sets);
+        // A later residual can force the recipient far away from its
+        // first maximum. Recompute the size of the knockout drain too.
+        const fitting = (moreDonors || end.step && failed.spent?.ofRest && failed.spent.kind === '-heal') && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
       } else {
         const full = end.remainder || field.maker || (later || moreDonors && slot === end.slot) && stat === 'hp';
@@ -7142,9 +7144,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const choices = historyChoices(model, read, start, history, {
         training, formatid, bodyIn, fixed: slot => options.sets[slot.s][slot.i].nature, free: slot => unread(slot, diff),
       });
-      return fitHistory(history, start, choices, {
+      const advanced = await fitHistory(history, start, choices, {
         replace, training, reach, done, fit: (walk, sets) => testFit(model, walk, start, sets, 'rolls'),
       });
+      // A healing item may have fitted an earlier drain only because
+      // both maxima were wrong. Refit the entire chain without it.
+      const { end, lines } = history, { slot } = end;
+      if (advanced || done() || moreDonors || !end.step || !guessedHeal(slot, start.sets) ||
+          !lines.some(line => line.slot === slot && line.ofRest && line.kind === '-heal')) return advanced;
+      const again = withEquipment(start, [slot], { item: '' });
+      const other = await readHits(again, slots, turns, channel, difference(start));
+      const sets = replace(start.sets, slot, again.patch);
+      return solveHistory(model, other, { ...start, sets }, reach);
     };
     // A switch can hide the earlier hit that left the donor with
     // another Pokémon's exact HP. Keep that third history in the fit.
