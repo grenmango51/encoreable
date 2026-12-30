@@ -826,10 +826,15 @@ export function orderedSpeeds(pairs, known, ties = false, held = null) {
       changed = false;
       for (const { first, second, tables, strict } of pairs) {
         const paces = [first, second].map((slot, k) => (slot ? open.get(slot) : [0]).map(i => tables[k][i]));
+        // Opposite orders on the very same tables require equality.
+        // An intermediate Speed can be absent after a boost.
+        const equal = ties && pairs.some(p => p.first === second && p.second === first &&
+          p.tables[0] === tables[1] && p.tables[1] === tables[0]);
         const least = Math.min(...paces[1]), most = Math.max(...paces[0]);
         for (const [slot, k, fits] of [[first, 0, x => before(x, least, strict)], [second, 1, x => before(most, x, strict)]]) {
           if (!slot) { if (!fits(tables[k][0])) return false; continue; }
-          const kept = open.get(slot).filter(i => fits(tables[k][i]));
+          const other = equal && new Set(paces[1 - k]);
+          const kept = open.get(slot).filter(i => fits(tables[k][i]) && (!other || other.has(tables[k][i])));
           if (!kept.length) return false;
           if (kept.length < open.get(slot).length) { open.set(slot, kept); changed = true; }
         }
@@ -2344,15 +2349,14 @@ function* namedStatTrials(diff, slot, set, dex, fixedNature, training) {
   for (const nature of natures) yield { nature, evs: fullEvs({ [stat]: training.cap }) };
 }
 
-// Klutz leaves its holder's item without effect: no item tells itself apart
-// from another there, whatever hit it is tried on.
-function stopsItem(formatid, set, ability) {
+// Ask Showdown which options the proposed lead has before a move.
+function asLead(formatid, set, ask) {
   const battle = new Battle({ formatid });
   try {
-    for (const side of ['p1', 'p2']) battle.setPlayer(side, { name: side, team: [{ ...set, ability, item: 'Leftovers' }] });
+    for (const side of ['p1', 'p2']) battle.setPlayer(side, { name: side, team: [{ ...set }] });
     const mon = battle.sides[0].pokemon[0];
     mon.isActive = true;
-    return mon.ignoringItem();
+    return ask(mon);
   } finally { battle.destroy(); }
 }
 
@@ -2519,8 +2523,8 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         .map(x => x.item.name);
     };
     const variants = moveVariants(dex, set, prior, unmasked ?? observed, side);
-    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants,
-      working: abilities.filter(ability => !stopsItem(formatid, set, ability)) });
+    const working = abilities.filter(ability => !asLead(formatid, { ...set, ability, item: 'Leftovers' }, p => p.ignoringItem()));
+    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants, working });
     // A forced move late in a stay may reveal an item needed for
     // earlier damage. Try the lock before fitting those hits.
     if (!pinned && items.length && !clause && struggled.some(who => identSide(who) === side && identName(who) === name)) {
@@ -2530,6 +2534,19 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         slots.at(-1).guessedLock = true;
         return withBoxes(set, { ...guesses[0], item: item.name });
       }
+    }
+    // A guessed ability can suppress a visible item effect.
+    // A guessed item can hide the transformation the player used.
+    // Prefer a compatible start, leaving every candidate available.
+    if (!pinned && set.boxes?.item === 'read' && set.item && working.length && !working.includes(set.ability) &&
+        observed.some(line => line.startsWith('|-') && tagsOf(line).from === 'item: ' + set.item &&
+          line.split('|')[2]?.startsWith(side) && identName(line.split('|')[2]) === name) &&
+        legalSet(current, { ...set, ...guesses[0], ability: working[0] })) {
+      return withBoxes(set, { ...guesses[0], ability: working[0] });
+    }
+    if (!pinned && set.boxes?.teraType === 'read' && set.item && items.includes('') &&
+        !asLead(formatid, set, p => p.canTerastallize) && legalSet(current, { ...set, ...guesses[0], item: '' })) {
+      return withBoxes(set, { ...guesses[0], item: '' });
     }
     return withBoxes(set, guesses[0]);
   }));
@@ -4981,7 +4998,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Keep at most one earlier hit for the extra pass. These changes
     // guide only that retry and never restrict the next starting team.
     const retryEarlier = (trial, taste) => {
-      if (training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
+      // Two hits before a berry can both land on its turn.
+      const earlier = trial.score[0] < diff.turn || taste && trial.score[0] === diff.turn && trial.score[1] < diff.index;
+      if (training.evs && earlier && Number.isFinite(trial.score[2]) &&
           (!best.restart || better(trial.score, best.restart.score))) best.restart = { ...trial, taste };
     };
     // A berry confuses one whose nature dislikes its taste (Wiki Berry). Its own handler
@@ -5406,16 +5425,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Recoil takes a share of the HP left after earlier drains.
       // Refit those hits without a guessed healing item on the fallen target.
       const fallen = from === 'Recoil' && felled(diff, turns);
-      // A fixed hit can reveal that an earlier drain left too
-      // little HP. Retry the item on whoever gained from that hit.
+      // An earlier drain can pin the recipient to the wrong maximum.
+      // Retry the item on whoever gained from that hit.
       let prior;
       if (!from && want[1] === '-damage' && slots.some(slot => guessedHeal(slot, best.sets))) {
-        const acted = turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'));
-        if (shareName(diff.expected, acted, validator.dex)?.startsWith('hit ')) {
-          const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
-          prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
-            guessedHeal(line.slot, best.sets))?.slot;
-        }
+        const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
+        prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
+          guessedHeal(line.slot, best.sets))?.slot;
       }
       // A fresh Substitute can fix the maker's maximum. Check it
       // against earlier shares before moving either maximum alone.
@@ -5871,7 +5887,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Showdown gave the moves available at this request.
       const actor = `${slot.side}:${identSlot(got[2])}`;
       const requestOf = trial => trial.built.variantsTried?.hidden.find(p => p.key === actor);
-      const { lowest, disabled } = requestOf(base) || {};
+      const { lowest, disabled, prio } = requestOf(base) || {};
       if (lowest == null) return false;
       // A stopped choice can hide the move entirely. Only ask an
       // ability about priority when it has a move to inspect.
@@ -5899,9 +5915,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Removing every unusable filler still leaves an empty move slot.
       if (required.length >= 4) return false;
+      // A move that inspected this choice can rule out the slowest
+      // option. Try alternatives below the priority that got this far.
+      const checked = prio > lowest && turns[d.turn].slice(0, d.index).some(line => {
+        const [, kind, , move, to] = line.split('|');
+        return kind === 'move' && to === got[2] && /\.queue\.willMove\(/.test(String(dex.moves.get(move).onTry));
+      });
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
-        if (place(move) < lowest && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
+        if (place(move) < (checked ? prio : lowest) && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];
@@ -7629,6 +7651,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (![hit?.raises, hit?.against].some(read => read?.slot === slot && ivs[read.stat] < training.ivCap)) continue;
         const patch = { moves, hpType: undefined }, shorter = { ...set, ...patch };
         if (training.settled(shorter) === shorter && await tryChange(slot, patch)) break experiments;
+      }
+      // An item removed by a hit can itself have powered that hit.
+      // Refit the damage before a later reaction hides the removal.
+      if (want[1] === 'faint' && got[1] === '-enditem' && got[2] === want[2] &&
+          tagsOf(diff.actual).from?.startsWith('move: ') && turns[diff.turn][diff.index - 1]?.startsWith(`|-damage|${got[2]}|`)) {
+        const slot = shownBy(got[2]);
+        if (slot && !slot.pinned && slot.items.includes('') && toID(best.sets[slot.s][slot.i].item) === toID(got[3]) &&
+            await refitHeld([slot], '', { near: true, steps: 2400 })) break experiments;
       }
       // A repeated attack can change power across turns or even
       // within one turn. Refit its rolls with the item from the start.
