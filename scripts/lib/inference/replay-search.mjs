@@ -826,10 +826,15 @@ export function orderedSpeeds(pairs, known, ties = false, held = null) {
       changed = false;
       for (const { first, second, tables, strict } of pairs) {
         const paces = [first, second].map((slot, k) => (slot ? open.get(slot) : [0]).map(i => tables[k][i]));
+        // Opposite orders on the very same tables require equality.
+        // An intermediate Speed can be absent after a boost.
+        const equal = ties && pairs.some(p => p.first === second && p.second === first &&
+          p.tables[0] === tables[1] && p.tables[1] === tables[0]);
         const least = Math.min(...paces[1]), most = Math.max(...paces[0]);
         for (const [slot, k, fits] of [[first, 0, x => before(x, least, strict)], [second, 1, x => before(most, x, strict)]]) {
           if (!slot) { if (!fits(tables[k][0])) return false; continue; }
-          const kept = open.get(slot).filter(i => fits(tables[k][i]));
+          const other = equal && new Set(paces[1 - k]);
+          const kept = open.get(slot).filter(i => fits(tables[k][i]) && (!other || other.has(tables[k][i])));
           if (!kept.length) return false;
           if (kept.length < open.get(slot).length) { open.set(slot, kept); changed = true; }
         }
