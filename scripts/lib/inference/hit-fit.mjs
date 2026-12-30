@@ -106,7 +106,7 @@ function shareOf(token, printed) {
  * `paces` holds each two that Showdown put in order by nothing but their Speeds. `halves`
  * keeps how a drain and a recoil are cut to whole numbers, for the next trial.
  */
-export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: lastIndex, expected, actual }, halves = {}) {
+export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: firstIndex, through: lastIndex = firstIndex, expected, actual }, halves = {}) {
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversedDrains = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [];
   // Whoever the log shows to act next, and who did instead. Two that switch go by those whose
   // places they take.
@@ -491,12 +491,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) { line.left = from; from.spent = line; }
       const shares = line.reversed || line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
-      // A private refit may fall short of the recorded full heal.
-      // Its uncapped amount need not fit the earlier HP displays.
       const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max ||
-        line.kind === '-heal' && FULL.test(tokenOf(line.line)) || line.kind === '-sethp' || line.healed?.by || shares;
+        line.kind === '-sethp' || line.healed?.by || shares;
+      // A recorded full heal starts a new interval. If the trial fell
+      // short, keep its uncapped step for fitting a new maximum without
+      // requiring the earlier displays to leave room for all of it.
+      const reset = apart || line.kind === '-heal' && line.line && FULL.test(tokenOf(line.line));
       line.max = max;
-      line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
+      line.stay = reset ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
       const stepOf = (max, by, ...rest) => raisedStep(line.healed?.raised, max, by, ...rest);
       if (!apart) {
         // A move can heal its partner as well as itself. Use the share
@@ -507,7 +509,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         line.stay.steps.push(stepOf(max, line.now - last.now, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
-      line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
+      line.shift = reset ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
       // A heal that reached the maximum was cut there.
       line.by = line.healed && line.now === max ? line.healed.amount : line.now - last?.now;
@@ -521,9 +523,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (broken && last && line.now) {
         line.cover = broken;
         // A hit on an intact Substitute still has a visible share.
-        // On the last line the roll must also leave it up. Earlier
-        // hits can need a different amount when fitting its eventual break.
-        if (line === lines.at(-1) && broken.amount < broken.behind) {
+        // A look ahead to another recipient must keep the original
+        // roll too. Older hits can need a different amount when
+        // fitting the eventual break.
+        const current = line === lines.at(-1) || line.turn === lastTurn && line.index === firstIndex;
+        if (current && broken.amount < broken.behind) {
           line.shared = { hit: broken, part: Math.abs(line.by) / broken.amount, sign: Math.sign(line.by) };
         }
       }
@@ -605,7 +609,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return line.healed?.reversed ? [-Math.abs(high), -Math.abs(low)] : [low, high];
         };
       }
-      const cut = apart || line.gift;
+      const cut = reset || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
       if (shown) {
         line.stay.rows.push({ shown, step: line.step, held: line.held === 'both' && line.now === 1 });
@@ -651,7 +655,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
     }
-    let intact;
+    const intact = new Map();
     for (const line of lines) {
       const { last, turn, index, back } = line, shared = back || !line.hit && line.shared;
       const hit = shared?.hit || line.hit, was = hit && last && behind(last), is = hit && line.held === 'both' ? [0, 0] : hit && behind(line);
@@ -671,7 +675,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           }, amounts } }) });
         if (!dealt) {
           const { exact } = found.at(-1);
-          if (exact && hit.maker?.initial === hit.behind) intact = { line, exact, change };
+          if (exact && hit.maker?.initial === hit.behind) intact.set(hit, { line, exact, change });
           continue;
         }
         // It is a share of the same roll the hit had, so whatever that one was, the
@@ -842,8 +846,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // The roll must leave the Substitute up at the maker's new
         // maximum and give the visible share. Only on the first hit
         // is the amount left just the size at that maximum.
-        if (intact?.line.cover === hit && hit.maker.who === who && hit.maker.max === hit.max) {
-          const { line, exact, change } = intact, size = shareStep(hit.max, hit.behind);
+        if (intact.has(hit) && hit.maker.who === who && hit.maker.max === hit.max) {
+          const { line, exact, change } = intact.get(hit), size = shareStep(hit.max, hit.behind);
           const row = found.at(-1);
           row.exact = { room: max => [1, size(max) - 1], amounts: rollsOf(hit) };
           exact.of = row.key;
@@ -1217,7 +1221,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const used = new Set(), faces = new Map(), struckBy = new Map();
   for (const line of lines) {
     if (line.hit && !struckBy.has(line.hit)) struckBy.set(line.hit, line.who);
-    const hit = live && line === lines.at(-1) ? line.cover : line.hit;
+    const hit = line.intact || live && line === lines.at(-1) ? line.cover : line.hit;
     if (hit?.rolledAt == null) continue;
     hit.die = draws.get(hit.rolledAt)?.find(d => !used.has(d) &&
       (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02));
