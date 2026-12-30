@@ -1799,6 +1799,19 @@ function damageLinks() {
   // A knockout uses the starts at or below a simulated roll. Keep
   // its table on a separate allowance just like its row probes.
   let room = DAMAGE_ROWS, knockouts = DAMAGE_ROWS, replies = DAMAGE_ROWS;
+  // Read the tested pairs the other way round, leaving holes for
+  // every pair we never asked the simulator about.
+  function reverse(own, other, cells, maximum, support) {
+    if (cells.length > replies || other.rec.kn.known) return;
+    const back = new Array(cells.length), width = own.alive.length, stride = other.alive.length;
+    cells.forEach((bits, i) => {
+      back[(i % width) * stride + Math.floor(i / width)] = bits && support(bits, i);
+    });
+    const held = back[own.own * stride + other.own] ?? -1n;
+    if (!(held & storedBit(maximum.values.indexOf(other.rec.pokemon.maxhp)))) return;
+    replies -= cells.length;
+    links.push({ maximum, own: other, other: own, cells: back });
+  }
   function collect(axes, target, maximum, { losses, faint, exits, previous, line }) {
     if (!maximum || axes.length !== 2) return;
     const side = axes.findIndex(a => a.rec === target);
@@ -1874,18 +1887,8 @@ function damageLinks() {
           if (control && !(fits(control) & storedBit(maximum.values.indexOf(target.pokemon.maxhp)))) return;
           rolls.forEach((row, i) => { link.cells[i] &= fits(row); });
           // The same total must also explain the attacker's HP.
-          // Read the tested pairs the other way round, leaving holes
-          // for every pair we never asked the simulator about.
-          if (other.rec !== user || user.kn.known || size > replies) return;
-          const back = new Array(size), stride = other.alive.length;
-          cells.forEach((bits, i) => {
-            const pos = (i % width) * stride + Math.floor(i / width);
-            back[pos] = bits && rolls[i].reduce((mask, n) => mask | (allowed.get(n) || 0n), 0n);
-          });
-          const held = back[own.own * stride + other.own] ?? -1n;
-          if (!(held & storedBit(hp.values.indexOf(user.pokemon.maxhp)))) return;
-          replies -= size;
-          links.push({ maximum: hp, own: other, other: own, cells: back });
+          if (other.rec === user) reverse(own, other, cells, hp, (_, i) =>
+            rolls[i].reduce((mask, n) => mask | (allowed.get(n) || 0n), 0n));
         };
         target.lastPair = ends && { link, ends, rolls, line, restrict };
         if (allowed && ends) restrict(line, allowed);
@@ -1893,6 +1896,25 @@ function damageLinks() {
     };
   }
   function finish({ battle, events }) {
+    // When a transfer links the two maxima, even an unrelated
+    // hit on one participant can restrict the other's HP and stat.
+    if (transfers.size) for (const { maximum, own, other, cells } of links.slice()) {
+      const pair = transfers.get([own.rec.id, other.rec.id].sort().join(' '));
+      if (!pair) continue;
+      const forward = own.rec === pair.left;
+      if (maximum !== (forward ? pair.x : pair.y)) continue;
+      const cache = new Map();
+      reverse(own, other, cells, forward ? pair.y : pair.x, bits => {
+        if (!cache.has(bits)) {
+          let allowed = 0n;
+          pair.rows.forEach((row, i) => {
+            if (forward ? bits & storedBit(i) : bits & row) allowed |= forward ? row : storedBit(i);
+          });
+          cache.set(bits, allowed);
+        }
+        return cache.get(bits);
+      });
+    }
     // At most a few passes. Every pass is a complete projection against
     // the current domains. Stopping early only retains extra support.
     for (let pass = 0; pass < 3; pass++) {
