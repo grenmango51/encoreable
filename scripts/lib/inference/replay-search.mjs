@@ -2622,6 +2622,27 @@ const FRESH_STARTS = 3, FRESH_SEED = 100;
 const ORDERS = ['chain', 'guided', 'chain', 'repair', 'chain'];
 const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
+// Keep failed trials within a budget of log lines and draws. Edits
+// and redraws have separate queues so a long scan of new teams cannot
+// displace the redraws that other orders will ask for again.
+function failedTrials(limit, charge) {
+  const saved = new Map();
+  let size = 0;
+  const weight = result => charge(result.rawLog.length + result.dice.length);
+  return {
+    get: input => saved.get(input),
+    add(input, result) {
+      saved.set(input, result);
+      size += weight(result);
+      while (size > limit) {
+        const [key, old] = saved.entries().next().value;
+        size -= weight(old);
+        saved.delete(key);
+      }
+    },
+  };
+}
+
 /**
  * An earlier hit can be explained by changing either participant. A
  * locally successful edit may make a later observation impossible to
@@ -2638,7 +2659,13 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     options = { ...options, sets };
   }
   const start = { ...hypotheses(options), valid: new Map(), misses: new Map(), shares: new Map(), maxed: new Map(),
-    retries: { redraw: new WeakMap(), full: new WeakMap(), failed: new Map(), size: 0 }, trialPlan: {} };
+    trialPlan: {}, retries: {
+      redraw: new WeakMap(), full: new WeakMap(),
+      failed: failedTrials(256, n => Math.max(1, Math.ceil(n / 1024))),
+      // Short edits can repeat hundreds of trials apart. Keep at most
+      // 512, using a quarter of the line budget for redraws.
+      edits: options.maxTrials == null && failedTrials(64 * 1024, n => Math.max(128, n)),
+    } };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
   let best;
@@ -2902,13 +2929,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const wide = unshown(base);
     const pins = base?.built.pins, layouts = pins?.layouts ?? base?.built.layouts;
     const snapshotHint = base?.built.report.diffs?.[0]?.turn;
-    // Two edits can also arrive at identical retry inputs independently.
-    // Share only the simulator answer. Every order still visits this trial,
-    // learns from its log and tries its own follow-up edits. Disguise searches
-    // schedule their competing readings by rebuild count, so leave those alone.
-    const short = retry && retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity;
+    // Different orders can ask for the same edit or retry. Even an
+    // edit that advanced one order can fail in another. Share only the
+    // simulator result. Each visit still spends a trial, reads its log,
+    // and tries its own follow-ups. Disguise searches schedule competing
+    // readings by rebuild count, so leave those alone.
+    const short = retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity &&
+      (retry ? retries.failed : retries.edits);
     const input = short && JSON.stringify([packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
-    const previous = direct ?? (short && retries.failed.get(input));
+    const previous = direct ?? (short && short.get(input));
     const check = short && previous && globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES;
     const built = previous && !check ? previous : await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced,
@@ -2935,23 +2964,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     if (built !== previous && built.pins) built.pins = { ...built.pins, layouts: built.layouts };
     if (!direct) cache?.set(base, built);
     if (previous) {
-      if (check) verifyTrial(previous, built, 'repeated retry');
-      if (short) count('repeated retries reused');
+      if (check) verifyTrial(previous, built, 'repeated trial');
+      if (short) count(retry ? 'repeated retries reused' : 'repeated edits reused');
       work.reused++;
     } else {
-      // A repeated redraw of a long prefix can be the most expensive
-      // one. Charge a slot per 1024 log lines and draws, sharing the
-      // same space as short failures. Never cache complete witnesses.
-      if (short && !built.report.complete) {
-        const size = result => Math.max(1, Math.ceil((result.rawLog.length + result.dice.length) / 1024));
-        retries.failed.set(input, built);
-        retries.size += size(built);
-        while (retries.size > 256) {
-          const [oldKey, old] = retries.failed.entries().next().value;
-          retries.size -= size(old);
-          retries.failed.delete(oldKey);
-        }
-      }
+      if (short && !built.report.complete) short.add(input, built);
       work.rebuilds++;
       for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     }
