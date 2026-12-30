@@ -5395,7 +5395,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           } finally { model.destroy(); }
         }
       }
-      if (!gained && !transfer) return false;
+      if (!gained && !transfer) {
+        const last = (await hitsOf(best, diff)).lines.at(-1);
+        if (!last?.healed?.reversed || !donorOf(last)) return false;
+        await solveHits(best);
+        return further() || done();
+      }
       // A fixed recipient leaves the donor's maximum to explain the
       // return hit. Try the paired edit first in that case. Otherwise
       // a refit on the recipient can spare the wider search.
