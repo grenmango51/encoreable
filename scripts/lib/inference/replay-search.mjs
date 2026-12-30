@@ -5588,6 +5588,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const item of slot.items.length && set.item ? [set.item, ''] : [set.item]) {
           const trial = !done() && await test(replace(base.sets, slot, { moves, item }), base);
           if (!trial) break;
+          if (!base.seenLate) {
+            base.seenLate = true;
+            console.log('LATE teams',JSON.stringify(base.sets.map(ss=>ss.map(s=>[s.species,s.item,s.ability,s.moves,s.nature,s.evs,s.ivs]))));
+            console.log('LATE base', JSON.stringify([base.built.choices,base.built.pins.variants,base.built.variantsTried]));
+          }
+          console.log('LATE try',JSON.stringify([moves,item,trial.built.choices,trial.built.pins.variants,trial.built.variantsTried,trial.built.report.diffs[0]]));
           // A lower priority can put the stopped actor behind a third
           // Pokémon too. Try the original priority with other Speeds.
           if (trial.score[0] === d.turn && trial.score[1] > d.index && actorsOf(difference(trial))[0] === slot) {
