@@ -3797,9 +3797,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
           const matching = [...kinds.values()].filter(move => places(move.id).includes(at));
           const shown = line[1] === 'move' && known.includes(at);
-          if (shown || matching.length) for (const patch of extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training)) {
+          const edits = shown || matching.length ? extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training) : [];
+          for (const patch of edits) {
             if (shown && await tryChange(by, patch, base)) return true;
-            for (const move of matching) if (await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+            for (const move of matching) {
+              if (await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+            }
           }
         }
       }
