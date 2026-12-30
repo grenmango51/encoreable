@@ -6804,21 +6804,41 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // leave too little HP for the next recoil or recovery.
       const reply = lines.findLast(line => line.who === dealt.who && line.shared?.dealt?.who === last.who);
       const inputs = source ? dealt.hit.reads.toReversed() : (dealt.hit?.reads || []).concat(reply?.shared.hit.reads || []);
-      for (const input of inputs) {
-        if (!input?.slot || input.slot.pinned) continue;
-        const { slot, stat, value } = input, set = start.sets[slot.s][slot.i];
+      const change = input => {
+        if (!input?.slot || input.slot.pinned) return;
+        const { slot, stat } = input, set = start.sets[slot.s][slot.i];
         // An uninvested attack can already have its lowest IV.
         // Try a nature that lowers it while retaining the other stats.
         const natures = [set.nature];
         if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
           for (const nature of model.dex.natures.all()) if (nature.minus === stat && nature.name !== set.nature) natures.push(nature.name);
         }
+        return wanted => heldSpread(model, set, stat, wanted, natures, training);
+      };
+      for (const input of inputs) {
+        const patch = change(input);
+        if (!patch) continue;
         // The next roll can be two or three stat points away. A
         // larger step can already lose the earlier hit or its recoil.
         const offsets = source ? [1, 2, 3, 4, 8, 16] : [1, 4, 8, 16];
-        const patches = offsets.flatMap(d => [-d, d]).map(delta =>
-          heldSpread(model, set, stat, value + delta, natures, training));
-        if (await tryPair(slot, patches)) return true;
+        const patches = offsets.flatMap(d => [-d, d]).map(delta => patch(input.value + delta));
+        if (await tryPair(input.slot, patches)) return true;
+      }
+      // When both stats were read together before, changing either
+      // alone can lose that hit. Try nearby pairs at much the same
+      // ratio and check every linked recoil and recovery again.
+      if (!source) return;
+      const [attack, defence] = dealt.hit.reads;
+      const attacker = change(attack), target = change(defence);
+      if (!attacker || !target || attack.slot === defence.slot || !lines.some(line => line !== dealt &&
+        line.hit?.reads[0]?.slot === attack.slot && line.hit.reads[0].stat === attack.stat &&
+        line.hit.reads[1]?.slot === defence.slot && line.hit.reads[1].stat === defence.stat)) return;
+      for (const by of [1, 2, 3, 4, 8, 12, 16]) for (const value of [attack.value - by, attack.value + by]) {
+        const patch = attacker(value);
+        if (!patch) continue;
+        const near = Math.round(defence.value * value / attack.value);
+        const patches = [0, -1, 1, -2, 2].filter(d => near + d !== defence.value).map(d => target(near + d));
+        if (await tryPair(defence.slot, patches, replace(start.sets, attack.slot, patch))) return true;
       }
     };
     // An earlier hit may have taken its power from Speed. To change
