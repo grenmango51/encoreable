@@ -3786,18 +3786,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
-      // The move that replaced this choice still had to precede it.
-      // At the same priority, try changing that user's Speed too.
-      if (!later && line[1] === 'move') {
+      // A replacement or a stopped choice can share priority with
+      // the preceding move. Fit the earlier user's Speed as well.
+      if (!later && (line[1] === 'move' || line[1] === 'cant' && !line[4] && kinds.size)) {
         const d = difference(base);
-        const before = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|') && l.split('|')[4] === line[2]);
+        const before = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|') &&
+          (line[1] === 'cant' || l.split('|')[4] === line[2]));
         const by = before && mover(before, d);
-        if (by && by !== slot && !by.pinned) {
+        if (by && by !== slot) {
           const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
-          for (const patch of extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training)) {
-            if (known.includes(at) && await tryChange(by, patch, base)) return true;
-            for (const move of kinds.values()) if (places(move.id).includes(at) &&
-              await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+          // The ordinary choices below already try the earlier actor's item.
+          const matching = line[1] === 'cant' && at === 0 ? [] : [...kinds.values()].filter(move => places(move.id).includes(at));
+          const shown = line[1] === 'move' && known.includes(at);
+          // Speeding up the preceding actor can undo an earlier order.
+          // Try letting the hidden choice come later instead.
+          if (line[1] === 'cant' && set.evs.spe) {
+            const evs = invest(set.evs, 'spe', 0, training.budget);
+            for (const move of matching) {
+              if (await tryChange(slot, { moves: [...required, move.name], evs }, base)) return true;
+            }
+          }
+          const edits = !by.pinned && (shown || matching.length) ? extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training) : [];
+          for (const patch of edits) {
+            if (shown && await tryChange(by, patch, base)) return true;
+            for (const move of matching) {
+              if (await tryChange(slot, { moves: [...required, move.name] }, base, { slot: by, patch })) return true;
+            }
           }
         }
       }
