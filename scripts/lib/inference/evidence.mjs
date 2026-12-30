@@ -9891,7 +9891,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       battle.hints = new Set(hints);
       prep.start();
       const origItems = assign.filter(([sl]) => sl.kind === 'item' && sl.rec.pokemon === source).map(([sl]) => ownReadItem(sl.rec.pokemon));
-      const undo = assign.map(([slot, id]) => slot.rec.pokemon[slot.kind] === id ? () => {} : swapHidden(slot, id, false));
+      // This equality check belongs to the rewind. A bundled worker
+      // cannot tell that from a simulator lookup by the stack filename.
+      const undo = assign.map(([slot, id]) => {
+        const p = slot.rec.pokemon;
+        const held = slot.kind === 'item' ? ownReadItem(p) : ownReadAbility(p);
+        return held === id ? () => {} : swapHidden(slot, id, false);
+      });
       // Never borrow a fresh-volatile counter from the provisional team's own item.
       for (const vid of [...origItems, start?.effect?.id]) {
         if (vid && source.volatiles[vid] && battle.dex.items.get(vid).condition) delete source.volatiles[vid];
