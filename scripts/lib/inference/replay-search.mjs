@@ -6619,7 +6619,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Two successive knockouts can transfer the HP from the first
     // into the recoil of the second.
-    const earlierDonor = last => last?.ofRest && last.left?.last?.left;
+    // A switch can hide the earlier hit that left the donor with
+    // another Pokémon's exact HP. Keep that third history in the fit.
+    const earlierDonor = last => {
+      let line = last?.ofRest && last.left?.last;
+      while (line?.kind === 'switch' && line.last?.now === line.now) line = line.last;
+      return line?.left || line?.equal;
+    };
     // A series of recoils or drains can need another maximum even
     // when each hit fits. Keep one roll for both HP changes before changing
     // any of the other participants in a long chain of hits.
