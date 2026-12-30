@@ -5756,7 +5756,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const held = target && best.sets[target.s][target.i];
       const alternatives = target && !target.pinned && mentionsFlinch(dex.abilities.get(held.ability)) ?
         target.abilities.filter(a => a !== held.ability) : [];
-      for (const slot of new Set(hitsBeforeEffect().map(move => shownBy(move[2])))) {
+      // A later flinch can have just one of these hits behind it.
+      // Prefer a change that can explain both, keeping the others.
+      const sources = [...new Set(hitsBeforeEffect().map(move => shownBy(move[2])))];
+      const alone = new Set();
+      if (sources.length > 1) for (let turn = diff.turn + 1; turn < turns.length; turn++) {
+        const index = turns[turn].indexOf(`|cant|${want[2]}|flinch`);
+        if (index < 0) continue;
+        const hits = hitsBeforeEffect(want[2], { turn, index });
+        if (hits.length === 1) alone.add(shownBy(hits[0][2]));
+      }
+      for (const slot of sources.sort((a, b) => alone.has(b) - alone.has(a))) {
         if (!slot || slot.pinned) continue;
         const set = best.sets[slot.s][slot.i];
         const patches = [...slot.items.length ? dex.items.all().filter(item => mentionsFlinch(item) && item.name !== set.item &&
