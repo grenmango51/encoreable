@@ -1272,14 +1272,14 @@ const HELD_BACK = [
 const [, energy, activation] = HELD_BACK.find(([rank]) => rank === 3);
 export const delayedEnergy = lines => playedBefore(lines, SWITCHES_TOGETHER) &&
   lines.some(line => energy.test(line)) && lines.some(line => HELD_BACK.some(([rank, first]) => rank === 2 && first.test(line)));
+const energyEnd = (log, at, who) => from(log, at + 1, line =>
+  [activation, HANDED_ON].some(re => re.exec(line)?.[1] === who));
 export function printEnergyLast(log, at) {
   const later = [];
   for (let i = at; i < log.length; i++) {
     const who = energy.exec(log[i])?.[1];
     if (!who) continue;
-    let end = i + 1;
-    while ([activation, HANDED_ON].some(re => re.exec(log[end])?.[1] === who)) end++;
-    later.push(...log.splice(i, end - i));
+    later.push(...log.splice(i, energyEnd(log, i, who) - i));
     i--;
   }
   log.push(...later);
@@ -1296,6 +1296,15 @@ function afterSuppression(lines) {
     if (!leaving) continue;
     const at = from(out, i + 1, l => l.startsWith('|-'));
     if (!out[at]?.startsWith('|switch|' + leaving + ': ')) continue;
+    // Before 7bb2fd186 both uses could wait for Update. A holder
+    // already on the field now goes before the new item's Start.
+    const entrant = out[at].split('|')[2];
+    if (at === i + 1 && playedBefore(lines, SWITCHES_TOGETHER) && energy.exec(out[at + 1])?.[1] === entrant) {
+      const next = energyEnd(out, at + 1, entrant), other = energy.exec(out[next])?.[1];
+      if (other && !out[i - 1]?.startsWith('|switch|' + other + '|')) {
+        out.splice(at + 1, 0, ...out.splice(next, energyEnd(out, next, other) - next));
+      }
+    }
     const holder = energy.exec(out[i + 1])?.[1];
     if (holder && playedBefore(lines, SWITCHES_TOGETHER) &&
         out[i - 1]?.startsWith('|switch|' + holder + '|') &&
