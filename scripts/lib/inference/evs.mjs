@@ -2873,13 +2873,16 @@ function readTraining(context) {
       if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
-      // An item has to explain the losses and the orders together.
-      // Let the orders see which items still fit every damage row,
-      // then project only the rows of the surviving items.
-      for (const { rec, possible } of heldStats.values()) {
-        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
-        for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
-      }
+      // Only equipment that still fits the damage can support an
+      // opponent's Speed. Keep starting abilities only where tracked.
+      const rejectEmpty = (table, lost) => {
+        for (const { rec, possible } of table.values()) {
+          if (!lost.has(rec.id)) lost.set(rec.id, new Set());
+          for (const [id, fits] of possible) if (!fits) lost.get(rec.id).add(id);
+        }
+      };
+      rejectEmpty(heldStats, refused);
+      if (context.originalAbilities) rejectEmpty(abilityStats, refusedAbilities);
       speed.apply(rules, refused, (rec, ids, supported, kind = 'item') => {
         if (kind === 'ability' && !context.originalAbilities) return;
         // An attack the shared reader alone can read may still need
@@ -2898,7 +2901,7 @@ function readTraining(context) {
         if (own >= 0 && ((possible.get(toID(rec.pokemon.set[kind])) ?? 0n) & storedBit(own))) {
           table.set(space, { rec, stat: 'spe', own, possible, links: table.get(space)?.links });
         }
-      });
+      }, refusedAbilities);
       for (const [space, axis] of heldStats) {
         const { rec } = axis;
         if (!space.allowed) continue;
