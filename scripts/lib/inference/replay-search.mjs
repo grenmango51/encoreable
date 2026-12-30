@@ -3757,7 +3757,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 for (const { slot, stat } of (await inspectStats(placed)).hints) {
                   if (slot !== by || stat === 'spe') continue;
                   const evs = invest(fast.evs, stat, training.cap, training.budget, null, 'spe');
-                  if (await tryChange(by, { evs }, placed)) return true;
+                  const hit = !done() && await test(replace(sets, by, { evs }), placed);
+                  if (!hit) continue;
+                  if (better(hit.score, next.score)) next = hit;
+                  // A spread attack can now match the first target
+                  // but still need a refit on the second.
+                  if (!further() && readable(hit) && better(hit.score, placed.score)) await solveHits(hit, undefined, by);
+                  if (further()) return true;
                 }
               }
             }
