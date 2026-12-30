@@ -5429,14 +5429,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const slot = shownBy(name);
           if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
         }
+        // A shared total can need changes on both sides, including
+        // earlier attacks that still have to fit one HP history.
+        if (pair && !options.known.some(Boolean) && readable(best)) {
+          await solveHits(best, [[false, true], [true, true]]);
+          if (further() || done()) return true;
+        }
       }
       // A later recovery can separate maxima that agreed on
       // both the hit and its share.
+      const lender = want[1] === '-heal' && wished(diff.expected, validator.dex);
       if (want[1] === '-heal' && Number.isFinite(best.score[2]) && !done() &&
-          (tagsOf(diff.expected).of || lines.slice(0, diff.index).some(line => line.startsWith('|faint|') ||
+          (lender || tagsOf(diff.expected).of || lines.slice(0, diff.index).some(line => line.startsWith('|faint|') ||
             line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).of))) {
         const read = await hitsOf(best, diff), end = read.lines.at(-1);
-        if (end?.shared?.dealt?.equal || earlierDonor(end) || end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
+        if (lender && end?.gift || end?.shared?.dealt?.equal || earlierDonor(end) ||
+            end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
           await solveHits(best);
           if (further() || done()) return true;
         }
