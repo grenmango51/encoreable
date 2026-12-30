@@ -4690,6 +4690,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A failed move can omit the target whose ability it checked.
       // A side-wide callback can also check any active member.
       const move = validator.dex.moves.get(want[3]);
+      // A fainted Pokémon can still have a choice waiting in the
+      // queue. Its priority decides whether this move sees one left.
+      if ([move.onTry, move.onPrepareHit].some(fn => String(fn).includes('.queue.willAct('))) {
+        for (const line of turns[diff.turn].slice(0, diff.index)) {
+          if (!line.startsWith('|faint|')) continue;
+          const faint = line.split('|'), who = faint[2];
+          if (unsaid(diff.turn, who) && await tryPriority(best, shownBy(who), failedOnlyIn(got, want), faint)) return true;
+        }
+      }
       // A move that checks for an item can fail on an empty slot.
       // An exchange can require both slots empty.
       const exchange = /\.takeItem\(/.test(String(move.onHit));
