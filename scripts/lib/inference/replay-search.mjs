@@ -5871,16 +5871,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (await refitHeld([], null, { through: index, near: true }) || done()) return true;
         }
         if (index <= diff.index || !turn.slice(first + 1, index).some(hp)) {
-          // A spread attack ties its recipients through the same set.
-          // Try their rolls and maxima together, including any later
-          // change on the last one, before moving either in isolation.
           const move = direct && turn.slice(0, first).findLast(line => line.startsWith('|move|'));
-          if (!move || !tagsOf(move).spread) return false;
-          for (let i = first + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
-            if (turn[i].startsWith('|-damage|') && !tagsOf(turn[i]).from && turn[i].split('|')[2] !== want[2]) lastTarget = i;
+          if (!move) return false;
+          if (tagsOf(move).spread) {
+            // A spread attack ties its recipients through the same set.
+            for (let i = first + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
+              if (turn[i].startsWith('|-damage|') && !tagsOf(turn[i]).from && turn[i].split('|')[2] !== want[2]) lastTarget = i;
+            }
+            if (!lastTarget) return false;
+            index = lastDisplay(lastTarget);
+          } else {
+            // The target may never change again. A share of this
+            // roll can still affect a later display on its recipient.
+            const share = turn.findIndex((line, i) => i > first && hp(line) && tagsOf(line).of === want[2]);
+            if (share < 0) return false;
+            index = lastDisplay(share);
+            if (index === share) return false;
           }
-          if (!lastTarget) return false;
-          index = lastDisplay(lastTarget);
         }
         const read = await readThrough(best, index), end = read?.lines.at(-1);
         if (!end || !end.slot || end.slot.pinned ||
@@ -5895,7 +5902,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!source || hits[0].index !== first || hits.at(-1).index !== lastTarget || hits.some(l => l.hit.source !== source)) return false;
           read.recipients = hits.map(l => l.who);
         } else if (!end.step || end.step === 1 && end.last?.now !== end.max && !read.lines.some(l => l.turn === diff.turn &&
-            l.shared?.dealt?.who === end.who && l.shared.dealt.index === first)) return false;
+            l.shared?.dealt?.turn === diff.turn && l.shared.dealt.index === first &&
+            (l.shared.dealt.who === end.who || l.who === end.who))) return false;
         return tryHistory(read);
       };
       if (await tryLater()) return true;
@@ -8208,19 +8216,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) break experiments;
         }
       }
-      // Start with the HP history when the move itself supplies an
-      // amount or an earlier common HP ties two histories together.
+      // Start with the HP history for fixed amounts and linked hits.
+      // A repeated share may require refitting the earlier roll too.
       if (['-damage', '-heal'].includes(want[1]) && Number.isFinite(best.score[2])) {
         const lines = turns[diff.turn];
         const at = tagsOf(diff.expected).from ? lines.slice(0, diff.index).findLastIndex(line =>
           line.startsWith(`|-damage|${want[2]}|`) && !tagsOf(line).from) : diff.index;
         const previous = lines[at - 1]?.split('|');
         const move = previous?.[1] === 'move' && validator.dex.moves.get(previous[3]);
-        if (move?.damage || move?.damageCallback ||
+        const shared = at === diff.index && tagsOf(lines[at + 1] || '').of === want[2];
+        if (shared || move?.damage || move?.damageCallback ||
             lines.slice(0, diff.index).some(line => line.startsWith(`|-sethp|${want[2]}|`))) {
           const read = await hitsOf(best, diff);
-          if (read.lines.at(-1)?.last?.meets || read.hits.some(h => h.turn === diff.turn && h.index === at &&
-              (h.given || move?.damage && h.exact && !h.raises && !h.against))) {
+          const end = read.lines.at(-1);
+          const repeated = shared && end && read.lines.some(l => l.shared?.dealt?.who === end.who);
+          if (end?.last?.meets || read.hits.some(h => h.turn === diff.turn && h.index === at &&
+              (h.given || repeated || move?.damage && h.exact && !h.raises && !h.against))) {
             await solveHits(best, [[true, true], [true, false]]);
             if (further()) break experiments;
           }
