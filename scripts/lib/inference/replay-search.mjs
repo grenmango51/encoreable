@@ -5023,7 +5023,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const bare = !done() && await test(replace(best.sets, slot, { moves, item: '' }), best);
             if (!bare) continue;
             if (better(bare.score, next.score)) next = bare;
-            const fitted = !further() && readable(bare) && await solveHits(bare);
+            // Unlocking the target can expose a redirect on this
+            // turn or undo the order that required its old item.
+            if (!further() && level(bare.score, best.score) && await trySparing(bare)) return true;
+            const paced = !further() && bare.score[0] < diff.turn &&
+              await placed({ trial: bare, moved: [`${slot.side}:${slot.i}:item`] });
+            const start = paced?.trial || bare;
+            const fitted = !further() && readable(start) && await solveHits(start);
             if (fitted && !further()) await solveHolding(fitted);
             if (further()) return true;
           }
