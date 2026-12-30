@@ -13615,8 +13615,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // event actually used. A cached answer costs no new Damage event.
     // Keep the full preflight price and the shared reader's event cap.
     let chance, flipped, readsHP, readsMax, probing;
-    let called = false;
-    const restore = snapshot(battle);
+    let called = false, restore;
+    const unwatchCalls = [];
     const query = (amount, max, hp, face, cache) => {
       const prior = hp > 0 && (cache.get(null) || cache.get(hp));
       if (!verifying) {
@@ -13682,12 +13682,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (compareHealth) {
         for (const [obj, method] of [[target, 'useItem'], [battle, 'add']]) {
           const original = obj[method];
-          undo.push(override(obj, method, function (...args) {
+          unwatchCalls.push(override(obj, method, function (...args) {
             called = true;
             return original.apply(this, args);
           }));
         }
       }
+      // Include the method watchers in each restore. Remove them
+      // only after the final restore has handed the battle back.
+      restore = snapshot(battle);
       watchTraining(undo, fail, fail, target);
       for (const key of ['hp', 'maxhp', 'baseMaxhp']) {
         const unwatch = watchProp(target, key, () => {
@@ -13711,7 +13714,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     } finally {
       for (const u of undo.reverse()) u();
-      restore();
+      try { restore?.(); } finally { for (const stop of unwatchCalls) stop(); }
     }
     return changed;
   }
