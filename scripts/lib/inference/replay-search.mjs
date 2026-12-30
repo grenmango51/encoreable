@@ -7619,15 +7619,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const patch = { moves, hpType: undefined }, shorter = { ...set, ...patch };
         if (training.settled(shorter) === shorter && await tryChange(slot, patch)) break experiments;
       }
-      // A repeated attack can change power within the same turn.
-      // Let the simulator build the item's history from the start.
+      // A repeated attack can change power across turns or even
+      // within one turn. Refit its rolls with the item from the start.
       if (want[1] === '-damage' && Number.isFinite(best.score[2]) && !tagsOf(diff.expected).from) {
-        const before = [...(turns[diff.turn - 1] || []), ...turns[diff.turn].slice(0, diff.index)].filter(l => l.startsWith('|move|'));
+        const before = [...(turns[diff.turn - 2] || []), ...(turns[diff.turn - 1] || []),
+          ...turns[diff.turn].slice(0, diff.index)].filter(l => l.startsWith('|move|'));
         const [, , who, move] = before.at(-1)?.split('|') || [];
         const user = who && shownBy(who);
         if (user?.items.length && !user.pinned && before.filter(l => l.startsWith(`|move|${who}|${move}|`)).length > 2) {
           for (const item of validator.dex.items.all().filter(remembersMoves)) {
-            if (!canHold(validator, best.sets[user.s][user.i], item)) continue;
+            const set = best.sets[user.s][user.i];
+            if (item.name === set.item || !canHold(validator, set, item)) continue;
+            if (!done() && await refitHeld([user], item.name, { near: true, steps: 2400 })) break experiments;
             const trial = !done() && await test(replace(best.sets, user, { item: item.name }), best);
             if (!trial) continue;
             if (better(trial.score, next.score)) next = trial;
