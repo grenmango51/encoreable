@@ -6199,7 +6199,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) {
           // Keep the new attack and its Speed tie while asking if
-          // a different defence alone restores the earlier hit.
+          // more HP and a different defence restore the earlier hit.
           if (heldSpeed && behind(trial) && d.expected?.startsWith('|-damage|')) {
             const target = shownBy(d.expected.split('|')[2]);
             if (target && target !== slot && !target.pinned && !target.max) {
@@ -6207,8 +6207,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               try {
                 const maxima = new Map([[target, training.cap]]);
                 await refitEquipment(model, best, withEquipment(best, [slot], patch), { only: target, maxima, steps: 3800 });
-              }
-              finally { model.destroy(); }
+              } finally { model.destroy(); }
               if (further()) return [];
             }
           }
