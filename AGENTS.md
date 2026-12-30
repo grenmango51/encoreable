@@ -113,9 +113,7 @@ Random battles and Gen 9 VGC are out of scope.
   stays, duplicate names and swaps on that side leave the stat reading open.
   A possible disguise still skips the EV equipment refuter.
   Completed EV damage and order tables can require a common starting item
-  across hits, HP maxima and Speeds. When Showdown cannot order two
-  effects as seen on a Speed tie, each equipment class and each pair
-  of holders must also fit the strict order. An open EV panel reuses its fixed set
+  across hits, HP maxima and Speeds. An open EV panel reuses its fixed set
   of slider values and compatible nature profiles until it closes.
   The reader groups inputs that permit the same partner values, including
   the bands for an announced highest stat, and keeps one HP input across hits.
