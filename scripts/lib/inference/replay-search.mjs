@@ -2146,9 +2146,17 @@ function linkedHistory(read, moreDonors, diff) {
 function historyChoices(model, read, start, { end, history, residual, mixed }, { training, formatid, bodyIn, fixed, free }) {
   // A shared amount can point directly at a distant maximum.
   // Prefer it to nearby values when the recipient stays fixed.
-  const transfers = read.hits.filter(hit => hit.exact && history.some(line =>
-    line.turn === hit.turn && line.index === hit.index && (hit.given ? line.ofRest || line.transfer || line.equal :
-      line.hit && !line.hit.roll && !line.hit.reads.some(Boolean))));
+  const transfers = [];
+  for (const hit of read.hits) {
+    if (!hit.exact && !hit.leaves) continue;
+    const line = history.find(l => l.turn === hit.turn && l.index === hit.index &&
+      (hit.given ? l.ofRest || l.transfer || l.equal : l.hit && !l.hit.roll && !l.hit.reads.some(Boolean)));
+    if (!line) continue;
+    // Two recipients can copy the same total before either recovers.
+    // Rank their maxima using both displays and each later HP change.
+    if (hit.exact) transfers.push(hit);
+    else if (line.copy && history.some(l => l !== line && l.equal === line.equal)) transfers.push({ ...hit, exact: line.copy });
+  }
   return field => {
     const { slot, stat, value } = field;
     const set = field.set = training.settled(start.sets[slot.s][slot.i]);
@@ -2255,6 +2263,12 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
   // Try them together before refitting the first earlier hit they disturb.
   const maxima = end.step && partner?.equal?.who === end.who &&
     roots.filter(f => f.stat === 'hp' && (f.slot === end.slot || f.slot === partner.slot));
+  // Several recipients can copy one HP total. A later change on
+  // just one of them can still require moving all their maxima.
+  const source = lines.findLast(l => l.equal && l.who === end.who)?.equal;
+  const copies = source?.slot && lines.filter(l => l.equal === source);
+  const recipients = copies?.length > 1 && roots.filter(f => f.stat === 'hp' && copies.some(l => l.slot === f.slot));
+  if (recipients) roots.sort((a, b) => Number(b.slot === source.slot) - Number(a.slot === source.slot));
   let plays = 0;
   const finished = () => done() || plays >= 5 || seen.size >= 320;
   const visit = async ({ sets, moved, failed }) => {
@@ -2299,7 +2313,19 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
           patch = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
             ivs: { ...set.ivs, [stat]: (patch.ivs || field.set.ivs)?.[stat] ?? training.ivCap }, nature: patch.nature || set.nature };
         }
-        const both = replace(sets, slot, patch), path = [...moved, field];
+        let both = replace(sets, slot, patch);
+        const path = [...moved, field];
+        if (recipients && !failed && slot === source.slot && stat === 'hp') {
+          // Start at the far end of each recipient's compatible
+          // maxima. The ordinary single edits still follow.
+          for (const other of recipients) {
+            other.domain ??= choices(other);
+            const change = other.fitting?.(both).at(-1);
+            if (!change) continue;
+            both = replace(both, other.slot, change);
+            path.push(other);
+          }
+        }
         const id = [...new Set(path.map(f => f.slot))].map(({ s, i }) => {
           const { nature, evs, ivs } = both[s][i];
           return [s, i, nature, ...STAT_IDS.flatMap(k => [evs[k], ivs?.[k]])].join();
