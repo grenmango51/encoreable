@@ -1497,6 +1497,13 @@ function missedCover(diff) {
   return held && fell && held[1] !== fell[1] && held[2] === fell[2] && held;
 }
 
+const beforeDiff = ({ turn, index }, turns) => turns.slice(0, turn + 1)
+  .flatMap((lines, t) => t < turn ? lines : lines.slice(0, index)).reverse();
+const previousHP = (who, seen) => seen.find(line => {
+  const p = line.split('|');
+  return HP_FIELD[p[1]] && identSide(p[2]) === identSide(who) && identName(p[2]) === identName(who);
+})?.split('|');
+
 // The hit behind a differing HP display: who dealt it, who took it, and how
 // many times larger the damage has to be before some roll shows the loss: just
 // so, halfway, and by as much as leaves only the last roll. A drain or a recoil
@@ -1520,12 +1527,9 @@ function missedHit({ built }, diff, turns, slots) {
     const [hp, max] = String(token).split(' ')[0].split('/').map(parseFloat);
     return max ? hp / max : hp;
   };
-  const seen = turns.slice(0, diff.turn + 1).flatMap((lines, t) => t < diff.turn ? lines : lines.slice(0, diff.index)).reverse();
+  const seen = beforeDiff(diff, turns);
   const slotOf = name => slots.find(x => x.side === identSide(name) && x.name === identName(name));
-  const last = seen.find(line => {
-    const p = line.split('|');
-    return HP_FIELD[p[1]] && identSide(p[2]) === identSide(who) && identName(p[2]) === identName(who);
-  })?.split('|');
+  const last = previousHP(who, seen);
   // A delayed hit goes back to the move that started it.
   const lands = !drain && !recoil && !self && /^\|-end\|[^|]+\|move: (.+)$/.exec(turns[diff.turn]?.[diff.index - 1] || '')?.[1];
   const started = line => { const p = line.split('|'); return p[1] === '-start' && identSide(p[2]) !== identSide(who) && String(p[3]).replace(/^move: /, '') === lands; };
@@ -1560,7 +1564,7 @@ function missedHit({ built }, diff, turns, slots) {
   const struck = drain || (recoil ? dealt?.[2] : who);
   // A share of the hit is shown out of the maximum of the one it goes to. The
   // hit itself was shown right, so the share also goes by the other maximum.
-  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps, unchanged: before === share(wanted),
+  return { target: struck && slotOf(struck), taker: struck !== who && slotOf(who), more: ratio > 1, steps,
     ...(struck !== who && { shares: widened(ratio, lost, hidden) }) };
 }
 
@@ -1678,8 +1682,7 @@ function felled(diff, turns) {
 function gainOff(diff, turns) {
   const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
   if (want[1] !== got[1] || want[2] !== got[2] || want[1] !== '-heal' && !(felled(diff, turns) && got[1] === '-damage')) return;
-  const seen = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)].map(line => line.split('|'));
-  const last = seen.findLast(p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(want[2]) && identName(p[2]) === identName(want[2]));
+  const last = previousHP(want[2], beforeDiff(diff, turns));
   if (!last) return;
   const [before, ...after] = [last, want, got].map(p => parseFloat(hpToken(p)));
   const [shown, played] = after.map(hp => (hp - before) * (want[1] === '-heal' ? 1 : -1));
@@ -2053,7 +2056,8 @@ function connectedHistory(read, diff) {
     read.lines.some(l => l.who === end.who && l.hit && !l.hit.pace);
   // An unchanged display can require a different earlier roll,
   // even before a switch or a transfer.
-  const unchanged = end.hit && end.shown?.[0] > 0 && end.shown[0] === end.last?.shown?.[0];
+  const unchanged = end.hit && end.shown?.[0] > 0 && (end.shown[0] === end.last?.shown?.[0] ||
+    end.line === diff?.expected && diff?.actual && end.last?.line && hpToken(end.last.line.split('|')) === hpToken(diff.actual.split('|')));
   if (!residual && !mixed && !unchanged && involved.size < 2) return;
   const history = read.lines.filter(line => involved.has(line.who));
   return { end, history, links, involved, link, later, residual, mixed, unchanged };
@@ -7723,12 +7727,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      // Small hits can leave the display unchanged in the recording
-      // while costing a percentage point or knocking out the trial.
-      if (want[1] === '-damage' && got[1] === want[1] && got[2] === want[2] &&
-          missedHit(best, diff, turns, slots)?.unchanged) {
-        await solveHits(best);
-        if (further() || done()) break experiments;
+      // A hit may take a point off the display in just one log.
+      // There is no visible amount to scale in the other one.
+      if (want[1] === '-damage' && got[1] === want[1] && got[2] === want[2]) {
+        const last = previousHP(want[2], beforeDiff(diff, turns));
+        if (last && [hpToken(want), hpToken(got)].includes(hpToken(last))) {
+          await solveHits(best);
+          if (further() || done()) break experiments;
+        }
       }
       // An expiry can come after both holders healed, even though its
       // holder healed first. Try the earlier duration draw with equal
