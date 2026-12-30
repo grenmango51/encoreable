@@ -255,11 +255,14 @@ function checkSet({ choices, dex, p, initial, read, real, eq }) {
 // species. Grade each visible member in its inference slot. The simulator
 // still plays alternatives in the original order of the supplied team.
 export function gradingOrder(team, sets) {
-  if (!sets.some(set => set.boxes?.species === 'assumed')) return team;
+  // A wildcard conceals a forme, not a slot. Preview teams already
+  // match the log, including internal formes with a different name.
+  const gap = set => set.boxes?.species === 'assumed' && !set.boxes.maskedForm;
+  if (!sets.some(gap)) return team;
   if (team.length !== sets.length) throw new Error('Supplied roster size differs from the inferred roster');
   const left = team.slice();
   const ordered = sets.map(set => {
-    if (set.boxes?.species === 'assumed') return null;
+    if (gap(set)) return null;
     const i = left.findIndex(real => real.species === set.species);
     if (i < 0) throw new Error('No supplied team member for ' + set.species);
     return left.splice(i, 1)[0];

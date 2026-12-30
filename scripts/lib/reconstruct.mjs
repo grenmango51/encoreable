@@ -253,6 +253,7 @@ function planSegment(segment, dex, readAnnouncements) {
       if (hint) announced.set(i, hint.id);
     }
   }
+  const stoppedAction = (kind, line) => kind === 'cant' || kind === '-damage' && tagsOf(line).from === 'confusion';
   // Nor does what stops one that goes after another with Pursuit, as that one leaves.
   const stopped = new Set();
   let hunted = null;
@@ -260,7 +261,7 @@ function planSegment(segment, dex, readAnnouncements) {
     const [, kind, who = '', what] = line.split('|');
     if (kind === '-activate' && what === 'move: Pursuit') hunted = who.slice(0, 3);
     else if (/^(?:switch|drag|faint)$/.test(kind) && who.slice(0, 3) === hunted) hunted = null;
-    else if (kind === 'cant' && hunted && who.slice(0, 2) !== hunted.slice(0, 2)) stopped.add(i);
+    else if (hunted && who.slice(0, 2) !== hunted.slice(0, 2) && stoppedAction(kind, line)) stopped.add(i);
   }
   const firstAction = segment.findIndex((l, i) => !announced.has(i) && !stopped.has(i) && /^\|(move|cant)\|/.test(l));
   const cutoff = firstAction < 0 ? segment.length : firstAction;
@@ -366,7 +367,7 @@ function planSegment(segment, dex, readAnnouncements) {
 
     // A self-hit gives the same clue to the invisible choice's
     // priority as a refusal: this is where it tried to move.
-    const stoppedHere = kind === 'cant' || kind === '-damage' && tagsOf(line).from === 'confusion';
+    const stoppedHere = stoppedAction(kind, line);
     // An Instruct has its target use its last move again, which that one did not choose here.
     if (kind === '-singleturn' && parts[3] === 'move: Instruct') instructed.add(parts[2]);
     else if ((stoppedHere || kind === 'move') && instructed.delete(parts[2])) continue;
@@ -5866,7 +5867,7 @@ async function redrawTurn(t, common, subs, subTurn, sample, budget, who, strict 
 // With no disguise user, reading the choices is independent of
 // both teams: only the public lines enter the plan. Preserve the
 // simulator-derived sheets whenever a trial could need them.
-function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, throughTurn, dex, trialPlan }) {
+function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, throughTurn, dex, trialPlan, fixedReadings }) {
   const plain = trialPlan && !forced?.size && packedTeams.every(packed => {
     const sets = typeof packed === 'string' && Teams.unpack(packed);
     return sets && sets.every(set => set.ability && toID(set.ability) !== 'illusion');
@@ -5900,14 +5901,18 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
   const sheets = plain ? null : sheetsOf(formatid, packedTeams, channel, guessed);
   const unmasked = unmaskWithSheet(lines, sheets, forced, trialPlan);
   const fullPlans = splitTurns(unmasked.lines).map(s => planSegment(s, dex, expandedFormat(formatid)));
-  // A random replacement can draw the real teammate and print the
-  // same entrance. If a later reveal settles it, retry that draw
-  // while still on the turn that picked the wrong Pokemon.
-  if (lines.some(l => l.startsWith('|drag|')) && lines.some(l => l.startsWith('|replace|'))) {
-    const revealed = splitTurns(unmaskIllusion(lines).lines);
+  // A random replacement can draw either teammate and print the
+  // same entrance. Retry that draw on its own turn. A short search
+  // trial follows its proposed identities, including earlier draws
+  // that put the wrong teammate last for a later disguise. Outside
+  // that trial require only the replacements the log settles.
+  const planned = fixedReadings && Object.values(unmasked.disguises).some(names => names.length);
+  if (lines.some(l => l.startsWith('|drag|')) && (planned || lines.some(l => l.startsWith('|replace|')))) {
+    const revealed = splitTurns(planned ? unmasked.lines : unmaskIllusion(lines).lines);
     for (const [k, turn] of fullSegments.entries()) for (const [i, line] of turn.entries()) {
-      if (!line.startsWith('|drag|') || revealed[k][i] === line) continue;
+      if (!line.startsWith('|drag|')) continue;
       const slot = line.split('|')[2].slice(0, 3);
+      if (revealed[k][i] === line && !(planned && unmasked.disguises[identSide(slot)]?.length)) continue;
       if (turn.slice(i + 1).some(l => l.startsWith('|swap|') ||
           /^\|(?:switch|drag|replace|faint)\|/.test(l) && l.split('|')[2].startsWith(slot))) continue;
       (fullPlans[k].dragged ||= []).push({ slot, actor: revealed[k][i].split('|')[2], line });
@@ -6007,6 +6012,7 @@ async function reconstructOnce({
   observed,
   forced = null,
   throughTurn = null,
+  fixedReadings = false,
   stopAtMismatch = false,
   snapshotHint = null,
   trialPlan = null,
@@ -6038,7 +6044,7 @@ async function reconstructOnce({
   const VERIFY_TARGETS = !!globalThis.process?.env?.ENCOREABLE_VERIFY_TARGETS;
   const dex = Dex.forFormat(formatid);
   const { segments, plans, cutEarly, state0: read, avatar } = readTurns({
-    formatid, packedTeams, channel, guessed, forced, observed, throughTurn, dex, trialPlan,
+    formatid, packedTeams, channel, guessed, forced, observed, throughTurn, dex, trialPlan, fixedReadings: fixedReadings && stopAtMismatch,
   });
   const sample = sampler(sampleSeed);
   const startSeed = seed || sampler(sampleSeed ^ 0x5eed).seed();

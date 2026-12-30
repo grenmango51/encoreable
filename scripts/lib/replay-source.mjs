@@ -222,13 +222,13 @@ function roundedDown(dex, lines, server, uploadtime) {
 }
 
 // 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
-// next one. The main server still printed the old way at 05:52:09 UTC
+// next one. The main server still printed the old way at 22:42:57 UTC
 // on 29 June. Keep the previous cutoffs for unknown and other servers.
 const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
 function sharedFirst(dex, lines, server, id) {
   const date = Date.parse(battleDateOf(lines));
   const old = server ? date < Date.UTC(2025, 5, 26) :
-    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 29, 5, 52, 9) : Date.UTC(2025, 5, 26, 11, 47, 5));
+    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 29, 22, 42, 57) : Date.UTC(2025, 5, 26, 11, 47, 5));
   return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 }
 
@@ -1770,18 +1770,25 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (h) lost.set(key, h);
     return h;
   };
-  // Whether a move takes the item of its user without a line (Natural Gift): Showdown's own
-  // callback is asked with every item.
+  // Which items the move can spend without a line. Keep the
+  // variants that Showdown's callback makes with each one.
   const spending = new Map();
   const spends = (move) => {
     if (!spending.has(move.id)) {
-      spending.set(move.id, Boolean(move.onPrepareHit) && dex.items.all().some((item) => {
+      const items = [];
+      if (move.onPrepareHit) for (const item of dex.items.all()) {
         let spent = false, told = false;
         const user = { ignoringItem: () => false, getItem: () => item, setItem: (id) => { spent = !id; } };
         const battle = { dex, debug() {}, runEvent() {}, add: () => { told = true; } };
-        try { move.onPrepareHit.call(battle, {}, user, { ...move }); } catch { return false; }
-        return spent && !told;
-      }));
+        const used = { ...move };
+        try { move.onPrepareHit.call(battle, {}, user, used); } catch { continue; }
+        if (!spent || told) continue;
+        // The type and power only order guesses. A failed type
+        // read must not undo the observed loss of the item.
+        try { move.onModifyType?.call(battle, used, user); } catch {}
+        items.push({ name: item.name, type: used.type, basePower: used.basePower });
+      }
+      spending.set(move.id, items);
     }
     return spending.get(move.id);
   };
@@ -2086,10 +2093,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (kind === 'move') {
       lastMover = sKey;
       lastMove = p[3];
-      if (sKey && tags.notarget === undefined && spends(dex.moves.get(p[3]))) {
+      const spent = sKey && tags.notarget === undefined && spends(dex.moves.get(p[3]));
+      if (spent?.length) {
         // One that failed may have failed before or after it took the item.
-        if (tags.still === undefined) loseItem(sKey);
-        else if (holding(sKey)) holding(sKey).maybeSpent = true;
+        if (tags.still === undefined) {
+          const owner = monOf(loseItem(sKey)?.origin);
+          if (owner && standIn) owner.spent = { name: p[3], items: spent };
+        } else if (holding(sKey)) holding(sKey).maybeSpent = true;
       }
       if (powering.delete(sKey)) {
         const ms = movesetOf(sKey);
@@ -2323,6 +2333,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     }
     if (kind === '-activate' && /^ability: /.test(p[3] || '')) {
       nameAbility(abilityOf(sKey), p[3].slice(9));
+      // An entry ability can name an opposing move slot without
+      // the foe choosing it. Offer the move to the possible owners
+      // so an old replay can use it even after a later ban.
+      if (oKey && p[4] && !p[4].startsWith('[') && expandedFormat(formatid) &&
+          /\.moveSlots\b/.test(String(dex.abilities.get(p[3].slice(9)).onStart))) {
+        addMove(movesetOf(oKey), p[4], true);
+      }
       // `-activate|H|ability: Mummy|X|[ability] Old`: X had Old, and now H's.
       const victim = keyOf(identOf(p[4]));
       if (victim && tags.ability) {
@@ -2400,6 +2417,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       teraType: mon.teraType ? 'read' : 'assumed',
       ...(expandedFormat(formatid) && {
         shownMoves: mon.moves.slice(), entered: !!mon.name,
+        ...(mon.spent && { spent: mon.spent }),
         ...(mon.acquired && { acquired: [...mon.acquired] }),
         ...(mon.species.endsWith('-*') && {
           maskedForm: mon.species, species: 'assumed', ability: mon.ability ? 'read' : 'assumed',

@@ -2095,7 +2095,14 @@ export function attachSpeed(battle, {
   // each pair, with one stored Speed and one item on each side.
   // All other choices, including abilities, can vary at each sort.
   const pairedSpeeds = (pairs, domains, refused, revisit, budget) => {
-    if (pairs.length === 1 && pairs[0].every(o => !o.speed || heldOrders.get(o.speed.state).length === 1)) return;
+    // Even a single comparison can lose its fastest or slowest
+    // witness when damage ruled out a whole equipment class.
+    if (pairs.length === 1 && pairs[0].every(({ speed }) => {
+      if (!speed) return true;
+      const domain = domains.get(speed.state);
+      return heldOrders.get(speed.state).length === 1 &&
+        (!domain || speed.ids.every(id => domain.byItem.has(domain.classOf(id))));
+    })) return;
     // Count the whole product before using any of it. A large pair
     // stays at the independent bounds already read.
     const cells = pairs.length * pairs[0][0].rec.flat.spe.length * pairs[0][1].rec.flat.spe.length;
