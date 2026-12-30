@@ -37,7 +37,7 @@ import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, sets
 import {
   BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
   intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameNatureKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
-  orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
+  orderSpeeds, projectFocusOrders, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
 } from './knowledge.mjs';
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, itemEquivMap, rosterIndexOf } from './equipment.mjs';
@@ -4120,7 +4120,14 @@ async function settleClosedFocus({
   inputLog, observed, channel, baseKnowledge, focusId, hidden, cache = new Map(), simCache, disguiseCandidates, deadline,
   eventDeadline = Infinity, maxPasses = 2, naturePasses = true, unchangedSkipIds = null, focusSet = null, beforeTurn,
 }) {
-  const kn = cloneKnowledge(baseKnowledge);
+  // Only a one-pass reading of a single holder can discard its partners'
+  // order cuts. A later evidence pass would have to see them. Keep known
+  // sets private too, since the evidence reader can write their HP keys.
+  const focusOnly = focusId && maxPasses === 1 && !naturePasses;
+  const kn = focusOnly ? new Map(baseKnowledge) : cloneKnowledge(baseKnowledge);
+  if (focusOnly) for (const [id, source] of baseKnowledge) {
+    if (id === focusId || source.known) kn.set(id, cloneOneKn(source));
+  }
   let cutShort = false;
   const activeHidden = hidden && Object.keys(hidden).length ? hidden : null;
   let orders = [];
@@ -4138,7 +4145,7 @@ async function settleClosedFocus({
       if (focusId && r.id !== focusId) continue;
       moved = intersectKnowledge(kn.get(r.id), r.keys, r.flat, r.ties, null, r.natureSupport) || moved;
     }
-    moved = orderSpeeds(kn, orders) || moved;
+    moved = (focusOnly ? projectFocusOrders(kn, orders, focusId) : orderSpeeds(kn, orders)) || moved;
     for (const [id, k] of kn) if (!focusId || id === focusId) moved = tighten(k) || moved;
 
     const targetIds = !naturePasses ? [] : focusId
@@ -4196,7 +4203,7 @@ async function settleClosedFocus({
     if (focusId && isEmptiedKn(kn.get(focusId))) break;
   }
   const focusKn = focusId ? kn.get(focusId) : null;
-  return { knowledge: kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort };
+  return { knowledge: focusOnly ? null : kn, focusKn, orders, empty: focusId ? isEmptiedKn(focusKn) : false, moved: anyMoved, cutShort };
 }
 
 // Every closed Stage 2 budget, times this.

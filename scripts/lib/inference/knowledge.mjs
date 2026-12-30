@@ -1246,13 +1246,21 @@ export function speedOrderKey(o, byTurn = false) {
   return `${o.fast}|${o.slow}|${o.strict ? '>' : '>='}|${tableSig(o.tf)}|${tableSig(o.ts)}${nature}${byTurn ? `|${o.turn}` : ''}`;
 }
 
-/**
- * An evidence pass reads back only the union of Speeds. Before the
- * first cut, an order sees just a nature's Speed domain and whether a
- * key survives. A cut can change the point budget and every tie. At
- * that point make the same private intersection as a full reading,
- * keeping the Speed mask the current bounds are still writing to.
- */
+// Before a cut the order reader only needs a private Speed mask and
+// whether a key survives. Keep the same mask when the first cut needs
+// the whole nature for budget and tie propagation.
+function orderNature(source, dom, rec, mask) {
+  return { dom, keys: source.keys, prepare() {
+    const copy = cloneSingle(source);
+    if (rec) intersectSingle(copy, mask || { size: KEYS }, rec.flat, rec.ties);
+    copy.dom.spe = dom.spe;
+    Object.assign(this, copy);
+    this.prepare = null;
+  } };
+}
+
+// An evidence pass reads back only the union of Speeds. Intersect
+// the evidence with each nature before using it in that union.
 export function orderEvidenceSpeeds(linked, orders) {
   const map = new Map();
   for (const rec of linked) {
@@ -1277,14 +1285,7 @@ export function orderEvidenceSpeeds(linked, orders) {
         const values = dom[stat] = new Uint8Array(SPAN);
         for (let v = 0; v < SPAN; v++) values[v] = a[v] & b[v];
       }
-      // Until narrowed, the only question about keys is includes(1).
-      natures.set(name, { dom, keys: source.keys, prepare() {
-        const copy = cloneSingle(source);
-        intersectSingle(copy, mask || { size: KEYS }, rec.flat, rec.ties);
-        copy.dom.spe = dom.spe;
-        Object.assign(this, copy);
-        this.prepare = null;
-      } });
+      natures.set(name, orderNature(source, dom, rec, mask));
     }
     map.set(rec.id, { natures });
   }
@@ -1315,7 +1316,32 @@ export function orderSpeeds(map, orders) {
   return applyOrders(map, orders, false);
 }
 
-function applyOrders(map, orders, speedOnly) {
+// A single equipment reading keeps only the focus. Orders between
+// partners still propagate, including through a chain back to the focus.
+// Their temporary masks belong to this reading only.
+export function projectFocusOrders(map, orders, focusId) {
+  const focus = map.get(focusId);
+  const projected = new Map([[focusId, focus]]);
+  for (const { fast, slow } of orders) {
+    for (const id of [fast, slow]) {
+      if (projected.has(id)) continue;
+      const kn = map.get(id);
+      if (!kn) continue;
+      if (!kn.natures) {
+        projected.set(id, { nature: kn.nature, dom: { spe: kn.dom.spe.slice() } });
+        continue;
+      }
+      const natures = new Map();
+      for (const [name, sub] of kn.natures) {
+        natures.set(name, orderNature(sub, { spe: sub.dom.spe.slice() }));
+      }
+      projected.set(id, { natures });
+    }
+  }
+  return applyOrders(projected, orders, true, focus);
+}
+
+function applyOrders(map, orders, speedOnly, focus) {
   const slicesCache = new Map();
   const touched = new Set();
   const narrow = (kn, sub) => {
@@ -1496,7 +1522,7 @@ function applyOrders(map, orders, speedOnly) {
     }
     any = any || moved;
   }
-  if (!speedOnly) for (const kn of touched) syncKnowledge(kn);
+  for (const kn of touched) if (!speedOnly || kn === focus) syncKnowledge(kn);
   return any;
 }
 
