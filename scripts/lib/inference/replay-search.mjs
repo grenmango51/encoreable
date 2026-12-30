@@ -5510,12 +5510,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const slot = actors[1], { dex } = validator;
       // One that was asleep shows what it chose in the next line, if at all (Sleep Talk).
       const after = turns[d.turn]?.[d.index + 1] || '', shown = want[1] === 'move' ? want[3] : after.startsWith(`|move|${want[2]}|`) && after.split('|')[3];
-      const last = shown ? dex.moves.get(shown) : want[1] === 'cant' && { exists: true, priority: 0 };
+      const last = shown && dex.moves.get(shown);
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       // An Encore before it acts puts another move in the place of the one it had chosen.
       const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
       // A check before execution can open the trial action before the move itself.
-      if (!last?.exists || !opensMoveAct(d.actual) || !set || slot.pinned ||
+      if ((shown ? !last.exists : want[1] !== 'cant') || !opensMoveAct(d.actual) || !set || slot.pinned ||
         !encored && turns[d.turn].slice(d.index).map(line => line.split('|')).some(p => p[2] === got[2] && (p[1] === 'move' || p[1] === 'cant' && p[4]))) return false;
       const required = set.moves.filter(m => !optional.includes(m)), kinds = new Map();
       const place = (move, x = set) => placeOf(move, x);
@@ -5525,7 +5525,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const requestOf = trial => trial.built.variantsTried?.hidden.find(p => p.key === actor);
       const { lowest, disabled } = requestOf(base) || {};
       if (lowest == null) return false;
-      const latest = Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0);
+      // A stopped choice can hide the move entirely. Only ask an
+      // ability about priority when it has a move to inspect.
+      const latest = last ? Math.max(last.priority, actors[0] ? place(last, base.sets[actors[0].s][actors[0].i]) : 0) : 0;
       // A disabled move can have a powered alternative. A knockout
       // before it acts hides both the choice and the crystal.
       if (slot.items.length && lowest > latest && disabled?.length) {
