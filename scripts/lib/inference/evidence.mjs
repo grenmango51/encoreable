@@ -502,6 +502,37 @@ const unionHpLethal = new Uint8Array(HP_BITS);
 const unionHpList = new Int32Array(HP_BITS);
 let unionHpVer = 0;
 
+// A preparation with one source state packs each (investment, HP) pair
+// into the range [0, SPAN * HP_BITS). Keep the first occurrence and OR
+// the survival tags of later copies. A slot left by an earlier call is
+// live only when its pair is already present in this call's prefix.
+let unionPairs, unionTags;
+function mergePreparedRows(rows, tags, allZero) {
+  unionPairs ||= new Int32Array(pairSlot.length);
+  if (!allZero) unionTags ||= new Uint8Array(pairSlot.length);
+  let n = 0;
+  for (let j = 0; j < rows.length; j++) {
+    const row = rows[j];
+    if (!row) continue;
+    const lethal = tags[j];
+    for (let i = 0; i < row.length; i++) {
+      const pair = row[i];
+      // Extra source states can pack values beyond the index.
+      if (pair < 0 || pair >= pairSlot.length || !Number.isInteger(pair)) return null;
+      const at = pairSlot[pair];
+      if (at < n && unionPairs[at] === pair) {
+        if (!allZero) unionTags[at] |= lethal[i];
+      } else {
+        pairSlot[pair] = n;
+        unionPairs[n] = pair;
+        if (!allZero) unionTags[n] = lethal[i];
+        n++;
+      }
+    }
+  }
+  return [unionPairs.slice(0, n), allZero ? zeroBytes(n) : unionTags.slice(0, n)];
+}
+
 // A transition row is immutable. Most walks only need the grouped
 // masks, while a lethal mask needs every original pair in order. Make
 // each representation only when it is actually read. Keeping seven
@@ -5679,12 +5710,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     if (!hiddenTaint && store.size < 32768) store.set(key, value);
     return value;
   };
-  const memo = (key, make) => {
+  const memo = (key, make, table = cache) => {
     if (checkingHidden) return make();
-    let value = cache.get(key);
+    let value = table.get(key);
     if (value === undefined) {
       value = make();
-      if (!hiddenTaint) cache.set(key, value);
+      if (!hiddenTaint) table.set(key, value);
     }
     return value;
   };
@@ -9918,6 +9949,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   /** Lines as the observing channel shows them: the public half of another side's `|split|`. */
   const shownLines = raw => channelView(raw, channel).map(e => e.line);
 
+  // These are also the coordinates of the per-hit event caches.
+  const damageKey = (M, h, x, granted) => (M * HP_BITS + h) * 2 ** 21 + x * 2 + (granted ? 1 : 0);
+
   /**
    * The simulator's own `Damage` event for one candidate - Focus Sash, Sturdy,
    * Endure - as the value it hands on and the lines it printed, as the
@@ -9927,7 +9961,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A hit's table asks this once per stat value, attacker state and roll,
     // mostly with an amount asked before: those answers are kept on the hit
     // itself, under a number, in front of the cache shared between passes.
-    const n = Number.isInteger(x) && x >= 0 && x < 2 ** 20 ? ((M * HP_BITS + h) * 2 ** 21) + x * 2 + (granted ? 1 : 0) : null;
+    const n = Number.isInteger(x) && x >= 0 && x < 2 ** 20 ? damageKey(M, h, x, granted) : null;
     const local = hit.events || (hit.events = new Map());
     if (n !== null) {
       const had = local.get(n);
@@ -9996,7 +10030,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function damageEventShared(hit, ctx, T, M, h, x, granted, alt = null) {
     const run = track => runDamage(ctx, T, M, h, x, granted, track);
     const read = track => alt === null ? run(track) : withHidden(hit.alts[alt], () => run(track));
-    return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`, () => {
+    const compute = () => {
       const track = ctx.eventInputs;
       if (!track || !Number.isInteger(x) || h <= 0 || hiddenTaint || checkingHidden) return read(null);
       const key = `${alt}|${x}|${granted}`;
@@ -10016,7 +10050,23 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         track.shared.set(key, { out, cost: readingEvents() - start });
       }
       return out;
-    });
+    };
+    // Index the same query by hit and assignment, then by the 53 bits of
+    // maximum HP (20), current HP (12), amount (20) and chance setting (1).
+    // Keep the full key outside those ranges. A verification run bypasses
+    // both levels and a tainted answer cannot enter either cache.
+    if (checkingHidden) return compute();
+    if (!Number.isInteger(M) || M < 0 || M >= 2 ** 20 || !Number.isInteger(h) || h < 0 || h >= HP_BITS ||
+        !Number.isInteger(x) || x < 0 || x >= 2 ** 20) {
+      return memo(`dmgev|${hit.ord}|${M}|${h}|${x}|${granted}${alt === null ? '' : `|a${alt}`}`, compute);
+    }
+    const group = alt === null ? `damage|${hit.ord}` : `damage-alt|${alt}|${hit.ord}`;
+    let entries = cache.get(group);
+    if (!entries) {
+      if (hiddenTaint) return compute();
+      cache.set(group, entries = new Map());
+    }
+    return memo(damageKey(M, h, x, granted), compute, entries);
   }
 
   /**
@@ -10639,6 +10689,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const rowBuf = new Array(nChanges);
         const lethBuf = new Array(nChanges);
         const tupleCache = new Map();
+        let indexed = 0;
         for (const g of first.table.keys()) {
           let allSame = true;
           let firstRow = null;
@@ -10673,8 +10724,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             lethal.set(g, cached[1]);
             continue;
           }
+          const merged = allSame && firstRow ? null : mergePreparedRows(rowBuf, lethBuf, allZeroLeth);
+          if (merged) indexed++;
           let outRow, outLeth;
-          if (allSame && firstRow) {
+          if (merged && !VERIFY_ROWS) {
+            [outRow, outLeth] = merged;
+          } else if (allSame && firstRow) {
             outRow = firstRow;
             outLeth = firstLeth;
           } else if (allZeroLeth) {
@@ -10706,10 +10761,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             let idx = 0;
             for (const [p, l] of pairs) { outRow[idx] = p; outLeth[idx++] = l; }
           }
+          if (VERIFY_ROWS && merged && (merged[0].length !== outRow.length || merged[1].length !== outLeth.length ||
+              !sameGrid(merged[0], outRow) || !sameGrid(merged[1], outLeth))) {
+            throw new Error('VERIFY_ROWS: indexed preparation changed the HP pairs or their survival tags');
+          }
           node.set(0, [outRow, outLeth]);
           table.set(g, outRow);
           lethal.set(g, outLeth);
         }
+        if (indexed) count('prepared HP rows merged by packed value', indexed);
       } else {
         if (T.chain.size > 4096) return null;
         table = new Map();
@@ -11255,7 +11315,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (ctx.preparedEvent) return ctx.preparedEvent(M, h, x, granted);
           if (!hit.alts) return [damageEvent(hit, ctx, T, M, h, x, granted)];
           const key = eventRows && Number.isInteger(x) && x >= 0 && x < 2 ** 20
-            ? (M * HP_BITS + h) * 2 ** 21 + x * 2 + Number(granted) : null;
+            ? damageKey(M, h, x, granted) : null;
           const cached = key === null ? null : eventRows.get(key);
           if (cached && !VERIFY_ROWS) return cached;
           hiddenSafe++;

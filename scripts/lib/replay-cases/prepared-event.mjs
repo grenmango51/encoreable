@@ -39,6 +39,8 @@ export default async ({ played }) => {
     const chance = item === 'Focus Band';
     assert.equal(Boolean(counts['prepared Damage events read with both chance outcomes']), chance && !wide);
     assert.equal(Boolean(counts['hits read under alternate move preparations']), !chance || !wide);
+    // Reuse the index across target HPs, with and without a survival tag.
+    assert.equal(Boolean(counts['prepared HP rows merged by packed value']), !chance || !wide);
     assert.equal(Boolean(counts['Damage events shared without handlers or different dice']), !item);
     assert(pass.recs[0].flat.spa[32]);
     assert(pass.recs[1].keys.includes(keyOf(32, 0, 32)));
