@@ -2016,6 +2016,201 @@ function heldEnd(battle, set, stat, most, natures, training, free) {
   }
 }
 
+const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
+
+// The component of the last HP display. A known participant has no
+// editable slot, but its HP still constrains the rolls of the others.
+function linkedHistory(read, moreDonors) {
+  const end = read.lines.at(-1);
+  if (!end) return;
+  const link = line => line.remainder?.maker || line.intact || donorOf(line) || line.equal || line.meets?.other || line.back?.dealt;
+  const links = read.lines.filter(line => link(line)?.who);
+  const involved = new Set([end.who]);
+  for (const who of involved) for (const line of links) {
+    if (line.who === who) involved.add(link(line).who);
+    if (link(line).who === who) involved.add(line.who);
+  }
+  if (involved.size < 2) return;
+  const history = read.lines.filter(line => involved.has(line.who));
+  // Leave independent hits to the spread fit. A later residual
+  // can be the first display to distinguish two earlier rolls.
+  const last = history.findLast(line => line.who === end.who && (!line.step || link(line)));
+  if (!last) return;
+  // A residual after an exchange of fixed amounts has no shared
+  // roll to repair. Leave those two maxima to the ordinary pair fit.
+  if (last !== end && last.transfer && !history.some(line => line.shared || line.ofRest)) return;
+  const partner = link(last);
+  if (!partner && !links.some(line => line.shared?.dealt === last ||
+      line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
+  if (partner && last === end && !end.cover && !end.transfer && !moreDonors && !links.some(line =>
+    line !== last && (line.who === last.who || link(line).who === last.who || line.who === partner.who))) return;
+
+  const lines = coveredHistory(history, end.who);
+  const inputs = new Map(), key = (slot, stat) => slot && slot.side + ':' + slot.i + ':' + stat;
+  const add = ({ slot, stat = 'hp', value }) => {
+    if (!slot || slot.pinned || stat === 'hp' && slot.max || inputs.has(key(slot, stat))) return;
+    inputs.set(key(slot, stat), { slot, stat, value });
+  };
+  add(end);
+  if (partner) add(partner);
+  for (const who of involved) add(history.find(line => line.who === who) || {});
+  const reads = line => (line.cover || line.hit)?.reads || [];
+  for (const line of lines.toReversed()) if (!line.spent || line.now) {
+    for (const input of reads(line)) if (input) add(input);
+  }
+  // Only revisit inputs behind the first empty display. A knockout
+  // and the change it pays for can be read in a single step.
+  const related = failed => {
+    const past = new Set([failed, failed.spent].filter(Boolean));
+    for (const line of past) {
+      const other = link(line) || line.substitute?.maker;
+      if (other) past.add(other);
+      if (line.last && !line.held && line.last.now !== line.last.max) past.add(line.last);
+    }
+    const fields = new Set();
+    for (const line of past) {
+      if (line.cover) fields.add(inputs.get(key(link(line)?.slot, 'hp')));
+      for (const input of reads(line).toReversed()) if (input) fields.add(inputs.get(key(input.slot, input.stat)));
+      fields.add(inputs.get(key(line.slot, 'hp')));
+    }
+    fields.delete(undefined);
+    return fields;
+  };
+  // Begin with the maxima and the hit that underlies the disagreement.
+  // Other stats only enter the search through an earlier failed display.
+  const linked = links.filter(line => involved.has(line.who)).map(link);
+  const direct = new Set([last, ...linked].filter(Boolean).flatMap(line =>
+    line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
+  const roots = [...inputs.values()].filter(f => !end.slot || f.stat === 'hp' || direct.has(key(f.slot, f.stat)));
+  const tied = history.some(line => line.equal || line.meets);
+  return { history, end, partner, lines, roots, related, tied };
+}
+
+function historyChoices(model, read, start, { end, history }, { training, formatid, bodyIn, fixed, free }) {
+  // A shared amount can point directly at a distant maximum.
+  // Prefer it to nearby values when the recipient stays fixed.
+  const transfers = read.hits.filter(hit => hit.exact && hit.given && history.some(line =>
+    line.turn === hit.turn && line.index === hit.index && (line.ofRest || line.transfer)));
+  return field => {
+    const { slot, stat, value } = field;
+    const set = field.set = training.settled(start.sets[slot.s][slot.i]);
+    if (stat === 'hp') {
+      const body = bodyIn(model, slot, set);
+      const holder = history.find(line => line.slot === slot);
+      if (!holder) return [];
+      const missed = read.missedHP(holder.who);
+      const maximum = patch => hpAt(model, body, { ...set, ...patch }, (patch.evs || set.evs).hp);
+      // A source can be far from its guessed maximum. For an ordinary
+      // recipient let the regular fit handle larger investment changes.
+      const nearby = end.transfer && end.slot === slot ? 12 : Infinity;
+      const all = nearbyHp(formatid, set, training, nearby).filter(patch => !missed(maximum(patch)));
+      // Check each maximum against all of its observed transfers
+      // while holding the others still. Prefer a change that works
+      // on every row. Joint edits can still use the full domain.
+      const links = transfers.filter(hit => hit.target === slot || hit.given.slot === slot);
+      if (links.length) {
+        const fits = all.filter(patch => {
+          const max = maximum(patch);
+          return links.every(({ target, max: original, given, exact }) => {
+            const whole = target === slot ? max : original;
+            const room = exact.room(whole);
+            return room && exact.amounts(given.slot === slot ? max / given.value : 1, [], 1, whole)
+              .flat().some(n => n >= room[0] && n <= room[1]);
+          });
+        });
+        if (fits.length) {
+          field.restricted = all.indexOf(fits[0]) >= 4;
+          field.first = fits;
+        }
+      }
+      // With no visible loss on one side, include the uninvested
+      // maximum and sample a wider range of offensive inputs.
+      const low = end.cover && all.find(patch => patch.evs?.hp < (training.evs ? 4 : 1) && !patch.ivs);
+      if (low) all.unshift(low);
+      return all;
+    }
+    const natures = [set.nature];
+    if (!set.evs[stat] && !fixed(slot)) {
+      for (const nature of model.dex.natures.all()) if (nature.minus === stat) natures.push(nature.name);
+    }
+    const patches = [1, 2, 3, 4, 8, 12, 16].flatMap(d => [-d, d])
+      .map(d => heldSpread(model, set, stat, value + d, natures, training));
+    if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, free(slot)));
+    const high = training.evs && topIv(training, set, stat);
+    if (high > (set.ivs?.[stat] ?? training.ivCap)) patches.unshift({ ivs: { ...set.ivs, [stat]: high } });
+    if (end.cover) {
+      field.wide = Array.from({ length: 8 }, (_, i) =>
+        ({ evs: invest(set.evs, stat, Math.min(training.cap, Math.ceil(training.cap / 8) * i), training.budget, undefined, 'hp') }));
+    }
+    return patches.filter(Boolean);
+  };
+}
+
+// Search linked displays with one set of rolls. A conflict names the
+// first line the private walk could not match. It just guides the next
+// edit. Only a validated team played through the log can advance us.
+async function fitHistory({ end, partner, lines, roots, related, tied }, start, choices, { replace, training, fit, reach, done }) {
+  const queue = [], seen = new Set();
+  let plays = 0;
+  const finished = () => done() || plays >= 5 || seen.size >= 320;
+  const visit = async ({ sets, moved, failed }) => {
+    for (const field of failed ? related(failed) : roots) {
+      if (moved.includes(field)) continue;
+      const { slot, stat } = field;
+      if (tied && !failed && slot !== end.slot && slot !== partner?.slot) continue;
+      const all = field.domain ??= choices(field);
+      let patches;
+      if (tied && stat === 'hp') {
+        // Equal displays can put a donor far from its guessed maximum.
+        // Start at the far end if it was a later step that disagreed.
+        patches = slot === end.slot ? all.slice(0, 12) : end.step ? all.toReversed() : all;
+      } else if (failed) {
+        patches = field.wide || all.slice(0, stat === 'hp' ? 3 : 2);
+      } else {
+        patches = (field.first || all).slice(0, end.remainder ? Infinity : 16);
+      }
+      for (let patch of patches) {
+        if (finished()) return;
+        if (moved.some(f => f.slot === slot)) {
+          const set = sets[slot.s][slot.i];
+          patch = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
+            ivs: { ...set.ivs, [stat]: (patch.ivs || field.set.ivs)?.[stat] ?? training.ivCap }, nature: patch.nature || set.nature };
+        }
+        const both = replace(sets, slot, patch), path = [...moved, field];
+        const id = [...new Set(path.map(f => f.slot))].map(({ s, i }) => {
+          const { nature, evs, ivs } = both[s][i];
+          return [s, i, nature, ...STAT_IDS.flatMap(k => [evs[k], ivs?.[k]])].join();
+        }).sort().join('|');
+        if (seen.has(id)) continue;
+        seen.add(id);
+        let stop;
+        const walk = { lines, jointRolls: true, conflict: line => { stop = line; } };
+        const trial = await fit(walk, both);
+        if (trial) {
+          plays++;
+          if (reach(trial)) return true;
+        } else if (stop && path.length < 4) {
+          const next = { sets: both, moved: path, failed: stop };
+          // When an equality advances the conflict, continue from the
+          // first compatible donor before trying another maximum.
+          if (tied && failed && lines.indexOf(stop) > lines.indexOf(failed)) {
+            if (await visit(next)) return true;
+            break;
+          } else if (field.restricted || failed && end.cover && (stop !== failed || stat === 'hp')) {
+            if (await visit(next)) return true;
+          } else if (!tied || !failed) queue.push(next);
+        }
+      }
+    }
+  };
+  if (await visit({ sets: start.sets, moved: [] })) return true;
+  if (!tied && !end.cover) queue.sort((a, b) => lines.indexOf(b.failed) - lines.indexOf(a.failed));
+  for (const node of queue) {
+    if (finished()) break;
+    if (await visit(node)) return true;
+  }
+}
+
 // The spread nearest this one whose stat, by the simulator's own formula, is
 // so many times what it is, or anything in the range where that leaves the
 // other stats alone.
@@ -5182,7 +5377,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (linked && !fixed && !done() && !further()) await chase();
       return further();
     };
-    const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
     // A hit that left both participants on the same HP can tie
     // their maxima together even before the first transfer.
     const sharedEarlier = (lines, end) => {
@@ -6634,162 +6828,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
-    // Fit a connected history with a single set of rolls. Known participants
-    // have no editable slot, but the rolls on their HP still bind the others.
-    // These private walks propose teams only. A failed walk, a missing read or
-    // a cap cannot exclude a spread or establish a replay.
     const solveHistory = async (model, read, start, reach) => {
-      const end = read.lines.at(-1);
-      if (!end || !start.built.pins) return;
-      const link = line => line.remainder?.maker || line.intact || donorOf(line) || line.equal || line.back?.dealt;
-      const links = read.lines.filter(line => link(line)?.who);
-      const involved = new Set([end.who]);
-      for (const who of involved) for (const line of links) {
-        if (line.who === who) involved.add(link(line).who);
-        if (link(line).who === who) involved.add(line.who);
-      }
-      if (involved.size < 2) return;
-      const history = read.lines.filter(line => involved.has(line.who));
-      // Leave independent hits to the spread fit. A later residual
-      // can be the first display to distinguish two earlier rolls.
-      const last = history.findLast(line => line.who === end.who && (!line.step || link(line)));
-      if (!last) return;
-      const partner = link(last);
-      if (!partner && !links.some(line => line.shared?.dealt === last ||
-          line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
-      if (partner && last === end && !end.cover && !moreDonors && !links.some(line =>
-        line !== last && (line.who === last.who || link(line).who === last.who || line.who === partner.who))) return;
-
-      const lines = coveredHistory(history, end.who);
-      const inputs = new Map(), key = (slot, stat) => slot && slot.side + slot.i + stat;
-      const add = ({ slot, stat = 'hp', value }) => {
-        if (!slot || slot.pinned || stat === 'hp' && slot.max || inputs.has(key(slot, stat))) return;
-        const set = training.settled(start.sets[slot.s][slot.i]);
-        inputs.set(key(slot, stat), { slot, stat, value, set });
-      };
-      add(end);
-      if (partner) add(partner);
-      for (const who of involved) add(history.find(line => line.who === who) || {});
-      const reads = line => (line.cover || line.hit)?.reads || [];
-      for (const line of lines.toReversed()) if (!line.spent || line.now) {
-        for (const input of reads(line)) if (input) add(input);
-      }
-      // A shared amount can point directly at a distant maximum.
-      // Prefer it to nearby values when the recipient stays fixed.
-      const transfers = read.hits.filter(hit => hit.exact && hit.given && history.some(line =>
-        line.turn === hit.turn && line.index === hit.index && (line.ofRest || line.transfer)));
-      const choices = field => {
-        const { slot, stat, value, set } = field;
-        if (stat === 'hp') {
-          const body = bodyIn(model, slot, set);
-          const missed = read.missedHP(history.find(line => line.slot === slot).who);
-          const maximum = patch => hpAt(model, body, { ...set, ...patch }, (patch.evs || set.evs).hp);
-          const all = nearbyHp(formatid, set, training, Infinity).filter(patch => !missed(maximum(patch)));
-          // Check each maximum against all of its observed transfers
-          // while holding the others still. Prefer a change that works
-          // on every row. Joint edits can still use the full domain.
-          const links = transfers.filter(hit => hit.target === slot || hit.given.slot === slot);
-          if (links.length) {
-            const fits = all.filter(patch => {
-              const max = maximum(patch);
-              return links.every(({ target, max: original, given, exact }) => {
-                const whole = target === slot ? max : original;
-                const room = exact.room(whole);
-                return room && exact.amounts(given.slot === slot ? max / given.value : 1, [], 1, whole)
-                  .flat().some(n => n >= room[0] && n <= room[1]);
-              });
-            });
-            if (fits.length) {
-              field.restricted = all.indexOf(fits[0]) >= 4;
-              field.first = fits;
-            }
-          }
-          // With no visible loss on one side, include the uninvested
-          // maximum and sample a wider range of offensive inputs.
-          const low = end.cover && all.find(patch => patch.evs?.hp < (training.evs ? 4 : 1) && !patch.ivs);
-          if (low) all.unshift(low);
-          return all;
-        }
-        const natures = [set.nature];
-        if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
-          for (const nature of model.dex.natures.all()) if (nature.minus === stat) natures.push(nature.name);
-        }
-        const patches = [1, 2, 3, 4, 8, 12, 16].flatMap(d => [-d, d])
-          .map(d => heldSpread(model, set, stat, value + d, natures, training));
-        if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, unread(slot, diff)));
-        const high = training.evs && topIv(training, set, stat);
-        if (high > (set.ivs?.[stat] ?? training.ivCap)) patches.unshift({ ivs: { ...set.ivs, [stat]: high } });
-        if (end.cover) {
-          field.wide = Array.from({ length: 8 }, (_, i) =>
-            ({ evs: invest(set.evs, stat, Math.min(training.cap, Math.ceil(training.cap / 8) * i), training.budget, undefined, 'hp') }));
-        }
-        return patches.filter(Boolean);
-      };
-      // Only revisit inputs behind the first empty display. A knockout
-      // and the change it pays for can be read in a single step.
-      const related = failed => {
-        const past = new Set([failed, failed.spent].filter(Boolean));
-        for (const line of past) {
-          const other = link(line) || line.substitute?.maker;
-          if (other) past.add(other);
-          if (line.last && !line.held && line.last.now !== line.last.max) past.add(line.last);
-        }
-        const fields = new Set();
-        for (const line of past) {
-          if (line.cover) fields.add(inputs.get(key(link(line)?.slot, 'hp')));
-          for (const input of reads(line).toReversed()) if (input) fields.add(inputs.get(key(input.slot, input.stat)));
-          fields.add(inputs.get(key(line.slot, 'hp')));
-        }
-        return fields;
-      };
-      // Begin with the maxima and the hit that underlies the disagreement.
-      // Other stats only enter the search through an earlier failed display.
-      const linked = links.filter(line => involved.has(line.who)).map(link);
-      const direct = new Set([last, ...linked].filter(Boolean).flatMap(line =>
-        line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
-      const roots = [...inputs.values()].filter(f => !end.slot || f.stat === 'hp' || direct.has(key(f.slot, f.stat)));
-      const queue = [], seen = new Set();
-      let plays = 0;
-      const finished = () => done() || plays >= 5 || seen.size >= 320;
-      const visit = async ({ sets, moved, failed }) => {
-        for (const field of failed ? related(failed) : roots) {
-          if (!field || moved.includes(field)) continue;
-          const { slot, stat } = field;
-          const all = field.domain ??= choices(field);
-          const patches = failed ? field.wide || all.slice(0, stat === 'hp' ? 3 : 2) :
-            (field.first || all).slice(0, end.remainder ? Infinity : 16);
-          for (let patch of patches) {
-            if (finished()) return;
-            if (moved.some(f => f.slot === slot)) {
-              const set = sets[slot.s][slot.i];
-              patch = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
-                ivs: { ...set.ivs, [stat]: (patch.ivs || field.set.ivs)?.[stat] ?? training.ivCap }, nature: patch.nature || set.nature };
-            }
-            const both = replace(sets, slot, patch), path = [...moved, field];
-            const id = [...new Set(path.map(f => f.slot))].map(({ s, i }) => {
-              const { nature, evs, ivs } = both[s][i];
-              return [s, i, nature, ...STAT_IDS.flatMap(k => [evs[k], ivs?.[k]])].join();
-            }).sort().join('|');
-            if (seen.has(id)) continue;
-            seen.add(id);
-            let stop;
-            const walk = { lines, jointRolls: true, conflict: line => { stop = line; } };
-            const trial = await testFit(model, walk, start, both, 'rolls');
-            if (trial) {
-              plays++;
-              if (reach(trial)) return true;
-            } else if (stop && path.length < 4) {
-              const next = { sets: both, moved: path, failed: stop };
-              if (field.restricted || failed && end.cover && (stop !== failed || stat === 'hp')) {
-                if (await visit(next)) return true;
-              } else queue.push(next);
-            }
-          }
-        }
-      };
-      if (await visit({ sets: start.sets, moved: [] })) return true;
-      if (!end.cover) queue.sort((a, b) => lines.indexOf(b.failed) - lines.indexOf(a.failed));
-      for (const node of queue) if (finished() || await visit(node)) return further();
+      if (!start.built.pins) return;
+      const history = linkedHistory(read, moreDonors);
+      if (!history) return;
+      const choices = historyChoices(model, read, start, history, {
+        training, formatid, bodyIn, fixed: slot => options.sets[slot.s][slot.i].nature, free: slot => unread(slot, diff),
+      });
+      return fitHistory(history, start, choices, {
+        replace, training, reach, done, fit: (walk, sets) => testFit(model, walk, start, sets, 'rolls'),
+      });
     };
     // Two successive knockouts can transfer the HP from the first
     // into the recoil of the second.
