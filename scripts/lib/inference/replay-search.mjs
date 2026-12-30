@@ -2032,14 +2032,14 @@ function connectedHistory(read, diff) {
   if (!end) return;
   const link = line => line.remainder?.maker || line.intact || donorOf(line) || line.equal || line.meets?.other || line.back?.dealt;
   const links = read.lines.filter(line => link(line)?.who);
-  const involved = new Set([end.who]);
+  const involved = new Set(read.recipients || [end.who]);
   for (const who of involved) for (const line of links) {
     if (line.who === who) involved.add(link(line).who);
     if (link(line).who === who) involved.add(line.who);
   }
   // A later residual or a heal that should have reached full HP
   // can distinguish earlier rolls even without another holder.
-  const later = diff && end.step && end.turn === diff.turn && end.index > diff.index;
+  const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
   const residual = later || end.step && end.kind === '-heal' && end.now < end.max &&
     end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|')));
   // Two hits on the same target can share their damage stats but
@@ -5532,13 +5532,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Look ahead when at least two subsequent changes bear on
         // the answer, either on the target or sharing the hit's roll.
         const turn = turns[diff.turn], hp = line => /^\|-(?:heal|damage)\|/.test(line);
-        const actor = turn[first].split('|')[2];
-        const index = turn.findLastIndex((line, i) => i > diff.index && hp(line) && line.split('|')[2] === actor);
-        if (index < 0 || !turn.slice(first + 1, index).some(hp)) return false;
+        const lastDisplay = at => {
+          const target = turn[at].split('|')[2];
+          return turn.findLastIndex((line, i) => i >= at && hp(line) && line.split('|')[2] === target);
+        };
+        let index = lastDisplay(first), lastTarget;
+        if (index <= diff.index || !turn.slice(first + 1, index).some(hp)) {
+          // A spread attack ties its recipients through the same set.
+          // Try their rolls and maxima together, including any later
+          // change on the last one, before moving either in isolation.
+          const move = direct && turn.slice(0, first).findLast(line => line.startsWith('|move|'));
+          if (!move || !tagsOf(move).spread) return false;
+          for (let i = first + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
+            if (turn[i].startsWith('|-damage|') && !tagsOf(turn[i]).from && turn[i].split('|')[2] !== want[2]) lastTarget = i;
+          }
+          if (!lastTarget) return false;
+          index = lastDisplay(lastTarget);
+        }
         const read = await readThrough(best, index), end = read?.lines.at(-1);
-        if (!end?.step || end.gains || end.transfer || !end.slot || end.slot.pinned ||
+        if (!end || end.gains || end.transfer || !end.slot || end.slot.pinned ||
             !read.lines.some(l => l.turn === diff.turn && l.index === diff.index && l.line)) return false;
-        if (end.step === 1 && end.last?.now !== end.max && !read.lines.some(l => l.turn === diff.turn &&
+        if (lastTarget) {
+          const hits = read.lines.filter(l => l.turn === diff.turn && l.index >= first && l.index <= lastTarget && l.hit);
+          const source = hits[0]?.hit.source;
+          if (!source || hits[0].index !== first || hits.at(-1).index !== lastTarget || hits.some(l => l.hit.source !== source)) return false;
+          read.recipients = hits.map(l => l.who);
+        } else if (!end.step || end.step === 1 && end.last?.now !== end.max && !read.lines.some(l => l.turn === diff.turn &&
             l.shared?.dealt?.who === end.who && l.shared.dealt.index === first)) return false;
         const model = new Battle({ formatid });
         try {
