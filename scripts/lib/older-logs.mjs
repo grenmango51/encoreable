@@ -1231,6 +1231,36 @@ export function printEnergyLast(log, at) {
   }
   log.push(...later);
 }
+// Before the single switch-in event (7bb2fd186), an entrant
+// could spend its energy before the next switch. An item set off
+// when suppression ended also used to go off immediately, before
+// 3db46c58e. Both now wait for the departing Pokémon's replacement.
+function afterSuppression(lines) {
+  if (!playedBefore(lines, Date.UTC(2025, 4, 17))) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const leaving = /^\|-end\|(p[12][ab]): [^|]+\|ability: Neutralizing Gas$/.exec(out[i])?.[1];
+    if (!leaving) continue;
+    const at = from(out, i + 1, l => l.startsWith('|-'));
+    if (!out[at]?.startsWith('|switch|' + leaving + ': ')) continue;
+    const holder = energy.exec(out[i + 1])?.[1];
+    if (holder && playedBefore(lines, SWITCHES_TOGETHER) &&
+        out[i - 1]?.startsWith('|switch|' + holder + '|') &&
+        out.slice(i + 2, at).every(l => activation.exec(l)?.[1] === holder)) {
+      out.splice(i + 1, 0, ...out.splice(at, 1));
+      continue;
+    }
+    const [, by, item] = usedOnBoost(out[at - 1]) || [];
+    if (!item || !Dex.items.get(item).onAnySwitchIn || !out.slice(i, at).some(l => l.startsWith(`|-unboost|${by}|`))) continue;
+    const next = from(out, at + 1, l => /^\|(?:$|t:\||c:?\|)/.test(l));
+    if (!out[next]?.startsWith('|switch|' + by.slice(0, 3) + ': ')) continue;
+    // The first entrant can announce its weather before the item
+    // now, even if the old log printed it after the forced switch.
+    const weather = WEATHER.exec(out[next + 1])?.[1] === out[at].split('|')[2] ? out.splice(next + 1, 1) : [];
+    out.splice(at - 1, 2, out[at], ...weather, out[at - 1]);
+  }
+  return out;
+}
 function hosted(lines) {
   if (!playedBefore(lines, SWITCHES_TOGETHER)) return lines;
   // Until 077d3e5f0 the activation named only the user. The
@@ -1851,5 +1881,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }
