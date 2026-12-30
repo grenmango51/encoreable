@@ -3577,6 +3577,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (changed.length === before) return;
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
+          // The Speed needed for the closing effects can put a
+          // stopped choice ahead of an earlier action on this turn.
+          if (played && closing && base === best && played.score[0] === diff.turn && played.score[1] < diff.index) {
+            const stop = difference(played), actors = actorsOf(stop);
+            if (actors.length && stop.actual.startsWith('|cant|') &&
+                await tryStopped(played, [stop.expected, stop.actual].map(l => l.split('|')), actors)) return;
+          }
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1, disturbed };
         };
         let step = await meet();
