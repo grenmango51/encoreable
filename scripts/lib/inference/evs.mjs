@@ -2828,6 +2828,12 @@ function readTraining(context) {
       }
       if (starts.some(s => s.hp === p.hp && s.maxhp === p.maxhp)) return starts;
     },
+    possibleLoss(target) {
+      const d = healthChange(context, target, battle.log.length, true);
+      if (!d) return;
+      return (max, hp, amount) => d.after.token === '0' ? amount >= hp :
+        displaysFor(target, max).get(d.after.token)?.includes(hp - amount);
+    },
     damageStarts(target, knockout) {
       const d = healthChange(context, target, battle.log.length, knockout);
       // A raw roll can be lethal even when a Damage handler saves
@@ -2861,6 +2867,7 @@ function readTraining(context) {
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
     damage: damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats, currentForme }),
+    defendedPair: !context.suggest && damageReader(context, spaceOf, displaysFor, chains, null, { prepared: true }),
     preparedPair: !context.suggest && damageReader(context, spaceOf, displaysFor, chains, null, { prepared: true }),
     fixedDamage: context.suggest ? null : fixedDamageReader(context, spaceOf, displaysFor, chains),
     residual: residualReader(context, spaceOf, displaysFor, chains),

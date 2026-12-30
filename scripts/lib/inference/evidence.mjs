@@ -6629,7 +6629,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       try {
         const probe = prep.trainingSlots?.length && (byPokemon.get(pokemon)?.kn.known ||
           (training?.fixedDamage && moveObj.damage) ||
-          (training?.preparedPair && prep.trainingSlots.every(s => s.kind === 'ability')) ||
+          (training?.preparedPair && prep.trainingSlots.every(s => s.kind === 'ability' || s.rec.pokemon !== pokemon)) ||
           recs.some(rec => rec.kn.known && rec.exact && rec.pokemon.isActive));
         const focusActive = !activeFocus || battle.sides.some(s => s.active.some(p => p && activeFocus.has(byPokemon.get(p)?.id)));
         const slots = (natureHits || probe) && !outer && focusActive && moveObj.category !== 'Status' ? liveSlots() : [];
@@ -10268,7 +10268,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           || amounts[targets.indexOf(target)] !== branch.raw || draw !== expectedDice.length
           || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw UNRESOLVED_DRY;
         rolling = false;
-        const handlers = battle.findEventHandlers(target, 'Damage', source);
+        const delivery = () => !!battle.findEventHandlers(target, 'Damage', source).length || effect.onDamage !== undefined;
+        const handlers = original.separateDelivery ? [] : battle.findEventHandlers(target, 'Damage', source);
         const hasEvent = !!handlers.length || effect.onDamage !== undefined;
         const compareHealth = effect.onDamage === undefined && handlers.length > 0 &&
           handlers.every(h => typeof h.callback === 'function' && getFnMeta(h.callback).comparesHealth);
@@ -10276,7 +10277,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, compareHealth, watchEvent, start, verifyTarget, reversed: test?.flip, shift });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, compareHealth, watchEvent, delivery, start, verifyTarget, reversed: test?.flip, shift });
         throw end;
       }));
       try {
@@ -13430,28 +13431,67 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   function preparedPair(hit, prep, reader) {
     // Visit the rebuilt set first so its witnesses can spare questions
     // of later branches. Still require every possible assignment.
-    const choices = product(prep.slots.map(s => {
+    const held = prep.slots.some(s => s.kind === 'item');
+    const choices = !held && product(prep.slots.map(s => {
       const current = ownReadAbility(s.rec.pokemon);
       return [...s.ids].sort((a, b) => (b === current) - (a === current));
     }));
-    if (!choices?.length || choices.length > 6) return;
+    if (!held && (!choices?.length || choices.length > 6)) return;
+    const target = byPokemon.get(hit.target);
+    const starts = held && reader.damageStarts(target, hit.target.hp <= hit.real);
+    if (held && (!starts?.length || !forPair.branches)) return;
+    if (held) count('EV defended pair attempts');
     const ctx = { startAt: battle.log.length, drawAt: st.draws };
-    const replay = preparedReplay(hit, ctx, ({ branch, effect, hasEvent, read }) => {
-      if (hasEvent || effect !== branch.move) throw UNRESOLVED_DRY;
-      return trainingRows({ ...hit, ...branch, real: branch.raw }, read, reader);
+    const possible = held && reader.possibleLoss(target);
+    const bare = new Map();
+    const replay = preparedReplay(held ? { ...hit, alignChance: true, separateDelivery: true } : hit, ctx, ({ branch, effect, hasEvent, watchEvent, read, delivery, assign }) => {
+      if (effect !== branch.move || (!held && hasEvent)) throw UNRESOLVED_DRY;
+      if (!held) return trainingRows({ ...hit, ...branch, real: branch.raw }, read, reader);
+      const [slot, id] = assign.find(([slot]) => slot.kind === 'item');
+      const key = assign.filter(([s]) => s !== slot).map(([, id]) => id).join('|');
+      const prior = id && bare.get(key);
+      const same = prior && !bearing(slot, id, prior.looked, true);
+      const amounts = same ? prior.amounts : new Set();
+      const collect = (prepared, axes, ask) => read(prepared, axes, (values, witness) => {
+        const row = ask(values, witness);
+        if (row) for (const n of row) amounts.add(n);
+        return row;
+      });
+      const result = same || trainingRows({ ...hit, ...branch, real: branch.raw }, collect, reader);
+      if (same) count('EV prepared pairs sharing raw damage');
+      if (!id && result) bare.set(key, { amounts, looked: new Map([[hit.target, new Set(lookups.get(hit.target))]]) });
+      if (delivery() && result && amounts.size) {
+        const changes = watchEvent(() => trainingDamageEvents(hit.source, hit.target, effect, starts, amounts, false, forPair, false, possible));
+        if (changes.size) throw UNRESOLVED_DRY;
+      }
+      return result;
     });
     if (!replay) return;
     hiddenSafe++;
     try {
       const inputs = trainingRows(hit, (_, axes) => axes, reader);
       if (inputs?.length !== 2) return;
-      return reader.preparedPair(hit, inputs, visit => {
+      return (held ? reader.defendedPair : reader.preparedPair)(hit, inputs, visit => {
         const collect = (_, axes, ask) => {
           if (axes.length !== 2 || axes.some(({ rec, stat }, i) => rec !== inputs[i].rec || stat !== inputs[i].stat)) {
             throw UNRESOLVED_DRY;
           }
           return visit(ask);
         };
+        if (held) {
+          const ask = assign => {
+            count('EV defended pair assignments');
+            if (!forPair.branches) throw UNRESOLVED_DRY;
+            forPair.branches--;
+            if (!replay(assign, collect, 1)) throw UNRESOLVED_DRY;
+          };
+          const { looked, out } = recording(() => hiddenAlternatives(null, prep.slots, ask, {
+            canFit: size => size <= forPair.branches,
+          }));
+          if (out === false || asksBench(looked)) return false;
+          count('EV prepared pairs with a hidden item');
+          return true;
+        }
         for (const ids of choices) {
           const assign = prep.slots.map((slot, i) => [slot, ids[i]]);
           const { out, looked } = recording(() => replay(assign, collect, choices.length));
@@ -13470,6 +13510,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // where several opposing attacks reach their own limit first.
   const preparationBudget = (branches = 128) => ({ branches, discount: 0, rows: 16_000, probes: 240_000, reused: 0 });
   const forDefender = preparationBudget(), forAttacker = preparationBudget();
+  const forPair = preparationBudget(16);
   // A fixed hit asks one amount per assignment. Allow a second
   // preparation for the possible opening condition of a held item.
   const forFixed = preparationBudget(MAX_HIDDEN_COMBOS * 2);
@@ -13766,7 +13807,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Keep the original amount as well as every returned amount across
   // all possible starting HP displays. An event needing another random
   // draw or an unmodelled stat makes the entire reading unusable.
-  function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget, compareHealth) {
+  function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget, compareHealth, possible = null) {
     const exhausted = () => {
       // A later table can still fit. Keep the shared reader's
       // independent HP links after an incomplete batch, too.
@@ -13844,12 +13885,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       if (key !== null && !called && out === amount && eventsNow() - before === 1) {
         cache.set(key, { out, flipped, readsHP, readsMax });
       }
-      if (out !== amount) {
+      if (out !== amount && (!possible || possible(max, hp, out))) {
         if (!changed.has(amount)) changed.set(amount, new Set());
         changed.get(amount).add(out);
       }
       restore();
-      if (!readsMax && hp > 0) cache.set(readsHP ? hp : null, { out, flipped });
+      if (!readsMax && hp > 0 && (!possible || out === amount)) cache.set(readsHP ? hp : null, { out, flipped });
       return flipped;
     };
     try {
@@ -13943,7 +13984,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const { out, looked } = recording(handlers);
       const bears = (slots, names) => slots.some(slot => slot.ids.some(id => bearing(slot, id, names)));
       if (reader.preparedPair && !fixedDamage && !byPokemon.get(source).kn.known && !byPokemon.get(target).kn.known &&
-          prepLooked.start && prepLooked.slots.every(s => s.kind === 'ability')) {
+          prepLooked.start && prepLooked.slots.every(s => s.kind === 'ability' || s.rec.pokemon === target)) {
         hit.tryPair = () => preparedPair({ ...hit, preparation: prepLooked }, prepLooked, reader);
       }
       if (out.length || bears(prepLooked.trainingSlots, prepLooked.names) || bears(liveSlots(), looked)) {
