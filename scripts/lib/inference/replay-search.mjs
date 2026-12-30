@@ -2102,7 +2102,7 @@ function historyChoices(model, read, start, { end, history }, { training, format
       const maximum = patch => hpAt(model, body, { ...set, ...patch }, (patch.evs || set.evs).hp);
       // A source can be far from its guessed maximum. For an ordinary
       // recipient let the regular fit handle larger investment changes.
-      const nearby = end.transfer && end.slot === slot ? 12 : Infinity;
+      const nearby = end.transfer && !end.delayed && end.slot === slot ? 12 : Infinity;
       const all = nearbyHp(formatid, set, training, nearby).filter(patch => !missed(maximum(patch)));
       // Check each maximum against all of its observed transfers
       // while holding the others still. Prefer a change that works
