@@ -2051,18 +2051,18 @@ function connectedHistory(read, diff) {
   // only one reads Speed for power. Keep both in the same fit.
   const mixed = read.lines.some(l => l.who === end.who && l.hit?.pace) &&
     read.lines.some(l => l.who === end.who && l.hit && !l.hit.pace);
-  // The target may need a different earlier hit just to survive
-  // on the same display. That hit can precede a switch or a transfer.
-  const survives = end.hit && !end.now && end.shown?.[0] > 0 && end.shown[0] === end.last?.shown?.[0];
-  if (!residual && !mixed && !survives && involved.size < 2) return;
+  // An unchanged display can require a different earlier roll,
+  // even before a switch or a transfer.
+  const unchanged = end.hit && end.shown?.[0] > 0 && end.shown[0] === end.last?.shown?.[0];
+  if (!residual && !mixed && !unchanged && involved.size < 2) return;
   const history = read.lines.filter(line => involved.has(line.who));
-  return { end, history, links, involved, link, later, residual, mixed, survives };
+  return { end, history, links, involved, link, later, residual, mixed, unchanged };
 }
 
 function linkedHistory(read, moreDonors, diff) {
   const component = connectedHistory(read, !moreDonors && diff);
   if (!component) return;
-  const { end, history, links, involved, link, later, residual, mixed, survives } = component;
+  const { end, history, links, involved, link, later, residual, mixed, unchanged } = component;
   // Leave independent hits to the spread fit. A later residual
   // can be the first display to distinguish two earlier rolls.
   const last = history.findLast(line => line.who === end.who && (!line.step || link(line)));
@@ -2072,7 +2072,7 @@ function linkedHistory(read, moreDonors, diff) {
   // roll to repair. Leave those two maxima to the ordinary pair fit.
   if (last !== end && last?.transfer && !history.some(line => line.shared || line.ofRest)) return;
   const partner = (last && (link(last) || last.last?.meets?.other)) || given;
-  if (!residual && !mixed && !survives && !partner && !links.some(line => line.shared?.dealt === last ||
+  if (!residual && !mixed && !unchanged && !partner && !links.some(line => line.shared?.dealt === last ||
       line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
   if (partner && last === end && !end.cover && !end.transfer && !last.equal && !moreDonors && !links.some(line =>
     line !== last && (line.who === last.who || link(line).who === last.who || line.who === partner.who))) return;
@@ -2119,8 +2119,8 @@ function linkedHistory(read, moreDonors, diff) {
   const first = later && history.find(line => line.turn === diff.turn && line.index === diff.index);
   const direct = new Set([last, first, ...linked].filter(Boolean).flatMap(line =>
     line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
-  const roots = [...inputs.values()].filter(f => !end.slot || survives || f.stat === 'hp' || f.stat === 'spe' || direct.has(key(f.slot, f.stat)));
-  const tied = !survives && history.some(line => line.equal || line.meets);
+  const roots = [...inputs.values()].filter(f => !end.slot || unchanged || f.stat === 'hp' || f.stat === 'spe' || direct.has(key(f.slot, f.stat)));
+  const tied = !unchanged && history.some(line => line.equal || line.meets);
   return { history, end, partner, lines, roots, related, tied, moreDonors, later, residual, mixed, diff };
 }
 
@@ -7723,10 +7723,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      // A hit can knock out a target whose percentage stayed the same
-      // in the recording. Leave it more HP on the earlier hit and find
-      // rolls for both, including when it switched out between them.
-      if (want[1] === '-damage' && got[1] === want[1] && got[2] === want[2] && got[3] === '0 fnt' &&
+      // Small hits can leave the display unchanged in the recording
+      // while costing a percentage point or knocking out the trial.
+      if (want[1] === '-damage' && got[1] === want[1] && got[2] === want[2] &&
           missedHit(best, diff, turns, slots)?.unchanged) {
         await solveHits(best);
         if (further() || done()) break experiments;
