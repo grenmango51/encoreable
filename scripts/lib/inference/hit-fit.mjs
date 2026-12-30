@@ -810,7 +810,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const id = hit.spent || { turn: hit.turn, index,
         takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] };
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
-        raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1 });
+        raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
+        coverHP: hit.asked?.has(hit.target) && hit.asked.has(hit.source) && owners.get(hit.source) });
+      if (hit.maker && !hit.pace && shown[1] !== played[1]) {
+        const earlier = sustained.get(hit.maker)?.findLast(x => x.pace);
+        if (earlier) found.at(-1).coverSpeed = earlier.pace;
+      }
       if (hit.maker && shown[1] === 'activate') {
         // The roll must leave the Substitute up at the maker's new
         // maximum and give the visible share. Only on the first hit
@@ -826,7 +831,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // If this hit broke it too soon, make room by shrinking the
         // earlier hits on the same Substitute in proportion as well.
         const group = sustained.get(hit.maker) || [];
-        group.push({ row: found.at(-1), amount: hit.amount });
+        group.push({ row: found.at(-1), amount: hit.amount, pace: hit.pace?.get(hit.source)?.slot });
         sustained.set(hit.maker, group);
         if (group.length > 1 && played[1] === 'end') {
           const total = group.reduce((sum, h) => sum + h.amount, 0);

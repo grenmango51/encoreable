@@ -4217,14 +4217,58 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { max, set: played } = maxed.get(slot) || {};
       return played?.species === set.species ? bodyOf(model, played, max) : model.dex.species.get(set.species);
     };
+    const hpChoices = (model, trial, slot) => {
+      const set = trial.sets[slot.s][slot.i], species = bodyIn(model, slot, set);
+      return nearbyHp(formatid, set, training, Infinity).map(patch => {
+        const next = { ...set, ...patch };
+        return { patch, max: hpAt(model, species, next, next.evs.hp) };
+      });
+    };
+    const coverChanges = (trial, read, hit, target, held) => {
+      const model = new Battle({ formatid }), tries = [], { coverHP: source, coverSpeed: pace } = hit;
+      try {
+        // An earlier hit took its power from Speed. It can leave
+        // just enough for the final hit to break the Substitute.
+        if (pace && !pace.pinned) {
+          const set = trial.sets[pace.s][pace.i], values = speedsOf(model, set, true, training);
+          for (let i = 1; i < 10; i++) {
+            const { v, set: { ivs } } = values[Math.floor(values.length * i / 10)];
+            const evs = invest(set.evs, 'spe', v, training.budget, undefined, 'hp');
+            tries.push(replace(trial.sets, pace, { evs, ivs }));
+          }
+        }
+        // When the callback read both current HPs the larger
+        // Substitute can break first. Keep an earlier transfer
+        // onto the attacker on one pair of maxima, too.
+        if (source) {
+          const range = slot => {
+            if (!slot || slot.pinned || slot.max) return [];
+            const missed = read.missedHP(`${slot.side} ${slot.name}`);
+            return hpChoices(model, trial, slot).filter(x => !missed(x.max));
+          };
+          const edge = (a, b) => held ? a.max - b.max : b.max - a.max;
+          const high = range(target).sort(edge)[0];
+          if (high) tries.push(replace(trial.sets, target, high.patch));
+          const prior = read.hits.findLast(x => x.target === source && x.given?.slot && x.exact?.amounts && x.exact.room);
+          const donor = prior?.given.slot, donors = range(donor);
+          for (const { patch, max } of range(source).sort(edge).reverse()) {
+            const room = prior?.exact.room(max);
+            const both = room && donors.find(x => prior.exact.amounts(x.max / prior.given.value, [], 1, max).flat()
+              .some(n => n >= room[0] && n <= room[1]));
+            if (donors.length && !both) continue;
+            const sets = replace(trial.sets, source, patch);
+            tries.push(both ? replace(sets, donor, both.patch) : sets);
+            break;
+          }
+        }
+        return tries;
+      } finally { model.destroy(); }
+    };
     // The nearest maxima among those that print the most of what was shown.
     const likelyHp = (model, trial, slot, times) => {
       const set = trial.sets[slot.s][slot.i], species = bodyIn(model, slot, set);
       const wrong = unshownBy(formatid, set, shares, slot, turns);
-      const all = nearbyHp(formatid, set, training, Infinity).map(patch => {
-        const next = { ...set, ...patch };
-        return { patch, wrong: wrong(hpAt(model, species, next, next.evs.hp)) };
-      });
+      const all = hpChoices(model, trial, slot).map(({ patch, max }) => ({ patch, wrong: wrong(max) }));
       const least = Math.min(...all.map(x => x.wrong));
       const likely = all.filter(x => x.wrong === least);
       if (!times || !likely.length) return likely.map(x => x.patch);
@@ -8036,7 +8080,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             return solveHits(trial, [[false, true], [false, false]]);
           }
         };
-        const fit = await endpoint(best, makerBefore(turns, diff.turn, diff.index, cover[2]), cover[1] === 'activate');
+        const maker = makerBefore(turns, diff.turn, diff.index, cover[2]);
+        const read = readable(best) && await hitsOf(best, diff);
+        const hit = read && read.hits.find(x => x.turn === diff.turn && x.index === diff.index && (x.coverHP || x.coverSpeed));
+        if (hit && !done()) {
+          for (const sets of coverChanges(best, read, hit, maker && shownBy(maker), cover[1] === 'activate')) {
+            const trial = await test(sets, best);
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (further() || done()) break experiments;
+          }
+        }
+        const fit = await endpoint(best, maker, cover[1] === 'activate');
         // An earlier transfer onto the maker may now need a different
         // maximum on the other participant, too.
         if (fit && !further() && fit.score[0] < diff.turn && Number.isFinite(fit.score[2])) {
