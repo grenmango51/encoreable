@@ -6633,6 +6633,112 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
+    // Build one component from the HP lines sharing a roll or an amount.
+    // Ask about one changed input at a time. If that breaks another
+    // display, retain the edit and look at the inputs of that display.
+    // The walks only order trials. Showdown checks the whole team.
+    const solveHistory = async (model, read, start, reach) => {
+      const end = read.lines.at(-1);
+      if (!end?.slot || !start.built.pins) return;
+      const link = line => donorOf(line) || line.equal || line.back?.dealt;
+      const links = read.lines.filter(line => link(line)?.slot);
+      const involved = new Set([end.slot]);
+      for (const slot of involved) for (const line of links) {
+        if (line.slot === slot) involved.add(link(line).slot);
+        if (link(line).slot === slot && line.slot) involved.add(line.slot);
+      }
+      if (involved.size < 2) return;
+      const lines = read.lines.filter(line => involved.has(line.slot));
+      const last = end.step ? lines.findLast(line => line.slot === end.slot && !line.step) : end;
+      if (!last || !link(last) && !last.hit) return;
+      const incident = links.filter(line => line.slot === last.slot || link(line).slot === last.slot);
+      if (!link(last) && !incident.some(line => line.shared?.dealt === last ||
+          line.slot === last.hit?.reads[0]?.slot && link(line).slot === last.slot)) return;
+      if (last === end && link(last) && incident.length < 2 && !moreDonors &&
+          !links.some(line => line.slot === link(last).slot)) return;
+      const changes = new Map(), order = [];
+      const add = (slot, stat = 'hp', value) => {
+        if (!slot || slot.pinned || stat === 'hp' && slot.max) return;
+        const key = slot.side + slot.i + stat;
+        if (changes.has(key)) return;
+        const set = training.settled(start.sets[slot.s][slot.i]);
+        const field = { slot, stat, value, set, patches: [] };
+        changes.set(key, field);
+        order.push(field);
+      };
+      for (const slot of involved) add(slot);
+      for (const line of lines.toReversed()) {
+        for (const input of line.hit?.reads || []) if (input?.slot) add(input.slot, input.stat, input.value);
+      }
+      const choices = field => {
+        const { slot, stat, value, set } = field;
+        if (stat === 'hp') {
+          const who = lines.find(line => line.slot === slot).who;
+          const missed = read.missedHP(who), body = bodyIn(model, slot, set);
+          return nearbyHp(formatid, set, training, Infinity).filter(patch => {
+            const next = { ...set, ...patch };
+            return !missed(hpAt(model, body, next, next.evs.hp));
+          });
+        }
+        const natures = [set.nature];
+        if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
+          for (const nature of model.dex.natures.all()) if (nature.minus === stat) natures.push(nature.name);
+        }
+        const patches = [1, 2, 3, 4, 8, 12, 16].flatMap(d => [-d, d])
+          .map(d => heldSpread(model, set, stat, value + d, natures, training)).filter(Boolean);
+        if (!set.evs[stat]) patches.push(heldEnd(model, set, stat, false, natures, training, unread(slot, diff)));
+        if (training.evs && topIv(training, set, stat) > (set.ivs?.[stat] ?? training.ivCap)) {
+          patches.unshift({ ivs: { ...set.ivs, [stat]: topIv(training, set, stat) } });
+        }
+        return patches.filter(Boolean);
+      };
+      const edits = field => field.domain ??= choices(field);
+      const queue = [], seen = new Set();
+      let checks = 0, plays = 0;
+      const finished = () => done() || plays >= 5 || checks >= 320;
+      const attempt = async (sets, moved) => {
+        const key = [...new Set(moved.map(f => f.slot))].map(({ s, i }) => {
+          const set = sets[s][i];
+          return [s, i, set.nature, ...STAT_IDS.flatMap(k => [set.evs[k], set.ivs?.[k]])].join();
+        }).sort().join('|');
+        if (seen.has(key)) return;
+        seen.add(key);
+        checks++;
+        let failed;
+        const rolls = rollsFor(model, { lines, jointRolls: true, conflict: line => { failed = line; } },
+          start.built.dice, sets, start.sets, training);
+        if (rolls) {
+          const pins = withRolls(start.built.pins, rolls);
+          const trial = await test(sets, { ...start, built: { ...start.built, pins } }, 'rolls');
+          if (trial && ++plays && reach(trial)) return true;
+        } else if (failed && moved.length < 3) queue.push({ sets, moved, failed });
+      };
+      for (const field of order) {
+        for (const patch of edits(field).slice(0, 16)) {
+          if (finished()) return;
+          if (await attempt(replace(start.sets, field.slot, patch), [field])) return true;
+        }
+      }
+      for (const { sets, moved, failed } of queue) {
+        const hit = failed.hit || link(failed)?.hit;
+        for (const field of order) {
+          if (moved.includes(field)) continue;
+          const { slot, stat } = field;
+          if (stat === 'hp' ? slot !== failed.slot && slot !== link(failed)?.slot :
+              !hit?.reads.some(r => r?.slot === slot && r.stat === stat)) continue;
+          for (const patch of edits(field).slice(0, 5)) {
+            if (finished()) return;
+            let edit = patch;
+            if (moved.some(f => f.slot === slot)) {
+              const set = sets[slot.s][slot.i];
+              edit = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
+                ivs: { ...set.ivs, [stat]: (patch.ivs || field.set.ivs)?.[stat] ?? training.ivCap }, nature: patch.nature || set.nature };
+            }
+            if (await attempt(replace(sets, slot, edit), [...moved, field])) return true;
+          }
+        }
+      }
+    };
     // Two successive knockouts can transfer the HP from the first
     // into the recoil of the second.
     // A switch can hide the earlier hit that left the donor with
@@ -6924,7 +7030,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (trial === best && !retriedRolls && Number.isFinite(trial.score[2])) {
               retriedRolls = true;
               if (await solveCover(model, read, trial, reach) || await solvePower(model, read, trial, reach) ||
-                  await solveShares(model, read, trial, reach)) return top;
+                  await (globalThis.process?.env?.REFERENCE ? solveShares : solveHistory)(model, read, trial, reach)) return top;
             }
             // With both orders visible, taking points for Speed can
             // spoil an earlier hit. Refit that one holder with its item
