@@ -1917,8 +1917,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // How many times no HP gets from one line to the next, or gets there whatever the hits
   // that go by a stat take, where those are `free`, and whatever others give where `alone`.
   const splits = (chain, free = false, alone = false) => {
+    // With hits free, 'together' still follows the other HP
+    // history and applies each sharing callback to both.
     paths++;
-    const { group } = chain, all = free ? [chain] : group.chains;
+    const { group } = chain, all = free === true ? [chain] : group.chains;
     // Most changes come back to numbers that were followed before.
     let key = '';
     if (!free) for (const x of all) key += `|${x.whole()}` + pathKey(x.inputs);
@@ -1990,6 +1992,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       step(x, run);
     }
     const found = all.map(x => { const { count, split, reached, whole } = runs.get(x); return { count, split, rolls: reached ? rollsAlong(x, reached, whole) : undefined }; });
+    if (free === 'together') return found.reduce((sum, item) => sum + item.count, 0);
     if (!free) group.known.set(key, found);
     const own = found[all.indexOf(chain)];
     [chain.split, chain.rolls] = [own.split, own.rolls];
@@ -2379,6 +2382,31 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     if (!bound.has(state)) bound.set(state, []);
     bound.get(state).push({ side, other: state2, theirs: side2 });
   }
+  // Repeated shares can force a low IV even when both sets
+  // separately have full-IV paths. Try maxima that carry one
+  // exact HP history through all the shares, leaving hits free.
+  const through = new Map();
+  const historiesOf = (a, b) => {
+    const ties = bound.get(a);
+    if (ties.length < 2 || ties.some(t => t.other !== b) || bound.get(b).length !== ties.length) return;
+    if (through.has(a)) return through.get(a);
+    const chain = linked.find(x => x.state === a && x.group.chains.length === 2 && x.group.chains.some(y => y.state === b));
+    if (!chain) return;
+    const first = a.evs, second = b.evs, fits = [];
+    a.evs = { ...first };
+    b.evs = { ...second };
+    for (let x = a.least; x <= cap; x += step) for (let y = b.least; y <= cap; y += step) {
+      a.evs.hp = x;
+      b.evs.hp = y;
+      if (ties.every(({ side, theirs }) => together([[maxOf(a, side), side], [maxOf(b, theirs), theirs]])) &&
+          !splits(chain, 'together')) fits.push([x, y]);
+    }
+    a.evs = first;
+    b.evs = second;
+    through.set(a, fits);
+    through.set(b, fits.map(([x, y]) => [y, x]));
+    return fits;
+  };
   const drawn = (moved) => {
     for (const [from] of moved) for (const { other } of bound.get(from)) {
       if (moved.has(other)) continue;
@@ -2455,6 +2483,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     // What a Pain Split shows ties the two maxima: neither moves far without the other.
     if (pairs.length && random() < 0.25) {
       const { split } = pick(pairs), [[side, state], [side2, state2]] = random() < 0.5 ? split : split.toReversed();
+      const both = historiesOf(state, state2);
+      if (both?.length) {
+        const [x, y] = pick(both), one = paid(state, 'hp', x), two = paid(state2, 'hp', y);
+        if (one && two) change([[state, one, state.nature], [state2, two, state2.nature]], heat);
+        continue;
+      }
       const evs = paid(state, 'hp', random() < 0.5 ? pick(printing(state)) : anywhere());
       if (!evs) continue;
       const max = maxOf(state, side, { evs, nature: state.nature }), fits = [];
