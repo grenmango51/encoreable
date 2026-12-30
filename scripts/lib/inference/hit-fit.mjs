@@ -1365,7 +1365,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           }
         }
       }
-      if (!next.size) return;
+      if (!next.size) { under?.conflict?.(line); return; }
       if (next.size > most) return null;
       states = next;
     }
@@ -1443,7 +1443,7 @@ function pinsFor(rolls) {
  * trial did with `before`: its hits at the stats and the maxima of those sets, each
  * Pokemon followed from line to line. Undefined where no rolls do.
  */
-export function rollsFor(model, { lines, jointRolls }, dice, sets, before, training) {
+export function rollsFor(model, { lines, jointRolls, conflict }, dice, sets, before, training) {
   const { species } = model.dex, changed = slot => slot && sets[slot.s][slot.i] !== before[slot.s][slot.i], stats = new Map();
   const ivs = set => Object.fromEntries(STAT_IDS.map(s => [s, (training.settled?.(set) ?? set).ivs?.[s] ?? training.ivCap]));
   const now = read => {
@@ -1499,7 +1499,7 @@ export function rollsFor(model, { lines, jointRolls }, dice, sets, before, train
     if (line.transfer) return [null, () => line.transfer(max(line.gift))];
     return step ? [null, () => stay.steps[step - 1](max(line))] : undefined;
   };
-  return fittingRolls(lines, dice, new Set(), { max, change, jointRolls });
+  return fittingRolls(lines, dice, new Set(), { max, change, jointRolls, conflict });
 }
 
 // The same numbers every time.
