@@ -737,7 +737,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           takes: exact ? line.shown : own ? [is[0] - 1e-6, is[1] + 1e-6] : [was[0] - is[1] - 1e-6, is[1] === 0 ? Infinity : was[1] - is[0] + 1e-6] });
         continue;
       }
-      found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, computed: hit.computed, target: owners.get(hit.target), max: hit.max,
+      found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, computed: hit.computed,
+        source: owners.get(hit.source), target: owners.get(hit.target), max: hit.max,
         // The trial needed a survival effect. In the replay the
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,

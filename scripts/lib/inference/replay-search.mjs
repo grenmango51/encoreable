@@ -7182,8 +7182,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
     };
+    // The attacker's item can affect a hit even when both stats belong to the target.
     const partOf = (read, slot) => read.hits.filter(hit => hit.at !== undefined &&
-      (hit.raises?.slot === slot || (hit.computed || hit).target === slot));
+      (hit.source === slot || hit.raises?.slot === slot || (hit.computed || hit).target === slot));
     const hitQuestions = new WeakMap();
     const offerItems = async (gear, start, slot, own) => {
       if (!hitQuestions.has(start)) hitQuestions.set(start, await itemQuestions(start, difference(start).turn));
