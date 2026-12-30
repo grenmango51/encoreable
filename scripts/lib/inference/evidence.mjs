@@ -349,9 +349,9 @@ function passedTest(name, fn, test) {
   if (name === 'onNegateImmunity') return fn === false;
   if (name === 'onModifyAccuracy') return ONLY_ACCURACY.test(String(fn));
   const flag = TRY_FLAG.exec(String(fn))?.[2];
-  if (flag) return !test.before.flags[flag] && !test.flags[flag];
+  if (flag) return !test.flags.has(flag);
   const type = TRY_TYPE.exec(String(fn))?.[4];
-  return type && test.before.type !== type && test.type !== type;
+  return type && !test.types.has(type);
 }
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
@@ -6642,24 +6642,47 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           const names = prep.names;
           prep.names = new Map();
           const find = battle.findEventHandlers;
-          const before = { flags: { ...move.flags }, type: move.type };
-          let listeners = 0;
+          const test = { move, types: new Set(), flags: new Set() };
+          const observe = () => {
+            test.types.add(move.type);
+            for (const flag in move.flags) if (move.flags[flag]) test.flags.add(flag);
+          };
+          let isolated = true, found = false;
           const restore = override(battle, 'findEventHandlers', function (...args) {
             const handlers = find.apply(this, args);
-            listeners += handlers.length;
+            if (name !== 'onTryHit') {
+              if (handlers.length) isolated = false;
+            } else if (found && args[1] === 'TryHit') {
+              isolated = false;
+            } else if (args[1] === 'TryHit' && Array.isArray(args[0])) {
+              if (args[0] !== targets || args[2] !== source) isolated = false;
+              found = true;
+              // TryHit takes an array. A listener inserted anywhere in
+              // its ordered list must see its guard fail, even between
+              // two callbacks which change the move and change it back.
+              for (const handler of handlers) {
+                const callback = handler.callback;
+                if (typeof callback !== 'function') continue;
+                handler.callback = function (...params) {
+                  observe();
+                  try { return callback.apply(this, params); } finally { observe(); }
+                };
+              }
+            }
             return handlers;
           });
           let results;
           try {
+            observe();
             results = run.apply(this, arguments);
             return results;
           } finally {
             restore();
-            // A single other TryHit listener leaves only two places to
-            // insert an inert callback. Its guard must fail at both.
-            // For a relay, require an isolated event and every target.
-            const isolated = name === 'onTryHit' ? listeners <= 1 :
-              !listeners && results?.length === targets.length && results.every(v => v === true);
+            observe();
+            // The other two steps may change which targets are hit.
+            // Only a successful test of every target can be discounted.
+            isolated &&= name === 'onTryHit' ? found :
+              results?.length === targets.length && results.every(v => v === true);
             for (const [p, seen] of prep.names) {
               if (!names.has(p)) names.set(p, new Set());
               for (const key of seen) {
@@ -6668,7 +6691,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
                   if (!prep.tests.has(p)) prep.tests.set(p, new Map());
                   const tests = prep.tests.get(p);
                   if (!tests.has(name)) {
-                    tests.set(name, { move, before, flags: { ...move.flags }, type: move.type });
+                    tests.set(name, test);
                     continue;
                   }
                 }
@@ -8652,6 +8675,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const info = infoOf(slot.kind, id);
         for (const [name, test] of tests) {
           if (!info.handlerNames.includes(name)) continue;
+          // Stat Point equipment passes already budget a separate
+          // reading of each class. Let the target's own class handle
+          // a hit with unresolved equipment on that target.
+          if (!ev && (T.kn.known || hit.liveAt.some(s => s.rec === T))) return true;
           if (test.move !== move || info.unknownCond || info.conds.length ||
               !passedTest(name, resolveCallback(p, info.effect, name), test)) return true;
           passed = true;

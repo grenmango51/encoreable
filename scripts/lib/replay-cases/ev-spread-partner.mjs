@@ -9,11 +9,11 @@ export default async ({ played, searchReplay }) => {
   ];
   const wall = { species: 'Clefable', ability: 'Magic Guard', nature: 'Bold',
     evs: { hp: 252, def: 252 }, moves: ['Rain Dance'] };
-  const play = (item, ability, species = 'Chesnaught', evs = wall.evs) => played('gen9doublesou', [
-    [{ species: 'Lucario', ability: 'Inner Focus', nature: 'Adamant',
-      evs: { atk: 252, spe: 252 }, moves: ['Rock Slide'] },
-    { species: 'Indeedee', ability: 'Inner Focus', moves: ['Protect'] }, ...rest],
-    [{ species, ability, item, moves: ['Rain Dance'] }, { ...wall, evs }, ...rest],
+  const physical = { species: 'Lucario', ability: 'Inner Focus', nature: 'Adamant',
+    evs: { atk: 252, spe: 252 }, moves: ['Rock Slide'] };
+  const play = (item, ability, species = 'Chesnaught', defender = wall, user = physical) => played('gen9doublesou', [
+    [user, { species: 'Indeedee', ability: 'Inner Focus', moves: ['Protect'] }, ...rest],
+    [{ species, ability, item, moves: ['Rain Dance'] }, defender, ...rest],
   ], ['team 1234', 'team 1234'], [['move 1, move 1', 'move 1, move 1']], 0);
   const items = ['', 'Bright Powder', 'Ring Target', 'Safety Goggles'];
   const game = play('', 'Overgrow');
@@ -39,11 +39,22 @@ export default async ({ played, searchReplay }) => {
   assert(second.contains(wall.evs, wall.nature));
   assert(!second.contains({ atk: 4 }, 'Mild', { def: 0 }));
 
+  // The user's own partner is also targeted. Its Protect callback
+  // runs in the same TryHit list as the two defenders' checks.
+  const special = { species: 'Jolteon', ability: 'Volt Absorb', nature: 'Modest',
+    evs: { spa: 252, spe: 252 }, moves: ['Discharge'] };
+  const calm = { ...wall, nature: 'Calm', evs: { hp: 252, spd: 252 } };
+  const shield = play('', 'Overgrow', 'Chesnaught', calm, special);
+  const hits = await read(shield, ['Overgrow', 'Bulletproof']);
+  const protectedAlly = hits.pokemon.find(p => p.id === 'p2:1');
+  assert(protectedAlly.contains(calm.evs, calm.nature));
+  assert(!protectedAlly.contains({ atk: 4 }, 'Rash', { spd: 0 }));
+
   // Another ability of the first target can change the second
   // target's damage even though it passed the same hit checks.
   const unguarded = play('', 'Technician', 'Maushold');
   const low = { hp: 252 };
-  const guarded = play('', 'Friend Guard', 'Maushold', low);
+  const guarded = play('', 'Friend Guard', 'Maushold', { ...wall, evs: low });
   assert(verifiedReplay(unguarded.observed, guarded.observed).match);
   const either = await read(unguarded, ['Technician', 'Friend Guard']);
   assert(either.equipment.get('p2:0').abilities.includes('Friend Guard'));
