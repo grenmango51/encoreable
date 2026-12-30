@@ -2791,11 +2791,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const wide = unshown(base);
     const pins = base?.built.pins, layouts = pins?.layouts ?? base?.built.layouts;
     const snapshotHint = base?.built.report.diffs?.[0]?.turn;
-    // Two edits can also arrive at identical retry inputs independently.
-    // Share only the simulator answer. Every order still visits this trial,
-    // learns from its log and tries its own follow-up edits. Disguise searches
-    // schedule their competing readings by rebuild count, so leave those alone.
-    const short = retry && retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity;
+    // Different orders can ask for the same edit or retry. Even an
+    // edit that advanced one order can fail in another. Share only the
+    // simulator result. Each visit still spends a trial, reads its log,
+    // and tries its own follow-ups. Disguise searches schedule competing
+    // readings by rebuild count, so leave those alone.
+    const short = retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity;
     const input = short && JSON.stringify([packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
     const previous = direct ?? (short && retries.failed.get(input));
     const check = short && previous && globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES;
@@ -2824,8 +2825,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     if (built !== previous && built.pins) built.pins = { ...built.pins, layouts: built.layouts };
     if (!direct) cache?.set(base, built);
     if (previous) {
-      if (check) verifyTrial(previous, built, 'repeated retry');
-      if (short) count('repeated retries reused');
+      if (check) verifyTrial(previous, built, 'repeated trial');
+      if (short) count(retry ? 'repeated retries reused' : 'repeated edits reused');
       work.reused++;
     } else {
       // A repeated redraw of a long prefix can be the most expensive

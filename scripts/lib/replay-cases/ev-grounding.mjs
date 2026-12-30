@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { clearCensus, takeCensus } from '../inference/census.mjs';
 import { inferSpreads } from '../inference/infer.mjs';
 import { verifiedReplay } from '../reconstruct.mjs';
 
@@ -6,6 +7,7 @@ export default async ({ played }) => {
   // The simulator reads the item directly while preparing each hit.
   // The alternate item and the defence that also match the hit
   // must survive together.
+  clearCensus();
   for (const [species, ability, move, stat] of [
     ['Donphan', 'Sturdy', 'Earthquake', 'def'],
     ['Gastrodon', 'Storm Drain', 'Earth Power', 'spd'],
@@ -29,4 +31,7 @@ export default async ({ played }) => {
     }
     assert(!target.contains({ hp: 252, [stat]: 120 }, 'Bold'));
   }
+  // Following the earlier hit reaches the same unsuccessful edit
+  // as the first order. Its result still leads to a complete rebuild.
+  assert(takeCensus().counts['repeated edits reused'] > 0);
 };
