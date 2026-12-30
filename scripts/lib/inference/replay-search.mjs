@@ -5831,8 +5831,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           index = lastDisplay(lastTarget);
         }
         const read = await readThrough(best, index), end = read?.lines.at(-1);
-        if (!end || end.gains || end.transfer || !end.slot || end.slot.pinned ||
+        if (!end || !end.slot || end.slot.pinned ||
             !read.lines.some(l => l.turn === diff.turn && l.index === diff.index && l.line)) return false;
+        // A transfer can need an item that changes an earlier heal.
+        // Fit the hit at the same maximum as both recoveries.
+        if (direct && end.transfer && end.kind === '-heal') return tryMoreHealing(end.slot, diff.turn, index);
+        if (end.gains || end.transfer) return false;
         if (lastTarget) {
           const hits = read.lines.filter(l => l.turn === diff.turn && l.index >= first && l.index <= lastTarget && l.hit);
           const source = hits[0]?.hit.source;
@@ -5874,9 +5878,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const [slot, turn] of others) if (await tryMoreHealing(slot, turn)) return true;
       return false;
     };
-    const tryMoreHealing = async (slot, turn) => {
+    const tryMoreHealing = async (slot, turn, through) => {
       if (slot.pinned || !slot.items.length || done()) return false;
       for (const item of await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
+        if (through !== undefined) {
+          if (await refitHeld([slot], item, { through, near: true }) || done()) return true;
+          continue;
+        }
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
