@@ -2594,8 +2594,10 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[2] !== ident) continue;
       if (k === 'faint' || k === 'drag' || k === 'switch' || k === 'replace') return null;
       if (k === 'cant') {
-        if (tagsOf(line).of || tagsOf(line).from) continue;
+        // A called move can reach the same flinch check after the
+        // target already took its own turn. Its line names the caller.
         if (parts[3] === 'flinch') return hitAgain ? null : true;
+        if (tagsOf(line).of || tagsOf(line).from) continue;
         if (parts[3] === 'slp' || parts[3] === 'frz' || (parts[3] || '').startsWith('ability:')) return null;
         return false;
       }
