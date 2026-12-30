@@ -6128,8 +6128,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           now ??= top;
           if (top !== now) return top;
           const set = best.sets[slot.s][slot.i], probe = Object.create(this);
+          // A Speed tie on an earlier turn may still require the
+          // nature's increase, but the wanted stat can lose its drop.
+          const currentNature = dex.natures.get(set.nature);
           const natures = options.sets[slot.s][slot.i].nature ? [set.nature] :
-            [set.nature, ...dex.natures.all().filter(n => n.plus === stat).map(n => n.name)];
+            [set.nature, ...dex.natures.all().filter(n => n.plus === stat ||
+              currentNature.minus === stat && n.plus === 'spe' && n.minus !== stat).map(n => n.name)];
           const ask = () => getBestStat.call(probe, unboosted, unmodified);
           // A previous order can have left the announced stat
           // below what even full investment can rescue.
@@ -6138,7 +6142,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const values = high > current ? [current, high] : [current];
           for (const targetIV of values) for (const nature of natures) for (const part of [0, 1, 2, 3, 4]) {
             for (const rest of [set.evs, { ...set.evs, [now]: 0 }]) {
-              const evs = invest(rest, stat, Math.max(rest[stat], Math.round(training.cap * part / 4)), training.budget, now);
+              const amount = Math.max(rest[stat], Math.round(training.cap * part / 4));
+              const evs = invest(rest, stat, amount, training.budget, now, now === 'spe' ? now : undefined);
               const patch = { nature, evs }, next = { ...this.set, ...patch, ivs: { ...this.set.ivs, [stat]: targetIV } };
               probe.storedStats = b.spreadModify(this.species.baseStats, next);
               const lowered = new Map();
@@ -6175,7 +6180,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (changed) patch.ivs = next.ivs;
               const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap +
                 Number(nature !== set.nature) + 2 * changed;
-              patches.set(JSON.stringify(patch), { patch, cost });
+              const heldSpeed = now === 'spe' && probe.storedStats.spe === this.storedStats.spe;
+              patches.set(JSON.stringify(patch), { patch, cost, heldSpeed });
             }
           }
           return top;
@@ -6190,7 +6196,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const made = [];
       let raced = 0;
-      for (const { patch } of [...patches.values()].sort((a, b) => a.cost - b.cost).slice(0, 16)) {
+      for (const { patch, heldSpeed } of [...patches.values()].sort((a, b) => b.heldSpeed - a.heldSpeed || a.cost - b.cost).slice(0, 16)) {
         const trial = !done() && await test(replace(best.sets, slot, patch), best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
@@ -6211,6 +6217,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if ((diff.turn === 0 || arriving(d) || earlier && isLater(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) {
+          // Keep the new attack and its Speed tie while asking if
+          // more HP and a different defence restore the earlier hit.
+          if (heldSpeed && behind(trial) && d.expected?.startsWith('|-damage|')) {
+            const target = shownBy(d.expected.split('|')[2]);
+            if (target && target !== slot && !target.pinned && !target.max) {
+              const model = new Battle({ formatid });
+              try {
+                const maxima = new Map([[target, training.cap]]);
+                await refitEquipment(model, best, withEquipment(best, [slot], patch), { only: target, maxima, steps: 3800 });
+              } finally { model.destroy(); }
+              if (further()) return [];
+            }
+          }
           // A spread that wins the comparison can lose an earlier hit.
           // Refit both together from the last trial that saw the comparison.
           if (!made.length && behind(trial) && d.expected?.startsWith('|-damage|')) {
