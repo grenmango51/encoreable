@@ -2083,7 +2083,7 @@ function linkedHistory(read, moreDonors) {
     line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
   const roots = [...inputs.values()].filter(f => !end.slot || f.stat === 'hp' || direct.has(key(f.slot, f.stat)));
   const tied = history.some(line => line.equal || line.meets);
-  return { history, end, partner, lines, roots, related, tied };
+  return { history, end, partner, lines, roots, related, tied, moreDonors };
 }
 
 function historyChoices(model, read, start, { end, history }, { training, formatid, bodyIn, fixed, free }) {
@@ -2109,15 +2109,22 @@ function historyChoices(model, read, start, { end, history }, { training, format
       // on every row. Joint edits can still use the full domain.
       const links = transfers.filter(hit => hit.target === slot || hit.given.slot === slot);
       if (links.length) {
-        const fits = all.filter(patch => {
+        const offered = (other, original, sets) => {
+          if (!other || sets[other.s][other.i] === start.sets[other.s][other.i]) return original;
+          const changed = sets[other.s][other.i];
+          return hpAt(model, bodyIn(model, other, changed), changed, changed.evs.hp);
+        };
+        field.fitting = sets => all.filter(patch => {
           const max = maximum(patch);
           return links.every(({ target, max: original, given, exact }) => {
-            const whole = target === slot ? max : original;
+            const whole = target === slot ? max : offered(target, original, sets);
+            const source = given.slot === slot ? max : offered(given.slot, given.value, sets);
             const room = exact.room(whole);
-            return room && exact.amounts(given.slot === slot ? max / given.value : 1, [], 1, whole)
+            return room && exact.amounts(source / given.value, [], 1, whole)
               .flat().some(n => n >= room[0] && n <= room[1]);
           });
         });
+        const fits = field.fitting(start.sets);
         if (fits.length) {
           field.restricted = all.indexOf(fits[0]) >= 4;
           field.first = fits;
@@ -2149,7 +2156,7 @@ function historyChoices(model, read, start, { end, history }, { training, format
 // Search linked displays with one set of rolls. A conflict names the
 // first line the private walk could not match. It just guides the next
 // edit. Only a validated team played through the log can advance us.
-async function fitHistory({ end, partner, lines, roots, related, tied }, start, choices, { replace, training, fit, reach, done }) {
+async function fitHistory({ end, partner, lines, roots, related, tied, moreDonors }, start, choices, { replace, training, fit, reach, done }) {
   const queue = [], seen = new Set();
   let plays = 0;
   const finished = () => done() || plays >= 5 || seen.size >= 320;
@@ -2165,9 +2172,10 @@ async function fitHistory({ end, partner, lines, roots, related, tied }, start, 
         // Start at the far end if it was a later step that disagreed.
         patches = slot === end.slot ? all.slice(0, 12) : end.step ? all.toReversed() : all;
       } else if (failed) {
-        patches = field.wide || all.slice(0, stat === 'hp' ? 3 : 2);
+        const fitting = moreDonors && field.fitting?.(sets);
+        patches = field.wide || (fitting?.length ? fitting : all).slice(0, stat === 'hp' ? 3 : 2);
       } else {
-        patches = (field.first || all).slice(0, end.remainder ? Infinity : 16);
+        patches = (field.first || all).slice(0, end.remainder || moreDonors && slot === end.slot && stat === 'hp' ? Infinity : 16);
       }
       for (let patch of patches) {
         if (finished()) return;
@@ -5386,8 +5394,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // The first drain of a spread hit has no preceding donor. Fit its
     // roll on both holders before the later gains depend on that HP.
     const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
-    const moreDonors = drain && turns[diff.turn].slice(diff.index + 1).find(line =>
-      line.startsWith('|move|') || line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).from === 'drain')?.startsWith('|-heal|');
+    let through = diff.index;
+    if (drain) {
+      const turn = turns[diff.turn];
+      for (let i = diff.index + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
+        if (turn[i].startsWith(`|-heal|${want[2]}|`) && tagsOf(turn[i]).from === 'drain') through = i;
+      }
+    }
+    const moreDonors = through > diff.index;
     const tryShared = async () => {
       const lines = turns[diff.turn], giver = want[1] === '-heal' && got[1] === '-heal' && want[2] === got[2] && drained(lines[diff.index - 1], diff.expected);
       // Two HP displays agreeing on a single amount can expose a
@@ -6830,6 +6844,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const solveHistory = async (model, read, start, reach) => {
       if (!start.built.pins) return;
+      if (moreDonors) {
+        // Read the rest of the same action privately. A later gain can
+        // distinguish maxima that fit the first. Keep the original read
+        // if the simulator no longer identifies the same participants.
+        const later = await readHits(start, slots, turns, channel, { ...diff, index: through }, { ...halves });
+        const last = later.lines.at(-1);
+        if (last?.turn === diff.turn && last.index === through &&
+            later.lines.every(l => l.turn < diff.turn || l.index <= diff.index || l.line)) read = later;
+      }
       const history = linkedHistory(read, moreDonors);
       if (!history) return;
       const choices = historyChoices(model, read, start, history, {
