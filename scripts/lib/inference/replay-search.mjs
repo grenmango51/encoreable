@@ -3860,8 +3860,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (refit && !done() && (reversed || donors || order === 'repair' && actions)) {
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
-        // The two may only meet with different IVs or natures.
-        if ((donors || reversed && abilities) && !tied.length && training.evs && !done()) {
+        // An EV-only tie can cost a donor the HP or defence that
+        // matched the hit. Try meeting with other IVs or natures too.
+        if ((donors || reversed && abilities && !tied.length) && training.evs && !done()) {
           const model = new Battle({ formatid });
           try {
             const step = await fitOrder(model, { trial: base, moved: [], tie: true });
