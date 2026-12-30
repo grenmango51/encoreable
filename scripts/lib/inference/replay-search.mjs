@@ -3644,12 +3644,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         // The two may only meet with different IVs or natures.
-        if (donors && !tied.length && training.evs && !done()) {
+        if ((donors || reversed && abilities) && !tied.length && training.evs && !done()) {
           const model = new Battle({ formatid });
           try {
             const step = await fitOrder(model, { trial: base, moved: [], tie: true });
             // Meeting at one Speed can disturb the very hit that
-            // triggered the transfer. Refit it with the tie in place.
+            // triggered the effects. Refit it with the tie in place.
             if (step && Number.isFinite(step.trial.score[2])) await solveHits(step.trial);
             if (step && better(step.trial.score, next.score)) next = step.trial;
             if (further()) return true;
@@ -5914,6 +5914,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (better(trial.score, next.score)) next = trial;
             if (further()) return true;
             const moved = `${slot.side}:${slot.i}:item`, other = difference(trial);
+            // The field need not last longer, but an earlier hit
+            // may still require that its user held something.
+            if (held && readable(trial) && await occupy(trial, slot, true)) return true;
             // The item it replaces can have kept its holder slow (Iron Ball), so that only other Speeds go with this one.
             const step = readable(trial) ? { trial, moved: [moved] } : await placed({ trial, moved: [moved] });
             if (further()) return true;
