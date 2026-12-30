@@ -6202,9 +6202,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // a different defence alone restores the earlier hit.
           if (heldSpeed && behind(trial) && d.expected?.startsWith('|-damage|')) {
             const target = shownBy(d.expected.split('|')[2]);
-            if (target && target !== slot && !target.pinned) {
+            if (target && target !== slot && !target.pinned && !target.max) {
               const model = new Battle({ formatid });
-              try { await refitEquipment(model, best, withEquipment(best, [slot], patch), { only: target, steps: 3800 }); }
+              try {
+                const maxima = new Map([[target, training.cap]]);
+                await refitEquipment(model, best, withEquipment(best, [slot], patch), { only: target, maxima, steps: 3800 });
+              }
               finally { model.destroy(); }
               if (further()) return [];
             }
