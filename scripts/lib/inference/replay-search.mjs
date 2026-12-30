@@ -4954,7 +4954,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Keep at most one earlier hit for the extra pass. These changes
     // guide only that retry and never restrict the next starting team.
     const retryEarlier = (trial, taste) => {
-      if (training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
+      // Two hits before a berry can both land on its turn.
+      const earlier = trial.score[0] < diff.turn || taste && trial.score[0] === diff.turn && trial.score[1] < diff.index;
+      if (training.evs && earlier && Number.isFinite(trial.score[2]) &&
           (!best.restart || better(trial.score, best.restart.score))) best.restart = { ...trial, taste };
     };
     // A berry confuses one whose nature dislikes its taste (Wiki Berry). Its own handler
@@ -5004,8 +5006,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
-          const fitted = !further() && readable(trial) ? await solveHits(trial, undefined, slot) : trial;
+          const [rival, early] = actorsOf(difference(trial));
+          const fitted = !further() && (readable(trial) || rival) ? await solveHits(trial, undefined, slot) : trial;
           if (further()) return true;
+          // The eater may now outrun the attacker. A faster item
+          // can cost the attacker damage on the very same hit.
+          if (early === slot && rival && !rival.pinned) {
+            for (const [, item] of paceChanges(rival, 1, trial.sets)) {
+              const paced = !done() && await test(replace(trial.sets, rival, { item }), trial);
+              if (!paced) continue;
+              if (better(paced.score, next.score)) next = paced;
+              if (!further() && readable(paced)) await solveHits(paced, undefined, slot);
+              if (further()) return true;
+            }
+          }
           // Removing confusion can expose a secondary or the attacker's
           // own item at the same line. Keep the eater's corrected spread.
           if (level(fitted.score, best.score) && difference(fitted).actual !== diff.actual &&
