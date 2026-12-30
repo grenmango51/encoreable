@@ -5485,7 +5485,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Keep speculative observations local. After the mismatch the
     // simulator must still identify the same HP changes and recipients.
     const readThrough = async (start, index) => {
-      const read = await readHits(start, slots, turns, channel, { ...diff, index }, { ...halves });
+      const read = await readHits(start, slots, turns, channel, { ...diff, through: index }, { ...halves });
       const end = read.lines.at(-1);
       if (end?.turn === diff.turn && end.index === index &&
           read.lines.every(l => l.turn < diff.turn || l.index <= diff.index || l.line)) return read;
