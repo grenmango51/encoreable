@@ -2389,7 +2389,10 @@ function commonEquipment(axes, omitted, rec, kind) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(id);
   }
-  if (groups.size < 2 || groups.size > 24) return;
+  if (!groups.size || groups.size > 24) return;
+  // Even a single remaining class can tighten a defence at a given
+  // maximum. The earlier HP path included the now excluded classes.
+  if (groups.size === 1 && (!omitted.size || !stats.some(a => a.links))) return;
   const fits = affordableEquipment(axes, rec.kn);
   const lost = [...groups].filter(([, ids]) => !fits(ids[0]));
   if (lost.length === groups.size || lost.some(([, ids]) => ids.includes(toID(rec.pokemon.set[kind])))) return;
