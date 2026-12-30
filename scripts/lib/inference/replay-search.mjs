@@ -3797,7 +3797,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
           const matching = [...kinds.values()].filter(move => places(move.id).includes(at));
           const shown = line[1] === 'move' && known.includes(at);
-          const edits = shown || matching.length ? extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training) : [];
+          const nature = options.sets[by.s][by.i].nature;
+          const edits = shown || matching.length ? extremes(by, user, 'spe', validator.dex, nature, training) : [];
+          // Going all the way to the fastest Speed can put the previous
+          // actor too early on an earlier turn. Keep its nature first.
+          if (line[1] === 'cant' && matching.length) {
+            edits.push(...levels(user, 'spe', validator.dex, user.nature, training));
+            for (const move of matching) {
+              const moves = [...required, move.name];
+              const evs = invest(set.evs, 'spe', 0, training.budget);
+              if (await tryChange(slot, { moves, evs }, base)) return true;
+            }
+          }
           for (const patch of edits) {
             if (shown && await tryChange(by, patch, base)) return true;
             for (const move of matching) {
