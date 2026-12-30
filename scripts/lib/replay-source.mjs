@@ -209,11 +209,16 @@ function roundedFromFull(lines) {
     if (share) return ['93', '87', '83'].includes(share);
   }
 }
-function roundedDown(dex, lines, server) {
-  const date = Date.parse(battleDateOf(lines)), during = (from, until) => date >= from && date < until;
+function roundedDown(dex, lines, server, uploadtime) {
+  // A replay without turn clocks can still show which display was
+  // used. The upload window alone cannot date the battle.
+  const played = battleDateOf(lines);
+  const date = played ? Date.parse(played) : uploadtime * 1000;
+  const during = (from, until) => date >= from && date < until;
+  if (!played && !during(...ROUNDED[server] || [])) return false;
   if (!during(ROUNDED[''][0], ROUNDED.smogtours[1]) || dex.currentMod.startsWith('champions')) return false;
   const said = lines.flatMap(line => /^\|(?:switch|drag|-damage|-heal|-sethp)\|.*?\|(?:[^|]*\|)?(?:50|20)\/100([gyr]?)(?: |\||$)/.exec(line)?.slice(1) || []);
-  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? during(...ROUNDED[server] || []);
+  return said.length ? said.some(Boolean) : roundedFromFull(lines) ?? (!!played && during(...ROUNDED[server] || []));
 }
 
 // 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
@@ -239,7 +244,7 @@ const clawed = (dex, rules, lines, formatid) => dex.gen === 3 && rules.isBanned(
  * that only an item lets last so long or an order that no usual Speeds give. Showdown takes
  * such exceptions in the format's name, so its own validator and battles apply them.
  */
-export function formatWhenPlayed(formatid, lines, id = '') {
+export function formatWhenPlayed(formatid, lines, id = '', uploadtime) {
   const flash = formatid.startsWith('gen9champions') && flashWasSilent(lines, Date.parse(battleDateOf(lines))) &&
     lines.some(line => line.startsWith('|poke|') &&
       Object.values(Dex.forFormat(formatid).species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Flash Fire'));
@@ -265,7 +270,7 @@ export function formatWhenPlayed(formatid, lines, id = '') {
         Object.values(dex.species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Illusion')) ? ['illusionlevelmod'] : []),
     ...clausesThen(dex, rules, lines),
     ...(flash ? [toID(SILENT_FLASH)] : []),
-    ...(roundedDown(dex, lines, server) ? [toID(ROUNDED_DOWN)] : []),
+    ...(roundedDown(dex, lines, server, uploadtime) ? [toID(ROUNDED_DOWN)] : []),
     ...(revealedLeaving(lines, date) ? [toID(EXIT_NAME)] : []),
     ...(keptName(lines, date) && lines.some(line => line.startsWith('|poke|') &&
       shownAbilities(dex, parseDetails(line.split('|')[3]).species).includes('Illusion')) ? [toID(BENCHED_NAME)] : []),
@@ -2741,7 +2746,7 @@ export function parseSource(file, raw) {
 /** Share the replay reader between a downloaded file and a corpus entry. */
 export function replaySource(link, lines = String(link.log || '').split('\n').map(line => line.replace(/\r$/, '')), file = null, raw = '') {
   const tier = formatFromTier(lines), told = inTodaysLines(lines);
-  const formatid = formatWhenPlayed(tier, told, link?.id);
+  const formatid = formatWhenPlayed(tier, told, link?.id, link?.uploadtime);
   const bo3 = lines.some(line => line.startsWith('|tier|') && /\s\(Bo3\)\s*$/.test(line));
   return {
     kind: 'replay',
