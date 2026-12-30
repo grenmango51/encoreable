@@ -5437,10 +5437,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if ((end.transfer || end.ofRest) && guessed.size && !done() && await refitHeld([...guessed], '')) return true;
       // The first disagreement can be a later residual on either end
-      // of the transfer, long after their last common turn.
-      if (!retriedRolls && !done() && (end.meets || end.transfer || moreDonors || end.step ||
+      // of the transfer, even when the giver is no longer active.
+      if (!retriedRolls && !done() && (end.meets || end.gift || moreDonors || end.step ||
           donorOf(end) && history.some(line => line !== end && (donorOf(line) || line.equal)))) {
-        await solveHits(best);
+        // With a supplied team there may be just one maximum to fit.
+        // Otherwise try to preserve both maxima before freeing them.
+        const passes = end.meets ? known.some(Boolean) ? [[true, true], [true, false]] : [[false, true], [true, true]] : undefined;
+        await solveHits(best, passes);
         if (further() || done()) return true;
       }
       if (!end.transfer || !(parseInt(got[3]) > parseInt(want[3]))) return false;
