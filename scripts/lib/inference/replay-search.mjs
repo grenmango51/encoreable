@@ -5200,7 +5200,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           (tagsOf(diff.expected).of || lines.slice(0, diff.index).some(line => line.startsWith('|faint|') ||
             line.startsWith(`|-heal|${want[2]}|`) && tagsOf(line).of))) {
         const read = await hitsOf(best, diff), end = read.lines.at(-1);
-        if (end?.shared?.dealt?.equal || end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
+        if (end?.shared?.dealt?.equal || earlierDonor(end) || end?.step && (end.last?.ofRest || sharedEarlier(read.lines, end))) {
           await solveHits(best);
           if (further() || done()) return true;
         }
