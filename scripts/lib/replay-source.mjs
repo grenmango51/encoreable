@@ -2323,6 +2323,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     }
     if (kind === '-activate' && /^ability: /.test(p[3] || '')) {
       nameAbility(abilityOf(sKey), p[3].slice(9));
+      // An entry ability can name an opposing move slot without
+      // the foe choosing it. Offer the move to the possible owners
+      // so an old replay can use it even after a later ban.
+      if (oKey && p[4] && !p[4].startsWith('[') && expandedFormat(formatid) &&
+          /\.moveSlots\b/.test(String(dex.abilities.get(p[3].slice(9)).onStart))) {
+        addMove(movesetOf(oKey), p[4], true);
+      }
       // `-activate|H|ability: Mummy|X|[ability] Old`: X had Old, and now H's.
       const victim = keyOf(identOf(p[4]));
       if (victim && tags.ability) {
