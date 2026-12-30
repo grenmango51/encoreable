@@ -2751,7 +2751,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const unhelped = new Map();
   const test = async (sets, base, retry, prior = base) => {
     if (options.keepAbilities?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
-    if (options.taste && !options.taste(sets)) return;
+    const taste = options.taste;
+    if (taste && !taste.natures.includes(sets[taste.s][taste.i].nature)) return;
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
@@ -4885,6 +4886,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
+    // Keep at most one earlier hit for the extra pass. These changes
+    // guide only that retry and never restrict the next starting team.
+    const retryEarlier = (trial, taste) => {
+      if (training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
+          (!best.restart || better(trial.score, best.restart.score))) best.restart = { ...trial, taste };
+    };
     // A berry confuses one whose nature dislikes its taste (Wiki Berry). Its own handler
     // says which natures do. The stats the battle has used stay as they are where they
     // can, and otherwise the hits before are fitted again.
@@ -4917,12 +4924,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          // A stronger defence may require a different attacker.
-          // Revisit that earlier hit keeping any nature the berry fits.
-          if (training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
-              (!best.restart || better(trial.score, best.restart.score))) {
-            best.restart = { ...trial, taste: sets => natures.includes(sets[slot.s][slot.i].nature) };
-          }
+          retryEarlier(trial, { s: slot.s, i: slot.i, natures });
           // A changed defence can first miss long before the berry.
           // Fit every hit up to the meal together, with its nature held.
           if (!further() && training.evs && better(best.score, trial.score) && !done()) {
@@ -5113,9 +5115,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // An ability change can disturb an earlier hit on another
         // target. Refit it too on a direct retry of the best team.
         if (!trial) continue;
-        if (base === best && training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
-            sets.some((team, s) => team.some((set, i) => set.ability !== best.sets[s][i].ability))) {
-          if (!best.restart || better(trial.score, best.restart.score)) best.restart = trial;
+        if (base === best && sets.some((team, s) => team.some((set, i) => set.ability !== best.sets[s][i].ability))) {
+          retryEarlier(trial);
         }
         if (better(best.score, trial.score)) {
           const d = difference(trial);
