@@ -2810,6 +2810,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
   const tried = new Set(), halves = {}, readings = new WeakMap();
+  const pairedEffect = turns.some(turn => turn.some(l => l.startsWith('|-activate|') && l.includes('|[of] ')));
   // Several fits start at the very same trial, with the same dice
   // and first difference. A later drain or recoil can teach us how a
   // share is rounded. Re-read the trial if either answer has changed.
@@ -5736,7 +5737,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if (direct && diff.turn > 1 && (readings.has(best) || observed.some(l => l.startsWith('|-activate|') && l.includes('|[of] ')))) {
+      if (direct && diff.turn > 1 && pairedEffect) {
         const { hits } = await hitsOf(best, diff);
         if (writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
           await solveHits(best, [[false, true]]);
@@ -7382,7 +7383,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             // checks whether this preserves the rewritten inputs.
             const earlier = !done() && better(trial.score, played.score) && hitAt(difference(played));
             const pair = earlier && writtenPair(read.hits, hit);
-            if (pair && earlier[pair.field]?.written) {
+            if (pair && [pair.own.slot, pair.peer].includes(earlier[pair.field]?.written)) {
               const { own: { slot, stat, value }, peer } = pair;
               const natural = set => model.statModify(model.dex.species.get(set.species).baseStats,
                 { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
