@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { evKnowledge, evSets, evSummary } from '../inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evSeeds, evSets, evSummary } from '../inference/evs.mjs';
 
 // Count a small set of explicit EV/IV pairs independently. Adjacent
 // investments can have the same number of IVs but different masks.
@@ -82,5 +82,34 @@ export default async () => {
     assert.equal(evSets(wide), valid.length * (labels.length / 2) * wide.ivClasses.length);
     assert.equal(summary.natures.length, budget ? labels.length : labels.length / 2);
     for (const s of stats) assert.equal(summary.ivs[s].count, budget ? 4 : 2);
+  }
+
+  // Both directions of a transfer link. The free stat admits two
+  // different singleton partners and one larger set. Restating
+  // its source mask explicitly forces the full product instead.
+  const paired = evKnowledge({ cap: 1, ivCap: 31, budget: 0 });
+  const mask = 0x80000003;
+  const table = Array(32).fill(0);
+  table[0] = 2;
+  table[1] = 1;
+  table[31] = mask;
+  Object.assign(paired, {
+    axes: [], ivClasses: [], ivClassMask: 0x80000000,
+    ivTransfer: [1, mask, mask, mask, mask, 1],
+    ivTransferLinks: [[3, 1, table], [4, 2, table]],
+    pairs: { spa: [1, mask], def: [2, mask] },
+  });
+  for (let budget = 0; budget <= 6; budget++) {
+    paired.budget = budget;
+    const full = { ...paired, pairs: { ...paired.pairs, atk: [mask, mask], spd: [mask, mask] } };
+    assert.deepEqual(evSummary(paired), evSummary(full));
+    assert.equal(evSets(paired), evSets(full));
+    for (let n = 0; n < 64; n++) {
+      const evs = Object.fromEntries(stats.map((s, j) => [s, n >> j & 1]));
+      if (Object.values(evs).reduce((a, b) => a + b) > budget) continue;
+      const seeds = evSeeds(paired, evs, 'Hardy', { atk: 0, def: 1, spa: 0, spd: 1 });
+      assert(seeds.length);
+      for (const { nature, ivs } of seeds) assert(acceptsEVs(full, evs, nature, ivs));
+    }
   }
 };

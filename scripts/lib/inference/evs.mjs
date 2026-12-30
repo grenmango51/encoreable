@@ -96,7 +96,7 @@ function alternatives(axes) {
 
 // A Pokémon has one nature for all six stats. Group natures only while
 // they have exactly the same retained IV masks at every EV investment.
-function profilesOf(kn) {
+function profilesOf(kn, countingSets = false) {
   const groups = Object.values(kn.conditional)[0] || kn.axes?.[0]?.groups;
   const profiles = new Map();
   for (const name of groups?.flatMap(g => g.natures) || [null]) {
@@ -186,7 +186,7 @@ function profilesOf(kn) {
     }
   }
   if (!kn.ivClasses) return result;
-  const classes = ivProducts(kn);
+  const classes = ivProducts(kn, result);
   const classesFor = new Map();
   const select = (row, value) => {
     if (value === allIVs) return row;
@@ -208,7 +208,18 @@ function profilesOf(kn) {
       cost += min[s] < 0 ? Infinity : min[s];
       if (cost > kn.budget) break;
     }
-    if (cost <= kn.budget) joined.push({ names: p.names, row, min, cost });
+    if (cost > kn.budget) continue;
+    // The set counter only needs the size of each partner mask. For
+    // display use the union reachable within budget, and for a pin
+    // keep the table indexed by the actual IV chosen on the other stat.
+    if (!countingSets && group.partners) for (const { from, to, table } of group.partners) {
+      const last = Math.min(kn.cap, kn.budget - cost + min[from]);
+      let bits = 0, union = 0;
+      for (let ev = min[from]; ev <= last; ev++) bits |= row[from]?.[ev] ?? allIVs;
+      for (; bits; bits &= bits - 1) union |= table[31 - Math.clz32(bits & -bits)];
+      row[to] = select(undefined, union >>> 0);
+    }
+    joined.push({ names: p.names, row, min, cost, partners: group.partners });
   }
   return joined;
 }
@@ -226,7 +237,7 @@ function mergeProducts(classes) {
   return classes;
 }
 
-function ivProducts(kn) {
+function ivProducts(kn, profiles) {
   // A transfer can add possibilities only to patterns the ordinary
   // sources missed. Keep a disjoint union so evSets can add it.
   const mask = kn.ivClassMask ?? 0xaaaaaaaa;
@@ -236,7 +247,19 @@ function ivProducts(kn) {
   if (!kn.ivTransfer) return ordinary;
   const rest = sequence(1 << STAT_IDS.length).filter(n => !kn.ivClasses.includes(n));
   let rows = mergeProducts(rest.map(n => product(n, kn.ivTransfer)));
-  for (const [i, j, support] of kn.ivTransferLinks || []) {
+  // If a stat was never constrained, every EV on it admits every
+  // IV. Its partner only needs to know how many choices it has.
+  // Leave overlapping links in the full product and process the
+  // independent ones last, after all ordinary merges.
+  const links = kn.ivTransferLinks || [];
+  if (!links.length) return ordinary.concat(rows);
+  const degree = STAT_IDS.map((_, k) => links.filter(([i, j]) => i === k || j === k).length);
+  const free = STAT_IDS.map((s, j) => degree[j] === 1 && profiles &&
+    profiles.every(p => !p.row[s] || p.row[s].every(m => m === allIVs)));
+  const independent = links.filter(([i, j]) => degree[i] === 1 && degree[j] === 1 && (free[i] || free[j]));
+  for (const link of links) {
+    if (independent.includes(link)) continue;
+    const [i, j, support] = link;
     const next = [];
     for (const row of rows) {
       // Split only where one IV permits a different set of partners.
@@ -249,6 +272,33 @@ function ivProducts(kn) {
       for (const [partners, values] of groups) next.push(row.with(i, values).with(j, partners));
     }
     rows = mergeProducts(next);
+  }
+  for (let [i, j, support] of independent) {
+    if (!free[j]) {
+      [i, j] = [j, i];
+      support = sequence(32).map(v => support.reduce((mask, bits, k) =>
+        bits & bit(v) ? mask | bit(k) : mask, 0) >>> 0);
+    }
+    const next = [];
+    for (const row of rows) {
+      const table = support.map(mask => (mask & row[j]) >>> 0);
+      const groups = new Map();
+      for (let bits = row[i]; bits; bits &= bits - 1) {
+        const value = bits & -bits, partners = table[31 - Math.clz32(value)];
+        if (!partners) continue;
+        let size = 0;
+        for (let m = partners; m; m &= m - 1) size++;
+        if (!groups.has(size)) {
+          const group = row.with(i, 0).with(j, partners);
+          group.partners = [...row.partners || [], { from: STAT_IDS[i], to: STAT_IDS[j], table }];
+          groups.set(size, group);
+        }
+        const group = groups.get(size);
+        group[i] = (group[i] | value) >>> 0;
+      }
+      next.push(...groups.values());
+    }
+    rows = next;
   }
   return ordinary.concat(rows);
 }
@@ -425,7 +475,7 @@ export function acceptsEVs(kn, evs, nature = null, ivs = null) {
 // new investment for each stat, all under the same nature.
 export function evSeeds(kn, evs, preferred, ivs) {
   const seeds = [];
-  for (const { names, row } of profilesOf(kn)) {
+  for (const { names, row, partners } of profilesOf(kn)) {
     const nature = names.includes(preferred) ? preferred : names[0] || preferred;
     const values = statsWith(s => {
       const mask = row[s]?.[evs[s] ?? 0] ?? allIVs;
@@ -437,6 +487,10 @@ export function evSeeds(kn, evs, preferred, ivs) {
       const pair = linkedIVs(kn, row, names[0], evs, ivs, false);
       if (!pair) continue;
       Object.assign(values, pair);
+    }
+    for (const { from, to, table } of partners || []) {
+      const allowed = table[values[from]];
+      if (!(allowed & bit(values[to]))) values[to] = 31 - Math.clz32(allowed);
     }
     const prior = kn.axes && seeds.find(seed => seed.nature === nature);
     if (!prior) seeds.push({ nature, ivs: values });
@@ -837,7 +891,7 @@ export function evSets(kn) {
     return state.next.get(row);
   };
   let sets = 0;
-  for (const { names, row } of profilesOf({ ...kn, axes: kn.axes || [] })) {
+  for (const { names, row } of profilesOf({ ...kn, axes: kn.axes || [] }, true)) {
     const { cost } = order.reduce((state, s) => spend(state, waysOf(row[s])), none), hp = waysOf(row.hp).ways;
     let affordable = 0, ways = 0;
     // From the least room for HP to the most.
@@ -3300,7 +3354,7 @@ function fitTransferLinks(joint, profiles, transfer) {
       return [i, j, wider];
     });
     const test = { ...joint, ivTransferLinks: groups };
-    const width = ivProducts(test).length;
+    const width = ivProducts(test, profiles).length;
     if (width * profiles.length <= budget || fitsVectors(test, profiles, width, budget)) return groups;
   }
 }
