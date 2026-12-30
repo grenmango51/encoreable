@@ -292,8 +292,16 @@ function poweredChoice({ built }, slot, dex) {
 
 function* alternateBases(set, allow = () => true) {
   const { zOptions = [], copiedBases = [], standIns } = set.boxes || {};
-  if (!standIns?.length || !zOptions.length && !copiedBases.length) return;
-  const bases = [...zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move), ...copiedBases];
+  const powered = zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move);
+  // Several slots can offer the same powered move. Put each first
+  // in turn, even when the log has shown all four ordinary moves.
+  const firstBase = set.moves.findIndex(m => powered.includes(m));
+  if (firstBase >= 0) for (const [j, move] of set.moves.entries()) {
+    if (j <= firstBase || !powered.includes(move) || !allow(move)) continue;
+    yield { moves: set.moves.with(j, set.moves[firstBase]).with(firstBase, move) };
+  }
+  if (!standIns?.length || !powered.length && !copiedBases.length) return;
+  const bases = [...powered, ...copiedBases];
   const j = set.moves.findIndex(m => standIns.includes(m) && bases.includes(m));
   const at = j >= 0 ? j : set.moves.findIndex(m => standIns.includes(m));
   if (at < 0) return;
