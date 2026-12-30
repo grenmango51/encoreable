@@ -6667,6 +6667,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const set = training.settled(start.sets[slot.s][slot.i]);
         inputs.set(key(slot, stat), { slot, stat, value, set });
       };
+      add(end);
+      if (partner) add(partner);
       for (const who of involved) add(history.find(line => line.who === who) || {});
       const reads = line => (line.cover || line.hit)?.reads || [];
       for (const line of lines.toReversed()) if (!line.spent || line.now) {
@@ -6674,6 +6676,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A shared amount can point directly at a distant maximum.
       // Prefer it to nearby values when the recipient stays fixed.
+      const transfers = read.hits.filter(hit => hit.exact && hit.given && history.some(line =>
+        line.turn === hit.turn && line.index === hit.index && (line.ofRest || line.transfer)));
       const choices = field => {
         const { slot, stat, value, set } = field;
         if (stat === 'hp') {
@@ -6681,14 +6685,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const missed = read.missedHP(history.find(line => line.slot === slot).who);
           const maximum = patch => hpAt(model, body, { ...set, ...patch }, (patch.evs || set.evs).hp);
           const all = nearbyHp(formatid, set, training, Infinity).filter(patch => !missed(maximum(patch)));
-          const transfer = link(end)?.slot === slot && read.hits.find(hit =>
-            hit.turn === end.turn && hit.index === end.index && hit.given?.slot === slot && hit.exact);
-          const room = transfer && transfer.exact.room(end.max);
-          if (room) {
-            const fits = all.filter(patch => transfer.exact.amounts(maximum(patch) / transfer.given.value)
-              .flat().some(n => n >= room[0] && n <= room[1]));
-            field.restricted = fits.length && all.indexOf(fits[0]) >= 4;
-            field.first = fits;
+          // Check each maximum against all of its observed transfers
+          // while holding the others still. Prefer a change that works
+          // on every row. Joint edits can still use the full domain.
+          const links = transfers.filter(hit => hit.target === slot || hit.given.slot === slot);
+          if (links.length) {
+            const fits = all.filter(patch => {
+              const max = maximum(patch);
+              return links.every(({ target, max: original, given, exact }) => {
+                const whole = target === slot ? max : original;
+                const room = exact.room(whole);
+                return room && exact.amounts(given.slot === slot ? max / given.value : 1, [], 1, whole)
+                  .flat().some(n => n >= room[0] && n <= room[1]);
+              });
+            });
+            if (fits.length) {
+              field.restricted = all.indexOf(fits[0]) >= 4;
+              field.first = fits;
+            }
           }
           // With no visible loss on one side, include the uninvested
           // maximum and sample a wider range of offensive inputs.
@@ -6728,11 +6742,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         return fields;
       };
+      // Begin with the maxima and the hit that underlies the disagreement.
+      // Other stats only enter the search through an earlier failed display.
+      const linked = links.filter(line => involved.has(line.who)).map(link);
+      const direct = new Set([last, ...linked].filter(Boolean).flatMap(line =>
+        line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
+      const roots = [...inputs.values()].filter(f => !end.slot || f.stat === 'hp' || direct.has(key(f.slot, f.stat)));
       const queue = [], seen = new Set();
       let plays = 0;
       const finished = () => done() || plays >= 5 || seen.size >= 320;
       const visit = async ({ sets, moved, failed }) => {
-        for (const field of failed ? related(failed) : inputs.values()) {
+        for (const field of failed ? related(failed) : roots) {
           if (!field || moved.includes(field)) continue;
           const { slot, stat } = field;
           const all = field.domain ??= choices(field);
@@ -6760,7 +6780,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (reach(trial)) return true;
             } else if (stop && path.length < 4) {
               const next = { sets: both, moved: path, failed: stop };
-              if (failed && end.cover && (stop !== failed || stat === 'hp')) {
+              if (field.restricted || failed && end.cover && (stop !== failed || stat === 'hp')) {
                 if (await visit(next)) return true;
               } else queue.push(next);
             }
@@ -6768,8 +6788,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       };
       if (await visit({ sets: start.sets, moved: [] })) return true;
-      if (!end.cover) queue.sort((a, b) => Number(!!b.moved[0].restricted) - Number(!!a.moved[0].restricted) ||
-        lines.indexOf(b.failed) - lines.indexOf(a.failed));
+      if (!end.cover) queue.sort((a, b) => lines.indexOf(b.failed) - lines.indexOf(a.failed));
       for (const node of queue) if (finished() || await visit(node)) return further();
     };
     // Two successive knockouts can transfer the HP from the first
@@ -7057,13 +7076,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           let trial = start, furthest = null, worn = false;
           // Each answer starts from the last, as long as they get anywhere.
           for (let round = 0, idle = 0; idle < 1; round++) {
+            if (trial === best && !retriedRolls && Number.isFinite(trial.score[2]) && !globalThis.process?.env?.REFERENCE) {
+              const first = await hitsOf(trial, difference(trial));
+              retriedRolls = true;
+              if (await solveCover(model, first, trial, reach) || await solveHistory(model, first, trial, reach) ||
+                  await solvePower(model, first, trial, reach) || done()) return top;
+            }
             const rolled = await otherRolls(trial, reach), { d, read } = rolled;
             trial = rolled.trial;
             if (rolled.reached || done()) return top;
             if (trial === best && !retriedRolls && Number.isFinite(trial.score[2])) {
               retriedRolls = true;
               if (await solveCover(model, read, trial, reach) || await solvePower(model, read, trial, reach) ||
-                  await (globalThis.process?.env?.REFERENCE ? solveShares : solveHistory)(model, read, trial, reach)) return top;
+                  await solveShares(model, read, trial, reach)) return top;
             }
             // With both orders visible, taking points for Speed can
             // spoil an earlier hit. Refit that one holder with its item
