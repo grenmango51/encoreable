@@ -2841,15 +2841,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (short) count(retry ? 'repeated retries reused' : 'repeated edits reused');
       work.reused++;
     } else {
-      // A repeated redraw of a long prefix can be the most expensive
-      // one. Charge a slot per 1024 log lines and draws, sharing the
-      // same space as short failures. Allow room for the first order's
-      // edits until the next one reaches them. Never cache witnesses.
+      // Limit the retained lines and draws, charging a minimum for
+      // the team and pins. This leaves room for up to 512 short edits
+      // across orders. Never cache a complete witness here.
       if (short && !built.report.complete) {
-        const size = result => Math.max(1, Math.ceil((result.rawLog.length + result.dice.length) / 1024));
+        const size = result => Math.max(256, result.rawLog.length + result.dice.length);
         retries.failed.set(input, built);
         retries.size += size(built);
-        while (retries.size > 512) {
+        while (retries.size > 128 * 1024) {
           const [oldKey, old] = retries.failed.entries().next().value;
           retries.size -= size(old);
           retries.failed.delete(oldKey);
