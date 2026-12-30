@@ -5810,7 +5810,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (guessedHeal(slot, best.sets)) guessed.add(slot);
         if (source.who === end.gift?.who) others.set(slot, line.turn);
       }
-      if ((end.transfer || end.ofRest) && guessed.size && !done() && await refitHeld([...guessed], '')) return true;
+      if (donorOf(end) && guessed.size && !done() && await refitHeld([...guessed], '')) return true;
       // The first disagreement can be a later residual on either end
       // of the transfer, even when the giver is no longer active.
       if (!retriedRolls && !done() && (end.gains || end.meets || end.gift || moreDonors || end.step ||
