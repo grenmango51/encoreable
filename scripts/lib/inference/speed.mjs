@@ -557,7 +557,15 @@ export function attachSpeed(battle, {
       if (ref !== null) {
         const normAbility = (ab) => {
           if (!ab) return null;
-          const out = Object.fromEntries([...ab.groups].map(([k, v]) => [k, [...new Set(v)].sort((x, y) => x - y)]));
+          // A Speed lookup can split one more ability out of the default
+          // group even when a different ability changes priority. Compare
+          // the priorities applySpeed sees for every candidate in either
+          // representation, including the default itself.
+          const ids = [...new Set([...ab.ids, ...ab.groups.keys()])].sort();
+          const out = Object.fromEntries(ids.map(id => {
+            const rows = ab.groups.get(id) || ab.groups.get('');
+            return [id, [...new Set(rows)].sort((x, y) => x - y)];
+          }));
           // Unstubbed `getActionSpeed()` can pull Speed-only abilities (e.g. Unaware's
           // `onAnyModifyBoost`) into `action.ability` with identical priorities across
           // every ability, which is equivalent to no ability-dependent priority split.

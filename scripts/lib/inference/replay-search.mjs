@@ -4966,7 +4966,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Keep at most one earlier hit for the extra pass. These changes
     // guide only that retry and never restrict the next starting team.
     const retryEarlier = (trial, taste) => {
-      if (training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
+      // Two hits before a berry can both land on its turn.
+      const earlier = trial.score[0] < diff.turn || taste && trial.score[0] === diff.turn && trial.score[1] < diff.index;
+      if (training.evs && earlier && Number.isFinite(trial.score[2]) &&
           (!best.restart || better(trial.score, best.restart.score))) best.restart = { ...trial, taste };
     };
     // A berry confuses one whose nature dislikes its taste (Wiki Berry). Its own handler
@@ -5801,7 +5803,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Showdown gave the moves available at this request.
       const actor = `${slot.side}:${identSlot(got[2])}`;
       const requestOf = trial => trial.built.variantsTried?.hidden.find(p => p.key === actor);
-      const { lowest, disabled } = requestOf(base) || {};
+      const { lowest, disabled, prio } = requestOf(base) || {};
       if (lowest == null) return false;
       // A stopped choice can hide the move entirely. Only ask an
       // ability about priority when it has a move to inspect.
@@ -5829,9 +5831,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Removing every unusable filler still leaves an empty move slot.
       if (required.length >= 4) return false;
+      // A move that inspected this choice can rule out the slowest
+      // option. Try alternatives below the priority that got this far.
+      const checked = prio > lowest && turns[d.turn].slice(0, d.index).some(line => {
+        const [, kind, , move, to] = line.split('|');
+        return kind === 'move' && to === got[2] && /\.queue\.willMove\(/.test(String(dex.moves.get(move).onTry));
+      });
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
         const move = dex.moves.get(id), key = `${place(move)} ${move.category === 'Status'}`;
-        if (place(move) < lowest && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
+        if (place(move) < (checked ? prio : lowest) && place(move) <= latest && !kinds.has(key) && !set.moves.includes(move.name)) kinds.set(key, move);
       }
       for (const move of [...kinds.values()].sort((a, b) => Math.abs(place(a)) - Math.abs(place(b)))) {
         const moves = [...required, ...optional.slice(0, 3 - required.length), move.name];
