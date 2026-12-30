@@ -2544,8 +2544,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
       }
       const resume = restart ?? best?.resume ?? null;
-      const keepAbilities = restart && start.slots.filter(({ s, i }) => restart.sets[s][i].ability !== best.resume.sets[s][i].ability);
-      const search = { ...options, keepAbilities, taste: restart?.taste, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
+      const search = { ...options, retain: restart?.retain, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
       const suggest = order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
       for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -2589,7 +2588,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   };
   const whole = async function* (first = orders) {
     yield* advance(first);
-    // A later secondary or berry can call for a change to a much
+    // A later effect can call for a change to a much
     // earlier hit. Give that trial a turn at the linked edits, keeping
     // the longest replay if the earlier damage cannot be fitted again.
     if (!best.built.report.complete && best.resume.restart) yield* advance(['chain'], 0, best.resume.restart);
@@ -2750,9 +2749,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   };
   const unhelped = new Map();
   const test = async (sets, base, retry, prior = base) => {
-    if (options.keepAbilities?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
-    const taste = options.taste;
-    if (taste && !taste.natures.includes(sets[taste.s][taste.i].nature)) return;
+    if (options.retain?.some(({ s, i, field, values }) => !values.includes(sets[s][i][field]))) return;
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
@@ -4888,9 +4885,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Keep at most one earlier hit for the extra pass. These changes
     // guide only that retry and never restrict the next starting team.
-    const retryEarlier = (trial, taste) => {
-      if (training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
-          (!best.restart || better(trial.score, best.restart.score))) best.restart = { ...trial, taste };
+    const retryEarlier = (trial, field, values) => {
+      if (!training.evs || !Number.isFinite(trial.score[2]) || trial.score[0] >= diff.turn ||
+          best.restart && !better(trial.score, best.restart.score)) return;
+      const retain = [];
+      for (const { s, i } of slots) {
+        const value = trial.sets[s][i][field];
+        if (value !== best.sets[s][i][field]) retain.push({ s, i, field, values: values || [value] });
+      }
+      if (retain.length) best.restart = { ...trial, retain };
     };
     // A berry confuses one whose nature dislikes its taste (Wiki Berry). Its own handler
     // says which natures do. The stats the battle has used stay as they are where they
@@ -4924,7 +4927,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
-          retryEarlier(trial, { s: slot.s, i: slot.i, natures });
+          retryEarlier(trial, 'nature', natures);
           // A changed defence can first miss long before the berry.
           // Fit every hit up to the meal together, with its nature held.
           if (!further() && training.evs && better(best.score, trial.score) && !done()) {
@@ -5115,9 +5118,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // An ability change can disturb an earlier hit on another
         // target. Refit it too on a direct retry of the best team.
         if (!trial) continue;
-        if (base === best && sets.some((team, s) => team.some((set, i) => set.ability !== best.sets[s][i].ability))) {
-          retryEarlier(trial);
-        }
+        if (base === best) retryEarlier(trial, 'ability');
         if (better(best.score, trial.score)) {
           const d = difference(trial);
           // Restoring a secondary can expose the attacker's item.
@@ -8230,6 +8231,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (paced) bare = paced.trial;
             }
             if (bare && readable(bare)) {
+              if (by === teller && told[1] === '-item' && field === 'item') retryEarlier(bare, 'item');
               bare = await solveHits(bare);
               if (!further()) await solveSwapped(bare);
             }
