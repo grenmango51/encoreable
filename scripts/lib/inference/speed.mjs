@@ -10,7 +10,7 @@
 
 import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
-import { KEYS, SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
+import { SPAN, canonicalNatureName, orderEvidenceSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: Attract(?:\||$)|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
@@ -2019,7 +2019,7 @@ export function attachSpeed(battle, {
     const multiFast = fast.kn.natures && !fast.kn.nature && tfByNature;
     const multiSlow = slow.kn.natures && !slow.kn.nature && tsByNature;
     // Both sides multi-nature: neither flat domain can be narrowed here
-    // (orderSpeeds narrows each nature slice afterward).
+    // (orderEvidenceSpeeds narrows each nature slice afterward).
     if (multiFast && multiSlow) return false;
     const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);
     const slowNat = slow.kn.nature && canonicalNatureName(slow.kn.nature);
@@ -2317,19 +2317,9 @@ export function attachSpeed(battle, {
       }
       return;
     }
-    const speedMap = new Map();
-    for (const rec of linked) {
-      readNature(rec, SPEED_READ);
-      if (rec.kn.natures && !rec.kn.nature) {
-        const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
-        intersectKnowledge(cloned, rec.chain ? (rec.chain.size === KEYS ? { size: KEYS } : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
-        speedMap.set(rec.id, cloned);
-      } else {
-        speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });
-      }
-    }
-    orderSpeeds(
-      speedMap,
+    for (const rec of linked) readNature(rec, SPEED_READ);
+    orderEvidenceSpeeds(
+      linked,
       rules.map(r => ({
         fast: r.fast.id, slow: r.slow.id, tf: r.tf, ts: r.ts,
         ...(r.tfByNature ? { tfByNature: r.tfByNature } : {}),
@@ -2337,11 +2327,6 @@ export function attachSpeed(battle, {
         ...(r.strict ? { strict: true } : {}),
       })),
     );
-    for (const rec of linked) {
-      if (rec.kn.natures && !rec.kn.nature) {
-        rec.flat.spe.set(speedMap.get(rec.id).dom.spe);
-      }
-    }
     state.watchReal?.('every order at once');
     if (before) {
       const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
