@@ -2482,7 +2482,10 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     if (!pinned && items.length && !clause && struggled.some(who => identSide(who) === side && identName(who) === name)) {
       const choice = item => item.isChoice && canHold(current, set, item);
       const item = items.map(name => dex.items.get(name)).find(choice) || dex.items.all().find(choice);
-      if (item) return withBoxes(set, { ...guesses[0], item: item.name });
+      if (item) {
+        slots.at(-1).guessedLock = true;
+        return withBoxes(set, { ...guesses[0], item: item.name });
+      }
     }
     return withBoxes(set, guesses[0]);
   }));
@@ -7882,6 +7885,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         });
         if (further() || done()) break experiments;
       }
+      // A forced choice suggests a lock but does not tell which
+      // stat it changed. Refit the hits with the other locks.
+      if (want[1] === '-damage' && Number.isFinite(best.score[2]) && slots.some(s => s.guessedLock)) {
+        const last = (await hitsOf(best, diff)).lines.at(-1);
+        const by = last?.hit?.reads[0]?.slot, set = by?.guessedLock && best.sets[by.s][by.i];
+        if (set && validator.dex.items.get(set.item).isChoice) {
+          for (const item of validator.dex.items.all()) {
+            if (!item.isChoice || item.name === set.item || !canHold(validator, set, item)) continue;
+            if (done() || await refitHeld([by], item.name, { near: true, steps: 2400 })) break experiments;
+          }
+        }
+      }
       // A guessed item can build up over earlier attacks. If removing
       // it spoils a previous hit, fit the new history through this one.
       if (want[1] === '-damage' && diff.turn > 1 && Number.isFinite(best.score[2])) {
@@ -7896,6 +7911,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       if (await trySparing() || await tryModified() || await tryUnspared() || await tryHealers() || await tryShared()) break experiments;
+      // A sequence of recoveries may require exact amounts on
+      // earlier hits. An item applied after the roll can produce
+      // numbers that scaling the hit before the roll never reaches.
+      if (want[1] === '-heal' && got[1] === want[1] && got[2] === want[2] && Number.isFinite(best.score[2]) && readable(best)) {
+        const read = await hitsOf(best, diff), end = read.lines.at(-1);
+        const recovered = new Set(read.lines.filter(l => l.who === end?.who && l.hit && l.stay.steps.length)
+          .map(l => `${l.turn}|${l.index}`));
+        const earlier = end?.step && recovered.size > 1 ? read.hits.filter(h =>
+          h.raises?.slot && h.exact?.amounts && recovered.has(h.key)) : [];
+        for (const [slot, hits] of Map.groupBy(earlier, h => h.raises.slot)) {
+          if (done() || hits.length < 2 || slot.pinned || !slot.items.length) continue;
+          const gear = new Map();
+          await offerItems(gear, best, slot, hits);
+          for (const { names } of gear.get(slot) || []) {
+            const item = names.find(name => validator.dex.items.get(name).onModifyDamage);
+            if (done() || item && await refitHeld([slot], item, { near: true, steps: 6000 })) break experiments;
+          }
+        }
+      }
       const stopped = [...await flinches(), ...further() ? [] : await missers()];
       if (further() || chaining && stopped.length && await chase(stopped)) break experiments;
       // A type immunity can also be the reason a spread move skipped
