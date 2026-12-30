@@ -5094,7 +5094,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // Before moving either maximum on its own, fit the drain on a
       // fresh Substitute together with one that had already taken a hit.
-      if (from === 'drain' && turns[diff.turn][diff.index - 1]?.startsWith('|-end|') &&
+      if ((from === 'drain' || from === 'Recoil') && turns[diff.turn][diff.index - 1]?.startsWith('|-end|') &&
           (await hitsOf(best, diff)).lines.at(-1)?.remainder?.earlier.length === 0) {
         await solveHits(best, [[true, true]]);
         if (further() || done()) return true;
@@ -6500,7 +6500,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         (last.last?.hit || last.intact && last.cover);
       if (giver ? !last.slot || !giver.slot : !training.evs || !live && !fittedCovers.has(last?.slot)) return;
       const own = read.lines.filter(line => line.who === last.who);
-      if (giver && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
+      if (giver && last.remainder.earlier.length && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
       const worn = giver && own.flatMap(line => line.remainder?.earlier || []).find(hit => hit.source !== last.cover.source);
       // A healing item can explain the first drain only because the
       // earlier hit took too much. Try strengthening the maker's defence
@@ -6582,7 +6582,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         };
         // The smallest maximum at these IVs can fit the recoil even
         // when all the nearby ones leave too much HP.
-        const low = !giver && fullHp({ ...set, evs: { ...set.evs, hp: 0 } });
+        const low = (!giver || !last.remainder.earlier.length) && fullHp({ ...set, evs: { ...set.evs, hp: 0 } });
         return [{}, ...nearbyHp(formatid, set, training, Infinity)].filter(patch => {
           const max = fullHp({ ...set, ...patch });
           return !missed(max) && !wrong(max);

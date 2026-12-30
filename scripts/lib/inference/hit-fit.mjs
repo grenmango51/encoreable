@@ -545,10 +545,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const by = line.now - last.now, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const earlier = hits.filter(h => h.maker === broken.maker && h.at < broken.at);
         const previous = spent && earlier.some(h => h.source === broken.source && h.amount === spent);
-        // A fresh Substitute can break in one hit after a worn one.
-        // Its full size then has to agree with the earlier remainder.
-        if (part && shown && line.cover && (earlier.length ||
-            lines.some(l => l.remainder && l.who === line.who && l.cover.maker.who === broken.maker.who))) {
+        // A fresh Substitute leaves its whole size for the first hit.
+        // Fit that share just as we do what remains after earlier hits.
+        if (part && shown && line.cover) {
           const step = stepOf(broken.behind, Math.abs(line.by), { share: part / of }, true);
           line.remainder = { earlier, size, sharesOf: hp => [step(hp)].flat().map(Math.abs) };
         }
