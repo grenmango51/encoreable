@@ -2576,7 +2576,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
   };
 
   // Whether `ident` flinched on its action later in this turn, or null when the
-  // log never reached its flinch check or another hit landed before it flinched.
+  // log never reached its flinch check. A later hit leaves the cause open.
   function flinchOutcome(now, ident) {
     let hitAgain = false;
     let moving = null;
@@ -2597,7 +2597,7 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (k === 'cant') {
         // A called move can reach the same flinch check after the
         // target already took its own turn. Its line names the caller.
-        if (parts[3] === 'flinch') return hitAgain ? null : true;
+        if (parts[3] === 'flinch') return hitAgain ? 'possible' : true;
         if (tagsOf(line).of || tagsOf(line).from) continue;
         if (parts[3] === 'slp' || parts[3] === 'frz' || (parts[3] || '').startsWith('ability:')) return null;
         return false;
@@ -2926,8 +2926,12 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
           // action later this turn, even with no move left in the queue.
           const want = flinchOutcome(now, ident);
           if (want !== null) {
-            const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, want);
-            if (entry) out.set(cur.roll, entry);
+            const entry = chanceEntry({ i: cur.roll, n: chance, d: 100 }, Boolean(want));
+            // An intervening hit can also explain the stop. Prefer
+            // this draw without ruling out the later one.
+            if (want !== 'possible') {
+              if (entry) out.set(cur.roll, entry);
+            } else if (entry?.wrong) out.set(cur.roll, { ...entry, suggestion: true });
           } else if (!cur.willMove) out.set(cur.roll, none(false));
         }
       }
