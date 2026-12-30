@@ -5281,7 +5281,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return false;
     };
     // A flinch is announced only when the target tries to move.
-    // More than one foe can have hit that target before then.
+    // Any earlier hit on it can be responsible, including an ally’s.
     const hitsBeforeEffect = (who = want[2], d = diff) => {
       const hits = new Set();
       let move;
@@ -5289,7 +5289,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const parts = line.split('|');
         if (parts[1] === 'move') move = parts;
         if (move && parts[1] === '-damage' && parts[2] === who &&
-          !tagsOf(line).from && identSide(move[2]) !== identSide(who)) hits.add(move);
+          !tagsOf(line).from && move[2] !== who) hits.add(move);
       }
       return [...hits].reverse();
     };
