@@ -12706,11 +12706,24 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return band[0] <= 1 && band[1] >= 1 ? [1, 1] : null;
   }
 
+  let priorImpact;
   // Project displayed HP back to the stat Showdown read, then to the
   // Stat Points giving that stat under each nature. A defence keeps its
   // link to the target's max HP. A survival announcement has separate
   // semantics and is left to the ordinary nature passes.
-  function readNatureAxis(rec, { dep, attack, support, equipment, slots, record }, token) {
+  function readNatureAxis(rec, change, token) {
+    const { dep, attack, support, equipment, slots, record } = change.natureAxis;
+    // The next strike must start at the exact HP the last one left
+    // under this same defence. Keep that link only for consecutive
+    // changes from one move, with no intervening HP event.
+    const { ordinal, move, hitsOn } = change;
+    const series = ev && !attack && dep.owner === rec && move?.multihit && Number.isInteger(ordinal);
+    const prev = priorImpact;
+    const linked = series && prev && prev.rec === rec && prev.move === move &&
+      prev.ordinal + 1 === ordinal && prev.hitsOn + 1 === hitsOn &&
+      prev.dep.stat === dep.stat && prev.dep.forme === dep.forme;
+    const ends = series && new Map();
+    priorImpact = series && { rec, move, ordinal, hitsOn, dep, ends };
     const byHp = new Map(), losses = equipment?.length && new Map();
     const assigned = slots?.length ? new Map() : null;
     for (const [g, row, assignment] of support) {
@@ -12727,9 +12740,20 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const key = attack ? 0 : hp;
       if (!byHp.has(key)) byHp.set(key, new Set());
       const stats = byHp.get(key);
+      const prior = linked && prev.ends.get(hp * HP_BITS + g % HP_BITS);
       for (const [left, values, amount] of row) {
         if (left < range[0] || left > range[1]) continue;
-        for (const value of values) stats.add(value);
+        let next;
+        if (ends) {
+          const end = hp * HP_BITS + left;
+          if (!ends.has(end)) ends.set(end, new Set());
+          next = ends.get(end);
+        }
+        for (const value of values) {
+          if (linked && !prior?.has(value)) continue;
+          stats.add(value);
+          next?.add(value);
+        }
         if (sets) for (const set of sets) for (const value of values) set.add(value);
         if (losses) {
           if (!losses.has(amount)) losses.set(amount, new Set());
@@ -12874,7 +12898,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       S.dealtHits.push(S.lastDealt);
     }
     if (supported && token !== null) narrowVia(change.via, supported);
-    if (change.natureAxis && token !== null && !survived) readNatureAxis(rec, change.natureAxis, token);
+    if (change.natureAxis && token !== null && !survived) readNatureAxis(rec, change, token);
     if (source) {
       const narrow = (R, c) => {
         if (R.pending.length) noTrace('pending source changes');

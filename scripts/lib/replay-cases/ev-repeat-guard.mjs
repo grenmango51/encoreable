@@ -30,5 +30,8 @@ export default async ({ played, searchReplay }) => {
   assert.deepEqual(result.equipment.get(wall.id).items, items);
   assert(wall.contains(full, 'Bold', { hp: 31, def: 31 }));
   assert(wall.contains(lower, 'Bold', { hp: 31, def: 31 }));
+  // Each hit can separately fit this spread at one of the HP
+  // values behind the middle display, but they cannot share one.
+  assert(!wall.contains({ hp: 248, def: 224 }, 'Bold', { hp: 31, def: 31 }));
   assert(!wall.contains({ hp: 224, def: 240 }, 'Bold', { hp: 31, def: 31 }));
 };
