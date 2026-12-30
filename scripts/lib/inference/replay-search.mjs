@@ -7594,6 +7594,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const patch = { moves, hpType: undefined }, shorter = { ...set, ...patch };
         if (training.settled(shorter) === shorter && await tryChange(slot, patch)) break experiments;
       }
+      // An item removed by a hit can itself have powered that hit.
+      // Refit the damage before a later reaction hides the removal.
+      if (want[1] === 'faint' && got[1] === '-enditem' && got[2] === want[2] &&
+          tagsOf(diff.actual).from?.startsWith('move: ') && turns[diff.turn][diff.index - 1]?.startsWith(`|-damage|${got[2]}|`)) {
+        const slot = shownBy(got[2]);
+        if (slot && !slot.pinned && slot.items.includes('') && toID(best.sets[slot.s][slot.i].item) === toID(got[3]) &&
+            await refitHeld([slot], '', { near: true, steps: 2400 })) break experiments;
+      }
       // A repeated attack can change power across turns or even
       // within one turn. Refit its rolls with the item from the start.
       if (want[1] === '-damage' && Number.isFinite(best.score[2]) && !tagsOf(diff.expected).from) {
