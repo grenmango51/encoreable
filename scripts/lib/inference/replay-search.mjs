@@ -6735,7 +6735,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       // The final hit may have taken the donor's full HP. Try both
       // maxima with the earlier rolls that still fit the recovery.
-      if ((after || equal) && dealt.slot) {
+      // After a change of target the preceding drain can fix the
+      // user's maximum. The new target may need a distant maximum
+      // even when it survives and both damage displays match.
+      const switched = shared?.sign > 0 && prior?.slot && prior.slot !== dealt.slot && dealt.now;
+      if ((after || equal || switched) && dealt.slot) {
         // Even a small difference in the share can put the donor
         // well outside the nearest few maxima. Screen all of them
         // against the rolls before sending a team to the simulator.
