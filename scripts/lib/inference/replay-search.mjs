@@ -2039,10 +2039,10 @@ function linkedHistory(read, moreDonors, diff) {
   // A residual after an exchange of fixed amounts has no shared
   // roll to repair. Leave those two maxima to the ordinary pair fit.
   if (last !== end && last.transfer && !history.some(line => line.shared || line.ofRest)) return;
-  const partner = link(last);
+  const partner = link(last) || last.last?.meets?.other;
   if (!partner && !links.some(line => line.shared?.dealt === last ||
       line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
-  if (partner && last === end && !end.cover && !end.transfer && !moreDonors && !links.some(line =>
+  if (partner && last === end && !end.cover && !end.transfer && !last.equal && !moreDonors && !links.some(line =>
     line !== last && (line.who === last.who || link(line).who === last.who || line.who === partner.who))) return;
 
   const lines = coveredHistory(history, end.who);
@@ -2090,7 +2090,7 @@ function historyChoices(model, read, start, { end, history }, { training, format
   // A shared amount can point directly at a distant maximum.
   // Prefer it to nearby values when the recipient stays fixed.
   const transfers = read.hits.filter(hit => hit.exact && hit.given && history.some(line =>
-    line.turn === hit.turn && line.index === hit.index && (line.ofRest || line.transfer)));
+    line.turn === hit.turn && line.index === hit.index && (line.ofRest || line.transfer || line.equal && !end.slot)));
   return field => {
     const { slot, stat, value } = field;
     const set = field.set = training.settled(start.sets[slot.s][slot.i]);
@@ -2167,7 +2167,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
       if (tied && !failed && slot !== end.slot && slot !== partner?.slot) continue;
       const all = field.domain ??= choices(field);
       let patches;
-      if (tied && stat === 'hp') {
+      if (tied && (end.slot || failed) && stat === 'hp') {
         // Equal displays can put a donor far from its guessed maximum.
         // Start at the far end if it was a later step that disagreed.
         patches = slot === end.slot ? all.slice(0, 12) : end.step ? all.toReversed() : all;
@@ -7701,44 +7701,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) break experiments;
         }
       }
-      // A hit can transfer the user's remaining HP. Its earlier rounded
-      // display may stand for several values distinguishable here.
+      // An earlier common HP can still tie the two histories together
+      // when the first difference is on just one of them.
       if (['-damage', '-heal'].includes(want[1]) && Number.isFinite(best.score[2])) {
-        // The transfer itself can round alike until a later residual.
         const lines = turns[diff.turn];
         const at = tagsOf(diff.expected).from ? lines.slice(0, diff.index).findLastIndex(line =>
           line.startsWith(`|-damage|${want[2]}|`) && !tagsOf(line).from) : diff.index;
         const previous = lines[at - 1]?.split('|');
-        if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback) {
-          const { hits, splits } = await hitsOf(best, diff);
-          const transfer = hits.find(h => h.turn === diff.turn && h.index === at);
-          const giver = transfer?.given?.slot;
-          // Preserve an earlier hit on the giver while the target's maximum
-          // is still free. The repair order can revisit both together.
-          const keep = at === diff.index && transfer?.target && !transfer.target.pinned && !transfer.target.max &&
-            order !== 'repair' && hits.some(h => h.target === giver);
-          if (giver && !giver.pinned && !giver.max && !keep) {
-            const nearby = slot => nearbyHp(formatid, best.sets[slot.s][slot.i], training);
-            // When the target finishes on the user's HP, fit their
-            // maxima together with those of any earlier recipients.
-            if (transfer.leaves && transfer.target && !transfer.target.pinned && !transfer.target.max) {
-              await solveHits(best, [[true, true], [true, false]]);
-              if (further()) break experiments;
-            }
-            const patches = nearby(giver);
-            for (const patch of patches) if (await tryChange(giver, patch)) break experiments;
-            // Where the HP came from a shared change, both maxima can
-            // have to move together to keep the two earlier displays.
-            const pair = splits.findLast(pair => pair.some(x => x.slot === giver));
-            const other = at !== diff.index ? transfer.target : pair?.find(x => x.slot !== giver)?.slot;
-            if (other && !other.pinned && !other.max) {
-              for (const partner of nearby(other).slice(0, 4)) {
-                if (await tryChange(other, partner)) break experiments;
-                for (const patch of patches.slice(0, 8)) {
-                  if (await tryChange(giver, patch, best, { slot: other, patch: partner })) break experiments;
-                }
-              }
-            }
+        if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback ||
+            lines.slice(0, diff.index).some(line => line.startsWith(`|-sethp|${want[2]}|`))) {
+          const read = await hitsOf(best, diff);
+          if (read.lines.at(-1)?.last?.meets || read.hits.some(h => h.turn === diff.turn && h.index === at && h.given)) {
+            await solveHits(best, [[true, true], [true, false]]);
+            if (further()) break experiments;
           }
         }
       }
