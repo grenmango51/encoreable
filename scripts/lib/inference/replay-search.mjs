@@ -2076,7 +2076,8 @@ function linkedHistory(read, moreDonors, diff) {
   // A residual after an exchange of fixed amounts has no shared
   // roll to repair. Leave those two maxima to the ordinary pair fit.
   if (last !== end && last?.transfer && !history.some(line => line.shared || line.ofRest)) return;
-  const partner = (last && (link(last) || last.last?.meets?.other)) || given;
+  const partner = (last && (link(last) || last.last?.meets?.other)) || given ||
+    end.held === 'both' && links.findLast(line => line.equal?.who === end.who);
   if (!residual && !mixed && !unchanged && !partner && !links.some(line => line.shared?.dealt === last ||
       line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
   if (partner && last === end && !end.cover && !end.transfer && !last.equal && !moreDonors && !links.some(line =>
@@ -2181,6 +2182,11 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
           field.first = fits;
         }
       }
+      // Holding on at one HP can change an earlier HP copy. A
+      // larger maximum can hide the extra point on its recipient.
+      if (end.held === 'both' && history.some(line => line.slot === slot && line.equal?.who === end.who)) {
+        field.first = all.toSorted((a, b) => maximum(b) - maximum(a));
+      }
       // A later residual can distinguish the maximum of a Substitute
       // maker who has already switched out. Start at the far end.
       if (end.step && history.some(line => line.remainder?.maker?.slot === slot)) {
@@ -2240,7 +2246,10 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
       } else if (tied && (end.slot || failed) && stat === 'hp') {
         // Equal displays can put a donor far from its guessed maximum.
         // Start at the far end if it was a later step that disagreed.
-        const near = !failed && field.first || all;
+        // A previous copy can constrain the new maximum too. Check
+        // it against the changes already made on this path.
+        const fitting = failed && end.step && field.fitting?.(sets);
+        const near = fitting?.length ? fitting : !failed && field.first || all;
         patches = slot === end.slot && !end.meets ? near.slice(0, 12) : end.step ? near.toReversed() : near;
       } else if (failed) {
         const fitting = moreDonors && field.fitting?.(sets);
