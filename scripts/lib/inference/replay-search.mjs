@@ -3795,7 +3795,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const by = before && mover(before, d);
         if (by && by !== slot) {
           const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
-          const matching = [...kinds.values()].filter(move => places(move.id).includes(at));
+          // The ordinary choices below already try the earlier actor's item.
+          const matching = line[1] === 'cant' && at === 0 ? [] : [...kinds.values()].filter(move => places(move.id).includes(at));
           const shown = line[1] === 'move' && known.includes(at);
           // Speeding up the preceding actor can undo an earlier order.
           // Try letting the hidden choice come later instead.
@@ -3805,7 +3806,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (await tryChange(slot, { moves: [...required, move.name], evs }, base)) return true;
             }
           }
-          const edits = shown || matching.length ? extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training) : [];
+          const edits = !by.pinned && (shown || matching.length) ? extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training) : [];
           for (const patch of edits) {
             if (shown && await tryChange(by, patch, base)) return true;
             for (const move of matching) {
