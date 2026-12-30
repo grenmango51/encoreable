@@ -9,7 +9,7 @@ const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 export default async ({ played }) => {
   // A preparation can change the incoming amount. Some of these
   // amounts are lethal for only part of the target's HP range.
-  for (const [item, wide] of [['', true], ['Focus Sash', true], ['Focus Band', false], ['Focus Band', true]]) {
+  for (const [item, wide, bundled] of [['', true], ['Focus Sash', true], ['Focus Band', false], ['Focus Band', true], ['', true, true]]) {
     const game = played('gen9championsnationaldex', [
       [{ species: 'Feraligatr', ability: 'Torrent', evs: { spa: 32, spe: 32 }, moves: ['Ice Beam'] }],
       [{ species: 'Garchomp', ability: 'Rough Skin', item, evs: { hp: 32, spd: 32 }, moves: ['Swords Dance'] }],
@@ -20,9 +20,20 @@ export default async ({ played }) => {
     for (const hp of [24, 28, 32]) target.keys[keyOf(hp, 0, 32)] = 1;
     const knowledge = new Map([['p1:0', freshKnowledge({}, false, false, dex)], ['p2:0', target]]);
     clearCensus();
-    const pass = await evidencePass({ ...game, knowledge, cache: new Map(), natureHits: { project: true },
-      hidden: { 'p1:0': { items: wide ? ['', 'Magnet', 'Never-Melt Ice'] : ['', 'Magnet'], abilities: ['Torrent', 'Sheer Force'] } },
-    });
+    const items = wide ? ['', 'Magnet', 'Never-Melt Ice'] : ['', 'Magnet'];
+    // A bundle cannot attribute our own reads by file. Mistaking the
+    // slot check for a simulator lookup tries each inert item separately
+    // and exhausts this hit's preparation budget.
+    if (bundled) items.push('Sun Stone', 'Water Stone', 'Leaf Stone', 'Fire Stone', 'Dusk Stone',
+      'Shiny Stone', 'Moon Stone', 'Ice Stone', 'Thunder Stone');
+    const capture = Error.captureStackTrace;
+    let pass;
+    try {
+      if (bundled) Error.captureStackTrace = undefined;
+      pass = await evidencePass({ ...game, knowledge, cache: new Map(), natureHits: { project: true },
+        hidden: { 'p1:0': { items, abilities: ['Torrent', 'Sheer Force'] } },
+      });
+    } finally { Error.captureStackTrace = capture; }
     assert.equal(pass.cutoff, null);
     const { counts } = takeCensus();
     const chance = item === 'Focus Band';
