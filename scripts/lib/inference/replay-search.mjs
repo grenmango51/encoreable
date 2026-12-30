@@ -3860,8 +3860,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (refit && !done() && (reversed || donors || order === 'repair' && actions)) {
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
-        // The two may only meet with different IVs or natures.
-        if ((donors || reversed && abilities) && !tied.length && training.evs && !done()) {
+        // An EV-only tie can cost a donor the HP or defence that
+        // matched the hit. Try meeting with other IVs or natures too.
+        if ((donors || reversed && abilities && !tied.length) && training.evs && !done()) {
           const model = new Battle({ formatid });
           try {
             const step = await fitOrder(model, { trial: base, moved: [], tie: true });
@@ -5867,19 +5868,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Or it had to go ahead: a Choice item that it was only guessed to hold left it nothing
     // but the move it had used before. Without that item its hits can need another one.
-    const tryUnlocked = async () => {
+    const tryUnlocked = async (base = best) => {
+      const diff = difference(base), got = String(diff.actual).split('|');
       // Some moves are told before anyone acts (Focus Punch).
       const move = got[1] === 'move' ? got[3] : got[1] === '-singleturn' && got[3]?.replace(/^move: /, '');
-      const slot = actors[1] || shownBy(got[2]), set = slot && best.sets[slot.s][slot.i];
-      if (!move || !set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
+      if (!move) return false;
+      const slot = actorsOf(diff)[1] || shownBy(got[2]), set = slot && base.sets[slot.s][slot.i];
+      if (!set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
       const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
         .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2]);
       if (before?.split('|')[3] !== move) return false;
-      const trial = !done() && await test(replace(best.sets, slot, { item: '' }), best);
+      const trial = !done() && await test(replace(base.sets, slot, { item: '' }), base);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
       const moved = [`${slot.side}:${slot.i}:item`];
-      if (!further() && arriving(difference(trial))) await placed({ trial, moved });
+      if (further()) return true;
+      // Either partner can be locked into a move ahead of the same
+      // knockout. Each retry frees one more choice.
+      const other = difference(trial);
+      if (other.turn === diff.turn && other.index === diff.index && other.actual !== diff.actual &&
+        await tryUnlocked(trial)) return true;
+      if (arriving(other)) await placed({ trial, moved });
       const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved };
       // With other moves to choose from it can have been the slower one.
       if (step && !further() && !readable(fitted)) await placed(step);
@@ -7577,7 +7586,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const actors = actorsOf(diff);
     const misplaced = actors.filter(slot => slot && !slot.pinned);
+    const tryEarlierItems = async slot => {
+      if (!slot.items.length) return false;
+      reads ??= await inspectStats(best);
+      for (const id of reads.questions.get(`${slot.side}:${slot.i}`) || []) {
+        if (await tryChange(slot, { item: validator.dex.items.get(id).name })) return true;
+      }
+    };
     experiments: {
+      // A returning Pokémon can have needed its item to keep the
+      // ability Showdown checked when it left several turns ago.
+      const returning = ['switch', 'drag'].includes(want[1]) && want[1] === got[1] && want[2] === got[2] &&
+        Number.isFinite(best.score[2]) && shownBy(want[2]);
+      if (returning && !returning.pinned && validator.dex.abilities.get(best.sets[returning.s][returning.i].ability).onSwitchOut &&
+          await tryEarlierItems(returning)) break experiments;
       // An optional move can make Showdown lower an IV used on this
       // hit. Try the opening spread without that move before changing it.
       if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
@@ -8107,9 +8129,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // HP shown as one comes back is what it left with and what its ability gave it
       // on the way out (Regenerator).
       const returned = [];
-      if (chaining && ['switch', 'drag'].includes(want[1]) && want[1] === got[1] && want[2] === got[2] && Number.isFinite(best.score[2])) {
-        const slot = slots.find(x => x.side === identSide(want[2]) && x.name === identName(want[2])), model = new Battle({ formatid });
-        try { if (slot && !slot.pinned) returned.push(...await swaps(model, [slot])); } finally { model.destroy(); }
+      if (chaining && returning && !returning.pinned) {
+        const model = new Battle({ formatid });
+        try { returned.push(...await swaps(model, [returning])); } finally { model.destroy(); }
         if (further()) break experiments;
       }
       // Two effects of two Pokemon at the end of a turn or as they come in: nothing but who was faster.
@@ -8385,7 +8407,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (guided && await tryOrder(best)) break experiments;
       reads ??= await inspectStats(best);
-      const { equipment, questions } = reads;
+      const { equipment } = reads;
       // An item that matched an earlier hit can announce itself on the
       // very next line. Try other items with the same callbacks actually
       // consulted by Showdown before exploring unrelated holders.
@@ -8402,14 +8424,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if (!namesActor || field) {
-        for (const slot of slots) {
-          if (!slot.items.length) continue;
-          for (const id of questions.get(`${slot.side}:${slot.i}`) || []) {
-            if (await tryChange(slot, { item: validator.dex.items.get(id).name })) break experiments;
-          }
-        }
-      }
+      if (!namesActor || field) for (const slot of slots) if (await tryEarlierItems(slot)) break experiments;
       const extras = new Map(relevant.map(slot => [slot, slot.extraItems(equipment.get(`${slot.side}:${slot.i}`))]));
       const missedBy = missedHit(best, diff, turns, slots);
       // When changing either stat alone falls short, try both ends

@@ -2594,8 +2594,10 @@ function steerDice(battle, { at, turn, compare, channel, out, announced }) {
       if (parts[2] !== ident) continue;
       if (k === 'faint' || k === 'drag' || k === 'switch' || k === 'replace') return null;
       if (k === 'cant') {
-        if (tagsOf(line).of || tagsOf(line).from) continue;
+        // A called move can reach the same flinch check after the
+        // target already took its own turn. Its line names the caller.
         if (parts[3] === 'flinch') return hitAgain ? null : true;
+        if (tagsOf(line).of || tagsOf(line).from) continue;
         if (parts[3] === 'slp' || parts[3] === 'frz' || (parts[3] || '').startsWith('ability:')) return null;
         return false;
       }
@@ -6214,12 +6216,18 @@ async function reconstructOnce({
       // Try that same index under the discovered layout before dropping
       // it or any later dice. No other team's state is reused.
       if (stopAtMismatch && common.turnPlays && keep && common.radices[t]) {
+        // A changed moveset can have more legal choices than the
+        // earlier team. Its old radix makes the last ones unreachable.
+        const width = run.slotDigits?.[t]?.reduce((n, d) => d.hidden ? n * d.options.length : n, 1);
+        const changed = width > common.radices[t] && !pins.proof;
+        if (changed) common.radices[t] = width;
         const aligned = await playTrial('after recovering the choice layout');
         if (aligned.badTurn === null || aligned.badTurn > t) {
           count('choice layouts recovered');
           run = aligned;
           continue;
         }
+        if (changed) run = aligned;
       }
       const hasDownstreamPins = Object.keys(subs).some(i => subTurn[i] >= t) || variants.slice(t + 1).some(Boolean);
       if (!hasDownstreamPins && !pins.proof) break;
@@ -6523,9 +6531,10 @@ async function reconstructOnce({
     };
     // In a short closed trial, the first hidden slot's moves and
     // targets can exhaust the budget before a later slot changes
-    // priority. Use the same sampling as the open-sheet search.
+    // priority. A longer move list can push the previous priority
+    // past the budget too. Sample as in the open-sheet search.
     const sampleChoices = samplePriorities || (!openSheet && stopAtMismatch && !maxBacktracks &&
-      allVariants > variantBudget && slotDigits?.filter(d => d.hidden).length > 1);
+      allVariants > variantBudget && (slotDigits?.filter(d => d.hidden).length > 1 || unseenForT > layouts?.[t]));
     const orderFirst = sampleChoices && !maxBacktracks && differentActors(run.diffs[0]);
     // A choice the replay never showed often matters only by where it
     // sorted. In early rounds try one of each simulator priority with
