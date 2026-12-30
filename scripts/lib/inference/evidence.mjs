@@ -6638,7 +6638,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const run = actions[step];
         actions[step] = function (targets, source, move) {
           const prep = prepLooked;
-          if (!prep?.start || prep.frozen || state.dry || move.smartTarget ||
+          // The Stat Point reader already replays preparation on one
+          // target for each equipment class. Replacing that reading
+          // can spend the class budget before later classes are read.
+          if (!prep?.start || prep.frozen || state.dry || (!ev && !move.spreadHit) || move.smartTarget ||
               !byPokemon.get(source)?.kn.known) return run.apply(this, arguments);
           const names = prep.names;
           prep.names = new Map();
