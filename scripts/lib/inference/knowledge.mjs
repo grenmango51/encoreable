@@ -435,7 +435,7 @@ export function syncKnowledge(kn) {
   kn.ties = {};
   let first = true;
   let allBudgeted = true;
-  let summaryHasTies = false, full = false;
+  let summaryHasTies = false, full = false, normalized = false;
   for (const sub of kn.natures.values()) {
     if (!sub.dom.atk.includes(1) || !sub.dom.spa.includes(1) || !sub.dom.spe.includes(1) || !sub.keys.includes(1)) continue;
     if (!sub.budgeted) allBudgeted = false;
@@ -455,7 +455,10 @@ export function syncKnowledge(kn) {
         for (let v = 0; v < SPAN; v++) if (sd[v]) dd[v] = 1;
       }
     } else {
-      uniteSingleKnowledge(kn, sub, false);
+      // The first union projects the cloned ties onto the live domains.
+      // Later unions only add support to that private summary.
+      uniteSingleKnowledge(kn, sub, false, normalized);
+      normalized = true;
       summaryHasTies = hasTies(kn.ties);
     }
   }
@@ -815,7 +818,7 @@ function tiedBudget(keys, dom, ties, spent) {
   return { key: k => keyOkStamps[k] === stampOf, flat: FLAT.map(x => v => flatOk[x][v] === 1) };
 }
 
-function uniteSingleKnowledge(kn, other, link = true) {
+function uniteSingleKnowledge(kn, other, link = true, normalized = false) {
   if (kn === other || !other.keys.includes(1)) return;
   if (!kn.keys.includes(1)) {
     const c = cloneSingle(other);
@@ -851,11 +854,14 @@ function uniteSingleKnowledge(kn, other, link = true) {
     linkKeys(kn, other, left);
     linkKeys(other, kn, right);
   }
+  // Keyed pairs still need the old, unmixed tables of both inputs below.
+  const reuse = normalized && !kn.ties[KEYED] && !other.ties?.[KEYED];
   const ties = {};
   for (const s of [...tied].filter(n => n.includes('|'))) {
     const [a, b] = s.split('|');
-    const m = new Uint8Array(SPAN * SPAN);
-    for (const src of [kn, other]) {
+    const previous = reuse && kn.ties[s];
+    const m = previous || new Uint8Array(SPAN * SPAN);
+    for (const src of previous ? [other] : [kn, other]) {
       const own = src.ties?.[s];
       const domA = src.dom[a];
       const domB = src.dom[b];
@@ -876,8 +882,9 @@ function uniteSingleKnowledge(kn, other, link = true) {
     ties[s] = m;
   }
   for (const s of [...tied].filter(n => !n.includes('|'))) {
-    const tie = newTie();
-    for (const src of [kn, other]) {
+    const previous = reuse && kn.ties[s];
+    const tie = previous || newTie();
+    for (const src of previous ? [other] : [kn, other]) {
       const [lo, hi] = maskWords(src.dom[s]);
       const own = src.ties?.[s];
       const keys = src.keys;
@@ -1047,6 +1054,96 @@ export function uniteKnowledge(kn, other) {
   uniteSingleKnowledge(kn, other);
 }
 
+// When spending every point is optional, a key fits if its cheapest
+// allowed triple fits. With no pairs the cheapest choices are independent.
+// Keys allowing identical choices can pool their flat projections at the
+// largest remaining budget. A single witness there suffices for a value.
+function tightenAtMost({ keys, dom, ties }) {
+  const words = FLAT.map(s => maskWords(dom[s]));
+  const pairs = pairsOf(ties);
+  let moved = false;
+  const [a, b, c] = FLAT.map(s => ties[s]);
+  const [[xa, ya], [xb, yb], [xc, yc]] = words;
+  const [ab, ac, bc] = pairRows(pairs);
+  const low = n => n >= 31 ? -1 : (1 << (n + 1)) - 1;
+  const first = (lo, hi) => lo ? 31 - Math.clz32(lo & -lo) : hi ? 32 : Infinity;
+  const memo = new Map(), groups = [];
+  let liveA = 0, liveB = 0, liveC = 0, topA = 0, topB = 0, topC = 0;
+  let last;
+  for (let k = 0; k < KEYS; k++) {
+    if (!keys[k]) continue;
+    const room = BUDGET - KEY_SUM[k];
+    const i = 2 * k;
+    const al = a ? xa & a[i] : xa, ah = a ? ya & a[i + 1] : ya;
+    const bl = b ? xb & b[i] : xb, bh = b ? yb & b[i + 1] : yb;
+    const cl = c ? xc & c[i] : xc, ch = c ? yc & c[i + 1] : yc;
+    const x = first(al, ah), y = first(bl, bh), z = first(cl, ch);
+    if (x + y + z > room) { keys[k] = 0; moved = true; continue; }
+    if (!pairs.length) {
+      const ra = room - y - z, rb = room - x - z, rc = room - x - y;
+      liveA |= al & low(ra); liveB |= bl & low(rb); liveC |= cl & low(rc);
+      if (ra >= 32) topA |= ah;
+      if (rb >= 32) topB |= bh;
+      if (rc >= 32) topC |= ch;
+      continue;
+    }
+    // A signed low word plus the high bit selects a unique 33-bit mask.
+    const ka = al + ah * 2 ** 32, kb = bl + bh * 2 ** 32, kc = cl + ch * 2 ** 32;
+    if (!last || ka !== last.ka || kb !== last.kb || kc !== last.kc) {
+      let byB = memo.get(ka);
+      if (!byB) memo.set(ka, byB = new Map());
+      let byC = byB.get(kb);
+      if (!byC) byB.set(kb, byC = new Map());
+      last = byC.get(kc);
+      if (!last) {
+        // For each pair, the remaining stat must satisfy both rows.
+        // Its first allowed value gives the cheapest completion.
+        const as = wordValues(al, ah), bs = wordValues(bl, bh);
+        let min = Infinity;
+        for (const u of as) {
+          if (u + y + z >= min) break;
+          for (const v of bs) {
+            if (u + v + z >= min) break;
+            if (ab && !rowHas(ab, u, v)) continue;
+            const lo = cl & (ac ? ac[2 * u] : -1) & (bc ? bc[2 * v] : -1);
+            const hi = ch & (ac ? ac[2 * u + 1] : 1) & (bc ? bc[2 * v + 1] : 1);
+            min = Math.min(min, u + v + first(lo, hi));
+          }
+        }
+        last = { ka, kb, kc, as, bs, cl, ch, min, room: -1 };
+        groups.push(last);
+        byC.set(kc, last);
+      }
+    }
+    if (room < last.min) { keys[k] = 0; moved = true; continue; }
+    if (room > last.room) last.room = room;
+  }
+  for (const { as, bs, cl, ch, room } of groups) {
+    if (room < 0) continue;
+    for (const u of as) for (const v of bs) {
+      const left = room - u - v;
+      if (left < 0) break;
+      if (ab && !rowHas(ab, u, v)) continue;
+      const lo = cl & low(left) & (ac ? ac[2 * u] : -1) & (bc ? bc[2 * v] : -1);
+      const hi = left < 32 ? 0 : ch & (ac ? ac[2 * u + 1] : 1) & (bc ? bc[2 * v + 1] : 1);
+      if (!(lo || hi)) continue;
+      if (u < 32) liveA |= 1 << u; else topA = 1;
+      if (v < 32) liveB |= 1 << v; else topB = 1;
+      liveC |= lo;
+      topC |= hi;
+    }
+  }
+  for (const [s, lo, hi] of [['atk', liveA, topA], ['spa', liveB, topB], ['spe', liveC, topC]]) {
+    const values = dom[s];
+    for (let v = 0; v < SPAN; v++) {
+      if (!values[v] || (v < 32 ? (lo >>> v) & 1 : hi)) continue;
+      values[v] = 0;
+      moved = true;
+    }
+  }
+  return moved;
+}
+
 function tightenSingle(kn) {
   const min0 = kn.dom.atk.indexOf(1);
   const min1 = kn.dom.spa.indexOf(1);
@@ -1091,6 +1188,10 @@ function tightenSingle(kn) {
       }
     }
     return moved;
+  }
+  if (!kn.spent && !kn.ties[KEYED]) {
+    kn.budgeted = true;
+    return tightenAtMost(kn);
   }
   const keys = hasTies(kn.ties) ? maskKeys(kn.keys) : null;
   const fits = keys ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTestFromMask(kn.keys, kn.dom, kn.spent);
@@ -1146,6 +1247,61 @@ export function speedOrderKey(o, byTurn = false) {
 }
 
 /**
+ * An evidence pass reads back only the union of Speeds. Before the
+ * first cut, an order sees just a nature's Speed domain and whether a
+ * key survives. A cut can change the point budget and every tie. At
+ * that point make the same private intersection as a full reading,
+ * keeping the Speed mask the current bounds are still writing to.
+ */
+export function orderEvidenceSpeeds(linked, orders) {
+  const map = new Map();
+  for (const rec of linked) {
+    if (!rec.kn.natures || rec.kn.nature) {
+      map.set(rec.id, { nature: rec.kn.nature, dom: rec.flat });
+      continue;
+    }
+    let live = rec.knKeys;
+    if (rec.chain) live = rec.chain.size === KEYS ? null : rec.chain.toKeys?.() ?? [...rec.chain.keys()];
+    const mask = live && live.length !== KEYS ? new Uint8Array(KEYS) : null;
+    if (mask) for (let i = 0; i < live.length; i++) mask[live[i]] = 1;
+    const natures = new Map();
+    for (const [name, source] of rec.kn.natures) {
+      let any = !mask && source.keys.includes(1);
+      if (mask) {
+        for (let k = 0; k < KEYS; k++) if (source.keys[k] && mask[k]) { any = true; break; }
+      }
+      if (!any) continue;
+      const dom = {};
+      for (const stat of FLAT) {
+        const a = source.dom[stat], b = rec.flat[stat];
+        const values = dom[stat] = new Uint8Array(SPAN);
+        for (let v = 0; v < SPAN; v++) values[v] = a[v] & b[v];
+      }
+      // Until narrowed, the only question about keys is includes(1).
+      natures.set(name, { dom, keys: source.keys, prepare() {
+        const copy = cloneSingle(source);
+        intersectSingle(copy, mask || { size: KEYS }, rec.flat, rec.ties);
+        copy.dom.spe = dom.spe;
+        Object.assign(this, copy);
+        this.prepare = null;
+      } });
+    }
+    map.set(rec.id, { natures });
+  }
+  applyOrders(map, orders, true);
+  for (const rec of linked) {
+    const { natures } = map.get(rec.id);
+    if (!natures) continue;
+    const out = rec.flat.spe;
+    out.fill(0);
+    for (const { keys, dom } of natures.values()) {
+      if (!keys.includes(1) || !dom.atk.includes(1) || !dom.spa.includes(1)) continue;
+      for (let v = 0; v < SPAN; v++) out[v] |= dom.spe[v];
+    }
+  }
+}
+
+/**
  * Speed orders kept from earlier rounds, each `{ fast, slow, tf, ts }` as
  * evidence.mjs hands them on: the ids of the Pokemon whose Stat Points the two
  * speeds stand on, and each one's speed at every Speed Stat Point at that
@@ -1156,7 +1312,18 @@ export function speedOrderKey(o, byTurn = false) {
  * two lines that prove it. Returns whether anything went.
  */
 export function orderSpeeds(map, orders) {
+  return applyOrders(map, orders, false);
+}
+
+function applyOrders(map, orders, speedOnly) {
   const slicesCache = new Map();
+  const touched = new Set();
+  const narrow = (kn, sub) => {
+    if (speedOnly) sub.prepare?.();
+    tightenSingle(sub);
+    touched.add(kn);
+    slicesCache.delete(kn);
+  };
   const slicesFor = (kn) => {
     if (!kn) return null;
     if (slicesCache.has(kn)) return slicesCache.get(kn);
@@ -1188,7 +1355,6 @@ export function orderSpeeds(map, orders) {
     entry.rules.push(o);
   }
   let any = false;
-  const touched = new Set();
   for (const { fast, tf, ts, tfByNature, tsByNature, strict } of self) {
     const fKn = map.get(fast);
     const slices = slicesFor(fKn);
@@ -1200,7 +1366,7 @@ export function orderSpeeds(map, orders) {
       for (let v = 0; v < SPAN; v++) {
         if (dom[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) { dom[v] = 0; any = true; subMoved = true; }
       }
-      if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); slicesCache.delete(fKn); }
+      if (subMoved && sub) narrow(fKn, sub);
     }
   }
   for (let moved = true; moved;) {
@@ -1230,7 +1396,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] <= minSlow : t[v] < minSlow)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); slicesCache.delete(fKn); }
+          if (subMoved && sub) narrow(fKn, sub);
         }
         for (const { sub, dom, nat } of sList) {
           const t = tableFor(nat, ts, tsByNature);
@@ -1238,7 +1404,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] >= maxFast : t[v] > maxFast)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(sKn); slicesCache.delete(sKn); }
+          if (subMoved && sub) narrow(sKn, sub);
         }
         continue;
       }
@@ -1313,7 +1479,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(aKn); slicesCache.delete(aKn); }
+          if (subMoved && sub) narrow(aKn, sub);
         }
       }
       for (let gb = 0; gb < groupsB.length; gb++) {
@@ -1324,13 +1490,13 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(bKn); slicesCache.delete(bKn); }
+          if (subMoved && sub) narrow(bKn, sub);
         }
       }
     }
     any = any || moved;
   }
-  for (const kn of touched) syncKnowledge(kn);
+  if (!speedOnly) for (const kn of touched) syncKnowledge(kn);
   return any;
 }
 
