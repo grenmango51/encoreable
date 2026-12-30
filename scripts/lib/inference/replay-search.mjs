@@ -4889,7 +4889,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Keep at most one earlier hit for the extra pass. These changes
     // guide only that retry and never restrict the next starting team.
     const retryEarlier = (trial, taste) => {
-      if (training.evs && Number.isFinite(trial.score[2]) && trial.score[0] < diff.turn &&
+      // Two hits before a berry can both land on its turn.
+      const earlier = trial.score[0] < diff.turn || taste && trial.score[0] === diff.turn && trial.score[1] < diff.index;
+      if (training.evs && earlier && Number.isFinite(trial.score[2]) &&
           (!best.restart || better(trial.score, best.restart.score))) best.restart = { ...trial, taste };
     };
     // A berry confuses one whose nature dislikes its taste (Wiki Berry). Its own handler
