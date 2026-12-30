@@ -3526,8 +3526,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // A faster entrant can be the first to announce a guessed
         // ability. Restoring the old order could undo a later one.
         if (trial !== base && /^ability: /.test(tagsOf(String(d.actual)).from) && !isLater(d)) exposed = trial;
-        // In its place at last, it can still flinch from what hit it before that.
-        if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
+        // Once the right actor goes first, its equipment can still
+        // change whether the earlier hit stopped it.
+        if (trial !== base && who[0] && who[0] === who[1]) {
+          if (!await trySparing(trial)) await missingStop(trial);
+        }
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
         const switching = lines.every(line => line.startsWith('|switch|'));
         const evolving = lines.every(evolves);
@@ -5365,6 +5368,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trySecondaries(base, others, target);
     };
+    const missingStop = trial => want[1] === 'cant' && level(trial.score, best.score) &&
+      difference(trial).actual?.startsWith(`|move|${want[2]}|`) && tryUnspared(trial);
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
     const tryUnspared = async (base = best) => {
@@ -5838,8 +5843,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           // The right actor now goes first but its guessed equipment
           // can still prevent the flinch that stopped it in the log.
-          if (want[1] === 'cant' && level(trial.score, best.score) &&
-              difference(trial).actual?.startsWith(`|move|${want[2]}|`) && await tryUnspared(trial)) return true;
+          if (await missingStop(trial)) return true;
           const moved = [`${slot.side}:${slot.i}:item`];
           const placed = !further() && await inPlace(model, { trial, moved });
           const contenders = !further() && !placed && actorsOf(difference(trial));
