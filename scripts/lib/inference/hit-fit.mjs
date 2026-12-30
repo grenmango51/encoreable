@@ -487,7 +487,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) { line.left = from; from.spent = line; }
       const shares = line.reversed || line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
-      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max || line.kind === '-sethp' || line.healed?.by || shares;
+      // A private refit may fall short of the recorded full heal.
+      // Its uncapped amount need not fit the earlier HP displays.
+      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max ||
+        line.kind === '-heal' && FULL.test(tokenOf(line.line)) || line.kind === '-sethp' || line.healed?.by || shares;
       line.max = max;
       line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
       const stepOf = (max, by, ...rest) => raisedStep(line.healed?.raised, max, by, ...rest);

@@ -5391,16 +5391,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Recoil takes a share of the HP left after earlier drains.
       // Refit those hits without a guessed healing item on the fallen target.
       const fallen = from === 'Recoil' && felled(diff, turns);
-      // A fixed hit can reveal that an earlier drain left too
-      // little HP. Retry the item on whoever gained from that hit.
+      // An earlier drain can pin the recipient to the wrong maximum.
+      // Retry the item on whoever gained from that hit.
       let prior;
       if (!from && want[1] === '-damage' && slots.some(slot => guessedHeal(slot, best.sets))) {
-        const acted = turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'));
-        if (shareName(diff.expected, acted, validator.dex)?.startsWith('hit ')) {
-          const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
-          prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
-            guessedHeal(line.slot, best.sets))?.slot;
-        }
+        const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
+        prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
+          guessedHeal(line.slot, best.sets))?.slot;
       }
       // A fresh Substitute can fix the maker's maximum. Check it
       // against earlier shares before moving either maximum alone.
