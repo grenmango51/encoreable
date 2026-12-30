@@ -302,9 +302,12 @@ function paidLast(lines) {
     // HP triggers precede payment. Items reacting to the completed
     // move now go between payment and the user's faint.
     const after = line => line?.startsWith('|-enditem|') && of(line) !== user && Dex.items.get(line.split('|')[3]).onAfterMoveSecondary;
+    const eaten = (who, at) => out[at - 1] === `|-enditem|${who}|${out[at].split('|[from] item: ')[1]}|[eat]`;
     let end = from(out, own, (line, at) => of(line) !== user && !after(line) && (
       /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) ||
-      /^\|-(?:un)?boost\|/.test(line) && out[at - 1] === `|-enditem|${of(line)}|${line.split('|[from] item: ')[1]}|[eat]`
+      line === `|-start|${of(line)}|confusion` && at >= own + 2 &&
+        out[at - 1].startsWith(`|-heal|${of(line)}|`) && eaten(of(line), at - 1) ||
+      /^\|-(?:un)?boost\|/.test(line) && eaten(of(line), at)
     ));
     let fell = from(out, end, (line, at) => of(line) !== user && (
       /^\|(?:faint\||(?:-end|detailschange)\|.*\|\[silent\])/.test(line) ||
