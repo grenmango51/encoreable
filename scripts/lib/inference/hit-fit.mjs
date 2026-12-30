@@ -491,7 +491,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) { line.left = from; from.spent = line; }
       const shares = line.reversed || line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
-      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max ||
+      // A heal cut short in the trial can still be a regular step
+      // in the log. Fit the amount offered before Showdown capped it.
+      const clipped = line.now === max && heal && line.kind === '-heal' && shown?.[1] < 1;
+      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped ||
         line.kind === '-sethp' || line.healed?.by || shares;
       // A recorded full heal starts a new interval. If the trial fell
       // short, keep its uncapped step for fitting a new maximum without
@@ -506,7 +509,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const fraction = heal?.fraction;
         const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
         const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? undefined : portions.get(line.at - 1);
-        line.stay.steps.push(stepOf(max, line.now - last.now, exact, fraction ? cutting('heal') : direct));
+        line.stay.steps.push(stepOf(max, clipped ? heal.amount : line.now - last.now, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
       line.shift = reset ? 0 : last.shift + (line.now - last.now) / max;
@@ -1260,6 +1263,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   };
   const fewest = states => [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
   // A shared HP change ties the rolls that led to it on both sides.
+  const shows = (hp, max, room) => !room || hp / max >= room[0] - 1e-9 && hp / max <= room[1] + 1e-9;
   const groups = new Map(), paired = new Map();
   for (const [i, line] of lines.entries()) {
     const { who, meets, left, ofRest } = line;
@@ -1271,10 +1275,21 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       // A recovery can read the amount lost when the two HP values
       // met. Use the same two integers for the hit and its share.
       // The target may use an item before the user recovers.
-      const gain = lines.find(x => x.shared?.dealt === line && x.last === previous);
+      const gain = lines.find(x => x.shared?.dealt === line && (x.last === previous ||
+        under && x.last?.last === previous && x.last.turn === line.turn && x.last.step &&
+        x.last.kind === '-damage' && !x.last.hit && !x.last.shared));
       if (gain?.part) {
-        paired.set(line, { other: gain, amounts: (a, b) => a > b ?
-          [gain.part(a - b)].flat().map(x => [b, b + x]) : [] });
+        // Contact can cost HP before recovery. The target still
+        // copied the user's earlier HP. Check both displays.
+        const cost = gain.last !== previous && gain.last;
+        const whole = cost && under.max(cost);
+        const losses = cost ? [cost.stay.steps[cost.step - 1](whole)].flat() : [0];
+        paired.set(line, { other: gain, cost, amounts: (a, b) => {
+          if (a <= b) return [];
+          const gains = [gain.part(a - b)].flat();
+          return losses.filter(by => !cost || shows(b + by, whole, cost.shown))
+            .flatMap(by => gains.map(x => [b, b + by + x]));
+        } });
       } else paired.set(line, { other: previous, amounts: (a, b) => [[b, b]] });
     } else if (ofRest && left === previous && left.who !== who) {
       paired.set(left, { other: line, amounts: (a, b) => a === left.last.now ? [[left.now, b + line.by]] :
@@ -1298,7 +1313,6 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       const k = all.indexOf(line.who);
       if (k < 0 || met.has(line)) continue;
       const { last, now } = line, next = new Map(), maxOf = line => (under ? under.max(line) : line.max), roomOf = line => (under ? line.shown : line.room), max = maxOf(line), room = roomOf(line);
-      const shows = (hp, max, room) => !room || hp / max >= room[0] - 1e-9 && hp / max <= room[1] + 1e-9;
       const add = (hp, changes, from, die, face, others) => {
         if (!shows(hp, max, room)) return;
         const hps = from ? from.hps.slice() : all.map(() => null);
@@ -1323,10 +1337,11 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       // A drain that filled the bar in the trial can leave room on
       // another roll of the same hit, even at the original maximum.
       const change = last && (under || survives || now && (now !== max || line.shared)) && !line.held && changeAt(line);
-      const full = now === line.max && !(line.shared && change);
+      const full = now === line.max && !(change && (line.shared || line.step && room?.[1] < 1));
       const together = other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other]);
       const share = together && ((state, changes, die, face) => {
         met.add(pair.other);
+        if (pair.cost) met.add(pair.cost);
         const whole = maxOf(pair.other);
         for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
           const left = Math.min(two, whole);
