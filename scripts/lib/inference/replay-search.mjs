@@ -5003,8 +5003,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
-          const fitted = !further() && (readable(trial) || actorsOf(difference(trial)).length) ? await solveHits(trial, undefined, slot) : trial;
+          const [rival, early] = actorsOf(difference(trial));
+          const fitted = !further() && (readable(trial) || rival) ? await solveHits(trial, undefined, slot) : trial;
           if (further()) return true;
+          // The eater may now outrun the attacker. A faster item
+          // can cost the attacker damage on the very same hit.
+          if (early === slot && rival && !rival.pinned) {
+            for (const [, item] of paceChanges(rival, 1, trial.sets)) {
+              const paced = !done() && await test(replace(trial.sets, rival, { item }), trial);
+              if (!paced) continue;
+              if (better(paced.score, next.score)) next = paced;
+              if (!further() && readable(paced)) await solveHits(paced, undefined, slot);
+              if (further()) return true;
+            }
+          }
           // Removing confusion can expose a secondary or the attacker's
           // own item at the same line. Keep the eater's corrected spread.
           if (level(fitted.score, best.score) && difference(fitted).actual !== diff.actual &&
