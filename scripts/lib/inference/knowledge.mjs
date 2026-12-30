@@ -1247,6 +1247,61 @@ export function speedOrderKey(o, byTurn = false) {
 }
 
 /**
+ * An evidence pass reads back only the union of Speeds. Before the
+ * first cut, an order sees just a nature's Speed domain and whether a
+ * key survives. A cut can change the point budget and every tie. At
+ * that point make the same private intersection as a full reading,
+ * keeping the Speed mask the current bounds are still writing to.
+ */
+export function orderEvidenceSpeeds(linked, orders) {
+  const map = new Map();
+  for (const rec of linked) {
+    if (!rec.kn.natures || rec.kn.nature) {
+      map.set(rec.id, { nature: rec.kn.nature, dom: rec.flat });
+      continue;
+    }
+    let live = rec.knKeys;
+    if (rec.chain) live = rec.chain.size === KEYS ? null : rec.chain.toKeys?.() ?? [...rec.chain.keys()];
+    const mask = live && live.length !== KEYS ? new Uint8Array(KEYS) : null;
+    if (mask) for (let i = 0; i < live.length; i++) mask[live[i]] = 1;
+    const natures = new Map();
+    for (const [name, source] of rec.kn.natures) {
+      let any = !mask && source.keys.includes(1);
+      if (mask) {
+        for (let k = 0; k < KEYS; k++) if (source.keys[k] && mask[k]) { any = true; break; }
+      }
+      if (!any) continue;
+      const dom = {};
+      for (const stat of FLAT) {
+        const a = source.dom[stat], b = rec.flat[stat];
+        const values = dom[stat] = new Uint8Array(SPAN);
+        for (let v = 0; v < SPAN; v++) values[v] = a[v] & b[v];
+      }
+      // Until narrowed, the only question about keys is includes(1).
+      natures.set(name, { dom, keys: source.keys, prepare() {
+        const copy = cloneSingle(source);
+        intersectSingle(copy, mask || { size: KEYS }, rec.flat, rec.ties);
+        copy.dom.spe = dom.spe;
+        Object.assign(this, copy);
+        this.prepare = null;
+      } });
+    }
+    map.set(rec.id, { natures });
+  }
+  applyOrders(map, orders, true);
+  for (const rec of linked) {
+    const { natures } = map.get(rec.id);
+    if (!natures) continue;
+    const out = rec.flat.spe;
+    out.fill(0);
+    for (const { keys, dom } of natures.values()) {
+      if (!keys.includes(1) || !dom.atk.includes(1) || !dom.spa.includes(1)) continue;
+      for (let v = 0; v < SPAN; v++) out[v] |= dom.spe[v];
+    }
+  }
+}
+
+/**
  * Speed orders kept from earlier rounds, each `{ fast, slow, tf, ts }` as
  * evidence.mjs hands them on: the ids of the Pokemon whose Stat Points the two
  * speeds stand on, and each one's speed at every Speed Stat Point at that
@@ -1257,7 +1312,18 @@ export function speedOrderKey(o, byTurn = false) {
  * two lines that prove it. Returns whether anything went.
  */
 export function orderSpeeds(map, orders) {
+  return applyOrders(map, orders, false);
+}
+
+function applyOrders(map, orders, speedOnly) {
   const slicesCache = new Map();
+  const touched = new Set();
+  const narrow = (kn, sub) => {
+    if (speedOnly) sub.prepare?.();
+    tightenSingle(sub);
+    touched.add(kn);
+    slicesCache.delete(kn);
+  };
   const slicesFor = (kn) => {
     if (!kn) return null;
     if (slicesCache.has(kn)) return slicesCache.get(kn);
@@ -1289,7 +1355,6 @@ export function orderSpeeds(map, orders) {
     entry.rules.push(o);
   }
   let any = false;
-  const touched = new Set();
   for (const { fast, tf, ts, tfByNature, tsByNature, strict } of self) {
     const fKn = map.get(fast);
     const slices = slicesFor(fKn);
@@ -1301,7 +1366,7 @@ export function orderSpeeds(map, orders) {
       for (let v = 0; v < SPAN; v++) {
         if (dom[v] && (strict ? tFast[v] <= tSlow[v] : tFast[v] < tSlow[v])) { dom[v] = 0; any = true; subMoved = true; }
       }
-      if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); slicesCache.delete(fKn); }
+      if (subMoved && sub) narrow(fKn, sub);
     }
   }
   for (let moved = true; moved;) {
@@ -1331,7 +1396,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] <= minSlow : t[v] < minSlow)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(fKn); slicesCache.delete(fKn); }
+          if (subMoved && sub) narrow(fKn, sub);
         }
         for (const { sub, dom, nat } of sList) {
           const t = tableFor(nat, ts, tsByNature);
@@ -1339,7 +1404,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && (strict ? t[v] >= maxFast : t[v] > maxFast)) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(sKn); slicesCache.delete(sKn); }
+          if (subMoved && sub) narrow(sKn, sub);
         }
         continue;
       }
@@ -1414,7 +1479,7 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(aKn); slicesCache.delete(aKn); }
+          if (subMoved && sub) narrow(aKn, sub);
         }
       }
       for (let gb = 0; gb < groupsB.length; gb++) {
@@ -1425,13 +1490,13 @@ export function orderSpeeds(map, orders) {
           for (let v = 0; v < SPAN; v++) {
             if (dom[v] && !ok[v]) { dom[v] = 0; moved = true; subMoved = true; }
           }
-          if (subMoved && sub) { tightenSingle(sub); touched.add(bKn); slicesCache.delete(bKn); }
+          if (subMoved && sub) narrow(bKn, sub);
         }
       }
     }
     any = any || moved;
   }
-  for (const kn of touched) syncKnowledge(kn);
+  if (!speedOnly) for (const kn of touched) syncKnowledge(kn);
   return any;
 }
 
