@@ -5742,7 +5742,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (trial && trial.score[0] < diff.turn) {
           const earlier = difference(trial).expected;
           if (earlier?.startsWith('|-heal|') && shownBy(earlier.split('|')[2]) === slot) {
-            if (await refitHeld([slot], item, { through })) return true;
+            if (await refitHeld([slot], item, { through }) || done()) return true;
+            // A new maximum can fit all the hits but reorder earlier
+            // actions. Keep the matched Speeds for a second fit.
+            if (await refitHeld([slot], item, { through, paces: null, near: true })) return true;
             continue;
           }
         }
@@ -7191,7 +7194,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const changed = again.sources.reduce((sets, slot) => replace(sets, slot, again.patch), start.sets);
       const other = later || await readHits(again, slots, turns, channel, difference(start));
       const patches = fitHits(model, other.hits, changed, { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-        health: true, ...settings, paces: other.paces, ranks: other.ranks, chains: other.chains, splits: other.splits });
+        health: true, paces: other.paces, ...settings, ranks: other.ranks, chains: other.chains, splits: other.splits });
       const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), changed);
       return { changed, other, sets };
     };
