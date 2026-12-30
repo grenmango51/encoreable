@@ -6833,12 +6833,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!attacker || !target || attack.slot === defence.slot || !lines.some(line => line !== dealt &&
         line.hit?.reads[0]?.slot === attack.slot && line.hit.reads[0].stat === attack.stat &&
         line.hit.reads[1]?.slot === defence.slot && line.hit.reads[1].stat === defence.stat)) return;
-      for (const by of [1, 2, 3, 4, 8, 12, 16]) for (const value of [attack.value - by, attack.value + by]) {
+      const around = (input, patch, value) => {
+        const near = Math.round(input.value * value / attack.value);
+        return [0, -1, 1, -2, 2, -3, 3, -4, 4].filter(d => near + d !== input.value).map(d => patch(near + d)).filter(Boolean);
+      };
+      // The attacker can have earned earlier recoil on a second
+      // opponent. First require a path through the current target's
+      // HP. Only those pairs merit trying a third spread.
+      const [old, other] = prior?.hit?.reads || [];
+      const earlierTarget = old?.slot === attack.slot && old.stat === attack.stat && change(other);
+      const own = { lines: lines.filter(line => line.slot === defence.slot), jointRolls: true };
+      for (const by of [1, 2, 3, 4, 8, 12, 16, 6, 10, 14]) for (const value of [attack.value - by, attack.value + by]) {
         const patch = attacker(value);
         if (!patch) continue;
-        const near = Math.round(defence.value * value / attack.value);
-        const patches = [0, -1, 1, -2, 2].filter(d => near + d !== defence.value).map(d => target(near + d));
-        if (await tryPair(defence.slot, patches, replace(start.sets, attack.slot, patch))) return true;
+        const from = replace(start.sets, attack.slot, patch);
+        const patches = around(defence, target, value);
+        if (await tryPair(defence.slot, patches, from)) return true;
+        if (!earlierTarget || other.slot === defence.slot || other.slot === attack.slot) continue;
+        for (const next of patches) {
+          const both = replace(from, defence.slot, next);
+          if (!rollsFor(model, own, start.built.dice, both, start.sets, training)) continue;
+          if (await tryPair(other.slot, around(other, earlierTarget, value), both)) return true;
+        }
       }
     };
     // An earlier hit may have taken its power from Speed. To change
