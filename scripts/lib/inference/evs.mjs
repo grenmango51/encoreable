@@ -1087,7 +1087,7 @@ function readTypes({ battle, view, byIdent }) {
 
 function applyTypes(possibilities, events) {
   for (const [rec, { rows, turn, name }] of possibilities) {
-    if (!rows.length || rows.length === 1 << STAT_IDS.length) continue;
+    if (!rows.length || rows.length === (1 << STAT_IDS.length)) continue;
     const { kn } = rec, before = evSummary(kn);
     kn.ivClasses = rows.map(r => r.n);
     kn.axes ||= [];
@@ -3152,6 +3152,32 @@ function transferLinks(transfer, masks) {
   return links;
 }
 
+const ORIGIN_PROFILES = 320;
+
+// On a wide reading, forget one IV at a time in the ordinary
+// sources. Either value of that flag is then allowed for every
+// pattern we had. Transfers remain an independent alternative.
+// Prefer forgetting a stat whose maximal IV is already possible
+// on most rows. This changes only which exclusions we forgo.
+function fitOrigins(joint, profiles) {
+  const budget = ORIGIN_PROFILES * ivProducts(joint).length;
+  if (profiles.length > budget) return false;
+  const order = STAT_IDS.map((s, j) => ({
+    j, free: profiles.filter(({ row }) => !row[s] || row[s].some(m => m & joint.ivClassMask)).length,
+  })).sort((a, b) => b.free - a.free);
+  for (const { j } of order) {
+    joint.ivClasses = [...new Set(joint.ivClasses.flatMap(n => [n, n ^ bit(j)]))];
+    if (joint.ivClasses.length === (1 << STAT_IDS.length)) return false;
+    if (profiles.length * ivProducts(joint).length > budget) continue;
+    // evCount can keep a separate state for every combination
+    // up to the last stat. Check that bound before committing.
+    const { masks } = evDomains(joint, true);
+    const sizes = STAT_IDS.map(s => new Set(masks[s]).size).sort((a, b) => a - b);
+    return sizes.slice(0, -1).reduce((a, b) => a * b, 1) <= 16_000;
+  }
+  return false;
+}
+
 export async function inferEVs(options, playback, { candidatesFor, fielded, refute, itemClause }) {
   const { formatid, known, observed, channel, pin } = options;
   const { built, picks, sets, work } = playback;
@@ -3343,15 +3369,15 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const { kn, used } = rec;
     if (kn.ivClasses) continue;
     // A branch or a second partner can multiply the number of
-    // products. Leave a large table open before expanding any IVs.
+    // products. Bound the join before expanding any IVs.
     const axes = kn.axes || [];
     const linked = new Set(axes.filter(a => a.groups.some(g => g.support.length > 1)).map(a => a.stat));
     if (kn.link) linked.add(kn.link.stat);
     const multiple = linked.size > 1 || axes.some(a => a.branch > 0 || a.by);
-    const size = (multiple || transfer) && profilesOf({ ...kn, axes }).length;
-    if (multiple && size > 320) continue;
+    const profiles = (multiple || transfer) && profilesOf({ ...kn, axes });
     const joint = { ...kn, axes, ...classes, ivClassMask: bit(kn.ivCap) };
-    if (transfer && size <= 24) joint.ivTransferLinks = transferLinks(transfer, joint.ivTransfer);
+    if (multiple && profiles.length > ORIGIN_PROFILES && !fitOrigins(joint, profiles)) continue;
+    if (transfer && profiles.length <= 24) joint.ivTransferLinks = transferLinks(transfer, joint.ivTransfer);
     if (!acceptsEVs(joint, ...packedSpread(used))) continue;
     const before = lastSummary(kn, summaries);
     Object.assign(kn, joint);
