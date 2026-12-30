@@ -22,6 +22,8 @@ export default async ({ played, searchReplay }) => {
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   };
   await check(4, 8, 52, 92, 0, false);
+  // Changing the donor first can require both recipients to move with it.
+  await check(54, 80, 92, 4, 24, false);
   await check(65, 60, 152, 0, 252, false);
   await check(145, 124, 216, 64, 252, true);
 };

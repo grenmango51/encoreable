@@ -2248,6 +2248,12 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
   // Try them together before refitting the first earlier hit they disturb.
   const maxima = end.step && partner?.equal?.who === end.who &&
     roots.filter(f => f.stat === 'hp' && (f.slot === end.slot || f.slot === partner.slot));
+  // Several recipients can copy one HP total. A later change on
+  // just one of them can still require moving all their maxima.
+  const source = lines.findLast(l => l.equal && l.who === end.who)?.equal;
+  const copies = source?.slot && lines.filter(l => l.equal === source);
+  const recipients = copies?.length > 1 && roots.filter(f => f.stat === 'hp' && copies.some(l => l.slot === f.slot));
+  if (recipients) roots.sort((a, b) => Number(b.slot === source.slot) - Number(a.slot === source.slot));
   let plays = 0;
   const finished = () => done() || plays >= 5 || seen.size >= 320;
   const visit = async ({ sets, moved, failed }) => {
@@ -2287,7 +2293,19 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
           patch = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
             ivs: { ...set.ivs, [stat]: (patch.ivs || field.set.ivs)?.[stat] ?? training.ivCap }, nature: patch.nature || set.nature };
         }
-        const both = replace(sets, slot, patch), path = [...moved, field];
+        let both = replace(sets, slot, patch);
+        const path = [...moved, field];
+        if (recipients && !failed && slot === source.slot && stat === 'hp') {
+          // Start at the far end of each recipient's compatible
+          // maxima. The ordinary single edits still follow.
+          for (const other of recipients) {
+            other.domain ??= choices(other);
+            const change = other.fitting?.(both).at(-1);
+            if (!change) continue;
+            both = replace(both, other.slot, change);
+            path.push(other);
+          }
+        }
         const id = [...new Set(path.map(f => f.slot))].map(({ s, i }) => {
           const { nature, evs, ivs } = both[s][i];
           return [s, i, nature, ...STAT_IDS.flatMap(k => [evs[k], ivs?.[k]])].join();
