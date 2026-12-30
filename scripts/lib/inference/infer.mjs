@@ -5077,18 +5077,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
       best = readRes;
     }
-    // Keep the ordinary equipment search and its budgets intact.
-    // The full reading can disprove a candidate even where a trial
-    // with the witness's stats diverged long before the move.
-    if (!disguises.length && before === Infinity && !options.pin && best.complete) {
-      for (const [id, ruledOut] of moveVetoes) {
-        const items = survivingItems.get(id);
-        const kept = items?.filter(item => !ruledOut.has(toID(item)));
-        if (!kept?.length || kept.length === items.length) continue;
-        count('held items ruled out by a selected move', items.length - kept.length);
-        survivingItems.set(id, kept);
-      }
-    }
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
     const priorEvents = readFirst ? stage2aPrior : stage2Question(best, stage2Least);
@@ -5482,29 +5470,32 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     }
 
-    // Re-apply Item Clause across teammates' equipment classes after Stage 2B,
-    // then hold every class to its slot's final item list: the propagation
-    // above may already have narrowed a list whose classes were published.
-    if (propagateClosedItemClause(bestSets, known, survivingItems, itemClause)) stage2bChanged = true;
-    for (const [pid, classes] of equipClasses) {
-      if (!survivingItems.has(pid)) continue;
-      const allowedI = new Set(survivingItems.get(pid).map(toID));
-      const kept = classes.map(c => ({ ...c, items: c.items.filter(it => allowedI.has(toID(it))) })).filter(c => c.items.length);
-      if (!kept.length || kept.reduce((n, c) => n + c.items.length, 0) === classes.reduce((n, c) => n + c.items.length, 0)) continue;
-      stage2bChanged = true;
-      if (kept.length < classes.length) {
-        const unionKn = cloneOneKn(kept[0].knowledge);
-        for (let k = 1; k < kept.length; k++) uniteKnowledge(unionKn, kept[k].knowledge);
-        tighten(unionKn);
-        if (isEmptiedKn(unionKn)) continue;
-        const bkn = prunedBaseKn.get(pid);
-        if (intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures)) {
-          tighten(bkn);
-          for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
+    function applyItemCuts() {
+      // Re-apply Item Clause across teammates' equipment classes after Stage 2B,
+      // then hold every class to its slot's final item list: the propagation
+      // above may already have narrowed a list whose classes were published.
+      if (propagateClosedItemClause(bestSets, known, survivingItems, itemClause)) stage2bChanged = true;
+      for (const [pid, classes] of equipClasses) {
+        if (!survivingItems.has(pid)) continue;
+        const allowedI = new Set(survivingItems.get(pid).map(toID));
+        const kept = classes.map(c => ({ ...c, items: c.items.filter(it => allowedI.has(toID(it))) })).filter(c => c.items.length);
+        if (!kept.length || kept.reduce((n, c) => n + c.items.length, 0) === classes.reduce((n, c) => n + c.items.length, 0)) continue;
+        stage2bChanged = true;
+        if (kept.length < classes.length) {
+          const unionKn = cloneOneKn(kept[0].knowledge);
+          for (let k = 1; k < kept.length; k++) uniteKnowledge(unionKn, kept[k].knowledge);
+          tighten(unionKn);
+          if (isEmptiedKn(unionKn)) continue;
+          const bkn = prunedBaseKn.get(pid);
+          if (intersectKnowledge(bkn, unionKn.keys, unionKn.dom, unionKn.ties, unionKn.natures)) {
+            tighten(bkn);
+            for (const c of kept) c.knowledge = clampTo(c.knowledge, bkn);
+          }
         }
+        equipClasses.set(pid, kept);
       }
-      equipClasses.set(pid, kept);
     }
+    applyItemCuts();
 
     // A class read before a teammate's item was ruled out read its hits and
     // orders over that item too: it is read again on the narrower lists.
@@ -5779,6 +5770,19 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     }
 
+    // Keep the ordinary equipment search and its budgets intact.
+    // The full reading can disprove a candidate even where a trial
+    // with the witness's stats diverged long before the move.
+    if (moveVetoes.size && !disguises.length && before === Infinity && !options.pin && best.complete) {
+      for (const [id, ruledOut] of moveVetoes) {
+        const items = survivingItems.get(id);
+        const kept = items?.filter(item => !ruledOut.has(toID(item)));
+        if (!kept?.length || kept.length === items.length) continue;
+        count('held items ruled out by a selected move', items.length - kept.length);
+        survivingItems.set(id, kept);
+      }
+      applyItemCuts();
+    }
     refBase.close();
     count('closed stage 2B events', eventsNow() - stage2bFrom);
     if (globalThis.process?.env?.ENCOREABLE_CLOSED_DEBUG) {
