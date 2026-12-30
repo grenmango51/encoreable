@@ -8,9 +8,14 @@ import { legalSet, trainingFor } from '../replay-teams.mjs';
 const { TeamValidator } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
-  const play = ivs => played('gen9ou', [
+  await check(played, 'gen9ou', { species: 'Zamazenta', ability: 'Dauntless Shield', moves: ['Iron Defense'] });
+  await check(played, 'gen9nationaldex', { species: 'Tapu Koko', ability: 'Electric Surge', moves: ['Protect'] });
+};
+
+async function check(played, format, member) {
+  const play = ivs => played(format, [
     [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
-    [{ species: 'Zamazenta', ability: 'Dauntless Shield', moves: ['Iron Defense'], ivs }],
+    [{ ...member, ivs }],
   ], ['team 1', 'team 1'], [['move 1', 'move 1']], 1);
   // One alternative needs the transfer source. The other can
   // come from either source and must be counted only once.
@@ -48,4 +53,4 @@ export default async ({ played }) => {
   const total = evSets(pinned);
   intersectEVs(pinned, kn);
   assert(Math.abs(evSets(pinned) / total - kept / tried) < 1e-12);
-};
+}

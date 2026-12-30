@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { HANDED_ON, dancedAlong, inTodaysWords } from './protocol.mjs';
 
-const { Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, Dex, Pokemon, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 const NEXT_ACTION = /^\|(?:$|(?:move|switch|drag|replace|cant|turn|upkeep|faint|win|tie)(?:\||$))/;
 // Some of it tells no more than the day it was played. A server can run an older version than
@@ -485,7 +485,10 @@ function waited(lines) {
         use.holder = shown;
       }
     }
-    if (held.length && over(lines[i])) {
+    // An entry item can precede the next evolution. The new
+    // details and the evolution announcement are a single action.
+    if (held.length && (over(lines[i]) || entered && lines[i].startsWith('|detailschange|') &&
+        /^\|-(?:mega|burst)\|/.test(lines[i + 1]))) {
       const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
       const at = mover ? beforeMoving(out, out.length, mover) : beforeLeaving(out, out.length, lines[i]);
       out.splice(entered ? at : beforeEating(out, at), 0, ...used());
@@ -494,6 +497,30 @@ function waited(lines) {
     out.push(lines[i]);
   }
   return [...out, ...used()];
+}
+
+// Before 7bb2fd186 an item and an ability reacting together on
+// one holder could run in either order. Ask today's comparator:
+// an item with its own priority can still come first.
+function simultaneousBoost(lines) {
+  if (!playedBefore(lines, SLOT_ORDER)) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const [, who, name] = /^\|-enditem\|([^|]+)\|([^|]+)(?:\|\[eat\]|\|\[of\] .*)?$/.exec(out[i]) || [];
+    if (!who) continue;
+    const at = from(out, i + 1, l => l.startsWith(`|-boost|${who}|`) && l.endsWith('|[from] item: ' + name));
+    const [, holder, boost] = /^\|-ability\|([^|]+)\|([^|]+)\|boost$/.exec(out[at]) || [];
+    if (holder !== who) continue;
+    const ability = Dex.abilities.get(boost), item = Dex.items.get(name);
+    const event = ['onAfterMoveSecondary', 'onAfterBoost'].find(key => ability[key] && item[key]);
+    if (!event) continue;
+    const order = effect => Battle.prototype.resolvePriority({ effect }, event);
+    if (Battle.prototype.comparePriority(order(ability), order(item)) >= 0) continue;
+    const end = from(out, at + 1, l => /^\|-(?:un)?boost\|[^|]+\|\w+\|\d+$/.test(l) && l.split('|')[2] === who);
+    if (end > at + 1) out.splice(i, 0, ...out.splice(at, end - at));
+    i = end - 1;
+  }
+  return out;
 }
 
 // An Air Balloon shows itself before Quark Drive and Protosynthesis start, since 29
@@ -1234,6 +1261,36 @@ export function printEnergyLast(log, at) {
   }
   log.push(...later);
 }
+// Before the single switch-in event (7bb2fd186), an entrant
+// could spend its energy before the next switch. An item set off
+// when suppression ended also used to go off immediately, before
+// 3db46c58e. Both now wait for the departing Pokémon's replacement.
+function afterSuppression(lines) {
+  if (!playedBefore(lines, Date.UTC(2025, 4, 17))) return lines;
+  const out = lines.slice();
+  for (let i = 0; i < out.length; i++) {
+    const leaving = /^\|-end\|(p[12][ab]): [^|]+\|ability: Neutralizing Gas$/.exec(out[i])?.[1];
+    if (!leaving) continue;
+    const at = from(out, i + 1, l => l.startsWith('|-'));
+    if (!out[at]?.startsWith('|switch|' + leaving + ': ')) continue;
+    const holder = energy.exec(out[i + 1])?.[1];
+    if (holder && playedBefore(lines, SWITCHES_TOGETHER) &&
+        out[i - 1]?.startsWith('|switch|' + holder + '|') &&
+        out.slice(i + 2, at).every(l => activation.exec(l)?.[1] === holder)) {
+      out.splice(i + 1, 0, ...out.splice(at, 1));
+      continue;
+    }
+    const [, by, item] = usedOnBoost(out[at - 1]) || [];
+    if (!item || !Dex.items.get(item).onAnySwitchIn || !out.slice(i, at).some(l => l.startsWith(`|-unboost|${by}|`))) continue;
+    const next = from(out, at + 1, l => /^\|(?:$|t:\||c:?\|)/.test(l));
+    if (!out[next]?.startsWith('|switch|' + by.slice(0, 3) + ': ')) continue;
+    // The first entrant can announce its weather before the item
+    // now, even if the old log printed it after the forced switch.
+    const weather = WEATHER.exec(out[next + 1])?.[1] === out[at].split('|')[2] ? out.splice(next + 1, 1) : [];
+    out.splice(at - 1, 2, out[at], ...weather, out[at - 1]);
+  }
+  return out;
+}
 function hosted(lines) {
   if (!playedBefore(lines, SWITCHES_TOGETHER)) return lines;
   // Until 077d3e5f0 the activation named only the user. The
@@ -1761,7 +1818,17 @@ function thrown(lines) {
     // The item may have announced its own effect immediately before
     // an ability healed the recipient of the same Berry.
     const prior = lines[i - 1];
-    const berry = item || Dex.abilities.get(ability).onEatItem && prior?.split('|')[2] === eater &&
+    // Since 3d4f34e78 EatItem receives the source of the hit too.
+    // A resist Berry brackets the ability's heal between two reports.
+    const eats = ability && Dex.abilities.get(ability).onEatItem;
+    if (eats && prior?.startsWith(`|-enditem|${eater}|`) &&
+        prior.endsWith('|[eat]') && lines[i + 1] === prior.replace('|[eat]', '|[weaken]')) {
+      let j = i - 2;
+      while (/^\|-(?:supereffective|resisted|crit)\|/.test(lines[j])) j--;
+      const [, kind, source, , target] = lines[j]?.split('|') || [];
+      if (kind === 'move' && source !== eater && target === eater) return `${line}|[of] ${source}`;
+    }
+    const berry = item || eats && prior?.split('|')[2] === eater &&
       /\|\[from\] item: ([^|]* Berry)(?:\||$)/.exec(prior)?.[1];
     if (!berry) return line;
     // The target's own item can activate between the heal and the
@@ -1854,5 +1921,5 @@ function powered(lines) {
 
 /** The log of a replay in the lines of today. */
 export function inTodaysLines(lines) {
-  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
+  return [tookOver, copiedAgain, trimmed, chasedOut, scattered, namedPlayers, named, bred, leftOpen, crowned, returned, masked, ended, caught, genderImmunity, prepared, powered, hosted, stirred, waited, afterSuppression, simultaneousBoost, balloonFirst, counted, balloonOnEntry, switchedAlone, askedFirst, thrown, announced, replaced, paidLast, relieved, allOut, coloured, blocked, blockedDrain, refusedHeal, full, syrupOnce, fallen, missedAfterSwitch, gen3, takesFirst, bothProtected, givenFirst, bitten, unheld, hangry, coated, unswapped, uncaught, bonded, heldStill, shone, commanded, shed, danced, rushed, freed].reduce((log, rule) => rule(log), lines).map(inTodaysWords);
 }

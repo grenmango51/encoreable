@@ -4189,6 +4189,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
           // effect even when only the trial hit triggered its activation.
           if (diff.actual.startsWith('|-activate|') &&
               wantHard.slice(0, diff.index).includes(diff.actual.replace('|-activate|', '|-singleturn|'))) return true;
+          // The hit can reveal its target's survival item by removing it
+          // instead of triggering it. Fit the damage with that item held.
+          if (diff.actual.startsWith('|-enditem|')) {
+            for (let i = diff.index + 1; wantHard[i]?.startsWith('|-'); i++) {
+              if (wantHard[i].startsWith(diff.actual + '|[from] move: ')) return true;
+            }
+          }
           const bearer = battle.sides.flatMap(side => side.active).find(p => p && held.split('|')[2] === `${p.side.id}${'abc'[p.position]}: ${p.name}`);
           return bearer && (guessed && !guessed.includes(bearer.side.id) ||
             diff.actual.startsWith('|-ability|') && new Set(Object.values(bearer.baseSpecies.abilities)).size === 1);

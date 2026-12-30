@@ -2203,9 +2203,9 @@ export function attachSpeed(battle, {
    * each against others pass what one learns on to the other, through as
    * many orders as link them.
    */
-  function applySpeed(rules, refused = new Map(), keepHeld) {
-    // One unchanged held item must support the observed orders together.
-    // The opposing bound and all ability effects can still vary freely.
+  function applySpeed(rules, refused = new Map(), keepHeld, refusedAbilities) {
+    // One starting item or ability must support the observed orders together.
+    // The other kind of equipment can still vary freely.
     const domains = new Map();
     for (const orders of heldOrders.values()) {
       const { rec, speed } = orders[0];
@@ -2213,7 +2213,7 @@ export function attachSpeed(battle, {
       const ids = new Set(orders.flatMap(o => [...o.speed.groups.keys(), ...(o.queue?.groups.keys() || [])]));
       const supported = new Uint8Array(rec.flat.spe.length);
       const classOf = id => ids.has(id) ? id : '';
-      const excluded = speed.kind === 'ability' ? null : refused.get(rec.id);
+      const excluded = (speed.kind === 'ability' ? refusedAbilities : refused)?.get(rec.id);
       const remaining = new Set(speed.ids.filter(id => !excluded?.has(id)).map(classOf));
       for (const id of remaining) {
         const alive = rec.flat.spe.slice();

@@ -1342,6 +1342,60 @@ function priorHealth({ view, hpLine, byIdent, battle, suggest }, rec, i) {
   return prior;
 }
 
+// In Gen 9 an increase between the last display and the entrance
+// itself can only come from the silent SwitchOut heal. Ask the
+// simulator for every possible starting HP, without inferring which
+// ability the holder started with.
+function watchReturns(context, spaceOf, displaysFor, chains) {
+  const { battle, state, byIdent, events, hpLine, view, tainted } = context;
+  const entries = new Map();
+  for (const [i, { line, at }] of view.entries()) {
+    if (!/^\|(?:switch|drag)\|/.test(line)) continue;
+    const hp = hpLine(line);
+    if (!hp?.token.endsWith('/100')) continue;
+    const rec = byIdent.get(hp.side + ':' + hp.name);
+    if (!rec || rec.kn.known || rec.exact) continue;
+    const prior = priorHealth(context, rec, i);
+    if (!prior?.before.token.endsWith('/100') || parseInt(prior.before.token) >= parseInt(hp.token)) continue;
+    entries.set(at, { rec, at, line, after: hp.token, ...prior });
+  }
+  if (!entries.size) return;
+  const heals = battle.dex.abilities.all().filter(a => a.onSwitchOut && /\.heal\(/.test(String(a.onSwitchOut)));
+  if (heals.length !== 1) return;
+  const { onSwitchOut } = heals[0];
+  const add = battle.add;
+  // The public split line precedes the entrance effects. Only add
+  // a transition once the actual replay has printed that line.
+  battle.add = function (...args) {
+    const result = add.apply(this, args);
+    if (!state.dry && (args[0] === 'switch' || args[0] === 'drag') && !tainted()) {
+      const entry = entries.get(this.log.length - 1);
+      if (entry && entry.rec.pokemon === args[1] && this.log[entry.at] === entry.line) read(entry);
+    }
+    return result;
+  };
+  function read({ rec, before, previous, at, after }) {
+    const p = rec.pokemon;
+    if (p.transformed || p.species !== rec.startSpecies || p.baseMaxhp !== p.maxhp) return;
+    const heal = Object.getPrototypeOf(p).heal;
+    const space = spaceOf(rec, 'hp'), path = healthPath(chains, rec, space, previous, at);
+    for (const [j, max] of space.values.entries()) {
+      if (space.allowed && !space.allowed[j]) continue;
+      const displays = displaysFor(rec, max), exits = displays.get(after);
+      if (!exits) continue;
+      for (const first of path.starts(max, displays, before.token) || []) {
+        const target = { battle, hp: first, maxhp: max, baseMaxhp: max, heal };
+        onSwitchOut(target);
+        if (exits.includes(target.hp)) path.keep(j, first, target.hp);
+      }
+    }
+    const prior = evSummary(rec.kn);
+    if (path.apply()) events.push({
+      turn: battle.turn, what: `${rec.name}'s return`, shown: `${before.token} → ${after}`, cuts: [cut(rec, prior)],
+    });
+  }
+}
+
 // Work from two printed displays of the same Pokémon.
 function healthChange(context, rec, start = context.battle.log.length, faint = false) {
   const { view, hpLine } = context;
@@ -2599,6 +2653,7 @@ function readTraining(context) {
   const chains = new Map();
   const links = context.suggest ? null : damageLinks();
   readHP(context, spaceOf, displaysFor);
+  if (context.originalAbilities && !context.suggest && battle.gen === 9) watchReturns(context, spaceOf, displaysFor, chains);
   const spaces = new Map();
   const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
     changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
@@ -2873,13 +2928,16 @@ function readTraining(context) {
       if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
-      // An item has to explain the losses and the orders together.
-      // Let the orders see which items still fit every damage row,
-      // then project only the rows of the surviving items.
-      for (const { rec, possible } of heldStats.values()) {
-        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
-        for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
-      }
+      // Only equipment that still fits the damage can support an
+      // opponent's Speed. Keep starting abilities only where tracked.
+      const rejectEmpty = (table, lost) => {
+        for (const { rec, possible } of table.values()) {
+          if (!lost.has(rec.id)) lost.set(rec.id, new Set());
+          for (const [id, fits] of possible) if (!fits) lost.get(rec.id).add(id);
+        }
+      };
+      rejectEmpty(heldStats, refused);
+      if (context.originalAbilities) rejectEmpty(abilityStats, refusedAbilities);
       speed.apply(rules, refused, (rec, ids, supported, kind = 'item') => {
         if (kind === 'ability' && !context.originalAbilities) return;
         // An attack the shared reader alone can read may still need
@@ -2898,7 +2956,7 @@ function readTraining(context) {
         if (own >= 0 && ((possible.get(toID(rec.pokemon.set[kind])) ?? 0n) & storedBit(own))) {
           table.set(space, { rec, stat: 'spe', own, possible, links: table.get(space)?.links });
         }
-      });
+      }, refusedAbilities);
       for (const [space, axis] of heldStats) {
         const { rec } = axis;
         if (!space.allowed) continue;
@@ -3072,9 +3130,7 @@ function intersectHits(kn, rec) {
 
 // A current-generation species with no earlier evolution, transfer
 // or other move source can require an event even with no moves known.
-// Ask the validator about each IV separately on every such event.
-// A union per stat deliberately allows mixes of different events.
-function eventInputs(validator, set) {
+function eventInputs(validator, set, date) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
   if (species.gen !== dex.gen || species.prevo || species.battleOnly) return;
@@ -3087,19 +3143,32 @@ function eventInputs(validator, set) {
   }
   // Use the most permissive level, no claimed Hidden Power type
   // and a fresh set for each call. validateEvent may fill fields.
+  const accepts = (event, ivs) => !validator.validateEvent({
+    species: species.name, ability: species.abilities[0], moves: [], ivs,
+    gender: event.gender, shiny: event.shiny === true, level: 100,
+  }, validator.allSources(species), event, data.species);
+  if (!data.eventData.length || data.eventData.some(e => e.generation !== dex.gen)) return;
+  // Without a fixed IV table the pinned validator distinguishes
+  // only maximal and nonmaximal IVs. Ask about every such pattern
+  // on every possible event. The last of these tables appeared in
+  // Showdown's DLC 1 event data (021f17973). Leave earlier logs open.
+  if (date >= Date.UTC(2023, 8, 21, 19, 5, 57) &&
+      data.eventData.every(e => !e.ivs && e.perfectIVs && accepts(e, statsWith(() => 31)))) {
+    const ivClasses = sequence(1 << STAT_IDS.length).filter(n =>
+      data.eventData.some(e => accepts(e, statsWith((s, j) => n & bit(j) ? 31 : 0))));
+    if (ivClasses.length < 1 << STAT_IDS.length) return { ivClasses };
+    return;
+  }
+  // With fixed tables a union per stat deliberately allows mixes of
+  // different events.
   const masks = statsWith(() => 0);
   for (const event of data.eventData) {
-    if (event.generation !== dex.gen || !STAT_IDS.every(s => valid(event.ivs?.[s], 31))) return;
-    const accepts = ivs => !validator.validateEvent({
-      species: species.name, ability: species.abilities[0], moves: [], ivs,
-      gender: event.gender, shiny: event.shiny === true, level: 100,
-    }, validator.allSources(species), event, data.species);
-    if (!accepts({ ...event.ivs })) return;
+    if (!STAT_IDS.every(s => valid(event.ivs?.[s], 31)) || !accepts(event, { ...event.ivs })) return;
     for (const s of STAT_IDS) {
-      for (let iv = 0; iv <= 31; iv++) if (accepts({ ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
+      for (let iv = 0; iv <= 31; iv++) if (accepts(event, { ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
     }
   }
-  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return masks;
+  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return { masks };
 }
 
 // With no claimed move or type, the pinned Gen 9 validateStats
@@ -3109,7 +3178,10 @@ function eventInputs(validator, set) {
 function originClasses(validator, name) {
   const { dex } = validator;
   const species = dex.species.get(name);
-  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.battleOnly ||
+  // A format that admits past species still asks its own validator
+  // about their ordinary origins and their transfers separately.
+  const past = species.isNonstandard === 'Past' && validator.ruleTable.has('+tag:past');
+  if (!validator.ruleTable.isBanned('nonexistent') || (species.isNonstandard && !past) || species.battleOnly ||
       species.requiredItem || species.requiredItems || species.requiredAbility) return;
   // Use the source generations of the format itself. Its validator
   // can allow earlier origins for the same species in National Dex.
@@ -3161,6 +3233,31 @@ function transferLinks(transfer, masks) {
 }
 
 const ORIGIN_PROFILES = 320;
+
+// A wide reading cannot afford one product per distinct set of
+// partners. Group the nonmaximal IVs, giving each the union of the
+// answers for its group. The ordinary origins keep their own masks.
+// Choose the finest partition that fits the existing profile budget.
+function fitTransferLinks(joint, profiles, transfer) {
+  if (profiles.length > ORIGIN_PROFILES) return;
+  const links = transferLinks(transfer, joint.ivTransfer);
+  if (!links.length || profiles.length <= 24) return links;
+  const budget = ORIGIN_PROFILES * ivProducts(joint).length;
+  for (let size = 1; size < 32; size *= 2) {
+    const groups = links.map(([i, j, support]) => {
+      if (size === 1) return [i, j, support];
+      const values = sequence(31).filter(n => joint.ivTransfer[i] & bit(n));
+      const wider = support.slice();
+      for (let k = 0; k < values.length; k += size) {
+        const part = values.slice(k, k + size);
+        const union = part.reduce((mask, n) => mask | support[n], 0) >>> 0;
+        for (const n of part) wider[n] = union;
+      }
+      return [i, j, wider];
+    });
+    if (ivProducts({ ...joint, ivTransferLinks: groups }).length * profiles.length <= budget) return groups;
+  }
+}
 
 // On a wide reading, forget one IV at a time in the ordinary
 // sources. Either value of that flag is then allowed for every
@@ -3302,9 +3399,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       if (kn.known || !seen.has(id) || set.boxes?.species === 'assumed') continue;
       const preview = '|poke|' + side + '|';
       if (!observed.some(l => l.startsWith(preview) && toID(l.slice(preview.length).split(/[,|]/)[0]) === toID(used.species))) continue;
-      const masks = eventInputs(validator, used);
+      const event = eventInputs(validator, used, date);
+      const masks = event?.masks;
       if (!masks) {
-        const classes = originClasses(validator, used.species);
+        const classes = originClasses(validator, used.species) || event;
         if (classes) patterns.set(rec, classes);
         continue;
       }
@@ -3385,7 +3483,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const profiles = (multiple || transfer) && profilesOf({ ...kn, axes });
     const joint = { ...kn, axes, ...classes, ivClassMask: bit(kn.ivCap) };
     if (multiple && profiles.length > ORIGIN_PROFILES && !fitOrigins(joint, profiles)) continue;
-    if (transfer && profiles.length <= 24) joint.ivTransferLinks = transferLinks(transfer, joint.ivTransfer);
+    if (transfer) joint.ivTransferLinks = fitTransferLinks(joint, profiles, transfer);
     if (!acceptsEVs(joint, ...packedSpread(used))) continue;
     const before = lastSummary(kn, summaries);
     Object.assign(kn, joint);
