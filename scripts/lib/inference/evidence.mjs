@@ -6369,7 +6369,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   };
   // What each run looked up: per Pokemon, the handler names asked of it.
   let lookups = null;
-  let checkingTypes = null, finding = null;
+  let checkingTypes = null, finding = null, checkingEntry = false;
   // The same, in the real battle, while a move is used up to its first damage
   // calculation (`useMove`): what readied the move - its type, its flags, its
   // hits - which a hit's dry rows, starting from the readied move, never ask.
@@ -6410,7 +6410,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // A read made by this program's own code (a snapshot, a slot's id) is
     // bookkeeping, told by where it was made; one that cannot be placed counts.
     const readHere = (getter, holder) => {
-      if (holder && checkingTypes && groundingItemReads && holder.isGrounded === Pokemon.prototype.isGrounded &&
+      if (holder && (checkingTypes || checkingEntry) && groundingItemReads && holder.isGrounded === Pokemon.prototype.isGrounded &&
           readBy(getter, holder.isGrounded, 1)) {
         for (const key of groundingItemReads) asked(holder, key);
         count('EV prepared grounding reads');
@@ -14504,6 +14504,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const preparations = new WeakMap();
     const counters = new WeakMap();
     const layers = new WeakMap();
+    const announced = new WeakMap();
     const single = battle.singleEvent;
     battle.singleEvent = function (name, effect, slot, p, source, move, ...rest) {
       const run = () => single.apply(this, arguments);
@@ -14528,6 +14529,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const start = battle.log.length;
         const prior = name === 'SideStart' ? 0 : layers.get(slot);
         const out = run();
+        if (name === 'SideStart' && battle.log[start]?.startsWith(`|-sidestart|${p}|`) &&
+            view.some(e => e.at === start && e.line === battle.log[start])) announced.set(slot, battle.log[start].split('|')[3]);
         const added = battle.log[start] === `|-sidestart|${p}|${effect.name}` ? 1 : 0;
         if (battle.log.length === start + added && slot.layers === prior + added) {
           layers.set(slot, slot.layers);
@@ -14656,6 +14659,93 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } else if (result && channelView(battle.log.slice(start), channel).length === 1) result();
       return out;
     };
+    // An announced side condition can identify an item or ability even
+    // when it did nothing on entry. Test the actual callback at every
+    // possible HP. One matching outcome keeps the entire assignment.
+    const entryRows = [3200, 3200];
+    function checkEntry(rec, handler, run) {
+      const { effect, state: slot } = handler, p = rec.pokemon;
+      if (!training.rejectEntry || rec.kn.known || !announced.has(slot) ||
+          slot.target !== p.side || p.side.sideConditions[effect.id] !== slot ||
+          p.species !== rec.startSpecies || moved(p) || changedItems.has(p)) return;
+      const slots = liveSlots(true);
+      const own = slots.filter(s => s.rec === rec);
+      if (!own.length || own.length !== hiddenSlots.filter(s => s.rec === rec).length ||
+          own.some(s => s.kind === 'ability' && !originalAbility(rec, s))) return;
+      const start = battle.log.length;
+      const tells = line => line === `|-activate|${p}|${announced.get(slot)}` ||
+        line.startsWith(`|-damage|${p}|`) && line.split('|')[4] === '[from] ' + effect.name;
+      // Only a later turn boundary confirms silence. Search from
+      // the public entrance in case the effects ran in another order.
+      const last = view.findLast(e => e.at < start && (e.line.startsWith('|turn|') ||
+        e.line.startsWith('|swap|') || e.line.startsWith(`|switch|${p}|`) || e.line.startsWith(`|drag|${p}|`)));
+      if (!last || !/^\|(switch|drag)\|/.test(last.line)) return;
+      const next = view.find(e => e.at > last.at && e.at < prefix.cutoffAt &&
+        (e.line.startsWith('|turn|') || e.line.startsWith('|swap|') || tells(e.line) ||
+          e.line.startsWith(`|faint|${p}`)));
+      if (!next) return;
+      const shown = tells(next.line);
+      if (shown ? next !== view.find(e => e.at >= start) : !next.line.startsWith('|turn|')) return;
+      const budget = Number(shown);
+      if (!entryRows[budget]) return;
+      const starts = training.attackerHP(rec);
+      if (!starts?.length) return;
+      const undo = [], results = new Map();
+      const uncertain = () => { throw UNRESOLVED_DRY; };
+      const keyOf = assign => assign.map(([, id]) => id).join('|');
+      let drew, face;
+      const ask = () => {
+        // withHidden resets the shared snapshot between assignments.
+        rowRun = { restore: null, depth: state.dry + 1 };
+        for (const { hp, maxhp } of starts) {
+          for (face of [false, true]) {
+            if (!entryRows[budget]) uncertain();
+            entryRows[budget]--;
+            drew = false;
+            const activated = guarded(() => {
+              p.baseMaxhp = p.maxhp = maxhp;
+              p.hp = hp;
+              calculating++;
+              try { run(); } finally { calculating--; }
+              return channelView(battle.log.slice(start), channel).some(e => tells(e.line));
+            });
+            if (activated === shown) return false;
+            if (!drew) break;
+          }
+        }
+        return true;
+      };
+      try {
+        watchTraining(undo, uncertain, uncertain, p);
+        undo.push(override(battle, 'randomChance', () => {
+          if (drew) uncertain();
+          drew = true;
+          return face;
+        }));
+        watchState(slot, undo, uncertain, layers.has(slot) && layers.get(slot) === slot.layers ? 'layers' : undefined);
+        checkingEntry = true;
+        const alts = hiddenAlternatives(ask, slots, (assign, fn) => {
+          results.set(keyOf(assign), withHidden(assign, fn));
+        });
+        if (!alts) return;
+        const cuts = [];
+        for (const candidate of own) {
+          const index = slots.indexOf(candidate);
+          const asked = new Set(alts.map(a => a[index][1]));
+          const kept = new Set(alts.filter(a => results.get(keyOf(a)) !== true).map(a => a[index][1]));
+          const rejected = candidate.ids.filter(id => !kept.has(asked.has(id) ? id : ''));
+          if (rejected.includes(toID(p.set[candidate.kind]))) return;
+          if (rejected.length) cuts.push([candidate, rejected]);
+        }
+        return () => {
+          if (shown ? battle.log[next.at] !== next.line : battle.log.length !== start) return;
+          for (const args of cuts) training.rejectEntry(...args);
+        };
+      } finally {
+        checkingEntry = false;
+        for (const restore of undo.reverse()) restore();
+      }
+    }
     const resolve = battle.resolvePriority;
     battle.resolvePriority = function (h, callbackName) {
       const handler = resolve.call(this, h, callbackName);
@@ -14718,6 +14808,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               counter && (counter.turn !== battle.turn || p.statusState[counter.key] !== counter.value) ||
               Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source', counter?.key].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
+        const entry = condition && (callbackName === 'onSwitchIn' || callbackName === 'onEntryHazard') &&
+          independent(() => checkEntry(rec, handler, run), null);
         // A residual can take HP from one slot and return it to
         // another. Both actors must be public, with one on the
         // supplied side. Require the exact line on that side in each
@@ -14762,6 +14854,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           }
         });
         const out = run();
+        if (entry) entry();
         if (apply?.() && counter && Number.isFinite(next) && next === handler.state[counter.key]) {
           counters.set(handler.state, { key: counter.key, value: next, turn: battle.turn + 1 });
         }
