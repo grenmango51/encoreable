@@ -2079,7 +2079,10 @@ function linkedHistory(read, moreDonors, diff) {
   const partner = (last && (link(last) || last.last?.meets?.other)) || given;
   if (!residual && !mixed && !unchanged && !partner && !links.some(line => line.shared?.dealt === last ||
       line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
-  if (partner && last === end && !end.cover && !end.transfer && !last.equal && !moreDonors && !links.some(line =>
+  // Even the first share of a hit can pin its roll when the
+  // recipient is known and the target's HP is rounded.
+  if (partner && last === end && (end.slot || !end.shared) &&
+      !end.cover && !end.transfer && !last.equal && !moreDonors && !links.some(line =>
     line !== last && (line.who === last.who || link(line).who === last.who || line.who === partner.who))) return;
 
   const lines = coveredHistory(history, end.who);
@@ -2244,7 +2247,10 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         patches = slot === end.slot && !end.meets ? near.slice(0, 12) : end.step ? near.toReversed() : near;
       } else if (failed) {
         const fitting = moreDonors && field.fitting?.(sets);
-        patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
+        // On the partner's own hit, allow both nearby changes
+        // alongside the low endpoint.
+        const width = stat === 'hp' || !end.slot && failed.slot ? 3 : 2;
+        patches = field.wide || (fitting?.length ? fitting : all.slice(0, width));
       } else {
         const full = end.remainder || field.maker || (later || moreDonors && slot === end.slot) && stat === 'hp';
         const domain = field.first || all;
@@ -5643,6 +5649,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (end?.turn === diff.turn && end.index === index &&
           read.lines.every(l => l.turn < diff.turn || l.index <= diff.index || l.line)) return read;
     };
+    let fixedShare;
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
       const direct = want[1] === '-damage' && !tagsOf(diff.expected).from;
@@ -5662,8 +5669,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const component = direct ? null : connectedHistory(await hitsOf(best, diff));
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
-      const hit = component?.end.slot ? null : component?.end.shared?.dealt;
-      const first = direct ? diff.index : hit?.turn === diff.turn && hit.line ? hit.index : -1;
+      fixedShare = component?.end.slot ? null : component?.end.shared?.dealt;
+      const first = direct ? diff.index : fixedShare?.turn === diff.turn && fixedShare.line ? fixedShare.index : -1;
       const tryLater = async () => {
         if (first < 0 || moreDonors) return false;
         // A hit can leave several amounts behind the same display.
@@ -8669,6 +8676,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const full = await test(best.sets, best, 'full');
       if (better(full.score, best.score)) next = full;
     }
+    // A redraw can fit an isolated share with no spread change.
+    // If it cannot, revisit the original hit with its recipient.
+    if (next === best && fixedShare && !retriedRolls && !done()) await solveHits(best);
     if (next === best) break;
     best = next;
   }
