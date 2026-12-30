@@ -3406,16 +3406,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!trial?.built.report.diffs.length || base && !better(base.score, trial.score)) return trial;
       const { turn, index, expected, actual } = difference(trial), [, kind, who] = String(actual).split('|'), slot = shownBy(who);
       if (!kind?.startsWith('-') || !slot || slot.pinned || String(expected).startsWith(`|${kind}|${who}|`)) return trial;
-      const set = trial.sets[slot.s][slot.i], key = `${slot.side}:${slot.i}:${turn}:${index}`;
+      const set = trial.sets[slot.s][slot.i];
+      let by = slot;
       if (base) {
         const was = base.sets[slot.s][slot.i];
         if (toID(was.item) === toID(set.item) || toID(was.ability) !== toID(set.ability)) return trial;
+        // The new item can be announced by another Pokemon's
+        // guessed ability before it ever affects a hit.
+        if (kind === '-item') {
+          const { from, of } = tagsOf(actual), other = of && shownBy(of);
+          if (other && from === 'ability: ' + trial.sets[other.s][other.i].ability) by = other;
+        }
       } else if (!(kind === '-ability' && actual.split('|')[3] === set.ability) &&
           !(expected?.startsWith('|switch|') && tagsOf(actual).from === 'ability: ' + set.ability)) return trial;
-      const abilities = sparing.get(key) || slot.abilities.filter(ability => toID(ability) !== toID(set.ability));
+      if (by.pinned) return trial;
+      const key = `${by.side}:${by.i}:${turn}:${index}`;
+      const abilities = sparing.get(key) || by.abilities.filter(ability => toID(ability) !== toID(trial.sets[by.s][by.i].ability));
       sparing.set(key, []);
       for (const ability of abilities) {
-        const again = !done() && await test(replace(trial.sets, slot, { ability }), base ?? trial);
+        const again = !done() && await test(replace(trial.sets, by, { ability }), base ?? trial);
         if (!again || !better(again.score, trial.score)) continue;
         sparing.set(key, [ability]);
         return again;
