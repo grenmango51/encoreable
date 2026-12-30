@@ -2853,6 +2853,12 @@ function readTraining(context) {
     proposing: !!context.suggest,
     trialView: context.suggest && context.view,
     repeatHit: context.suggest?.repeatHit,
+    rejectEntry: context.originalAbilities && !context.suggest && ((slot, rejected) => {
+      const map = slot.kind === 'item' ? refused : refusedAbilities;
+      if (!map.has(slot.rec.id)) map.set(slot.rec.id, new Set());
+      for (const id of rejected) map.get(slot.rec.id).add(id);
+      count('EV equipment ruled out on entry', rejected.length);
+    }),
     rejectLock: context.originalAbilities && !context.suggest && ((rec, item) => {
       if (!refused.has(rec.id)) refused.set(rec.id, new Set());
       refused.get(rec.id).add(item);
