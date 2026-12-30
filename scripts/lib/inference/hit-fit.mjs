@@ -303,11 +303,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         clamped = { amount, got, at: this.log.length, event: this.event };
         return got;
       };
-      for (const by of ['damage', 'heal']) {
+      for (const by of ['damage', 'heal', 'directDamage']) {
         const inner = b[by];
         b[by] = function (amount, target = this.event?.target, ...args) {
           const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
-          portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
+          // A direct cost may still carry the fractional part that
+          // distinguishes its share from a simpler one at another maximum.
+          portion = !target?.maxhp ? null : by === 'directDamage' ?
+            { share: amount / target.maxhp, fractional: !Number.isInteger(amount) } :
+            times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
           clamped = null;
           // Some give back a share of all that a move dealt, here with a single hit (Shell Bell).
           const { totalDamage } = this.activeMove || {}, dealt = totalDamage > 0 && amount > 0 ? hits.filter(x => x.used === this.activeMove && !x.behind) : [];
@@ -1085,7 +1089,7 @@ function shareStep(max, by, exact, near = false) {
       return near ? [Math.min(...all), Math.max(...all)] : all[0];
     };
   };
-  const { share, times } = exact || {}, simple = share > 0 && (near || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
+  const { share, times } = exact || {}, simple = share > 0 && (near || exact.fractional || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
   const asked = simple && cutAs(share, times);
   if (asked) return asked;
   for (let q = 1; size && q <= max; q++) {

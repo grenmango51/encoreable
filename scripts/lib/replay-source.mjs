@@ -590,6 +590,17 @@ function parseDetails(details) {
   return { species, level, gender, shiny: rest.includes('shiny') };
 }
 
+// Entrances need not follow preview order, even among teammates
+// of one species. Prefer matching details before falling back to
+// the family for a hidden or changed forme.
+function previewMember(dex, mons, details) {
+  const base = species => toID(dex.species.get(species).baseSpecies || species);
+  const family = base(details.species);
+  const options = mons.filter(m => !m.name && base(m.species.replace(/-\*$/, '')) === family);
+  return options.find(m => m.species === details.species && m.gender === details.gender && m.level === details.level) ||
+    options.find(m => m.gender === details.gender && m.level === details.level) || options[0];
+}
+
 /**
  * The move a set read off the log is given when its Pokemon never used one: a
  * Pokemon with no move can only Struggle, and a Struggler can neither Mega
@@ -1173,7 +1184,6 @@ function standInMoves(dex, species, count, formatid, shown = [], refusedBy = [])
  */
 export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = Boolean(poolSide)) {
   const dex = Dex.forFormat(formatid);
-  const baseOf = s => toID(dex.species.get(s).baseSpecies || s);
   const out = {};
   for (const side of ['p1', 'p2']) {
     if (poolSide && side !== poolSide) continue;
@@ -1194,7 +1204,7 @@ export function illusionSheetsFromLog(lines, formatid, poolSide = null, pools = 
       if (hp && Number(hp[2]) !== 100) exact = true;
       if (seen.has(who.name)) continue;
       const d = parseDetails(p[3]);
-      const mon = mons.find(m => !m.name && baseOf(m.species.replace(/-\*$/, '')) === baseOf(d.species));
+      const mon = previewMember(dex, mons, d);
       if (!mon) continue;
       mon.name = who.name;
       if (mon.species.endsWith('-*')) mon.species = d.species;
@@ -1566,7 +1576,6 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       return current.size ? line.replace(/p[12]a: [^|]+/g, id => current.get(id) || id) : line;
     });
   }
-  const baseOf = species => toID(dex.species.get(species).baseSpecies || species);
   const byName = new Map();
   const canHave = (mon, ability) => shownAbilities(dex, mon.species)
     .some(a => toID(a) === toID(ability));
@@ -1586,7 +1595,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     if (hiddenRoster) mons.push(member(p[3]));
     // A preview hides some formes (`Urshifu-*`); the Pokemon sent in shows it.
     const d = parseDetails(p[3]);
-    const mon = mons.find(m => !m.name && baseOf(m.species.replace(/-\*$/, '')) === baseOf(d.species));
+    const mon = previewMember(dex, mons, d);
     if (!mon) continue;
     mon.name = who.name;
     if (mon.species.endsWith('-*')) mon.species = d.species;
