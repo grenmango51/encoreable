@@ -2202,16 +2202,23 @@ function historyChoices(model, read, start, { end, history, mixed }, { training,
 // edit. Only a validated team played through the log can advance us.
 async function fitHistory({ end, partner, lines, roots, related, tied, moreDonors, later, mixed, diff }, start, choices, { replace, training, fit, reach, done }) {
   const queue = [], seen = new Set();
+  // A share of a hit that copied HP can constrain both maxima.
+  // Try them together before refitting the first earlier hit they disturb.
+  const maxima = end.step && partner?.equal?.who === end.who &&
+    roots.filter(f => f.stat === 'hp' && (f.slot === end.slot || f.slot === partner.slot));
   let plays = 0;
   const finished = () => done() || plays >= 5 || seen.size >= 320;
   const visit = async ({ sets, moved, failed }) => {
-    for (const field of failed ? related(failed) : roots) {
+    const pair = maxima?.length === 2 && moved.length < 2;
+    for (const field of pair ? maxima : failed ? related(failed) : roots) {
       if (moved.includes(field)) continue;
       const { slot, stat } = field;
       if (tied && !failed && slot !== end.slot && slot !== partner?.slot) continue;
       const all = field.domain ??= choices(field);
       let patches;
-      if (tied && (end.slot || failed) && stat === 'hp') {
+      if (pair) {
+        patches = failed ? field.fitting?.(sets) || [] : all.toReversed();
+      } else if (tied && (end.slot || failed) && stat === 'hp') {
         // Equal displays can put a donor far from its guessed maximum.
         // Start at the far end if it was a later step that disagreed.
         const near = !failed && field.first || all;
@@ -2247,7 +2254,9 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
           const next = { sets: both, moved: path, failed: stop, rank };
           // When an equality advances the conflict, continue from the
           // first compatible donor before trying another maximum.
-          if (tied && failed && lines.indexOf(stop) > lines.indexOf(failed)) {
+          if (pair) {
+            if (await visit(next)) return true;
+          } else if (tied && failed && lines.indexOf(stop) > lines.indexOf(failed)) {
             if (await visit(next)) return true;
             break;
           } else if (moreDonors ? !failed && stop.turn === diff.turn && stop.index > diff.index :
@@ -5160,12 +5169,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!further() && readable(trial)) await solveHits(trial);
       return further();
     };
+    const plainItem = set => validator.dex.items.all().find(it => !it.isNonstandard &&
+      !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
     const occupy = async (base, slot, keep) => {
       if (!slot || slot.pinned || !slot.items.length) return false;
       const set = base.sets[slot.s][slot.i];
       if (set.item) return false;
-      const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
-        !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+      const item = !keep && slot.items.find(Boolean) || plainItem(set);
       return fitItem(slot, item, base);
     };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
@@ -6401,6 +6411,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
         const other = difference(trial), step = { trial, moved: [`${slot.side}:${slot.i}:${field}`] };
+        // Removing the item can let its holder take one earlier.
+        // Keep the slot occupied without adding a new effect, even
+        // when a second holder would announce at this same line.
+        if (item && !value && other.actual?.startsWith('|-item|') && shownBy(other.actual.split('|')[2]) === slot) {
+          const plain = plainItem(current);
+          if (plain) choices = others([plain, ...choices]);
+        }
         if (readable(trial)) undone.push(step);
         // Hiding the announcement can expose a different order at
         // that very line, or change one earlier in the replay.

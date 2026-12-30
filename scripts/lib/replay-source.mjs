@@ -222,13 +222,13 @@ function roundedDown(dex, lines, server, uploadtime) {
 }
 
 // 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
-// next one. The main server still printed the old way at 05:52:09 UTC
+// next one. The main server still printed the old way at 22:42:57 UTC
 // on 29 June. Keep the previous cutoffs for unknown and other servers.
 const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
 function sharedFirst(dex, lines, server, id) {
   const date = Date.parse(battleDateOf(lines));
   const old = server ? date < Date.UTC(2025, 5, 26) :
-    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 29, 5, 52, 9) : Date.UTC(2025, 5, 26, 11, 47, 5));
+    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 29, 22, 42, 57) : Date.UTC(2025, 5, 26, 11, 47, 5));
   return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 }
 
@@ -2323,6 +2323,13 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     }
     if (kind === '-activate' && /^ability: /.test(p[3] || '')) {
       nameAbility(abilityOf(sKey), p[3].slice(9));
+      // An entry ability can name an opposing move slot without
+      // the foe choosing it. Offer the move to the possible owners
+      // so an old replay can use it even after a later ban.
+      if (oKey && p[4] && !p[4].startsWith('[') && expandedFormat(formatid) &&
+          /\.moveSlots\b/.test(String(dex.abilities.get(p[3].slice(9)).onStart))) {
+        addMove(movesetOf(oKey), p[4], true);
+      }
       // `-activate|H|ability: Mummy|X|[ability] Old`: X had Old, and now H's.
       const victim = keyOf(identOf(p[4]));
       if (victim && tags.ability) {
