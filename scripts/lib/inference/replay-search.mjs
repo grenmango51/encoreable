@@ -5839,6 +5839,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return turn.findLastIndex((line, i) => i >= at && hp(line) && line.split('|')[2] === target);
         };
         let index = lastDisplay(first), lastTarget;
+        // An earlier transfer already ties the recipient's HP to
+        // another hit. Even one later display can pin the intervening
+        // roll. Refit the whole chain with the current equipment.
+        if (direct && index > first && turn.slice(0, first).some(l => l.startsWith(`|-heal|${want[2]}|`) && receipt(l))) {
+          if (await refitHeld([], null, { through: index, near: true }) || done()) return true;
+        }
         if (index <= diff.index || !turn.slice(first + 1, index).some(hp)) {
           // A spread attack ties its recipients through the same set.
           // Try their rolls and maxima together, including any later
