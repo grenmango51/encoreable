@@ -2268,29 +2268,26 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
 // edit. Only a validated team played through the log can advance us.
 async function fitHistory({ end, partner, lines, roots, related, tied, moreDonors, later, mixed, diff }, start, choices, { replace, training, fit, reach, done }) {
   const queue = [], seen = new Set();
-  // A share of a hit that copied HP can constrain both maxima.
-  // Try them together before refitting the first earlier hit they disturb.
-  const maxima = end.step && partner?.equal?.who === end.who &&
-    roots.filter(f => f.stat === 'hp' && (f.slot === end.slot || f.slot === partner.slot));
-  // Several recipients can copy one HP total. A later change on
-  // just one of them can still require moving all their maxima.
-  const source = lines.findLast(l => l.equal && l.who === end.who)?.equal;
+  // Fit every recipient of one total together. When a share of
+  // the hit returns to the donor, even one recipient ties both maxima.
+  const returns = end.step && partner?.equal?.who === end.who;
+  const source = returns ? partner.equal : lines.findLast(l => l.equal && l.who === end.who)?.equal;
   const copies = source?.slot && lines.filter(l => l.equal === source);
-  const recipients = copies?.length > 1 && roots.filter(f => f.stat === 'hp' && copies.some(l => l.slot === f.slot));
+  const recipients = copies && (returns || copies.length > 1) &&
+    roots.filter(f => f.stat === 'hp' && copies.some(l => l.slot === f.slot));
   if (recipients) roots.sort((a, b) => Number(b.slot === source.slot) - Number(a.slot === source.slot));
   let plays = 0;
   const finished = () => done() || plays >= 5 || seen.size >= 320;
   const visit = async ({ sets, moved, failed }) => {
-    const pair = maxima?.length === 2 && moved.length < 2;
-    for (const field of pair ? maxima : failed ? related(failed) : roots) {
+    for (const field of failed ? related(failed) : roots) {
       if (moved.includes(field)) continue;
       const { slot, stat } = field;
       if (tied && !failed && slot !== end.slot && slot !== partner?.slot) continue;
       const all = field.domain ??= choices(field);
+      const donor = recipients && !failed && slot === source.slot && stat === 'hp';
       let patches;
-      if (pair) {
-        patches = failed ? field.fitting?.(sets) || [] : all.toReversed();
-      } else if (tied && (end.slot || failed) && stat === 'hp') {
+      if (donor && returns) patches = all.toReversed();
+      else if (tied && (end.slot || failed) && stat === 'hp') {
         // Equal displays can put a donor far from its guessed maximum.
         // Start at the far end if it was a later step that disagreed.
         // A previous copy can constrain the new maximum too. Check
@@ -2315,7 +2312,10 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         // maxima first, then work back from the far end.
         if (!end.slot && stat === 'hp') patches.push(...domain.slice(patches.length).reverse());
       }
-      for (let [rank, patch] of patches.entries()) {
+      // A returning share can distinguish the two ends of the
+      // recipient's range at a single donor maximum.
+      const edges = donor && returns ? [-1, 0] : [-1];
+      edits: for (let [rank, patch] of patches.entries()) for (const edge of edges) {
         if (finished()) return;
         if (moved.some(f => f.slot === slot)) {
           const set = sets[slot.s][slot.i];
@@ -2324,12 +2324,12 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         }
         let both = replace(sets, slot, patch);
         const path = [...moved, field];
-        if (recipients && !failed && slot === source.slot && stat === 'hp') {
+        if (donor) {
           // Start at the far end of each recipient's compatible
           // maxima. The ordinary single edits still follow.
           for (const other of recipients) {
             other.domain ??= choices(other);
-            const change = other.fitting?.(both).at(-1);
+            const change = other.fitting?.(both).at(edge);
             if (!change) continue;
             both = replace(both, other.slot, change);
             path.push(other);
@@ -2351,11 +2351,11 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
           const next = { sets: both, moved: path, failed: stop, rank };
           // When an equality advances the conflict, continue from the
           // first compatible donor before trying another maximum.
-          if (pair) {
+          if (tied && failed && lines.indexOf(stop) > lines.indexOf(failed)) {
             if (await visit(next)) return true;
-          } else if (tied && failed && lines.indexOf(stop) > lines.indexOf(failed)) {
-            if (await visit(next)) return true;
-            break;
+            // A later discrepancy on the donor itself can still
+            // distinguish maxima that fit the copy equally well.
+            if (failed.equal?.who !== stop.who) break edits;
           } else if (moreDonors ? !failed && stop.turn === diff.turn && stop.index > diff.index :
               field.restricted || failed && end.cover && (stop !== failed || stat === 'hp')) {
             if (await visit(next)) return true;
