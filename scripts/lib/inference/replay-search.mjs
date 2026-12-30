@@ -6177,7 +6177,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const made = [];
       let raced = 0;
-      for (const { patch } of [...patches.values()].sort((a, b) => b.heldSpeed - a.heldSpeed || a.cost - b.cost).slice(0, 16)) {
+      for (const { patch, heldSpeed } of [...patches.values()].sort((a, b) => b.heldSpeed - a.heldSpeed || a.cost - b.cost).slice(0, 16)) {
         const trial = !done() && await test(replace(best.sets, slot, patch), best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
@@ -6198,6 +6198,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if ((diff.turn === 0 || arriving(d) || earlier && isLater(d)) && await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) {
+          // Keep the new attack and its Speed tie while asking if
+          // a different defence alone restores the earlier hit.
+          if (heldSpeed && behind(trial) && d.expected?.startsWith('|-damage|')) {
+            const target = shownBy(d.expected.split('|')[2]);
+            if (target && target !== slot && !target.pinned) {
+              const model = new Battle({ formatid });
+              try { await refitEquipment(model, best, withEquipment(best, [slot], patch), { only: target, steps: 3800 }); }
+              finally { model.destroy(); }
+              if (further()) return [];
+            }
+          }
           // A spread that wins the comparison can lose an earlier hit.
           // Refit both together from the last trial that saw the comparison.
           if (!made.length && behind(trial) && d.expected?.startsWith('|-damage|')) {
