@@ -37,6 +37,7 @@ export default async ({ played, searchReplay }) => {
     // With the recipient fixed, its exact HP distinguishes the
     // remaining HP of the second donor, then of the third.
     [1, 12, 252, 152, 4], [1, 65, 252, 152, 4], [1, 44, 252, 152, 4],
+    [1, 576, 236, 168, 4, true], [1, 590, 180, 208, 3, true],
   ]) {
     const game = play(channel, seed, hp, donor, recover);
     for (const set of game.sets.flat()) set.level = 100;
