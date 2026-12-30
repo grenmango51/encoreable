@@ -2049,7 +2049,7 @@ function connectedHistory(read, diff) {
   // the same displayed recovery, or two rolls before a full heal.
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
   const residual = later || end.step && (!!end.last?.gains?.read ||
-    end.step > 1 && end.last?.turn < end.turn ||
+    end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Two hits on the same target can share their damage stats but
   // only one reads Speed for power. Keep both in the same fit.
@@ -2238,7 +2238,9 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         const near = !failed && field.first || all;
         patches = slot === end.slot && !end.meets ? near.slice(0, 12) : end.step ? near.toReversed() : near;
       } else if (failed) {
-        const fitting = moreDonors && field.fitting?.(sets);
+        // Changing a maximum can move the other end of an earlier
+        // transfer well beyond its nearest few alternatives.
+        const fitting = (moreDonors || end.step && moved.some(f => f.stat === 'hp')) && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
       } else {
         const full = end.remainder || (later || end.step && field.first || moreDonors && slot === end.slot) && stat === 'hp';
