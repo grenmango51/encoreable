@@ -5146,12 +5146,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!further() && readable(trial)) await solveHits(trial);
       return further();
     };
+    const plainItem = set => validator.dex.items.all().find(it => !it.isNonstandard &&
+      !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
     const occupy = async (base, slot, keep) => {
       if (!slot || slot.pinned || !slot.items.length) return false;
       const set = base.sets[slot.s][slot.i];
       if (set.item) return false;
-      const item = !keep && slot.items.find(Boolean) || validator.dex.items.all().find(it => !it.isNonstandard &&
-        !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+      const item = !keep && slot.items.find(Boolean) || plainItem(set);
       return fitItem(slot, item, base);
     };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
@@ -6382,6 +6383,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         announcements++;
         if (better(trial.score, next.score)) { next = trial; return true; }
         const other = difference(trial), step = { trial, moved: [`${slot.side}:${slot.i}:${field}`] };
+        // Removing the item can let its holder take one earlier.
+        // Keep the slot occupied without adding a new effect, even
+        // when a second holder would announce at this same line.
+        if (item && !value && other.actual?.startsWith('|-item|') && shownBy(other.actual.split('|')[2]) === slot) {
+          const plain = plainItem(current);
+          if (plain) choices = others([plain, ...choices]);
+        }
         if (readable(trial)) undone.push(step);
         // Hiding the announcement can expose a different order at
         // that very line, or change one earlier in the replay.
