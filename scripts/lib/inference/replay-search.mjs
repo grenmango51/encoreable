@@ -2480,8 +2480,14 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
     const barred = set.boxes?.barredItems || [], required = requiredItems(current, set.species);
     // A required item is as good as shown. For an unsettled disguise,
     // retry every item suggested by the log, even one missing from usage.
+    // A hit can use up its user's item silently. Start with one
+    // whose type fits the hits, preferring a strong same-type move.
+    const spent = set.boxes?.spent;
+    const used = spent ? variantsByHits(dex, unmasked ?? observed, side, name, spent, spent.items)
+      .sort((a, b) => b.fits - a.fits || species.types.includes(b.type) - species.types.includes(a.type) || b.basePower - a.basePower)
+      .filter(x => canHold(current, set, dex.items.get(x.name))).map(x => x.name) : [];
     const items = set.boxes?.item === 'assumed' && required?.size !== 1
-      ? [...new Set([...(set.boxes.assumedItems || []), ...(prior?.items || []), '', ...extra, set.item]
+      ? [...new Set([...(set.boxes.assumedItems || []), ...used, ...(prior?.items || []), '', ...extra, set.item]
         .map(id => dex.items.get(id).name || ''))].filter(item => !barred.includes(item) && (required?.has(item) ?? true)) : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
     const guesses = spreads.map(({ evs, nature, ivs }) => ({
