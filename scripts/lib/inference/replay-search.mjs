@@ -3644,12 +3644,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const tiedOrders = [];
         const tied = await tiedInvestments(base, actors, d.turn, training);
         // The two may only meet with different IVs or natures.
-        if (donors && !tied.length && training.evs && !done()) {
+        if ((donors || reversed && abilities) && !tied.length && training.evs && !done()) {
           const model = new Battle({ formatid });
           try {
             const step = await fitOrder(model, { trial: base, moved: [], tie: true });
             // Meeting at one Speed can disturb the very hit that
-            // triggered the transfer. Refit it with the tie in place.
+            // triggered the effects. Refit it with the tie in place.
             if (step && Number.isFinite(step.trial.score[2])) await solveHits(step.trial);
             if (step && better(step.trial.score, next.score)) next = step.trial;
             if (further()) return true;
@@ -5309,11 +5309,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Another one can have gone ahead of it, so that nothing shows here until the Speeds fit as well.
           const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] }, step = readable(trial) ? own : await placed(own);
           if (further()) return made;
-          // A guessed Speed item can force every ordinary choice ahead
-          // of the hit. Keep the flinch source and let the simulator
-          // choose again without speeding up the recipient.
-          if (held && !target.pinned && target.items.length && got[1] === 'move' && got[2] !== want[2] &&
-              dex.items.get(held.item).onModifySpe && await tryChange(target, { item: '' }, trial)) return made;
+          // Keep the new source while removing an item that blocks
+          // its secondary, or puts the recipient ahead of the hit.
+          const item = held && !target.pinned && target.items.length && dex.items.get(held.item);
+          if ((item?.onModifySecondaries || item?.onModifySpe && got[1] === 'move' && got[2] !== want[2]) &&
+              await tryChange(target, { item: '' }, trial)) return made;
           // A guessed late move can put the flinch after a knockout.
           // Refit Speed for the moves actually shown with this item.
           const moves = held && !target.pinned && got[1] === 'move' && got[2] !== want[2] && withoutFillers(held);
@@ -5921,6 +5921,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (better(trial.score, next.score)) next = trial;
             if (further()) return true;
             const moved = `${slot.side}:${slot.i}:item`, other = difference(trial);
+            // The field need not last longer, but an earlier hit
+            // may still require that its user held something.
+            if (held && readable(trial) && await occupy(trial, slot, true)) return true;
             // The item it replaces can have kept its holder slow (Iron Ball), so that only other Speeds go with this one.
             const step = readable(trial) ? { trial, moved: [moved] } : await placed({ trial, moved: [moved] });
             if (further()) return true;

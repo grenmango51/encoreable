@@ -14,4 +14,13 @@ export default async ({ played, readOff, searchReplay }) => {
   sets[0][0].item = '';
   const { built, work } = await searchReplay({ ...game, sets, known: [false, true], maxTrials: 8 });
   assert(built.report.complete, JSON.stringify([built.report.diffs[0], work]));
+
+  // The target may also need to lose the item that suppressed
+  // the secondary. Neither change on its own restores the flinch.
+  const hidden = readOff(game);
+  hidden.forEach((team, side) => team.forEach((set, i) => Object.assign(set, game.sets[side][i])));
+  hidden[0][0].item = '';
+  hidden[1][0].item = 'Covert Cloak';
+  const again = await searchReplay({ ...game, sets: hidden, known: [false, false], maxTrials: 16 });
+  assert(again.built.report.complete, JSON.stringify(again.built.report.diffs[0]));
 };
