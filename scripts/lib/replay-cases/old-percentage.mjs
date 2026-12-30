@@ -13,7 +13,8 @@ export default ({ played }) => {
   const printed = (hour, id) => last(formatWhenPlayed('gen3ou', [`|t:|${Date.UTC(2025, 5, 26, hour) / 1000}`, line], id));
   assert.equal(printed(10, 'gen3ou-1'), line);
   assert.equal(printed(48, 'gen3ou-1'), line);
-  assert.equal(printed(49, 'gen3ou-1'), last('gen3ou'));
+  assert.equal(printed(77, 'gen3ou-1'), line);
+  assert.equal(printed(78, 'gen3ou-1'), last('gen3ou'));
   assert.equal(printed(48, ''), last('gen3ou'));
   assert.equal(printed(10, 'smogtours-gen3ou-1'), last('gen3ou'));
   assert(last('gen3ou').includes('|14/100 tox'));

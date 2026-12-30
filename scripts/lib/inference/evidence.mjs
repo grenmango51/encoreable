@@ -14695,7 +14695,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       };
       return handler;
     };
-    if (!training.proposing) watchBest();
+    if (!training.proposing) {
+      watchBest();
+      recs.forEach(watchCopy);
+    }
     return training;
   }
 
@@ -16849,20 +16852,38 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // so each copied stat stands on whatever the original stood on: nothing, for
   // one of the known side, and the hidden one's own Stat Points when the known
   // side copies it.
-  for (const rec of recs) {
+  recs.forEach(watchCopy);
+  function watchCopy(rec) {
     const transformInto = rec.pokemon.transformInto;
     override(rec.pokemon, 'transformInto', function (pokemon, ...rest) {
       const from = byPokemon.get(pokemon);
       if (state.dry || state.ended || !from) return transformInto.call(this, pokemon, ...rest);
-      const copied = Object.fromEntries(MOVABLE.map(s => [s, depOf(from, s)]));
+      if (training && (!rec.kn.known || from.kn.known || from.unmapped.has('spe') || from.deps.spe ||
+          pokemon.transformed || couldBeDisguised(pokemon) || couldBeDisguised(this) ||
+          liveSlots().some(slot => slot.kind === 'ability' && slot.rec === from))) {
+        return transformInto.call(this, pokemon, ...rest);
+      }
+      const copied = !training && Object.fromEntries(MOVABLE.map(s => [s, depOf(from, s)]));
       const outer = writes;
       writes = [];
+      let ok;
       try {
-        return transformInto.call(this, pokemon, ...rest);
+        ok = transformInto.call(this, pokemon, ...rest);
+        return ok;
       } finally {
         const written = writes;
         writes = outer;
-        for (const [r, s] of written) {
+        // A known copier can give the EV reader an order the original
+        // never showed. Follow one direct Speed write only. Any later
+        // write sets unmapped again, even if its value is unchanged.
+        if (training) {
+          for (const [r, s] of written) r.unmapped.add(s);
+          if (ok && written.filter(([r, s]) => r === rec && s === 'spe').length === 1 &&
+              this.storedStats.spe === pokemon.storedStats.spe) {
+            rec.deps.spe = { owner: from, stat: 'spe' };
+            rec.unmapped.delete('spe');
+          }
+        } else for (const [r, s] of written) {
           const dep = r === rec ? copied[s] : null;
           if (r === rec) {
             // What the original's stat stood on, the original among it: an

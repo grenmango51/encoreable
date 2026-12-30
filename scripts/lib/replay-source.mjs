@@ -217,13 +217,13 @@ function roundedDown(dex, lines, server) {
 }
 
 // 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
-// next one. The main server still printed the old way at 00:32:40 UTC
-// on 28 June. Keep the previous cutoffs for unknown and other servers.
+// next one. The main server still printed the old way at 05:52:09 UTC
+// on 29 June. Keep the previous cutoffs for unknown and other servers.
 const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
 function sharedFirst(dex, lines, server, id) {
   const date = Date.parse(battleDateOf(lines));
   const old = server ? date < Date.UTC(2025, 5, 26) :
-    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 28, 0, 32, 40) : Date.UTC(2025, 5, 26, 11, 47, 5));
+    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 29, 5, 52, 9) : Date.UTC(2025, 5, 26, 11, 47, 5));
   return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 }
 
@@ -2549,6 +2549,24 @@ export function withLogIdentity(sets, lines, side, formatid) {
   });
 }
 
+// A species can replace a move slot before the leads appear. On a
+// mismatch ask the same BattleStart callback as the simulator, with
+// the supplied set, and only accept a slot the callback left behind.
+function startingMoves(formatid, dex, set) {
+  const species = dex.species.get(set.species || set.name);
+  const condition = dex.conditions.getByID(species.id);
+  if (!condition.onBattleStart) return [];
+  let battle;
+  try {
+    battle = new Battle({ formatid, p1: { name: 'A', team: Teams.pack([set]) } });
+    const mon = battle.p1.pokemon[0];
+    battle.singleEvent('BattleStart', condition, mon.speciesState, mon);
+    return mon.baseMoves;
+  } catch {
+    return [];
+  } finally { battle?.destroy(); }
+}
+
 /**
  * Check a supplied team against what a log shows of it, for a replay with no
  * team sheet: the Pokemon it previewed, every move each one used, and the item
@@ -2565,8 +2583,11 @@ export function crossCheckLog(lines, side, formatid, packedTeam) {
     if (!got) { problems.push(`${seen.species} appears in the log but not in the supplied team`); continue; }
     const assumed = new Set([...(boxes[j]?.standIns || []), ...(boxes[j]?.assumedMoves || [])].filter(Boolean).map(toID));
     const moves = (got.moves || []).map(moveId);
+    let initial;
     for (const move of seen.moves) {
       if (!assumed.has(toID(move)) && !moves.includes(moveId(move))) {
+        initial ??= startingMoves(formatid, dex, got);
+        if (initial.includes(moveId(move))) continue;
         problems.push(`${seen.species} used ${move}, which the supplied set lacks`);
       }
     }
