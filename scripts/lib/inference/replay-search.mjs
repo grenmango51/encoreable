@@ -2033,6 +2033,13 @@ function heldEnd(battle, set, stat, most, natures, training, free) {
 
 const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
 
+// A hit with neither a roll nor stat inputs can point straight at
+// the target's maximum. Leave copies of another holder's HP linked.
+function fixedDamage(line, hits) {
+  return line.hit && !line.hit.roll && !line.hit.reads.some(Boolean) &&
+    hits.some(h => h.turn === line.turn && h.index === line.index && h.exact && !h.given);
+}
+
 // The component of the last HP display. A known participant has no
 // editable slot, but its HP still constrains the rolls of the others.
 function connectedHistory(read, diff) {
@@ -2048,7 +2055,7 @@ function connectedHistory(read, diff) {
   // A later residual can distinguish two stat values that gave
   // the same displayed recovery, or two rolls before a full heal.
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
-  const residual = later || !!end.gains?.read || end.step && (!!end.last?.gains?.read ||
+  const residual = later || fixedDamage(end, read.hits) || !!end.gains?.read || end.step && (!!end.last?.gains?.read ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Two hits on the same target can share their damage stats but
@@ -2189,7 +2196,9 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
         const fits = field.fitting(start.sets);
         if (fits.length) {
           field.restricted = all.indexOf(fits[0]) >= 4;
-          field.first = fits;
+          // Several maxima can agree on repeated fixed hits. A later
+          // attack can distinguish the far end of that interval.
+          field.first = fixedDamage(end, links) ? fits.reverse() : fits;
         }
       }
       // A later residual can distinguish the maximum of a Substitute
@@ -8069,17 +8078,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) break experiments;
         }
       }
-      // An earlier common HP can still tie the two histories together
-      // when the first difference is on just one of them.
+      // Start with the HP history when the move itself supplies an
+      // amount or an earlier common HP ties two histories together.
       if (['-damage', '-heal'].includes(want[1]) && Number.isFinite(best.score[2])) {
         const lines = turns[diff.turn];
         const at = tagsOf(diff.expected).from ? lines.slice(0, diff.index).findLastIndex(line =>
           line.startsWith(`|-damage|${want[2]}|`) && !tagsOf(line).from) : diff.index;
         const previous = lines[at - 1]?.split('|');
-        if (previous?.[1] === 'move' && validator.dex.moves.get(previous[3]).damageCallback ||
+        const move = previous?.[1] === 'move' && validator.dex.moves.get(previous[3]);
+        if (move?.damage || move?.damageCallback ||
             lines.slice(0, diff.index).some(line => line.startsWith(`|-sethp|${want[2]}|`))) {
           const read = await hitsOf(best, diff);
-          if (read.lines.at(-1)?.last?.meets || read.hits.some(h => h.turn === diff.turn && h.index === at && h.given)) {
+          if (read.lines.at(-1)?.last?.meets || read.hits.some(h => h.turn === diff.turn && h.index === at &&
+              (h.given || move?.damage && h.exact && !h.raises && !h.against))) {
             await solveHits(best, [[true, true], [true, false]]);
             if (further()) break experiments;
           }
