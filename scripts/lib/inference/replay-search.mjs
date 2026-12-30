@@ -7912,14 +7912,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A sequence of recoveries may require exact amounts on
       // earlier hits. An item applied after the roll can produce
       // numbers that scaling the hit before the roll never reaches.
-      if (want[1] === '-heal' && got[1] === want[1] && got[2] === want[2] && Number.isFinite(best.score[2]) && readable(best)) {
+      // A gain on leaving first becomes visible on the next entry.
+      if (returning || want[1] === '-heal' && got[1] === want[1] && got[2] === want[2] &&
+          Number.isFinite(best.score[2]) && readable(best)) {
         const read = await hitsOf(best, diff), end = read.lines.at(-1);
         const recovered = new Set(read.lines.filter(l => l.who === end?.who && l.hit && l.stay.steps.length)
           .map(l => `${l.turn}|${l.index}`));
         const earlier = end?.step && recovered.size > 1 ? read.hits.filter(h =>
           h.raises?.slot && h.exact?.amounts && recovered.has(h.key)) : [];
+        // A fixed loss between two returns can leave just one
+        // earlier attack to change.
+        const needed = returning && earlier.length < recovered.size ? 1 : 2;
         for (const [slot, hits] of Map.groupBy(earlier, h => h.raises.slot)) {
-          if (done() || hits.length < 2 || slot.pinned || !slot.items.length) continue;
+          if (done() || hits.length < needed || slot.pinned || !slot.items.length) continue;
           const gear = new Map();
           await offerItems(gear, best, slot, hits);
           for (const { names } of gear.get(slot) || []) {
