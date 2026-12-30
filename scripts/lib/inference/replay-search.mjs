@@ -5068,8 +5068,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A hit's secondary can appear as a stat gain when Showdown
     // reverses the drop. Leave unrelated boosts to the order search.
-    const possibleSecondary = ([, kind, who], d = diff) => {
-      if (kind !== '-boost') return ['-unboost', '-status', '-start'].includes(kind);
+    const possibleSecondary = ([, kind, who, effect], d = diff) => {
+      // A secondary's hit callback can start a condition that
+      // announces itself with an activation instead of a start.
+      if (kind === '-activate' && validator.dex.conditions.get(effect).onStart) {
+        const move = turns[d.turn]?.slice(0, d.index).findLast(l => !l.startsWith('|-'));
+        if (!move?.startsWith('|move|') || !validator.dex.moves.get(move.split('|')[3]).secondaries?.some(s => s.onHit)) return false;
+      } else if (kind !== '-boost') return ['-unboost', '-status', '-start'].includes(kind);
       const hit = turns[d.turn]?.slice(0, d.index).findLast(l => !l.startsWith('|-') || l.startsWith(`|-damage|${who}|`));
       return hit?.startsWith('|-damage|') && !tagsOf(hit).from;
     };
@@ -5169,7 +5174,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Sparing the second recipient can expose the two actions in
         // the wrong order without advancing the matched line at all.
         if ((better(base.score, trial.score) || before.length && level(base.score, trial.score)) &&
-            actorsOf(difference(trial)).includes(by)) {
+            (actorsOf(difference(trial)).includes(by) || arriving(difference(trial)))) {
           const paced = await placed({ trial, moved: [`${by.side}:${by.i}:${Object.keys(patch)[0]}`] });
           if (further()) return true;
           if (paced) solved = await solveHits(paced.trial);
