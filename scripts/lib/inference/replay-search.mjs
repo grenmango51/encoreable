@@ -2801,6 +2801,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const [, stopped, idle] = String(turns[d.turn][d.index - 1]).split('|');
     if (stopped === 'cant' && [want, got].some(p => p[1]?.startsWith('-') && p[2] === idle)) return true;
     if (want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && (!want[4] || missedChoice(d))) return true;
+    // A choice can still be queued after its user fainted.
+    if (failedOnlyIn(got, want) && turns[d.turn].slice(0, d.index).some(l => l.startsWith('|faint|'))) return true;
     if (!still.length && !silent) return false;
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));

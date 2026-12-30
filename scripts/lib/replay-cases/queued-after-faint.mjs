@@ -15,7 +15,10 @@ export default async ({ played, searchReplay }) => {
   assert(end.indexOf('|-singleturn|p1a: Diancie|Protect') > end.indexOf('|faint|p1b: Sinistcha'));
   const [ours] = game.sets;
   ours[0].level = 100;
-  Object.assign(ours[1], { moves: ['Calm Mind'], boxes: { standIns: [] } });
-  const { built } = await searchReplay({ ...game, known: [false, true], maxTrials: 4 });
-  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  for (const standIns of [[], ['Trick Room', 'Protect', 'Rage Powder']]) {
+    if (standIns.length) ours[0].moves.push('Trick Room', 'Body Press');
+    Object.assign(ours[1], { moves: ['Calm Mind', ...standIns], boxes: { standIns } });
+    const { built } = await searchReplay({ ...game, known: [false, true], maxTrials: 4 });
+    assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  }
 };
