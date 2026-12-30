@@ -712,13 +712,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (own && seen?.shown && line.shown && !line.held && seen.who !== line.who &&
             seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
           line.equal = seen;
-          // A full bar fixes the user's HP at its maximum. The ordinary
-          // ratio fit already has that value, with no roll to reconsider.
-          if (!seen.held && seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
+          // A full bar needs no roll in the ratio fit. Keep the
+          // projection for other recipients of that same HP total.
+          if (!seen.held) line.copy = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
             room: max => wholes(line, max), amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
             return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
           } };
+          if (seen.shown[0] < 1) exact = line.copy;
         }
         const had = exact ? seen.shown : seen && behind(seen) || [other.hp / other.max, other.hp / other.max];
         // What it takes, or what it leaves where both are asked for, is the user's HP.

@@ -2136,9 +2136,17 @@ function linkedHistory(read, moreDonors, diff) {
 function historyChoices(model, read, start, { end, history, residual, mixed }, { training, formatid, bodyIn, fixed, free }) {
   // A shared amount can point directly at a distant maximum.
   // Prefer it to nearby values when the recipient stays fixed.
-  const transfers = read.hits.filter(hit => hit.exact && history.some(line =>
-    line.turn === hit.turn && line.index === hit.index && (hit.given ? line.ofRest || line.transfer || line.equal :
-      line.hit && !line.hit.roll && !line.hit.reads.some(Boolean))));
+  const transfers = [];
+  for (const hit of read.hits) {
+    if (!hit.exact && !hit.leaves) continue;
+    const line = history.find(l => l.turn === hit.turn && l.index === hit.index &&
+      (hit.given ? l.ofRest || l.transfer || l.equal : l.hit && !l.hit.roll && !l.hit.reads.some(Boolean)));
+    if (!line) continue;
+    // Two recipients can copy the same total before either recovers.
+    // Rank their maxima using both displays and each later HP change.
+    if (hit.exact) transfers.push(hit);
+    else if (line.copy && history.some(l => l !== line && l.equal === line.equal)) transfers.push({ ...hit, exact: line.copy });
+  }
   return field => {
     const { slot, stat, value } = field;
     const set = field.set = training.settled(start.sets[slot.s][slot.i]);
