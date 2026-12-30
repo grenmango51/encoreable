@@ -3761,10 +3761,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // another move of its priority even if the set already shows it.
       const refused = line[1] === 'cant' && line[4];
       const has = set.moves.filter(m => m !== refused).map(m => places(m).join()), known = set.moves.flatMap(places);
-      // A guess can also be what put its place on an earlier turn right, and
-      // stays: one of each priority, including the ability's change.
-      const kept = [...required, ...optional].filter((m, k, all) => k < required.length ||
-        !all.slice(0, k).some(x => places(x).join() === places(m).join())).slice(0, 3);
+      // A condition can stop a guess but let a revealed move of
+      // the same priority run. Keep one guess per priority for
+      // earlier turns, even if a revealed move also has that place.
+      const kept = [...required, ...optional.filter((m, k) =>
+        !optional.slice(0, k).some(x => places(x).join() === places(m).join()))].slice(0, 3);
       const kinds = new Map();
       for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
