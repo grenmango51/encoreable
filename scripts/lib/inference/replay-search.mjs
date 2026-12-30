@@ -5659,7 +5659,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (trial && trial.score[0] < diff.turn) {
           const earlier = difference(trial).expected;
           if (earlier?.startsWith('|-heal|') && shownBy(earlier.split('|')[2]) === slot) {
-            if (await refitHeld([slot], item)) return true;
+            if (await refitHeld([slot], item, undefined, through)) return true;
             continue;
           }
         }
@@ -5691,7 +5691,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // transfers can match with HP that leaves no room for the second.
     const receipt = line => tagsOf(line).from === 'drain' || line.includes('|[silent]');
     let through = diff.index;
-    if (want[1] === '-heal' && receipt(diff.expected) && Number.isFinite(best.score[2])) {
+    if (want[1] === '-heal' && Number.isFinite(best.score[2])) {
       const turn = turns[diff.turn];
       for (let i = diff.index + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
         if (turn[i].startsWith(`|-heal|${want[2]}|`) && receipt(turn[i])) through = i;
@@ -7056,10 +7056,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
-    const refitHeld = async (holders, item, settings) => {
+    const refitHeld = async (holders, item, settings, through) => {
       const model = new Battle({ formatid });
       try {
-        await refitEquipment(model, best, withEquipment(best, holders, { item }), settings);
+        const again = withEquipment(best, holders, { item });
+        // A later transfer can distinguish maxima that reproduce
+        // the earlier recovery under the changed item.
+        const later = through > diff.index && await readThrough(again, through);
+        if (later) settings = { unshown: slot => later.missedHP(`${slot.side} ${slot.name}`) };
+        await refitEquipment(model, best, again, settings, later);
         return further();
       } finally { model.destroy(); }
     };
