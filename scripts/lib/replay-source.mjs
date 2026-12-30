@@ -217,13 +217,13 @@ function roundedDown(dex, lines, server) {
 }
 
 // 3b4a2c9bf on 25 June fixed a few whole percentages printed as the
-// next one. The main server still printed the old way at 00:32:40 UTC
-// on 28 June. Keep the previous cutoffs for unknown and other servers.
+// next one. The main server still printed the old way at 05:52:09 UTC
+// on 29 June. Keep the previous cutoffs for unknown and other servers.
 const NEXT_ONE = new RegExp(`^\\|(?:switch|drag|-damage|-heal|-sethp)\\|.*\\|(?:${ONE_MORE.join('|')})/100(?: |\\||$)`);
 function sharedFirst(dex, lines, server, id) {
   const date = Date.parse(battleDateOf(lines));
   const old = server ? date < Date.UTC(2025, 5, 26) :
-    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 28, 0, 32, 40) : Date.UTC(2025, 5, 26, 11, 47, 5));
+    date <= (/^gen\d/.test(id) ? Date.UTC(2025, 5, 29, 5, 52, 9) : Date.UTC(2025, 5, 26, 11, 47, 5));
   return old && !dex.currentMod.startsWith('champions') && lines.some(line => NEXT_ONE.test(line));
 }
 
