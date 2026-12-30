@@ -3793,22 +3793,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const before = turns[d.turn].slice(0, d.index).findLast(l => l.startsWith('|move|') &&
           (line[1] === 'cant' || l.split('|')[4] === line[2]));
         const by = before && mover(before, d);
-        if (by && by !== slot && !by.pinned) {
+        if (by && by !== slot) {
           const user = base.sets[by.s][by.i], at = placeOf(validator.dex.moves.get(before.split('|')[3]), user);
           const matching = [...kinds.values()].filter(move => places(move.id).includes(at));
           const shown = line[1] === 'move' && known.includes(at);
-          const nature = options.sets[by.s][by.i].nature;
-          const edits = shown || matching.length ? extremes(by, user, 'spe', validator.dex, nature, training) : [];
-          // Going all the way to the fastest Speed can put the previous
-          // actor too early on an earlier turn. Keep its nature first.
-          if (line[1] === 'cant' && matching.length) {
-            edits.push(...levels(user, 'spe', validator.dex, user.nature, training));
+          // Speeding up the preceding actor can undo an earlier order.
+          // Try letting the hidden choice come later instead.
+          if (line[1] === 'cant' && set.evs.spe) {
+            const evs = invest(set.evs, 'spe', 0, training.budget);
             for (const move of matching) {
-              const moves = [...required, move.name];
-              const evs = invest(set.evs, 'spe', 0, training.budget);
-              if (await tryChange(slot, { moves, evs }, base)) return true;
+              if (await tryChange(slot, { moves: [...required, move.name], evs }, base)) return true;
             }
           }
+          const edits = shown || matching.length ? extremes(by, user, 'spe', validator.dex, options.sets[by.s][by.i].nature, training) : [];
           for (const patch of edits) {
             if (shown && await tryChange(by, patch, base)) return true;
             for (const move of matching) {

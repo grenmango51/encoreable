@@ -15,6 +15,10 @@ export default async ({ played, readOff, searchReplay }) => {
   sets.forEach((team, s) => team.forEach((set, i) => Object.assign(set, game.sets[s][i])));
   sets[0][0].moves = ['Feather Dance'];
   sets[0][0].boxes.standIns = [];
-  const { built } = await searchReplay({ ...game, sets, known: [false, false], maxTrials: 7 });
-  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  for (const known of [false, true]) {
+    // When the preceding user is known, only the stopped one can slow down.
+    if (known) sets[0][0].evs = { hp: 252, spe: 252 };
+    const { built } = await searchReplay({ ...game, sets, known: [false, known], maxTrials: 7 });
+    assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  }
 };
