@@ -25,9 +25,9 @@ export default async ({ played }) => {
   const [set] = game.sets[1];
   const stats = Object.keys(transfer), kn = r.knowledge.get(target.id);
   const pinned = evKnowledge(trainingFor(game.formatid));
-  // Restrict the pin to a small product where the transfer pairs
-  // are always compatible. Check every assignment and the union.
-  const inputs = stats.map(s => s === 'hp' ? [29, 30, 31] : [29, 31]);
+  // Both IVs can each occur on a transfer and still fail together.
+  // Check every assignment and the count after intersecting a pin.
+  const inputs = stats.map(s => s === 'hp' ? [29, 30, 31] : [27, 29, 31]);
   let kept = 0, tried = 0;
   function check(ivs, j) {
     if (j < inputs.length) {

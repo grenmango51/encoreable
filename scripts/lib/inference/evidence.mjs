@@ -16587,11 +16587,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       || liveSlots().length) {
       return eatSingle.call(this, eventid, effect, effectState, target, source, ...rest);
     }
-    if (rec.unpinned) {
+    if (rec.unpinned && !ev) {
       rec.needsNaturePass = true;
       return eatSingle.call(this, eventid, effect, effectState, target, source, ...rest);
     }
-    const candNat = rec.kn.nature;
+    const candNat = ev ? target.set.nature : rec.kn.nature;
     if (!candNat) return eatSingle.call(this, eventid, effect, effectState, target, source, ...rest);
     readNature(rec, NATURE_ITSELF);
     const targetIdent = String(target);
@@ -16623,7 +16623,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const dryPair = independent(() => {
       const cand = dryEat(candNat);
       const own = candNat === ownNat ? cand : dryEat(ownNat);
-      return { cand, own };
+      // EVs share one pass across natures. Only use an absent
+      // announcement: a later secondary can also start confusion.
+      const refused = new Set();
+      if (ev && !hiddenTaint && !own.confused && !own.thrown && prefix.verifiedAll) {
+        for (const nature of rec.kn.natures.keys()) {
+          const answer = nature === ownNat ? own : dryEat(nature);
+          if (!answer.thrown && answer.confused) refused.add(nature);
+        }
+      }
+      return { cand, own, refused };
     }, null);
     const from = battle.log.length;
     const out = eatSingle.call(this, eventid, effect, effectState, target, source, ...rest);
@@ -16649,6 +16658,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         wantConf = true;
         atCut = true;
       }
+    }
+    if (ev) {
+      if (!dryPair.refused.size || wantConf !== false || atCut || !nextAfter || isTargetConf(nextAfter.line) ||
+          !realLines.some(l => l.startsWith(`|-heal|${targetIdent}|`) && l.endsWith(`|[from] item: ${effect.name}`))) return out;
+      // The reaction rules out every HP input of the same nature.
+      const masks = rec.natureSupport ||= new Map();
+      for (const nature of rec.kn.natures.keys()) {
+        if (!masks.has(nature)) masks.set(nature, {});
+        const hp = masks.get(nature).hp ||= new Uint8Array(SPAN).fill(1);
+        if (dryPair.refused.has(nature)) hp.fill(0);
+      }
+      return out;
     }
     if (wantConf !== null && dryPair.cand.confused !== wantConf) {
       noTrace('berry confusion');

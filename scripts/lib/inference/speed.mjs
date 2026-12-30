@@ -115,7 +115,7 @@ export function attachSpeed(battle, {
   unmaskedAfter, frames, passKey = '', couldBeDisguised,
   // Items and abilities a closed sheet never showed (`evidence.mjs`): each
   // speed and priority is read under every one that bears on it.
-  hidden = null, speedInputs = null, sideSlots = false, speedCache = null, checkRow = fn => fn(),
+  hidden = null, speedInputs = null, originalAbilities = false, sideSlots = false, speedCache = null, checkRow = fn => fn(),
 }) {
   const byId = new Map(recs.map(rec => [rec.id, rec]));
   const sorts = [];
@@ -1642,24 +1642,36 @@ export function attachSpeed(battle, {
         // priority table we need a tie even at the favourable extremes.
         const read = speeds.get(rec);
         const { ability, held } = read || {};
+        let innate;
         const priorityRows = actor?.moves?.ability;
         const best = fast ? read?.hi || read : read?.lo || read;
         if (priorityRows && priorityRows.id === actor.action.move.id && best?.owner === rec.id &&
             (!ability || ability.state === priorityRows.state)) {
           // A priority effect need not change Speed. Give an
           // unobserved ability the most favourable Speed at this sort.
-          remember(ability || { ...priorityRows, groups: new Map([['', [best]]]) }, priorityRows);
-        } else if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) remember(ability);
+          innate = remember(ability || { ...priorityRows, groups: new Map([['', [best]]]) }, priorityRows);
+        } else if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) innate = remember(ability);
         const queue = actor?.moves?.held;
-        if (!held || actor && (!queue || queue.id !== actor.action.move.id || queue.state !== held.state)) return;
-        return remember(held, queue);
+        const item = held && (!actor || queue && queue.id === actor.action.move.id && queue.state === held.state)
+          ? remember(held, queue) : null;
+        return { item, ability: innate, priority, bound };
       };
-      const a = keep(X, Y, true, u, pv), b = keep(Y, X, false, v, pu);
-      if (X.kn.known || Y.kn.known || !(a || b)) return;
-      const key = [X.id, Y.id].sort().join();
-      if (!pairedOrders.has(key)) pairedOrders.set(key, []);
-      const pair = [a || { rec: X, fast: true, other: b }, b || { rec: Y, fast: false, other: a }];
-      pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
+      const left = keep(X, Y, true, u, pv), right = keep(Y, X, false, v, pu);
+      if (X.kn.known || Y.kn.known) return;
+      // Use the same two stored Speeds throughout. Each pass holds
+      // one kind of equipment fixed and leaves the other free.
+      const add = kind => {
+        const a = left?.[kind], b = right?.[kind];
+        const key = kind + ':' + [X.id, Y.id].sort().join();
+        if (!pairedOrders.has(key)) pairedOrders.set(key, []);
+        const pair = [a || { rec: X, fast: true, other: right }, b || { rec: Y, fast: false, other: left }];
+        pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
+      };
+      if (left?.item || right?.item) add('item');
+      if (originalAbilities && (left?.ability || right?.ability)) add('ability');
+      // Even fixed equipment can leave gaps between attainable
+      // Speeds. Comparing only the two extremes misses those gaps.
+      if (left && right && !left.item && !right.item && !left.ability && !right.ability) add('plain');
     };
     const pushPairRule = ({ u, v, S }) => {
       if (priorityUnknown(u, S) || priorityUnknown(v, S)) return;
@@ -2079,6 +2091,15 @@ export function attachSpeed(battle, {
     // stays at the independent bounds already read.
     const cells = pairs.length * pairs[0][0].rec.flat.spe.length * pairs[0][1].rec.flat.spe.length;
     if (cells > budget) return;
+    // Repeated turns often ask exactly the same question. Number the
+    // simulator rows once so we can compare both whole item profiles
+    // and individual orders without comparing tables again.
+    const rowsByValue = new Map();
+    const rowId = ({ p, table }) => {
+      const key = p + ':' + table.join();
+      if (!rowsByValue.has(key)) rowsByValue.set(key, rowsByValue.size);
+      return rowsByValue.get(key);
+    };
     const profiles = side => {
       const orders = pairs.map(pair => pair[side]), { rec } = orders[0];
       const read = orders.filter(o => o.speed);
@@ -2098,20 +2119,29 @@ export function attachSpeed(battle, {
           return { p: best(...ps), table: Float64Array.from(rows[0].table, (_, i) => best(...rows.map(r => r.table[i]))) };
         });
         if (profile.some(row => !row || row.table.length !== rec.flat.spe.length)) return;
-        const key = allowed.join('') + '|' + profile.map(({ p, table }) => p + ':' + table.join()).join('|');
-        if (!classes.has(key)) classes.set(key, { profile, allowed, supported: new Uint8Array(allowed.length) });
+        const rows = profile.map(rowId);
+        const key = allowed.join('') + '|' + rows.join();
+        if (!classes.has(key)) classes.set(key, { profile, rows, allowed, supported: new Uint8Array(allowed.length) });
         byItem.set(id, classes.get(key));
       }
       return { rec, held, domain, byItem, classes: [...classes.values()], live: new Uint8Array(rec.flat.spe.length) };
     };
     const a = profiles(0), b = profiles(1);
     if (!a || !b) return;
-    const cost = cells * a.classes.length * b.classes.length;
+    // An order must agree in direction, priority and every Speed
+    // for every class on both sides before it can stand for another.
+    const classes = [...a.classes, ...b.classes], orders = new Map();
+    for (const [k, [first]] of pairs.entries()) {
+      const key = first.fast + ':' + classes.map(c => c.rows[k]).join();
+      if (!orders.has(key)) orders.set(key, k);
+    }
+    const cost = orders.size * a.live.length * b.live.length * a.classes.length * b.classes.length;
     if (cost > budget) return;
     for (const left of a.classes) for (const right of b.classes) {
       const checks = [];
       let possible = true;
-      for (const [k, [first]] of pairs.entries()) {
+      for (const k of orders.values()) {
+        const [first] = pairs[k];
         const [x, y] = [left.profile[k], right.profile[k]];
         const [fast, slow] = first.fast ? [x, y] : [y, x];
         if (fast.p < slow.p) { possible = false; break; }
@@ -2141,7 +2171,7 @@ export function attachSpeed(battle, {
         domain.byItem.set(id, supported);
         changed = true;
       }
-      if (changed) for (const item of held.ids) {
+      if (changed && held.kind !== 'ability') for (const item of held.ids) {
         const profile = byItem.get(domain.classOf(item));
         if (!profile || profile.supported.some(Boolean)) continue;
         if (!refused.has(rec.id)) refused.set(rec.id, new Set());
@@ -2202,7 +2232,7 @@ export function attachSpeed(battle, {
       const lost = new Set(speed.ids.filter(id => impossible.has(classOf(id))));
       if (!supported.some(Boolean) || lost.has(speed.actual)) continue;
       if (speed.kind === 'ability') {
-        keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)), 'ability');
+        if (originalAbilities) domains.set(speed.state, { byItem, classOf, rec, speed });
         continue;
       }
       if (lost.size) {
@@ -2235,7 +2265,7 @@ export function attachSpeed(battle, {
       if (retry) remaining -= cost || 0;
     }
     for (const { rec, speed, byItem, classOf } of domains.values()) {
-      keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)));
+      keepHeld?.(rec, speed.ids, id => byItem.get(classOf(id)), speed.kind);
     }
     // `rec.kn.natures` is immutable during applySpeed; cache each Pokemon's
     // live nature list and per-table speed extrema across all rules.

@@ -10,6 +10,11 @@ export default async ({ played, readOff, searchReplay }) => {
   assert(game.observed.includes('|-boost|p1a: Kartana|spe|1'));
   const sets = [readOff(game)[0], game.sets[1]];
   Object.assign(sets[0][0], { nature: '', item: 'Choice Scarf', evs: { atk: 252, hp: 252, spe: 0 } });
-  const { built } = await searchReplay({ ...game, sets, known: [false, true], maxTrials: 6 });
-  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  // A prior order can have spent the Speed IV too. The new
+  // spread must recover it and give up the guessed item.
+  for (const spe of [31, 0]) {
+    sets[0][0].ivs = { ...sets[0][0].ivs, spe };
+    const { built } = await searchReplay({ ...game, sets, known: [false, true], maxTrials: 6 });
+    assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+  }
 };

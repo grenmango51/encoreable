@@ -8,12 +8,15 @@ const { TeamValidator } = createRequire(import.meta.url)('pokemon-showdown');
 
 export default async ({ played }) => {
   // Identical IVs need not have the same possible origins on
-  // different ladders. The second forme also has its own sources.
+  // different ladders. Regional formes can have their own sources,
+  // and a changed forme can inherit a transfer from its base.
   const readings = [];
   for (const [format, species, ability] of [
     ['gen9ou', 'Articuno', 'Pressure'],
     ['gen9nationaldex', 'Articuno', 'Pressure'],
     ['gen9nationaldex', 'Articuno-Galar', 'Competitive'],
+    ['gen9ou', 'Landorus-Therian', 'Intimidate'],
+    ['gen9nationaldex', 'Landorus-Therian', 'Intimidate'],
   ]) {
     const play = ivs => played(format, [
       [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }],
@@ -34,5 +37,5 @@ export default async ({ played }) => {
       if (n === 30) readings.push(kept);
     }
   }
-  assert.deepEqual(readings, [false, true, false]);
+  assert.deepEqual(readings, [false, true, false, false, true]);
 };
