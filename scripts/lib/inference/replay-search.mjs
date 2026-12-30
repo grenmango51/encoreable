@@ -2172,7 +2172,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         // Equal displays can put a donor far from its guessed maximum.
         // Start at the far end if it was a later step that disagreed.
         const near = !failed && field.first || all;
-        patches = slot === end.slot ? near.slice(0, 12) : end.step ? near.toReversed() : near;
+        patches = slot === end.slot && !end.meets ? near.slice(0, 12) : end.step ? near.toReversed() : near;
       } else if (failed) {
         const fitting = moreDonors && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
@@ -5430,6 +5430,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         for (const name of pair?.times.keys() || []) {
           const slot = shownBy(name);
           if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
+        }
+        if (pair && !done() && (await hitsOf(best, diff)).lines.at(-1)?.meets) {
+          await solveHits(best, [[true, true], [true, false]]);
+          if (further() || done()) return true;
         }
       }
       // A later recovery can separate maxima that agreed on

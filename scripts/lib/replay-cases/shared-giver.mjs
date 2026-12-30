@@ -18,10 +18,10 @@ export default async ({ played, searchReplay }) => {
   const result = await searchReplay({ ...game, known, maxTrials: 46 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 
-  // The earlier hit is now the first disagreement. Both displays
-  // following the shared change have to fit the same two maxima.
-  for (const [channel, other, seed] of [[2, 14, 1000], [0, 20, 1064]]) {
-    const next = play(5, other, channel, '1,2,3,' + seed);
+  // The first disagreement can be on the shared display itself,
+  // or on the fixed hit that follows. The same two maxima must fit both.
+  for (const [channel, hp, other, seed] of [[2, 27, 16, 1002], [2, 5, 14, 1000], [0, 5, 20, 1064]]) {
+    const next = play(hp, other, channel, '1,2,3,' + seed);
     for (const set of next.sets[0]) Object.assign(set, { level: 100, ivs: {} });
     if (!channel) for (const set of next.sets[1]) set.level = 100;
     const { built } = await searchReplay({ ...next, known: [false, channel === 2], maxTrials: 46 });
