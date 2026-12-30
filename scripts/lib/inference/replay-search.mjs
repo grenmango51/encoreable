@@ -3399,6 +3399,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const plan = trialPlan.plain?.plans[d.turn];
       const replaced = (who, move) => plan?.order.some(a => a.kind === 'cant' && !a.chosen &&
         a.side === identSide(who) && a.slot === identSlot(who) && a.tried === toID(move));
+      // When both choices were stopped, first try restoring their
+      // relative order without changing a move that did run.
+      const first = actors[0];
+      if (base === best && first && !first.pinned && first.items.length &&
+          lines.every(l => l[1] === 'cant' && !l[4])) {
+        for (const [, item] of paceChanges(first, 1, base.sets)) {
+          const trial = !done() && await test(replace(base.sets, first, { item }), base);
+          if (!trial) continue;
+          if (better(trial.score, next.score)) next = trial;
+          if (!further()) await placed({ trial, moved: [`${first.side}:${first.i}:item`] });
+          if (further()) return true;
+        }
+      }
       // A late hidden move can be the only way to get past a
       // previous action. Speeding that action up lets an ordinary
       // move land between it and the actor that went ahead here.
