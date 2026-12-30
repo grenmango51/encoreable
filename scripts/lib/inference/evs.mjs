@@ -3072,9 +3072,7 @@ function intersectHits(kn, rec) {
 
 // A current-generation species with no earlier evolution, transfer
 // or other move source can require an event even with no moves known.
-// Ask the validator about each IV separately on every such event.
-// A union per stat deliberately allows mixes of different events.
-function eventInputs(validator, set) {
+function eventInputs(validator, set, date) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
   if (species.gen !== dex.gen || species.prevo || species.battleOnly) return;
@@ -3087,19 +3085,32 @@ function eventInputs(validator, set) {
   }
   // Use the most permissive level, no claimed Hidden Power type
   // and a fresh set for each call. validateEvent may fill fields.
+  const accepts = (event, ivs) => !validator.validateEvent({
+    species: species.name, ability: species.abilities[0], moves: [], ivs,
+    gender: event.gender, shiny: event.shiny === true, level: 100,
+  }, validator.allSources(species), event, data.species);
+  if (!data.eventData.length || data.eventData.some(e => e.generation !== dex.gen)) return;
+  // Without a fixed IV table the pinned validator distinguishes
+  // only maximal and nonmaximal IVs. Ask about every such pattern
+  // on every possible event. The last of these tables appeared in
+  // Showdown's DLC 1 event data (021f17973). Leave earlier logs open.
+  if (date >= Date.UTC(2023, 8, 21, 19, 5, 57) &&
+      data.eventData.every(e => !e.ivs && e.perfectIVs && accepts(e, statsWith(() => 31)))) {
+    const ivClasses = sequence(1 << STAT_IDS.length).filter(n =>
+      data.eventData.some(e => accepts(e, statsWith((s, j) => n & bit(j) ? 31 : 0))));
+    if (ivClasses.length < 1 << STAT_IDS.length) return { ivClasses };
+    return;
+  }
+  // With fixed tables a union per stat deliberately allows mixes of
+  // different events.
   const masks = statsWith(() => 0);
   for (const event of data.eventData) {
-    if (event.generation !== dex.gen || !STAT_IDS.every(s => valid(event.ivs?.[s], 31))) return;
-    const accepts = ivs => !validator.validateEvent({
-      species: species.name, ability: species.abilities[0], moves: [], ivs,
-      gender: event.gender, shiny: event.shiny === true, level: 100,
-    }, validator.allSources(species), event, data.species);
-    if (!accepts({ ...event.ivs })) return;
+    if (!STAT_IDS.every(s => valid(event.ivs?.[s], 31)) || !accepts(event, { ...event.ivs })) return;
     for (const s of STAT_IDS) {
-      for (let iv = 0; iv <= 31; iv++) if (accepts({ ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
+      for (let iv = 0; iv <= 31; iv++) if (accepts(event, { ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
     }
   }
-  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return masks;
+  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return { masks };
 }
 
 // With no claimed move or type, the pinned Gen 9 validateStats
@@ -3109,7 +3120,10 @@ function eventInputs(validator, set) {
 function originClasses(validator, name) {
   const { dex } = validator;
   const species = dex.species.get(name);
-  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.battleOnly ||
+  // A format that admits past species still asks its own validator
+  // about their ordinary origins and their transfers separately.
+  const past = species.isNonstandard === 'Past' && validator.ruleTable.has('+tag:past');
+  if (!validator.ruleTable.isBanned('nonexistent') || (species.isNonstandard && !past) || species.battleOnly ||
       species.requiredItem || species.requiredItems || species.requiredAbility) return;
   // Use the source generations of the format itself. Its validator
   // can allow earlier origins for the same species in National Dex.
@@ -3161,6 +3175,31 @@ function transferLinks(transfer, masks) {
 }
 
 const ORIGIN_PROFILES = 320;
+
+// A wide reading cannot afford one product per distinct set of
+// partners. Group the nonmaximal IVs, giving each the union of the
+// answers for its group. The ordinary origins keep their own masks.
+// Choose the finest partition that fits the existing profile budget.
+function fitTransferLinks(joint, profiles, transfer) {
+  if (profiles.length > ORIGIN_PROFILES) return;
+  const links = transferLinks(transfer, joint.ivTransfer);
+  if (!links.length || profiles.length <= 24) return links;
+  const budget = ORIGIN_PROFILES * ivProducts(joint).length;
+  for (let size = 1; size < 32; size *= 2) {
+    const groups = links.map(([i, j, support]) => {
+      if (size === 1) return [i, j, support];
+      const values = sequence(31).filter(n => joint.ivTransfer[i] & bit(n));
+      const wider = support.slice();
+      for (let k = 0; k < values.length; k += size) {
+        const part = values.slice(k, k + size);
+        const union = part.reduce((mask, n) => mask | support[n], 0) >>> 0;
+        for (const n of part) wider[n] = union;
+      }
+      return [i, j, wider];
+    });
+    if (ivProducts({ ...joint, ivTransferLinks: groups }).length * profiles.length <= budget) return groups;
+  }
+}
 
 // On a wide reading, forget one IV at a time in the ordinary
 // sources. Either value of that flag is then allowed for every
@@ -3302,9 +3341,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       if (kn.known || !seen.has(id) || set.boxes?.species === 'assumed') continue;
       const preview = '|poke|' + side + '|';
       if (!observed.some(l => l.startsWith(preview) && toID(l.slice(preview.length).split(/[,|]/)[0]) === toID(used.species))) continue;
-      const masks = eventInputs(validator, used);
+      const event = eventInputs(validator, used, date);
+      const masks = event?.masks;
       if (!masks) {
-        const classes = originClasses(validator, used.species);
+        const classes = originClasses(validator, used.species) || event;
         if (classes) patterns.set(rec, classes);
         continue;
       }
@@ -3385,7 +3425,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const profiles = (multiple || transfer) && profilesOf({ ...kn, axes });
     const joint = { ...kn, axes, ...classes, ivClassMask: bit(kn.ivCap) };
     if (multiple && profiles.length > ORIGIN_PROFILES && !fitOrigins(joint, profiles)) continue;
-    if (transfer && profiles.length <= 24) joint.ivTransferLinks = transferLinks(transfer, joint.ivTransfer);
+    if (transfer) joint.ivTransferLinks = fitTransferLinks(joint, profiles, transfer);
     if (!acceptsEVs(joint, ...packedSpread(used))) continue;
     const before = lastSummary(kn, summaries);
     Object.assign(kn, joint);
