@@ -2045,11 +2045,11 @@ function connectedHistory(read, diff) {
     if (line.who === who) involved.add(link(line).who);
     if (link(line).who === who) involved.add(line.who);
   }
-  // A later residual or a heal that should have reached full HP
-  // can distinguish earlier rolls even without another holder.
+  // A later residual can distinguish two stat values that gave
+  // the same displayed recovery, or two rolls before a full heal.
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
-  const residual = later || end.step && end.kind === '-heal' && end.now < end.max &&
-    end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|')));
+  const residual = later || end.step && (!!end.last?.gains?.read ||
+    end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Two hits on the same target can share their damage stats but
   // only one reads Speed for power. Keep both in the same fit.
   const mixed = read.lines.some(l => l.who === end.who && l.hit?.pace) &&
@@ -2091,6 +2091,7 @@ function linkedHistory(read, moreDonors, diff) {
   if (partner) add(partner);
   for (const who of involved) add(history.find(line => line.who === who) || {});
   const reads = line => {
+    if (line.gains?.read) return [line.gains.read];
     const hit = line.cover || line.hit;
     return mixed && hit?.pace ? [...hit.reads, ...hit.pace.values()] : hit?.reads || [];
   };
