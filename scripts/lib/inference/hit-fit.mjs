@@ -143,9 +143,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (!bits.length && current && !current.steps) current.cuts.push(amount);
         return trunc(amount, ...bits);
       };
+      let offered;
       b.modify = function (value, ...by) {
         const made = modify.call(this, value, ...by);
         const apply = x => modify.call({ trunc }, x, ...by);
+        // A callback can modify its target's maximum just before it
+        // asks for a heal. Keep Showdown's rounding for other maxima.
+        offered = !current && this.event?.target?.maxhp === value ?
+          { event: this.event, at: this.log.length, made, apply } : null;
         // How effective a move is passes through here as well, by a factor of one.
         if (current?.steps && apply(4096) !== 4096) current.steps.push({ value, made, apply, rolled: current.roll !== undefined });
         // The same for the two stats themselves, the attacking one first.
@@ -308,6 +313,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
           portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
           clamped = null;
+          if (by === 'heal' && portion && offered && offered.event === this.event && target === this.event.target &&
+              offered.at === this.log.length && offered.made === amount) portion.offer = offered.apply;
+          offered = null;
           // Some give back a share of all that a move dealt, here with a single hit (Shell Bell).
           const { totalDamage } = this.activeMove || {}, dealt = totalDamage > 0 && amount > 0 ? hits.filter(x => x.used === this.activeMove && !x.behind) : [];
           if (portion && by === 'heal' && dealt.length === 1 && dealt[0].source === target && Object.values(this.effect || {}).some(fn => typeof fn === 'function' && /\.totalDamage\b/.test(String(fn)))) {
@@ -508,7 +516,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // and rounding of the simulator's move effect on each recipient.
         const fraction = heal?.fraction;
         const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
-        const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? undefined : portions.get(line.at - 1);
+        const portion = portions.get(line.at - 1);
+        const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? portion?.offer : portion;
         line.stay.steps.push(stepOf(max, clipped ? heal.amount : line.now - last.now, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
@@ -1094,9 +1103,9 @@ function shareStep(max, by, exact, near = false) {
 }
 
 // The same where something made more of that share once it was cut.
-function raisedStep(raised, max, by, ...rest) {
-  if (!raised) return shareStep(max, by, ...rest);
-  const step = shareStep(max, raised.value, ...rest);
+function raisedStep(raised, max, by, exact, near) {
+  const step = typeof exact === 'function' ? exact : shareStep(max, raised?.value ?? by, exact, near);
+  if (!raised) return step;
   return other => {
     const cut = step(other);
     return Array.isArray(cut) ? cut.map(raised.apply) : raised.apply(cut);
