@@ -93,7 +93,19 @@ export default async ({ played, searchReplay }) => {
   switched.sets[1][0].evs.atk = 252;
   switched.sets[0][1].boxes = {};
   switched.pin = { id: 'p1:1', evs: switched.sets[0][1].evs };
+  // An unboosted hit and its recoil already agree. After the
+  // recovery and boost, matching both hits takes an edit on each side.
+  const boosted = played('gen3ou', [
+    [{ species: 'Celebi', ability: 'Natural Cure', item: 'Leftovers', nature: 'Careful', moves: ['Calm Mind', 'Recover'] }],
+    [{ species: 'Machamp', gender: 'M', ability: 'Guts', nature: 'Careful', ivs: { atk: 30 },
+      moves: ['Double-Edge', 'Bulk Up', 'Scary Face'] }],
+  ], ['move 1', 'move 3'], [...Array(13).fill(['move 1', 'move 3']), ['move 1', 'move 1'],
+    ['move 2', 'move 2'], ['move 1', 'move 1']], -1, '1,792,24,24');
+  for (const set of boosted.sets.flat()) set.level = 100;
+  boosted.sets[0][0].ivs = { def: 30 };
+  boosted.sets[1][0].ivs = { atk: 31 };
   for (const [game, line, limit, turn = 17] of [
+    [boosted, /-damage\|p1a: Celebi\|243\/404/, 3],
     [healed, /-damage\|p1a: Skarmory/, 4], [later, /-heal\|p1a: Celebi\|87\/100/, 3],
     [exact, /-damage\|p1a: Espeon\|213\/334/, 3],
     [switched, /-damage\|p1a: Espeon\|217\/334/, 3, 18],
