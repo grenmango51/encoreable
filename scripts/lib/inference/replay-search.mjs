@@ -1541,7 +1541,7 @@ function missedHit({ built }, diff, turns, slots) {
   // A Substitute can take the hit without any HP line. In that case
   // the last printed loss could even be the recoil user's own.
   const covered = recoil && /^\|-activate\|[^|]+\|Substitute\|\[damage\]$/.test(seen[0]);
-  const dealt = (covered ? seen[0] : seen.find(line => line.startsWith('|-damage|')))?.split('|');
+  const dealt = (covered ? seen[0] : recoil ? beforeRecoil(diff, turns) : seen.find(line => line.startsWith('|-damage|')))?.split('|');
   // A drain or a recoil off a knockout is a share of the HP that was left, not
   // of the hit.
   if ((recoil || drain && dealt?.[2] === drain) && /^0 fnt/.test(dealt?.[3])) return;
@@ -1645,9 +1645,20 @@ function substituteMaker(diff, turns, who) {
   }
 }
 
+// A hit on contact can take HP from the user before the recoil
+// of the original hit is announced. Stay within that move.
+function beforeRecoil(diff, turns) {
+  const who = diff.expected.split('|')[2], lines = turns[diff.turn];
+  for (let i = diff.index - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.startsWith('|move|')) break;
+    if (line.startsWith('|-damage|') && !line.startsWith(`|-damage|${who}|`)) return line;
+  }
+}
+
 // Whom the recoil of a knockout goes by: it is a share of the HP that one had left.
 function felled(diff, turns) {
-  const last = tagsOf(diff.expected).from === 'Recoil' && turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|-damage|'))?.split('|');
+  const last = tagsOf(diff.expected).from === 'Recoil' && beforeRecoil(diff, turns)?.split('|');
   return last && /^0 fnt/.test(last[3]) ? last[2] : undefined;
 }
 
@@ -2858,7 +2869,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const prior = difference(trial);
           // Recoil loses its optional [of] tag in the public protocol.
           if (prior.turn < diff.turn && tagsOf(prior.expected || '').from === 'Recoil' &&
-              turns[prior.turn]?.[prior.index - 1]?.startsWith('|-damage|' + want[2] + '|')) {
+              beforeRecoil(prior, turns)?.startsWith('|-damage|' + want[2] + '|')) {
             const holder = prior.expected.split('|')[2];
             const turn = turns.slice(0, prior.turn).findLastIndex(lines => lines.some(line =>
               line.startsWith(`|-damage|${holder}|`) && tagsOf(line).from === 'Recoil'));
