@@ -1783,6 +1783,10 @@ export function learnShares(shares, log, dex) {
     // one remaining HP can print as different percentages.
     const held = hp === 1 && heldBefore(log, i);
     if (held) shares.set(log[i - held], hp);
+    // A hit absorbed by the announced effect can still print a damage line.
+    if (hp && hp === was && p[1] === '-damage' && log[i - 1]?.startsWith('|-activate|' + p[2] + '|')) {
+      shares.set(log[i - 1], 0);
+    }
     const cause = shareName(line, acted, dex), times = count(p, cause), name = max && was && hp !== max && cause;
     if (!name) continue;
     const lost = Math.abs(hp - was);
@@ -1837,7 +1841,7 @@ function usualMaxima(log) {
 export function unshownBy(formatid, set, shares, slot, turns) {
   const battle = new Battle({ formatid });
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const shown = [], names = [], times = [], gifts = [], survived = [], tokens = new Map(), count = countCauses();
+  const shown = [], names = [], times = [], gifts = [], afterEffect = [], tokens = new Map(), count = countCauses();
   let acted, before;
   for (const line of turns.flat()) {
     const p = line.split('|');
@@ -1845,7 +1849,7 @@ export function unshownBy(formatid, set, shares, slot, turns) {
     if (p[1] === '-status') count(p);
     if (about(p)) {
       const left = shares.get(before);
-      survived.push(left && p[1] === '-damage' && before.split('|')[2] === p[2] && left);
+      afterEffect.push(left !== undefined && p[1] === '-damage' && before.split('|')[2] === p[2] && left);
       shown.push(line);
       names.push(shareName(line, acted, battle.dex));
       times.push(count(p, names.at(-1)));
@@ -1892,11 +1896,11 @@ export function unshownBy(formatid, set, shares, slot, turns) {
       let all = displays.get(token) || [];
       // Carry the HP this trial's survival effect left into the next
       // recovery. A percentage can cover several starting values.
-      if (survived[i] && all.length) {
-        if (all.includes(survived[i])) all = [survived[i]];
+      if (afterEffect[i] && all.length) {
+        if (all.includes(afterEffect[i])) all = [afterEffect[i]];
         else wrong++;
       }
-      if (/^(switch|drag|replace)$/.test(p[1]) && token === last) continue;
+      if (token === last && (afterEffect[i] === 0 || /^(switch|drag|replace)$/.test(p[1]))) continue;
       hidden = all;
       // Below a hundred HP some percentages are never shown at all.
       if (!all.length && parseFloat(token) > 0) wrong++;
