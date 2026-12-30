@@ -345,13 +345,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const rememberHeal = (amount, reversed = false, source) => {
           const boost = raised?.made === amount ? raised : null;
           const by = !current && read?.move === b.activeMove && read?.value === (boost?.value ?? amount) ? read : null;
-          if (!reversed || by) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt, reversed, source });
+          // A TryHeal callback can turn a transfer into damage. Its
+          // source still supplies the amount, even on a knockout.
+          if (!reversed || by || source?.side) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt,
+            reversed, source: source?.side && `${source.side.id} ${source.name}` });
           raised = null;
         };
         mon.damage = function (...args) {
           if (b.event?.id === 'TryHeal' && b.event.target === this) {
             if (b.event.effect?.id === 'drain') reversedDrains.add(b.log.length);
-            else if (b.activeMove && b.event.effect?.id === b.activeMove.id) rememberHeal(args[0], true);
+            else if (!b.activeMove || b.event.effect?.id === b.activeMove.id) rememberHeal(args[0], true, b.event.source);
           }
           if (args[0] >= this.hp) lethal.set(b.log.length, args[0]);
           portions.set(b.log.length, portion);
@@ -360,7 +363,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.heal = function (amount, ...args) {
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
           const [source, effect] = args;
-          rememberHeal(amount, false, source?.side && `${source.side.id} ${source.name}`);
+          rememberHeal(amount, false, source);
           if (effect?.heal && effect === b.activeMove) healed.get(b.log.length).fraction = effect.heal;
           return heal.call(this, amount, ...args);
         };
@@ -473,7 +476,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A silent heal can instead belong to the holder leaving
       // the field after another Pokemon took contact damage.
       const from = lines[i - 1];
-      const gift = from?.kind === '-damage' && heal?.source === from.who && line.kind === '-heal' && /\|\[silent\]/.test(log[line.at]) &&
+      const gift = from?.kind === '-damage' && heal?.source === from.who &&
+        (heal.reversed ? line.kind === '-damage' : line.kind === '-heal' && /\|\[silent\]/.test(log[line.at])) &&
         String(/\[of\] (p[12])[a-d]: ([^|]+)/.exec(log[from.at])?.slice(1).join(' ')) === line.who;
       // When the preceding loss used the last HP, the following
       // gain can be that amount instead of a share of either maximum.
@@ -585,7 +589,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const [mon, slot] = [...owners].find(([mon]) => `${mon.side.id} ${mon.name}` === line.gift.who) || [];
         const by = stepOf(line.gift.max, line.now - last.now);
         const room = !mon || slot.pinned || slot.max ? 0 : Math.ceil(0.63 * mon.level);
-        line.stay.steps[line.step - 1] = () => (room ? [by(Math.max(1, line.gift.max - room)), by(line.gift.max + room)] : line.now - last.now);
+        line.stay.steps[line.step - 1] = () => {
+          if (!room) return line.now - last.now;
+          const low = by(Math.max(1, line.gift.max - room)), high = by(line.gift.max + room);
+          return line.healed?.reversed ? [-Math.abs(high), -Math.abs(low)] : [low, high];
+        };
       }
       const cut = apart || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
@@ -765,7 +773,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const between = changeRange(gained), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
         const step = gift.amounts || raisedStep(healed?.raised, given, dealt, gift.at && portions.get(gift.at - 1));
-        if (gift.at && gained) entry.transfer = step;
+        if (gift.at) entry.transfer = gained ? step : max => -step(max);
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained,
           given: { slot: holders.get(gift.who), value: given }, top: dealt, low: 1,
           takes: [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
