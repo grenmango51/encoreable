@@ -3803,10 +3803,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // another move of its priority even if the set already shows it.
       const refused = line[1] === 'cant' && line[4];
       const has = set.moves.filter(m => m !== refused).map(m => places(m).join()), known = set.moves.flatMap(places);
-      // A guess can also be what put its place on an earlier turn right, and
-      // stays: one of each priority, including the ability's change.
-      const kept = [...required, ...optional].filter((m, k, all) => k < required.length ||
-        !all.slice(0, k).some(x => places(x).join() === places(m).join())).slice(0, 3);
+      // A condition can stop a guess but let a revealed move of
+      // the same priority run. Keep one guess per priority for
+      // earlier turns, even if a revealed move also has that place.
+      const kept = [...required, ...optional.filter((m, k) =>
+        !optional.slice(0, k).some(x => places(x).join() === places(m).join()))].slice(0, 3);
       const kinds = new Map();
       for (const id of set.boxes && required.length < 4 ? replayMovePool(validator.dex, formatid, validator.dex.species.get(set.species).id) : []) {
         const move = validator.dex.moves.get(id), at = places(id), key = `${at} ${move.category === 'Status'}`;
@@ -5645,6 +5646,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
       const direct = want[1] === '-damage' && !tagsOf(diff.expected).from;
+      // Earlier targets can already require this much power. If
+      // the next one spent its bulk on Speed to beat the attacker,
+      // try slowing the attacker and refit the hits together.
+      if (direct && turns[diff.turn][diff.index - 1]?.startsWith('|-damage|') && parseFloat(want[3]) > parseFloat(got[3])) {
+        const read = await hitsOf(best, diff);
+        const hit = read.hits.find(h => h.key === `${diff.turn}|${diff.index}`), user = hit?.raises?.slot, target = hit?.target;
+        if (user?.items.length && !user.pinned && target && !target.pinned && best.sets[target.s][target.i].evs.spe &&
+            read.paces.some(p => p.fast.slot === target && p.slow.slot === user)) {
+          for (const [, item] of paceChanges(user, -1, best.sets)) {
+            if (done() || await refitHeld([user], item, { steps: 6000 })) return true;
+          }
+        }
+      }
       const component = direct ? null : connectedHistory(await hitsOf(best, diff));
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
