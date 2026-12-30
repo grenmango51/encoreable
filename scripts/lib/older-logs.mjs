@@ -1171,7 +1171,17 @@ export function delayedOrder(header, lines) {
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
   const singles = header.includes('|gametype|singles');
   const grouped = stamp * 1000 >= SLOT_ORDER;
-  if (!(stamp > 0) || grouped && (heals || !singles || stamp * 1000 >= STIRRED)) return;
+  const immediate = !heals && stamp * 1000 < Date.UTC(2025, 4, 15, 18, 39, 46);
+  if (!(stamp > 0) || grouped && (heals || !singles && !immediate || stamp * 1000 >= STIRRED)) return;
+  // Before 3db46c58e a cure or ejection could interrupt the move
+  // while a copy waited. Today both wait for AfterMove. Only trade
+  // adjacent items, each with all its own announcements.
+  function boostItem(i) {
+    const [, who, item] = usedOnBoost(lines[i]) || [];
+    if (!who || !Dex.items.get(item).onAnyAfterMove) return;
+    const use = WAITING.find(use => use.item === item);
+    if (use) return { who, item, end: from(lines, i + 1, line => use.then(line, who)) };
+  }
   function afterFaint(i, who) {
     if (lines[i] !== `|faint|${who}`) return i;
     const [, kind, holder, name, tag] = lines[i + 1]?.split('|') || [];
@@ -1197,6 +1207,14 @@ export function delayedOrder(header, lines) {
   const pairs = [];
   let hitEnd;
   for (let i = 0; i < lines.length; i++) {
+    if (immediate && lines[i].startsWith('|-enditem|')) {
+      const a = boostItem(i), b = a && boostItem(a.end);
+      if (b && a.who !== b.who && a.item !== b.item && lines.slice(0, i).findLast(l => OVER.test(l))?.startsWith('|move|')) {
+        pairs.push([i, a.end, b.end]);
+        i = b.end - 1;
+        continue;
+      }
+    }
     // Expiring a condition used to leave its faint queued until after
     // upkeep. A delayed hit now runs a residual callback (a8cdef75c),
     // and even a silent callback after a countdown can flush the queue
@@ -1213,7 +1231,7 @@ export function delayedOrder(header, lines) {
     // Terastallization waited until the first move ended. Never move
     // it past another boost, and require Showdown to print the same copy.
     if (grouped) {
-      if (stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58)) continue;
+      if (!singles || stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58)) continue;
       const [, foe] = /^\|-terastallize\|(p[12]a: [^|]+)\|/.exec(lines[i]) || [];
       if (!foe) continue;
       const boost = from(lines, i + 1, l => l.startsWith(`|detailschange|${foe}|`) || l.startsWith(`|-ability|${foe}|`));
