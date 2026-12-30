@@ -116,7 +116,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     choice === 'move' && mon?.side.id === identSide(who) && mon.name === identName(who));
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  const lethal = new Map(), announced = new WeakMap();
+  const lethal = new Map(), announced = new WeakMap(), choices = new WeakMap();
   let hooked = false, portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
@@ -382,7 +382,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (!current && b.event && b.effect?.id) {
             const key = `${b.log.length} ${b.event.id} ${b.effect.id}`;
             if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, event: b.event.id, read: [] });
-            compared.get(key).read.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
+            const stats = compared.get(key).read;
+            if (b.event.id === 'ModifyMove' && b.effect === b.activeMove && stats.some(x => x.slot !== slot)) {
+              choices.set(b.activeMove, stats);
+            }
+            stats.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
               by: value / this.storedStats[stat], species: this.species.name });
           }
           return value;
@@ -716,6 +720,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // The trial needed a survival effect. In the replay the
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
+        ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used) } }),
         raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
@@ -1715,6 +1720,39 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     part.ends = part.pace.filter(end => end.state);
     if (part.ends.length) parts.push(part);
     for (const { state } of part.ends) state.hits.push(part);
+  }
+  // A move can read both participants before choosing its category.
+  // Keep the category of the fitted hit. Introducing a tie can also
+  // shift the draws that follow, so prefer a fit without a new draw.
+  for (const { choice, raises, against } of hits) {
+    if (!choice || !raises || !against || raises.slot === against.slot) continue;
+    const { level, move, reads } = choice, original = model.dex.moves.get(move.id);
+    const ends = [];
+    const mon = slot => {
+      const stats = new Map();
+      for (const { slot: owner, stat, value, by, species } of reads) {
+        if (owner !== slot) continue;
+        const state = states.get(slot);
+        if (!state) { stats.set(stat, () => value); continue; }
+        const table = tableOf(state, stat, species), adjusted = becomes(Math.round(value / by), value);
+        ends.push({ state, stat, table });
+        stats.set(stat, () => adjusted(Math.round(Math.exp(table(state.evs, state.nature)))));
+      }
+      return { level, getStat: stat => stats.get(stat)() };
+    };
+    const source = mon(raises.slot), target = mon(against.slot);
+    const matches = () => {
+      let tied = false;
+      const used = { category: original.category, flags: {} };
+      try {
+        original.onModifyMove.call({ randomChance() { tied = true; return false; } }, used, source, target);
+      } catch { return false; }
+      return !tied && used.category === move.category;
+    };
+    if (!ends.length || !matches()) continue;
+    const part = { ends, matches, wrong: 0 };
+    parts.push(part);
+    for (const state of new Set(ends.map(end => end.state))) state.hits.push(part);
   }
   // Nor do the stats of several that an effect added up, of which the one sum has to stay the larger.
   for (const { sums, before } of totals) {

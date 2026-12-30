@@ -1342,6 +1342,60 @@ function priorHealth({ view, hpLine, byIdent, battle, suggest }, rec, i) {
   return prior;
 }
 
+// In Gen 9 an increase between the last display and the entrance
+// itself can only come from the silent SwitchOut heal. Ask the
+// simulator for every possible starting HP, without inferring which
+// ability the holder started with.
+function watchReturns(context, spaceOf, displaysFor, chains) {
+  const { battle, state, byIdent, events, hpLine, view, tainted } = context;
+  const entries = new Map();
+  for (const [i, { line, at }] of view.entries()) {
+    if (!/^\|(?:switch|drag)\|/.test(line)) continue;
+    const hp = hpLine(line);
+    if (!hp?.token.endsWith('/100')) continue;
+    const rec = byIdent.get(hp.side + ':' + hp.name);
+    if (!rec || rec.kn.known || rec.exact) continue;
+    const prior = priorHealth(context, rec, i);
+    if (!prior?.before.token.endsWith('/100') || parseInt(prior.before.token) >= parseInt(hp.token)) continue;
+    entries.set(at, { rec, at, line, after: hp.token, ...prior });
+  }
+  if (!entries.size) return;
+  const heals = battle.dex.abilities.all().filter(a => a.onSwitchOut && /\.heal\(/.test(String(a.onSwitchOut)));
+  if (heals.length !== 1) return;
+  const { onSwitchOut } = heals[0];
+  const add = battle.add;
+  // The public split line precedes the entrance effects. Only add
+  // a transition once the actual replay has printed that line.
+  battle.add = function (...args) {
+    const result = add.apply(this, args);
+    if (!state.dry && (args[0] === 'switch' || args[0] === 'drag') && !tainted()) {
+      const entry = entries.get(this.log.length - 1);
+      if (entry && entry.rec.pokemon === args[1] && this.log[entry.at] === entry.line) read(entry);
+    }
+    return result;
+  };
+  function read({ rec, before, previous, at, after }) {
+    const p = rec.pokemon;
+    if (p.transformed || p.species !== rec.startSpecies || p.baseMaxhp !== p.maxhp) return;
+    const heal = Object.getPrototypeOf(p).heal;
+    const space = spaceOf(rec, 'hp'), path = healthPath(chains, rec, space, previous, at);
+    for (const [j, max] of space.values.entries()) {
+      if (space.allowed && !space.allowed[j]) continue;
+      const displays = displaysFor(rec, max), exits = displays.get(after);
+      if (!exits) continue;
+      for (const first of path.starts(max, displays, before.token) || []) {
+        const target = { battle, hp: first, maxhp: max, baseMaxhp: max, heal };
+        onSwitchOut(target);
+        if (exits.includes(target.hp)) path.keep(j, first, target.hp);
+      }
+    }
+    const prior = evSummary(rec.kn);
+    if (path.apply()) events.push({
+      turn: battle.turn, what: `${rec.name}'s return`, shown: `${before.token} → ${after}`, cuts: [cut(rec, prior)],
+    });
+  }
+}
+
 // Work from two printed displays of the same Pokémon.
 function healthChange(context, rec, start = context.battle.log.length, faint = false) {
   const { view, hpLine } = context;
@@ -2599,6 +2653,7 @@ function readTraining(context) {
   const chains = new Map();
   const links = context.suggest ? null : damageLinks();
   readHP(context, spaceOf, displaysFor);
+  if (context.originalAbilities && !context.suggest && battle.gen === 9) watchReturns(context, spaceOf, displaysFor, chains);
   const spaces = new Map();
   const currentForme = rec => !rec.pokemon.transformed && (rec.pokemon.species === rec.startSpecies ||
     changes.get(rec)?.findLast(e => e.at < battle.log.length)?.forme === rec.pokemon.species);
@@ -2873,13 +2928,16 @@ function readTraining(context) {
       if (context.suggest) return context.suggest.finish(chains, spaceOf, displaysFor);
       const rules = speed.rules();
       if (tainted()) return;
-      // An item has to explain the losses and the orders together.
-      // Let the orders see which items still fit every damage row,
-      // then project only the rows of the surviving items.
-      for (const { rec, possible } of heldStats.values()) {
-        if (!refused.has(rec.id)) refused.set(rec.id, new Set());
-        for (const [id, fits] of possible) if (!fits) refused.get(rec.id).add(id);
-      }
+      // Only equipment that still fits the damage can support an
+      // opponent's Speed. Keep starting abilities only where tracked.
+      const rejectEmpty = (table, lost) => {
+        for (const { rec, possible } of table.values()) {
+          if (!lost.has(rec.id)) lost.set(rec.id, new Set());
+          for (const [id, fits] of possible) if (!fits) lost.get(rec.id).add(id);
+        }
+      };
+      rejectEmpty(heldStats, refused);
+      if (context.originalAbilities) rejectEmpty(abilityStats, refusedAbilities);
       speed.apply(rules, refused, (rec, ids, supported, kind = 'item') => {
         if (kind === 'ability' && !context.originalAbilities) return;
         // An attack the shared reader alone can read may still need
@@ -2898,7 +2956,7 @@ function readTraining(context) {
         if (own >= 0 && ((possible.get(toID(rec.pokemon.set[kind])) ?? 0n) & storedBit(own))) {
           table.set(space, { rec, stat: 'spe', own, possible, links: table.get(space)?.links });
         }
-      });
+      }, refusedAbilities);
       for (const [space, axis] of heldStats) {
         const { rec } = axis;
         if (!space.allowed) continue;

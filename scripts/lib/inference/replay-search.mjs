@@ -3535,8 +3535,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // A faster entrant can be the first to announce a guessed
         // ability. Restoring the old order could undo a later one.
         if (trial !== base && /^ability: /.test(tagsOf(String(d.actual)).from) && !isLater(d)) exposed = trial;
-        // In its place at last, it can still flinch from what hit it before that.
-        if (trial !== base && who[0] && who[0] === who[1]) await trySparing(trial);
+        // Once the right actor goes first, its equipment can still
+        // change whether the earlier hit stopped it.
+        if (trial !== base && who[0] && who[0] === who[1]) {
+          if (!await trySparing(trial)) await missingStop(trial);
+        }
         if (!who.every(Boolean) || who[0] === who[1]) return reached;
         const switching = lines.every(line => line.startsWith('|switch|'));
         const evolving = lines.every(evolves);
@@ -3633,6 +3636,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (changed.length === before) return;
           }
           const played = changed.length && await test(sets, trial, 'speeds', base);
+          // The Speed needed for the closing effects can put a
+          // stopped choice ahead of an earlier action on this turn.
+          if (played && closing && base === best && played.score[0] === diff.turn && played.score[1] < diff.index) {
+            const stop = difference(played), actors = actorsOf(stop);
+            if (actors.length && stop.actual.startsWith('|cant|') &&
+                await tryStopped(played, [stop.expected, stop.actual].map(l => l.split('|')), actors)) return;
+          }
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1, disturbed };
         };
         let step = await meet();
@@ -5044,10 +5054,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
+          if (further()) return true;
           retryEarlier(trial, { s: slot.s, i: slot.i, natures });
           // A changed defence can first miss long before the berry.
           // Fit every hit up to the meal together, with its nature held.
-          if (!further() && training.evs && better(best.score, trial.score) && !done()) {
+          if (training.evs && better(best.score, trial.score) && !done()) {
             const read = await hitsOf(best, diff);
             const fit = fitHits(model, read.hits, trial.sets, { training, only: slot, fixed: () => true,
               near: true, health: true, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
@@ -5059,8 +5070,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
-          const fitted = !further() && readable(trial) ? await solveHits(trial, undefined, slot) : trial;
+          const [rival, early] = actorsOf(difference(trial));
+          const fitted = readable(trial) || rival ? await solveHits(trial, undefined, slot) : trial;
           if (further()) return true;
+          // The eater may now outrun the attacker. A faster item
+          // can cost the attacker damage on the very same hit.
+          if (early === slot && rival && !rival.pinned) {
+            for (const [, item] of paceChanges(rival, 1, trial.sets)) {
+              const paced = !done() && await test(replace(trial.sets, rival, { item }), trial);
+              if (!paced) continue;
+              if (better(paced.score, next.score)) next = paced;
+              if (!further() && readable(paced)) await solveHits(paced, undefined, slot);
+              if (further()) return true;
+            }
+          }
           // Removing confusion can expose a secondary or the attacker's
           // own item at the same line. Keep the eater's corrected spread.
           if (level(fitted.score, best.score) && difference(fitted).actual !== diff.actual &&
@@ -5091,8 +5114,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A hit's secondary can appear as a stat gain when Showdown
     // reverses the drop. Leave unrelated boosts to the order search.
-    const possibleSecondary = ([, kind, who], d = diff) => {
-      if (kind !== '-boost') return ['-unboost', '-status', '-start'].includes(kind);
+    const possibleSecondary = ([, kind, who, effect], d = diff) => {
+      // A secondary's hit callback can start a condition that
+      // announces itself with an activation instead of a start.
+      if (kind === '-activate' && validator.dex.conditions.get(effect).onStart) {
+        const move = turns[d.turn]?.slice(0, d.index).findLast(l => !l.startsWith('|-'));
+        if (!move?.startsWith('|move|') || !validator.dex.moves.get(move.split('|')[3]).secondaries?.some(s => s.onHit)) return false;
+      } else if (kind !== '-boost') return ['-unboost', '-status', '-start'].includes(kind);
       const hit = turns[d.turn]?.slice(0, d.index).findLast(l => !l.startsWith('|-') || l.startsWith(`|-damage|${who}|`));
       return hit?.startsWith('|-damage|') && !tagsOf(hit).from;
     };
@@ -5192,7 +5220,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // Sparing the second recipient can expose the two actions in
         // the wrong order without advancing the matched line at all.
         if ((better(base.score, trial.score) || before.length && level(base.score, trial.score)) &&
-            actorsOf(difference(trial)).includes(by)) {
+            (actorsOf(difference(trial)).includes(by) || arriving(difference(trial)))) {
           const paced = await placed({ trial, moved: [`${by.side}:${by.i}:${Object.keys(patch)[0]}`] });
           if (further()) return true;
           if (paced) solved = await solveHits(paced.trial);
@@ -5349,6 +5377,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return trySecondaries(base, others, target);
     };
+    const missingStop = trial => want[1] === 'cant' && level(trial.score, best.score) &&
+      difference(trial).actual?.startsWith(`|move|${want[2]}|`) && tryUnspared(trial);
     // What a move did to one only in the replay is what the item spares it that it was given for
     // something earlier (Covert Cloak). Another one can spare it that alone (Clear Amulet).
     const tryUnspared = async (base = best) => {
@@ -5822,8 +5852,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(trial.score, next.score)) next = trial;
           // The right actor now goes first but its guessed equipment
           // can still prevent the flinch that stopped it in the log.
-          if (want[1] === 'cant' && level(trial.score, best.score) &&
-              difference(trial).actual?.startsWith(`|move|${want[2]}|`) && await tryUnspared(trial)) return true;
+          if (await missingStop(trial)) return true;
           const moved = [`${slot.side}:${slot.i}:item`];
           const placed = !further() && await inPlace(model, { trial, moved });
           const contenders = !further() && !placed && actorsOf(difference(trial));
@@ -5883,7 +5912,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const slot = actors[1], { dex } = validator;
       // One that was asleep shows what it chose in the next line, if at all (Sleep Talk).
       const after = turns[d.turn]?.[d.index + 1] || '', shown = want[1] === 'move' ? want[3] : after.startsWith(`|move|${want[2]}|`) && after.split('|')[3];
-      const last = shown && dex.moves.get(shown);
+      // A powered status move names its base move in the animation.
+      // Its priority still limits the choice that had to go later.
+      const baseMove = want[1] === '-zpower' && tagsOf(after).anim;
+      const last = shown && dex.moves.get(baseMove && shown === 'Z-' + baseMove ? baseMove : shown);
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       // An Encore before it acts puts another move in the place of the one it had chosen.
       const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
@@ -7928,14 +7960,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A sequence of recoveries may require exact amounts on
       // earlier hits. An item applied after the roll can produce
       // numbers that scaling the hit before the roll never reaches.
-      if (want[1] === '-heal' && got[1] === want[1] && got[2] === want[2] && Number.isFinite(best.score[2]) && readable(best)) {
+      // A gain on leaving first becomes visible on the next entry.
+      if (returning || want[1] === '-heal' && got[1] === want[1] && got[2] === want[2] &&
+          Number.isFinite(best.score[2]) && readable(best)) {
         const read = await hitsOf(best, diff), end = read.lines.at(-1);
         const recovered = new Set(read.lines.filter(l => l.who === end?.who && l.hit && l.stay.steps.length)
           .map(l => `${l.turn}|${l.index}`));
         const earlier = end?.step && recovered.size > 1 ? read.hits.filter(h =>
           h.raises?.slot && h.exact?.amounts && recovered.has(h.key)) : [];
+        // A fixed loss between two returns can leave just one
+        // earlier attack to change.
+        const needed = returning && earlier.length < recovered.size ? 1 : 2;
         for (const [slot, hits] of Map.groupBy(earlier, h => h.raises.slot)) {
-          if (done() || hits.length < 2 || slot.pinned || !slot.items.length) continue;
+          if (done() || hits.length < needed || slot.pinned || !slot.items.length) continue;
           const gear = new Map();
           await offerItems(gear, best, slot, hits);
           for (const { names } of gear.get(slot) || []) {
