@@ -1898,7 +1898,12 @@ function damageLinks() {
 // maximum. Stop looking for a partner once the value has one. If a
 // maximum is still unsupported, ask every remaining row until it too
 // has support. Neither the order nor a sample can prove an exclusion.
-function supportDamage(axes, hpAlive, losses, link, ask) {
+function supportDamage(axes, hpAlive, losses, link, ask, finish) {
+  // A recoil or drain can later require more HP than the first
+  // knockout took. For these pairs look for a partner covering
+  // every possible starting HP, or exhaust the row. The ordinary
+  // projection still keeps a stat as soon as any loss fits.
+  const covered = axes.map(a => finish ? new Uint8Array(a.alive.length) : a.alive);
   const [left, right] = axes;
   const width = right?.alive.length || 1;
   const tested = new Uint8Array(left.alive.length * width);
@@ -1911,6 +1916,7 @@ function supportDamage(axes, hpAlive, losses, link, ask) {
     const row = ask([left.values[i], right?.values[j] ?? null], i);
     if (!row) return false;
     link?.note(i, j, row);
+    if (finish && row.length === losses.size) covered[0][i] = covered[1][j] = 1;
     for (const n of row) {
       const compatible = losses.get(n);
       if (!compatible) continue;
@@ -1928,17 +1934,17 @@ function supportDamage(axes, hpAlive, losses, link, ask) {
     for (const [a, b] of [[left, right], [right, left]]) {
       const order = x => sequence(x.alive.length).filter(i => !x.space.allowed || x.space.allowed[i])
         .sort((i, j) => x.space.values[i] - x.space.values[j]);
-      const others = order(b);
+      const others = order(b), done = covered[a === left ? 0 : 1];
       let cursor = others.indexOf(b.own);
       for (const i of order(a)) {
-        if (a.alive[i]) continue;
+        if (done[i]) continue;
         // A nearby stored stat often shares the previous partner. Try
         // both directions, including every value if none worked sooner.
         for (let d = 0; d < others.length; d++) {
           const at = (cursor + (d % 2 ? -(d + 1) / 2 : d / 2) + others.length) % others.length;
           const j = others[at];
           if (!(a === left ? probe(i, j) : probe(j, i))) return;
-          if (a.alive[i]) { cursor = at; break; }
+          if (done[i]) { cursor = at; break; }
         }
       }
     }
@@ -2108,7 +2114,7 @@ function damageReader(context, spaceOf, displaysFor, chains, links, { heldStats,
         if (roll && (path || attacks)) roll.rows[i] = row;
         if (path) for (const n of row) rolled.set(n, (rolled.get(n) || 0n) | storedBit(i));
         return row;
-      });
+      }, link && faint && (hit.move.recoil || hit.move.drain) && size <= knockouts);
       if (!complete) return false;
       if (ref) {
         // Check the completed projection against the unabridged product.
