@@ -5619,14 +5619,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (linked && !fixed && !done() && !further()) await chase();
       return further();
     };
-    // The first drain of a spread hit has no preceding donor. Fit its
-    // roll on both holders before the later gains depend on that HP.
-    const drain = want[1] === '-heal' && tagsOf(diff.expected).from === 'drain' && Number.isFinite(best.score[2]);
+    // The first recovery from a spread hit or a pair of residual
+    // transfers can match with HP that leaves no room for the second.
+    const receipt = line => tagsOf(line).from === 'drain' || line.includes('|[silent]');
     let through = diff.index;
-    if (drain) {
+    if (want[1] === '-heal' && receipt(diff.expected) && Number.isFinite(best.score[2])) {
       const turn = turns[diff.turn];
       for (let i = diff.index + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
-        if (turn[i].startsWith(`|-heal|${want[2]}|`) && tagsOf(turn[i]).from === 'drain') through = i;
+        if (turn[i].startsWith(`|-heal|${want[2]}|`) && receipt(turn[i])) through = i;
       }
     }
     const moreDonors = through > diff.index;
