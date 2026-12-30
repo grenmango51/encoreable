@@ -3168,6 +3168,31 @@ function transferLinks(transfer, masks) {
 
 const ORIGIN_PROFILES = 320;
 
+// A wide reading cannot afford one product per distinct set of
+// partners. Group the nonmaximal IVs, giving each the union of the
+// answers for its group. The ordinary origins keep their own masks.
+// Choose the finest partition that fits the existing profile budget.
+function fitTransferLinks(joint, profiles, transfer) {
+  if (profiles.length > ORIGIN_PROFILES) return;
+  const links = transferLinks(transfer, joint.ivTransfer);
+  if (!links.length || profiles.length <= 24) return links;
+  const budget = ORIGIN_PROFILES * ivProducts(joint).length;
+  for (let size = 1; size < 32; size *= 2) {
+    const groups = links.map(([i, j, support]) => {
+      if (size === 1) return [i, j, support];
+      const values = sequence(31).filter(n => joint.ivTransfer[i] & bit(n));
+      const wider = support.slice();
+      for (let k = 0; k < values.length; k += size) {
+        const part = values.slice(k, k + size);
+        const union = part.reduce((mask, n) => mask | support[n], 0) >>> 0;
+        for (const n of part) wider[n] = union;
+      }
+      return [i, j, wider];
+    });
+    if (ivProducts({ ...joint, ivTransferLinks: groups }).length * profiles.length <= budget) return groups;
+  }
+}
+
 // On a wide reading, forget one IV at a time in the ordinary
 // sources. Either value of that flag is then allowed for every
 // pattern we had. Transfers remain an independent alternative.
@@ -3392,7 +3417,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
     const profiles = (multiple || transfer) && profilesOf({ ...kn, axes });
     const joint = { ...kn, axes, ...classes, ivClassMask: bit(kn.ivCap) };
     if (multiple && profiles.length > ORIGIN_PROFILES && !fitOrigins(joint, profiles)) continue;
-    if (transfer && profiles.length <= 24) joint.ivTransferLinks = transferLinks(transfer, joint.ivTransfer);
+    if (transfer) joint.ivTransferLinks = fitTransferLinks(joint, profiles, transfer);
     if (!acceptsEVs(joint, ...packedSpread(used))) continue;
     const before = lastSummary(kn, summaries);
     Object.assign(kn, joint);
