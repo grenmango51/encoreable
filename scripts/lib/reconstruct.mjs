@@ -7059,6 +7059,15 @@ async function reconstructOnce({
       let carryHitProbes = false;
       // The team preview chose who stands in the back of the party, and
       // where; a move that reads them there carries that choice out.
+      const reportCarry = (label, input) => {
+        if (run.diffs[0]?.expected?.includes('[from] lockedmove') && (globalThis.readCarriedTarget ||= new Set()).size < 45) {
+          const key = label + ' ' + JSON.stringify(input);
+          if (!globalThis.readCarriedTarget.has(key)) {
+            globalThis.readCarriedTarget.add(key);
+            console.error('CARRY', key);
+          }
+        }
+      };
       const carriers = carriedInto(plans, t);
       if ((run.party || []).includes(t) && !carriers.includes(0)) carriers.push(0);
       const readSides = (() => {
@@ -7078,12 +7087,14 @@ async function reconstructOnce({
         const keep = variants[k] || 0;
         const keepSig = carrySigOf(run, k, keep);
         const kVariants = variantList(run.widths?.[k] || 1, common.radices[k] || 0);
+        reportCarry('choices',[t,k,keep,kVariants,run.diffs[0],run.choices?.filter(c=>c.turn===k)]);
         const rawProbed = [];
         for (const v of kVariants) {
           if (carried) break;
           if (v === keep || takenCarry.has(`${t}|${k}|${v}`)) continue;
           variants[k] = v;
           const probe = await runTo(common, subs, t);
+          reportCarry('target',[k,v,probe.badTurn,probe.diffs[0],probe.choices?.filter(c=>c.turn===k)]);
           carried = probe.badTurn === null || probe.badTurn > t || (probe.badTurn === t && outranks(scoreOf(probe, t), from));
           if (!carried) rawProbed.push({ v, sig: carrySigOf(probe, k, v) });
         }
