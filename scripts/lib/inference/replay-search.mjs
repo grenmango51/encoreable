@@ -2644,7 +2644,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     trialPlan: {}, retries: {
       redraw: new WeakMap(), full: new WeakMap(),
       failed: failedTrials(256, n => Math.max(1, Math.ceil(n / 1024))),
-      edits: options.maxTrials == null && failedTrials(64 * 1024, n => Math.max(256, n)),
+      // Short edits can repeat hundreds of trials apart. Keep at most
+      // 512, using a quarter of the line budget for redraws.
+      edits: options.maxTrials == null && failedTrials(64 * 1024, n => Math.max(128, n)),
     } };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const work = searchWork();
