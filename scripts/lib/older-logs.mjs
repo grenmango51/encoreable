@@ -482,7 +482,10 @@ function waited(lines) {
         use.holder = shown;
       }
     }
-    if (held.length && over(lines[i])) {
+    // An entry item can precede the next evolution. The new
+    // details and the evolution announcement are a single action.
+    if (held.length && (over(lines[i]) || entered && lines[i].startsWith('|detailschange|') &&
+        /^\|-(?:mega|burst)\|/.test(lines[i + 1]))) {
       const mover = /^\|(?:move|cant)\|([^|]*)/.exec(lines[i])?.[1];
       const at = mover ? beforeMoving(out, out.length, mover) : beforeLeaving(out, out.length, lines[i]);
       out.splice(entered ? at : beforeEating(out, at), 0, ...used());
@@ -1758,7 +1761,17 @@ function thrown(lines) {
     // The item may have announced its own effect immediately before
     // an ability healed the recipient of the same Berry.
     const prior = lines[i - 1];
-    const berry = item || Dex.abilities.get(ability).onEatItem && prior?.split('|')[2] === eater &&
+    // Since 3d4f34e78 EatItem receives the source of the hit too.
+    // A resist Berry brackets the ability's heal between two reports.
+    const eats = ability && Dex.abilities.get(ability).onEatItem;
+    if (eats && prior?.startsWith(`|-enditem|${eater}|`) &&
+        prior.endsWith('|[eat]') && lines[i + 1] === prior.replace('|[eat]', '|[weaken]')) {
+      let j = i - 2;
+      while (/^\|-(?:supereffective|resisted|crit)\|/.test(lines[j])) j--;
+      const [, kind, source, , target] = lines[j]?.split('|') || [];
+      if (kind === 'move' && source !== eater && target === eater) return `${line}|[of] ${source}`;
+    }
+    const berry = item || eats && prior?.split('|')[2] === eater &&
       /\|\[from\] item: ([^|]* Berry)(?:\||$)/.exec(prior)?.[1];
     if (!berry) return line;
     // The target's own item can activate between the heal and the
