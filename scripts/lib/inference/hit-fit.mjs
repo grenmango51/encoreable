@@ -487,12 +487,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) { line.left = from; from.spent = line; }
       const shares = line.reversed || line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
-      // A private refit may fall short of the recorded full heal.
-      // Its uncapped amount need not fit the earlier HP displays.
       const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max ||
-        line.kind === '-heal' && FULL.test(tokenOf(line.line)) || line.kind === '-sethp' || line.healed?.by || shares;
+        line.kind === '-sethp' || line.healed?.by || shares;
+      // A recorded full heal starts a new interval. If the trial fell
+      // short, keep its uncapped step for fitting a new maximum without
+      // requiring the earlier displays to leave room for all of it.
+      const reset = apart || line.kind === '-heal' && line.line && FULL.test(tokenOf(line.line));
       line.max = max;
-      line.stay = apart ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
+      line.stay = reset ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
       const stepOf = (max, by, ...rest) => raisedStep(line.healed?.raised, max, by, ...rest);
       if (!apart) {
         // A move can heal its partner as well as itself. Use the share
@@ -503,7 +505,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         line.stay.steps.push(stepOf(max, line.now - last.now, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
-      line.shift = apart ? 0 : last.shift + (line.now - last.now) / max;
+      line.shift = reset ? 0 : last.shift + (line.now - last.now) / max;
       line.last = last;
       // A heal that reached the maximum was cut there.
       line.by = line.healed && line.now === max ? line.healed.amount : line.now - last?.now;
@@ -603,7 +605,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return line.healed?.reversed ? [-Math.abs(high), -Math.abs(low)] : [low, high];
         };
       }
-      const cut = apart || line.gift;
+      const cut = reset || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
       if (shown) {
         line.stay.rows.push({ shown, step: line.step, held: line.held === 'both' && line.now === 1 });
