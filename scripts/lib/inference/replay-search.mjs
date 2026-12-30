@@ -6634,10 +6634,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
     };
-    // Build one component from the HP lines sharing a roll or an amount.
-    // Ask about one changed input at a time. If that breaks another
-    // display, retain the edit and look at the inputs of that display.
-    // The walks only order trials. Showdown checks the whole team.
+    // Fit a connected history with a single set of rolls. Known participants
+    // have no editable slot, but the rolls on their HP still bind the others.
+    // These private walks propose teams only. A failed walk, a missing read or
+    // a cap cannot exclude a spread or establish a replay.
     const solveHistory = async (model, read, start, reach) => {
       const end = read.lines.at(-1);
       if (!end || !start.built.pins) return;
@@ -6650,135 +6650,127 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (involved.size < 2) return;
       const history = read.lines.filter(line => involved.has(line.who));
+      // Leave independent hits to the spread fit. A later residual
+      // can be the first display to distinguish two earlier rolls.
+      const last = history.findLast(line => line.who === end.who && (!line.step || link(line)));
+      if (!last) return;
+      const partner = link(last);
+      if (!partner && !links.some(line => line.shared?.dealt === last ||
+          line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
+      if (partner && last === end && !end.cover && !moreDonors && !links.some(line =>
+        line !== last && (line.who === last.who || link(line).who === last.who || line.who === partner.who))) return;
+
       const lines = coveredHistory(history, end.who);
-      const last = !link(end) && end.step ? history.findLast(line => line.who === end.who && (!line.step || link(line))) : end;
-      if (!last || !link(last) && !last.hit) return;
-      const incident = links.filter(line => line.who === last.who || link(line).who === last.who);
-      if (!link(last) && !incident.some(line => line.shared?.dealt === last ||
-          line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
-      if (!last.cover && last === end && link(last) && incident.length < 2 && !moreDonors &&
-          !links.some(line => line.who === link(last).who)) return;
-      const changes = new Map(), order = [];
-      const add = (slot, stat = 'hp', value) => {
-        if (!slot || slot.pinned || stat === 'hp' && slot.max) return;
-        const key = slot.side + slot.i + stat;
-        if (changes.has(key)) return;
+      const inputs = new Map(), key = (slot, stat) => slot && slot.side + slot.i + stat;
+      const add = ({ slot, stat = 'hp', value }) => {
+        if (!slot || slot.pinned || stat === 'hp' && slot.max || inputs.has(key(slot, stat))) return;
         const set = training.settled(start.sets[slot.s][slot.i]);
-        const field = { slot, stat, value, set };
-        changes.set(key, field);
-        order.push(field);
+        inputs.set(key(slot, stat), { slot, stat, value, set });
       };
-      for (const who of involved) add(lines.find(line => line.who === who)?.slot);
-      for (const line of lines.toReversed()) {
-        if (line.spent && !line.now) continue;
-        for (const input of (line.cover || line.hit)?.reads || []) if (input?.slot) add(input.slot, input.stat, input.value);
+      for (const who of involved) add(history.find(line => line.who === who) || {});
+      const reads = line => (line.cover || line.hit)?.reads || [];
+      for (const line of lines.toReversed()) if (!line.spent || line.now) {
+        for (const input of reads(line)) if (input) add(input);
       }
+      // A shared amount can point directly at a distant maximum.
+      // Prefer it to nearby values when the recipient stays fixed.
       const choices = field => {
         const { slot, stat, value, set } = field;
         if (stat === 'hp') {
-          const who = lines.find(line => line.slot === slot).who;
-          const missed = read.missedHP(who), body = bodyIn(model, slot, set);
-          const maxima = nearbyHp(formatid, set, training, Infinity).filter(patch => {
-            const next = { ...set, ...patch };
-            return !missed(hpAt(model, body, next, next.evs.hp));
-          });
-          const low = maxima.find(p => p.evs?.hp < 4 && !p.ivs);
-          if (low && end.cover) maxima.unshift(low);
-          return maxima;
+          const body = bodyIn(model, slot, set);
+          const missed = read.missedHP(history.find(line => line.slot === slot).who);
+          const maximum = patch => hpAt(model, body, { ...set, ...patch }, (patch.evs || set.evs).hp);
+          const all = nearbyHp(formatid, set, training, Infinity).filter(patch => !missed(maximum(patch)));
+          const transfer = link(end)?.slot === slot && read.hits.find(hit =>
+            hit.turn === end.turn && hit.index === end.index && hit.given?.slot === slot && hit.exact);
+          const room = transfer && transfer.exact.room(end.max);
+          if (room) {
+            const fits = all.filter(patch => transfer.exact.amounts(maximum(patch) / transfer.given.value)
+              .flat().some(n => n >= room[0] && n <= room[1]));
+            field.restricted = fits.length && all.indexOf(fits[0]) >= 4;
+            field.first = fits;
+          }
+          // With no visible loss on one side, include the uninvested
+          // maximum and sample a wider range of offensive inputs.
+          const low = end.cover && all.find(patch => patch.evs?.hp < (training.evs ? 4 : 1) && !patch.ivs);
+          if (low) all.unshift(low);
+          return all;
         }
         const natures = [set.nature];
         if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
           for (const nature of model.dex.natures.all()) if (nature.minus === stat) natures.push(nature.name);
         }
         const patches = [1, 2, 3, 4, 8, 12, 16].flatMap(d => [-d, d])
-          .map(d => heldSpread(model, set, stat, value + d, natures, training)).filter(Boolean);
+          .map(d => heldSpread(model, set, stat, value + d, natures, training));
         if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, unread(slot, diff)));
-        if (training.evs && topIv(training, set, stat) > (set.ivs?.[stat] ?? training.ivCap)) {
-          patches.unshift({ ivs: { ...set.ivs, [stat]: topIv(training, set, stat) } });
-        }
-        if (end.cover) for (let v = 0; v <= training.cap; v += 16) {
-          patches.push({ evs: invest(set.evs, stat, v, training.budget, undefined, 'hp') });
+        const high = training.evs && topIv(training, set, stat);
+        if (high > (set.ivs?.[stat] ?? training.ivCap)) patches.unshift({ ivs: { ...set.ivs, [stat]: high } });
+        if (end.cover) {
+          field.wide = Array.from({ length: 8 }, (_, i) =>
+            ({ evs: invest(set.evs, stat, Math.min(training.cap, Math.ceil(training.cap / 8) * i), training.budget, undefined, 'hp') }));
         }
         return patches.filter(Boolean);
       };
-      const edits = field => field.domain ??= choices(field);
-      const queue = [], seen = new Set();
-      let checks = 0, plays = 0;
-      const finished = () => done() || plays >= 5 || checks >= 320;
-      const attempt = async (sets, moved) => {
-        const key = [...new Set(moved.map(f => f.slot))].map(({ s, i }) => {
-          const set = sets[s][i];
-          return [s, i, set.nature, ...STAT_IDS.flatMap(k => [set.evs[k], set.ivs?.[k]])].join();
-        }).sort().join('|');
-        if (seen.has(key)) return;
-        seen.add(key);
-        checks++;
-        let failed;
-        const rolls = rollsFor(model, { lines, jointRolls: true, conflict: line => { failed = line; } },
-          start.built.dice, sets, start.sets, training);
-        if (rolls) {
-          const pins = withRolls(start.built.pins, rolls);
-          const trial = await test(sets, { ...start, built: { ...start.built, pins } }, 'rolls');
-          if (trial) { plays++; if (reach(trial)) return true; }
-        } else if (failed && moved.length < 4) {
-          const entry = { sets, moved, failed };
-          queue.push(entry);
-          return entry;
+      // Only revisit inputs behind the first empty display. A knockout
+      // and the change it pays for can be read in a single step.
+      const related = failed => {
+        const past = new Set([failed, failed.spent].filter(Boolean));
+        for (const line of past) {
+          const other = link(line) || line.substitute?.maker;
+          if (other) past.add(other);
+          if (line.last && !line.held && line.last.now !== line.last.max) past.add(line.last);
         }
+        const fields = new Set();
+        for (const line of past) {
+          if (line.cover) fields.add(inputs.get(key(link(line)?.slot, 'hp')));
+          for (const input of reads(line).toReversed()) if (input) fields.add(inputs.get(key(input.slot, input.stat)));
+          fields.add(inputs.get(key(line.slot, 'hp')));
+        }
+        return fields;
       };
-      for (const field of order) {
-        const donor = field.stat === 'hp' && link(end)?.slot === field.slot;
-        const transfer = donor && read.hits.find(hit => hit.turn === end.turn && hit.index === end.index && hit.given?.slot === field.slot && hit.exact);
-        const room = transfer && transfer.exact.room(end.max);
-        const fits = patch => {
-          const set = { ...field.set, ...patch };
-          const max = hpAt(model, bodyIn(model, field.slot, set), set, set.evs.hp);
-          return transfer.exact.amounts(max / transfer.given.value).flat().some(n => n >= room[0] && n <= room[1]);
-        };
-        const nearby = room ? edits(field).filter(fits) : edits(field);
-        if (room && !edits(field).slice(0, 4).some(fits)) field.restricted = true;
-        for (const patch of nearby.slice(0, end.remainder ? 96 : 16)) {
-          if (finished()) return;
-          if (await attempt(replace(start.sets, field.slot, patch), [field]) === true) return true;
-        }
-      }
-      if (!end.cover) queue.sort((a, b) => Number(!!b.moved[0].restricted) - Number(!!a.moved[0].restricted) ||
-        lines.indexOf(b.failed) - lines.indexOf(a.failed));
-      const extend = async ({ sets, moved, failed }) => {
-        // A failed shared roll can depend on what was left by every
-        // earlier hit in either history, including a different donor.
-        const dependencies = new Set([failed, failed.spent].filter(Boolean));
-        for (const line of dependencies) {
-          if (link(line)) dependencies.add(link(line));
-          if (line.substitute) dependencies.add(line.substitute.maker);
-          if (line.last && !line.held && line.last.now !== line.last.max) dependencies.add(line.last);
-        }
-        const around = [...dependencies].flatMap(line => [
-          ...((line.cover || line.hit)?.reads || []).toReversed().map(r => r?.slot && changes.get(r.slot.side + r.slot.i + r.stat)),
-          line.slot && changes.get(line.slot.side + line.slot.i + 'hp'),
-        ]);
-        if (end.cover && failed.cover) around.unshift(changes.get(link(failed)?.slot?.side + link(failed)?.slot?.i + 'hp'));
-        for (const field of new Set(around)) {
+      const queue = [], seen = new Set();
+      let plays = 0;
+      const finished = () => done() || plays >= 5 || seen.size >= 320;
+      const visit = async ({ sets, moved, failed }) => {
+        for (const field of failed ? related(failed) : inputs.values()) {
           if (!field || moved.includes(field)) continue;
           const { slot, stat } = field;
-          const domain = edits(field);
-          const nearby = end.cover && stat !== 'hp' ? domain.filter(x => !x.ivs && x.evs && x.evs[stat] % 32 === 0) :
-            domain.slice(0, stat === 'hp' ? 3 : 2);
-          for (const patch of nearby) {
+          const all = field.domain ??= choices(field);
+          const patches = failed ? field.wide || all.slice(0, stat === 'hp' ? 3 : 2) :
+            (field.first || all).slice(0, end.remainder ? Infinity : 16);
+          for (let patch of patches) {
             if (finished()) return;
-            let edit = patch;
             if (moved.some(f => f.slot === slot)) {
               const set = sets[slot.s][slot.i];
-              edit = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
+              patch = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
                 ivs: { ...set.ivs, [stat]: (patch.ivs || field.set.ivs)?.[stat] ?? training.ivCap }, nature: patch.nature || set.nature };
             }
-            const outcome = await attempt(replace(sets, slot, edit), [...moved, field]);
-            if (outcome === true) return true;
-            if (outcome && end.cover && (outcome.failed !== failed || stat === "hp") && await extend(outcome)) return true;
+            const both = replace(sets, slot, patch), path = [...moved, field];
+            const id = [...new Set(path.map(f => f.slot))].map(({ s, i }) => {
+              const { nature, evs, ivs } = both[s][i];
+              return [s, i, nature, ...STAT_IDS.flatMap(k => [evs[k], ivs?.[k]])].join();
+            }).sort().join('|');
+            if (seen.has(id)) continue;
+            seen.add(id);
+            let stop;
+            const walk = { lines, jointRolls: true, conflict: line => { stop = line; } };
+            const trial = await testFit(model, walk, start, both, 'rolls');
+            if (trial) {
+              plays++;
+              if (reach(trial)) return true;
+            } else if (stop && path.length < 4) {
+              const next = { sets: both, moved: path, failed: stop };
+              if (failed && end.cover && (stop !== failed || stat === 'hp')) {
+                if (await visit(next)) return true;
+              } else queue.push(next);
+            }
           }
         }
       };
-      for (const node of queue) if (finished() || await extend(node)) return further();
+      if (await visit({ sets: start.sets, moved: [] })) return true;
+      if (!end.cover) queue.sort((a, b) => Number(!!b.moved[0].restricted) - Number(!!a.moved[0].restricted) ||
+        lines.indexOf(b.failed) - lines.indexOf(a.failed));
+      for (const node of queue) if (finished() || await visit(node)) return further();
     };
     // Two successive knockouts can transfer the HP from the first
     // into the recoil of the second.
