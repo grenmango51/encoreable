@@ -5785,7 +5785,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const slot = actors[1], { dex } = validator;
       // One that was asleep shows what it chose in the next line, if at all (Sleep Talk).
       const after = turns[d.turn]?.[d.index + 1] || '', shown = want[1] === 'move' ? want[3] : after.startsWith(`|move|${want[2]}|`) && after.split('|')[3];
-      const last = shown && dex.moves.get(shown);
+      // A powered status move names its base move in the animation.
+      // Its priority still limits the choice that had to go later.
+      const baseMove = want[1] === '-zpower' && tagsOf(after).anim;
+      const last = shown && dex.moves.get(baseMove && shown === 'Z-' + baseMove ? baseMove : shown);
       const set = slot && base.sets[slot.s][slot.i], optional = set?.boxes?.standIns || [];
       // An Encore before it acts puts another move in the place of the one it had chosen.
       const its = turns[d.turn]?.slice(0, turns[d.turn].findIndex((line, k) => k >= d.index && line.startsWith(`|move|${got[2]}|`)) + 1), encored = its?.includes(`|-start|${got[2]}|Encore`);
