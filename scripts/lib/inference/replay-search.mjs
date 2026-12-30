@@ -2202,16 +2202,23 @@ function historyChoices(model, read, start, { end, history, mixed }, { training,
 // edit. Only a validated team played through the log can advance us.
 async function fitHistory({ end, partner, lines, roots, related, tied, moreDonors, later, mixed, diff }, start, choices, { replace, training, fit, reach, done }) {
   const queue = [], seen = new Set();
+  // A share of a hit that copied HP can constrain both maxima.
+  // Try them together before refitting the first earlier hit they disturb.
+  const maxima = end.step && partner?.equal?.who === end.who &&
+    roots.filter(f => f.stat === 'hp' && (f.slot === end.slot || f.slot === partner.slot));
   let plays = 0;
   const finished = () => done() || plays >= 5 || seen.size >= 320;
   const visit = async ({ sets, moved, failed }) => {
-    for (const field of failed ? related(failed) : roots) {
+    const pair = maxima?.length === 2 && moved.length < 2;
+    for (const field of pair ? maxima : failed ? related(failed) : roots) {
       if (moved.includes(field)) continue;
       const { slot, stat } = field;
       if (tied && !failed && slot !== end.slot && slot !== partner?.slot) continue;
       const all = field.domain ??= choices(field);
       let patches;
-      if (tied && (end.slot || failed) && stat === 'hp') {
+      if (pair) {
+        patches = failed ? field.fitting?.(sets) || [] : all.toReversed();
+      } else if (tied && (end.slot || failed) && stat === 'hp') {
         // Equal displays can put a donor far from its guessed maximum.
         // Start at the far end if it was a later step that disagreed.
         const near = !failed && field.first || all;
@@ -2247,7 +2254,9 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
           const next = { sets: both, moved: path, failed: stop, rank };
           // When an equality advances the conflict, continue from the
           // first compatible donor before trying another maximum.
-          if (tied && failed && lines.indexOf(stop) > lines.indexOf(failed)) {
+          if (pair) {
+            if (await visit(next)) return true;
+          } else if (tied && failed && lines.indexOf(stop) > lines.indexOf(failed)) {
             if (await visit(next)) return true;
             break;
           } else if (moreDonors ? !failed && stop.turn === diff.turn && stop.index > diff.index :
