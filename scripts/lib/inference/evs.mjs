@@ -3115,7 +3115,10 @@ function eventInputs(validator, set, date) {
 function originClasses(validator, name) {
   const { dex } = validator;
   const species = dex.species.get(name);
-  if (!validator.ruleTable.isBanned('nonexistent') || species.isNonstandard || species.battleOnly ||
+  // A format that admits past species still asks its own validator
+  // about their ordinary origins and their transfers separately.
+  const past = species.isNonstandard === 'Past' && validator.ruleTable.has('+tag:past');
+  if (!validator.ruleTable.isBanned('nonexistent') || (species.isNonstandard && !past) || species.battleOnly ||
       species.requiredItem || species.requiredItems || species.requiredAbility) return;
   // Use the source generations of the format itself. Its validator
   // can allow earlier origins for the same species in National Dex.
