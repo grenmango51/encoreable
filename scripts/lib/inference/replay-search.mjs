@@ -2046,6 +2046,7 @@ function connectedHistory(read, diff) {
   // the same displayed recovery, or two rolls before a full heal.
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
   const residual = later || end.step && (!!end.last?.gains?.read ||
+    end.step > 1 && end.last?.turn < end.turn ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Two hits on the same target can share their damage stats but
   // only one reads Speed for power. Keep both in the same fit.
