@@ -3067,9 +3067,7 @@ function intersectHits(kn, rec) {
 
 // A current-generation species with no earlier evolution, transfer
 // or other move source can require an event even with no moves known.
-// Ask the validator about each IV separately on every such event.
-// A union per stat deliberately allows mixes of different events.
-function eventInputs(validator, set) {
+function eventInputs(validator, set, date) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
   if (species.gen !== dex.gen || species.prevo || species.battleOnly) return;
@@ -3082,19 +3080,32 @@ function eventInputs(validator, set) {
   }
   // Use the most permissive level, no claimed Hidden Power type
   // and a fresh set for each call. validateEvent may fill fields.
+  const accepts = (event, ivs) => !validator.validateEvent({
+    species: species.name, ability: species.abilities[0], moves: [], ivs,
+    gender: event.gender, shiny: event.shiny === true, level: 100,
+  }, validator.allSources(species), event, data.species);
+  if (!data.eventData.length || data.eventData.some(e => e.generation !== dex.gen)) return;
+  // Without a fixed IV table the pinned validator distinguishes
+  // only maximal and nonmaximal IVs. Ask about every such pattern
+  // on every possible event. The last of these tables appeared in
+  // Showdown's DLC 1 event data (021f17973). Leave earlier logs open.
+  if (date >= Date.UTC(2023, 8, 21, 19, 5, 57) &&
+      data.eventData.every(e => !e.ivs && e.perfectIVs && accepts(e, statsWith(() => 31)))) {
+    const ivClasses = sequence(1 << STAT_IDS.length).filter(n =>
+      data.eventData.some(e => accepts(e, statsWith((s, j) => n & bit(j) ? 31 : 0))));
+    if (ivClasses.length < 1 << STAT_IDS.length) return { ivClasses };
+    return;
+  }
+  // With fixed tables a union per stat deliberately allows mixes of
+  // different events.
   const masks = statsWith(() => 0);
   for (const event of data.eventData) {
-    if (event.generation !== dex.gen || !STAT_IDS.every(s => valid(event.ivs?.[s], 31))) return;
-    const accepts = ivs => !validator.validateEvent({
-      species: species.name, ability: species.abilities[0], moves: [], ivs,
-      gender: event.gender, shiny: event.shiny === true, level: 100,
-    }, validator.allSources(species), event, data.species);
-    if (!accepts({ ...event.ivs })) return;
+    if (!STAT_IDS.every(s => valid(event.ivs?.[s], 31)) || !accepts(event, { ...event.ivs })) return;
     for (const s of STAT_IDS) {
-      for (let iv = 0; iv <= 31; iv++) if (accepts({ ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
+      for (let iv = 0; iv <= 31; iv++) if (accepts(event, { ...event.ivs, [s]: iv })) masks[s] |= bit(iv);
     }
   }
-  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return masks;
+  if (STAT_IDS.every(s => masks[s] & bit(set.ivs?.[s] ?? 31))) return { masks };
 }
 
 // With no claimed move or type, the pinned Gen 9 validateStats
@@ -3297,9 +3308,10 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
       if (kn.known || !seen.has(id) || set.boxes?.species === 'assumed') continue;
       const preview = '|poke|' + side + '|';
       if (!observed.some(l => l.startsWith(preview) && toID(l.slice(preview.length).split(/[,|]/)[0]) === toID(used.species))) continue;
-      const masks = eventInputs(validator, used);
+      const event = eventInputs(validator, used, date);
+      const masks = event?.masks;
       if (!masks) {
-        const classes = originClasses(validator, used.species);
+        const classes = originClasses(validator, used.species) || event;
         if (classes) patterns.set(rec, classes);
         continue;
       }
