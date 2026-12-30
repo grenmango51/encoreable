@@ -2860,6 +2860,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
   const tried = new Set(), halves = {}, readings = new WeakMap();
+  const pairedEffect = turns.some(turn => turn.some(l => l.startsWith('|-activate|') && l.includes('|[of] ')));
   // Several fits start at the very same trial, with the same dice
   // and first difference. A later drain or recoil can teach us how a
   // share is rounded. Re-read the trial if either answer has changed.
@@ -5788,6 +5789,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (end?.turn === diff.turn && end.index === index &&
           read.lines.every(l => l.turn < diff.turn || l.index <= diff.index || l.line)) return read;
     };
+    // An earlier hit on each of two holders can read the same
+    // rewritten stat. On return one may be using its natural value.
+    const writtenPair = (hits, hit) => {
+      for (const field of ['raises', 'against']) {
+        const own = hit?.[field];
+        if (!own?.slot) continue;
+        const prior = hits.find(h => h[field]?.written === own.slot && h[field].stat === own.stat)?.[field];
+        if (!prior) continue;
+        const peer = hits.find(h => h[field]?.written && h[field].written !== own.slot &&
+          h[field].stat === own.stat && h[field].value === prior.value)?.[field].written;
+        if (peer && !peer.pinned) return { own, peer, field };
+      }
+    };
     const tryHistory = async read => {
       const model = new Battle({ formatid });
       try {
@@ -5815,6 +5829,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      if (direct && diff.turn > 1 && pairedEffect) {
+        const { hits } = await hitsOf(best, diff);
+        if (writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
+          await solveHits(best, [[false, true]]);
+          if (done() || further()) return true;
+        }
+      }
       const component = direct ? null : connectedHistory(await hitsOf(best, diff));
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
@@ -5831,6 +5852,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return turn.findLastIndex((line, i) => i >= at && hp(line) && line.split('|')[2] === target);
         };
         let index = lastDisplay(first), lastTarget;
+        // An earlier transfer already ties the recipient's HP to
+        // another hit. Even one later display can pin the intervening
+        // roll. Refit the whole chain with the current equipment.
+        if (direct && index > first && turn.slice(0, first).some(l => l.startsWith(`|-heal|${want[2]}|`) && receipt(l))) {
+          if (await refitHeld([], null, { through: index, near: true }) || done()) return true;
+        }
         if (index <= diff.index || !turn.slice(first + 1, index).some(hp)) {
           // A spread attack ties its recipients through the same set.
           // Try their rolls and maxima together, including any later
@@ -7458,6 +7485,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
             let played = await testFit(model, read, trial, sets, crossed && 'speeds');
             if (!played) break;
+            // If fitting the natural value undoes an earlier hit,
+            // try the opposite edit on the other holder. The replay
+            // checks whether this preserves the rewritten inputs.
+            const earlier = !done() && better(trial.score, played.score) && hitAt(difference(played));
+            const pair = earlier && writtenPair(read.hits, hit);
+            if (pair && [pair.own.slot, pair.peer].includes(earlier[pair.field]?.written)) {
+              const { own: { slot, stat, value }, peer } = pair;
+              const natural = set => model.statModify(model.dex.species.get(set.species).baseStats,
+                { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
+              const delta = natural(sets[slot.s][slot.i]) - value;
+              const set = sets[peer.s][peer.i], natures = fixed(peer) ? [set.nature] : model.dex.natures.all().map(n => n.name);
+              const patch = delta && heldSpread(model, set, stat, natural(trial.sets[peer.s][peer.i]) - delta, natures, training, unread(peer, d));
+              const both = patch && await testFit(model, read, trial, replace(sets, peer, patch));
+              if (both && better(both.score, played.score)) played = both;
+            }
             // The hit before a heal that is off can have been any roll that printed
             // the same.
             played = await otherDice(played);

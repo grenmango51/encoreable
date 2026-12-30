@@ -419,7 +419,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const stored = this.storedStats[stat];
             const owner = mon.transformed && copied.has(mon) ? copied.get(mon) :
               stored === b.statModify(this.species.baseStats, this.set, stat) ? slot : null;
-            asker.reads.push({ slot: owner, stat, value: stored, species: this.species.name,
+            asker.reads.push({ slot: owner, written: owner === null ? slot : undefined, stat, value: stored, species: this.species.name,
               made: [{ value, made: value, apply: x => x }] });
           }
           return value;
