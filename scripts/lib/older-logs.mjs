@@ -45,12 +45,14 @@ function caught(lines) {
     // Before aa17ca0fa a stopped interception could leave only
     // the refusal, followed by either a voluntary switch at the
     // start of the turn or the replacement a pivot requested.
-    if (line.startsWith('|cant|')) {
+    const selfHit = line.startsWith('|-damage|') && line.endsWith('|[from] confusion') &&
+      lines[i - 1] === `|-activate|${line.split('|')[2]}|confusion`;
+    if (line.startsWith('|cant|') || selfHit) {
       const next = lines[from(lines, i + 1, l => l === '|' || l.startsWith('|t:|'))];
       const slot = next?.startsWith('|switch|') && next.split('|')[2].slice(0, 3);
       if (slot && slot !== line.split('|')[2].slice(0, 3) && lines.includes('|gametype|singles') &&
           playedBefore(lines, Date.UTC(2026, 8, 12, 2, 2, 40))) {
-        let j = i - 1;
+        let j = beforeMoving(lines, i, line.split('|')[2]) - 1;
         while (EVOLVED.test(lines[j]) || lines[j] === '|' || lines[j]?.startsWith('|t:|')) j--;
         if (lines[j]?.startsWith('|turn|') && !next.includes('[from]')) {
           target = out.findLast(l => /^\|(?:switch|drag|replace)\|/.test(l) && l.split('|')[2].startsWith(slot))?.split('|')[2];
@@ -835,8 +837,9 @@ function relieved(lines) {
 }
 
 // A Tera Blast of a Terastallized Pokemon says its type with the move since 18 September
-// 2023, and an Ivy Cudgel under a mask since 14 November 2023.
-const COLOURED = [['Tera Blast', Date.UTC(2023, 8, 19)], ['Ivy Cudgel', Date.UTC(2023, 10, 15)]];
+// 2023, and an Ivy Cudgel under a mask since 14 November 2023 (3a8818fe7).
+// Smogtours still omitted the latter on 18 November.
+const COLOURED = [['Tera Blast', Date.UTC(2023, 8, 19)], ['Ivy Cudgel', Date.UTC(2023, 10, 19)]];
 const MASKS = { Hearthflame: 'Fire', Wellspring: 'Water', Cornerstone: 'Rock' };
 function coloured(lines) {
   if (!COLOURED.some(([, date]) => playedBefore(lines, date))) return lines;

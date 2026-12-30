@@ -32,6 +32,27 @@ export default async ({ played, searchReplay }) => {
   // A different item for the second move cannot rescue that spread.
   assert(!attacker.mon.contains({ hp: 4, atk: 0 }, 'Modest', { atk: 0 }));
 
+  // A defence and a maximum can each fit the hit without the vest,
+  // but fit together only under it. Change the later action and an
+  // actual replay with that same pair and the vest becomes possible.
+  const defend = (choice, item = '', hp = 252, spd = 180, seed) => played('gen9nationaldex', [
+    [{ species: 'Xatu', ability: 'Synchronize', moves: ['Air Slash'], evs: { spa: 4, spe: 252 } }],
+    [{ species: 'Garganacl', ability: 'Purifying Salt', moves: ['Stealth Rock', 'Earthquake'],
+      item, evs: { hp, spd, def: 4 } }],
+  ], lead, [['move 1', choice]], 1, seed);
+  const options = game => read(game, ['Purifying Salt', 'Clear Body', 'Sturdy'], ['', 'Assault Vest', 'Focus Band']);
+  const field = defend('move 1');
+  const denied = await options(field);
+  assert(verifiedReplay(field.observed, defend('move 1', 'Focus Band', 252, 168).observed).match);
+  assert(denied.mon.contains({ hp: 252, spd: 168, def: 4 }, 'Serious', { spd: 31 }));
+  assert(!denied.mon.contains({ hp: 0, spd: 168, def: 4 }, 'Serious', { spd: 31 }));
+  const hit = defend('move 2');
+  const vest = defend('move 2', 'Assault Vest', 0, 168, '1,14276,3,36636');
+  assert(verifiedReplay(hit.observed, vest.observed).match);
+  const possible = await options(hit);
+  assert(possible.items.includes('Assault Vest'));
+  assert(possible.mon.contains({ hp: 0, spd: 168, def: 4 }, 'Serious', { spd: 31 }));
+
   // The earlier generation installs the condition after executing
   // the move and only checks it at the request.
   const earlier = played('gen3ou', [
