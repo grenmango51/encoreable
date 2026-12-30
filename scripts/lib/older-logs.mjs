@@ -292,7 +292,9 @@ function paidLast(lines) {
       [out[i - 1], out[i]] = [out[i], out[i - 1]];
       continue;
     }
-    const own = from(out, i + 1, line => line === `|faint|${user}` || of(line) === user && /^\|-(?:end\|.*\|\[silent\]|enditem\|.*\|\[eat\]|\w+\|.*\|\[from\] item: .*)$/.test(line));
+    // An ally handing over an item goes with the berry it replaces.
+    const own = from(out, i + 1, line => line === `|faint|${user}` || HANDED_ON.exec(line)?.[1] === user ||
+      of(line) === user && /^\|-(?:end\|.*\|\[silent\]|enditem\|.*\|\[eat\]|\w+\|.*\|\[from\] item: .*)$/.test(line));
     // After 954c7e8fd the cost is still printed before the target's
     // AfterMoveSecondary boost, but a faint it causes waits until after.
     // Leave boosts triggered by the faint itself where they were.
@@ -309,6 +311,7 @@ function paidLast(lines) {
     const after = line => line?.startsWith('|-enditem|') && of(line) !== user && Dex.items.get(line.split('|')[3]).onAfterMoveSecondary;
     const eaten = (who, at) => out[at - 1] === `|-enditem|${who}|${out[at].split('|[from] item: ')[1]}|[eat]`;
     let end = from(out, own, (line, at) => of(line) !== user && !after(line) && (
+      at > own && HANDED_ON.exec(line)?.[1] === of(out[at - 1]) ||
       /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) ||
       line === `|-start|${of(line)}|confusion` && at >= own + 2 &&
         out[at - 1].startsWith(`|-heal|${of(line)}|`) && eaten(of(line), at - 1) ||
