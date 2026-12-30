@@ -320,7 +320,7 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1, scre
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
         const strength = strong.get(use.able.shift());
         if (has && strength && !heldBefore(lines, i)) {
-          const by = use.times * strength / defence(who, changes.get(who) || 0);
+          const by = use.times * strength / defence(who, changes.get(who) || 0, use.times !== 1);
           use.hits.push({ lost: left.get(who) - share, by, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
         }
         use.times = 1;
