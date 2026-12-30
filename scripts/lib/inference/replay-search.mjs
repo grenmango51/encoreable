@@ -2183,7 +2183,10 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
       }
       // A later residual can distinguish the maximum of a Substitute
       // maker who has already switched out. Start at the far end.
-      if (end.step && history.some(line => line.remainder?.maker?.slot === slot)) field.first = all.toReversed();
+      if (end.step && history.some(line => line.remainder?.maker?.slot === slot)) {
+        field.first = all.toReversed();
+        field.maker = true;
+      }
       // With no visible loss on one side, include the uninvested
       // maximum and sample a wider range of offensive inputs.
       const low = end.cover && all.find(patch => patch.evs?.hp < (training.evs ? 4 : 1) && !patch.ivs);
@@ -2199,9 +2202,11 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
     if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, free(slot)));
     const high = training.evs && topIv(training, set, stat);
     if (high > (set.ivs?.[stat] ?? training.ivCap)) patches.unshift({ ivs: { ...set.ivs, [stat]: high } });
-    // A later display can need a distant endpoint. On a transfer
-    // already tied to earlier hits, try preserving those stats first.
-    if (residual && end.step) patches.unshift(heldEnd(model, set, stat, true, natures, training, free(slot)));
+    // A later residual or a copied HP total can need a distant
+    // endpoint. On other transfers preserve earlier stats first.
+    if (end.step && (residual || history.some(line => line.equal))) {
+      patches.unshift(heldEnd(model, set, stat, true, natures, training, free(slot)));
+    }
     if (mixed) patches.unshift(...[0, training.cap].map(v => ({ evs: invest(set.evs, stat, v, training.budget) })));
     if (end.cover) {
       field.wide = Array.from({ length: 8 }, (_, i) =>
@@ -2243,7 +2248,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         const fitting = (moreDonors || end.step && moved.some(f => f.stat === 'hp')) && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
       } else {
-        const full = end.remainder || (later || end.step && field.first || moreDonors && slot === end.slot) && stat === 'hp';
+        const full = end.remainder || field.maker || (later || moreDonors && slot === end.slot) && stat === 'hp';
         patches = (field.first || all).slice(0, full ? Infinity : 16);
       }
       for (let [rank, patch] of patches.entries()) {
@@ -7550,30 +7555,29 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       } finally { model.destroy(); }
     };
-    // What a Leech Seed gives goes by the maximum of the one it is taken from, so only certain
-    // pairs of maxima print every line of the one that gets it. The other hits then have to fit again.
-    const solvePaired = async (start) => {
+    // A transfer can tie one maximum to several others. Use the
+    // loss step from the same simulator history as the roll fit.
+    const solvePaired = async start => {
       if (!Number.isFinite(start.score[2])) return;
-      const lines = turns.flat(), givers = new Map(), model = new Battle({ formatid }), found = [], edges = [], limit = 12;
-      for (const [i, line] of lines.entries()) {
-        const from = i && drained(lines[i - 1], line), [to, by] = from ? [line.split('|')[2], from].map(who =>
-          slots.find(x => x.side === identSide(who) && x.name === identName(who))) : [];
-        if (to && by) givers.set(by, (givers.get(by) ?? new Set()).add(to));
-      }
+      const read = await hitsOf(start, diff);
+      const transfers = read.lines.filter(line => line.transfer && !line.delayed && line.slot && line.gift?.slot && line.gift.step);
+      if (!transfers.length) return;
+      const recipient = shownBy(want[2]), from = drained(turns[diff.turn][diff.index - 1], diff.expected);
+      const donor = from && shownBy(from);
+      const model = new Battle({ formatid }), found = [], edges = [];
+      const nearer = (a, b) => (a.wrong - b.wrong || a.off - b.off) <= 0 ? a : b;
       try {
-        // Whoever got some of it has to fit what one maximum gives, each with its own.
-        for (const [by, getters] of givers) {
-          const who = [diff.expected.split('|')[2], drained(turns[diff.turn][diff.index - 1], diff.expected)].filter(Boolean);
-          if (![by, ...getters].some(slot => who.some(x => slot.side === identSide(x) && slot.name === identName(x)))) continue;
+        for (const [by, gains] of Map.groupBy(transfers, line => line.gift.slot)) {
+          const getters = new Set(gains.map(line => line.slot));
+          if (![by, ...getters].some(slot => slot === recipient || slot === donor)) continue;
           if (![...getters].some(to => !to.pinned && !to.max)) continue;
-          const share = [`-damage Leech Seed ${by.side} ${by.name}`, '-damage Leech Seed'].map(key => shares.get(key)).find(range => range?.[0] < range?.[1]);
-          if (!share) continue;
-          const part = fractionsIn(share)[0];
+          const { gift } = gains.at(-1), portion = gift.stay.steps[gift.step - 1];
+          if (!portion) continue;
           const [theirs, ...each] = [by, ...getters].map((slot) => {
             const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set), all = [];
             const now = hpAt(model, species, set, set.evs.hp), free = !slot.pinned && !slot.max;
             // An item guessed for what it got before can be what is too much now.
-            const bare = slot !== by && !slot.pinned && slot.items.length && model.dex.items.get(set.item).onTryHeal ? [{ item: '' }] : [];
+            const bare = slot !== by && guessedHeal(slot, start.sets) ? [{ item: '' }] : [];
             for (const lost of [{}, ...bare]) {
               const wrong = unshownBy(formatid, { ...set, ...lost }, shares, slot, turns);
               for (const patch of [{}, ...free ? nearbyHp(formatid, set, training, Infinity) : []]) {
@@ -7585,14 +7589,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           });
           // A share in the opposite direction can separate donor maxima
           // giving the same amount. Keep the high end as well when it does.
-          const read = await hitsOf(start, diff);
           const back = read.hits.some(hit => hit.target === by && getters.has(hit.given?.slot));
           // Equal transfers need not fit the same earlier hit. Also try the
           // widest gap in maxima when the recipient still gets too little.
-          const recipient = each.find(own => own[0].slot.side === identSide(who[0]) && own[0].slot.name === identName(who[0]));
-          if (recipient && who[1] && by.side === identSide(who[1]) && by.name === identName(who[1]) && training.evs &&
+          const own = each.find(choices => choices[0].slot === recipient);
+          if (own && by === donor && training.evs &&
               parseFloat(diff.expected.split('|')[3]) > parseFloat(diff.actual?.split('|')[3]) && !by.pinned && !by.max) {
-            const low = recipient.reduce((a, b) => a.max <= b.max ? a : b);
+            const low = own.reduce((a, b) => a.max <= b.max ? a : b);
             const set = start.sets[by.s][by.i];
             // Keep the defenses that matched the preceding hit. A guessed
             // move may still be needed to reproduce a stopped action's order.
@@ -7605,58 +7608,33 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const gifts = new Map(), key = `${by.side} ${by.name}`;
           const missed = read.missedHP(key);
           for (const one of theirs) {
-            const amount = Math.max(1, Math.floor(one.max * part + 1e-9));
+            const loss = portion(one.max), amount = Math.abs(Array.isArray(loss) ? loss[0] : loss);
             const wrong = one.wrong(one.max) + missed(one.max);
             if (!gifts.has(amount)) gifts.set(amount, []);
             gifts.get(amount).push({ ...one, wrong, amount });
           }
           const donors = [...gifts.values()].flatMap(choices => {
-            const [near] = choices.sort((a, b) => a.wrong - b.wrong || a.off - b.off);
+            const near = choices.reduce(nearer);
             const high = back && choices.reduce((top, x) => x.wrong === near.wrong && x.max > top.max ? x : top, near);
             return high && high !== near ? [near, high] : [near];
           });
-          const all = donors.flatMap(one => {
-            const { amount } = one;
-            const given = new Map([[key, { amount, max: one.max }]]);
-            return each.reduce((some, own) => {
-              const read = own.map(x => ({ ...x, wrong: x.wrong(x.max, given) })), least = Math.min(...read.map(x => x.wrong));
-              // As they are now, or as near to that as prints the most lines.
-              const kept = [read[0], ...read.filter(x => x.wrong === least && x !== read[0]).sort((a, b) => a.off - b.off).slice(0, each.length > 1 ? 6 : Infinity)];
-              const joined = some.flatMap(x => kept.map(y => ({ parts: [...x.parts, y], off: x.off + y.off, wrong: x.wrong + y.wrong })));
-              // At a fixed amount every prefix has the same continuations,
-              // adding the same errors and distances. Only the best dozen
-              // can reach the trial list. Keep their original order for ties.
-              if (joined.length <= limit) return joined;
-              const nearest = new Set([...joined].sort((a, b) => a.wrong - b.wrong || a.off - b.off).slice(0, limit));
-              return joined.filter(x => nearest.has(x));
-            }, [{ parts: [one], off: one.off, wrong: one.wrong }]);
+          // Given the donor, each recipient scores independently.
+          // Try the closest best response for each, leaving room
+          // for other donors. Ties are guesses, never exclusions.
+          const all = donors.map(one => {
+            const given = new Map([[key, one]]);
+            const parts = [one, ...each.map(choices =>
+              choices.map(x => ({ ...x, wrong: x.wrong(x.max, given) })).reduce(nearer))];
+            const patches = parts.filter(x => x.patch).map(x => [x.slot, x.patch]);
+            return { patches, wrong: parts.reduce((n, x) => n + x.wrong, 0), off: parts.reduce((n, x) => n + x.off, 0) };
           });
-          const now = all.find(x => x.parts.every(part => !part.patch)) ?? { wrong: Infinity }, least = Math.min(...all.map(x => x.wrong));
-          if (least >= now.wrong) continue;
-          for (const { parts, off } of all.filter(x => x.wrong === least)) found.push({ off, read: back && read, patches: parts.filter(x => x.patch).map(({ slot, patch }) => [slot, patch]) });
+          const least = Math.min(...all.map(x => x.wrong));
+          found.push(...all.filter(x => x.wrong === least && x.patches.length));
         }
-        const gear = new Map();
-        for (const { patches, read } of found.sort((a, b) => a.off - b.off).slice(0, limit).concat(edges)) {
+        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12).concat(edges)) {
           if (done()) return;
           const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...('hpType' in patch ? patch : alone(model, start, slot, patch)), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
-          if (read) {
-            // Refit an earlier attack with both maxima fixed. A new
-            // attack item can be needed to reach the new damage range.
-            const maxima = new Map(patches.map(([slot]) => [slot, sets[slot.s][slot.i].evs.hp]));
-            const sources = new Set(read.hits.filter(hit => maxima.has(hit.target)).map(hit => hit.raises?.slot));
-            for (const slot of sources) if (slot && !slot.pinned && slot.items.length && !gear.has(slot)) {
-              await offerItems(gear, start, slot, read.hits.filter(hit => hit.raises?.slot === slot));
-            }
-            const fit = fitHits(model, read.hits, sets, { training, health: true, maxima, gear,
-              fixed: slot => Boolean(options.sets[slot.s][slot.i].nature), chains: read.chains, splits: read.splits, steps: 8700 });
-            if (fit.length && !fit.unfit) {
-              const changed = fit.reduce((sets, { slot, patch }) => replace(sets, slot, patch), sets);
-              const trial = await testFit(model, read, start, changed);
-              if (trial && better(trial.score, next.score)) next = trial;
-              if (further() || done()) return;
-            }
-          }
           const paired = await test(sets, start, 'redraw');
           if (better(paired.score, next.score)) next = paired;
           if (!further() && readable(paired)) {
