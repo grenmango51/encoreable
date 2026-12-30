@@ -5914,6 +5914,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (better(trial.score, next.score)) next = trial;
             if (further()) return true;
             const moved = `${slot.side}:${slot.i}:item`, other = difference(trial);
+            // The field need not last longer, but an earlier hit
+            // may still require that its user held something.
+            if (held && readable(trial) && await occupy(trial, slot, true)) return true;
             // The item it replaces can have kept its holder slow (Iron Ball), so that only other Speeds go with this one.
             const step = readable(trial) ? { trial, moved: [moved] } : await placed({ trial, moved: [moved] });
             if (further()) return true;
