@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { playInput } from '../replay-grade.mjs';
+import { verifiedReplay } from '../reconstruct.mjs';
 
 export default async ({ played, searchReplay }) => {
   // One hit drains Slaking, then everything left on the other two.
@@ -29,11 +31,20 @@ export default async ({ played, searchReplay }) => {
     [0, 65, 252, 4, 4],
     // A turn of recovery separates the earlier hit from the knockout.
     [0, 41, 252, 0, 3, true],
+    // The first drain agrees at several maxima. Use the other two
+    // displays of that move to choose the donor and recipient together.
+    [0, 108, 108, 40, 4, true], [0, 111, 224, 12, 4],
+    // With the recipient fixed, its exact HP distinguishes the
+    // remaining HP of the second donor, then of the third.
+    [1, 12, 252, 152, 4], [1, 65, 252, 152, 4], [1, 44, 252, 152, 4],
   ]) {
     const game = play(channel, seed, hp, donor, recover);
     for (const set of game.sets.flat()) set.level = 100;
-    const { built, work } = await searchReplay({ ...game, known: [false, channel === 2], maxTrials: 4 });
+    const { built, work } = await searchReplay({ ...game, known: [channel === 1, channel === 2], maxTrials: 4 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert(work.rebuilds <= tries, String(work.rebuilds));
+    const { channels, errors } = await playInput(built.inputLog);
+    assert.deepEqual(errors, []);
+    assert(verifiedReplay(game.observed, channels[channel], true, channels[-1]).match);
   }
 };
