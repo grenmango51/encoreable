@@ -13596,7 +13596,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Keep the full preflight price and the shared reader's event cap.
     let chance, flipped, readsHP, readsMax, probing;
     const restore = snapshot(battle);
-    const query = (amount, max, hp, face, cache) => {
+    // An event can return the same amount at several starts. Check
+    // the display behind this start even when the answer was cached.
+    const retain = (amount, out, hp, ends) => {
+      if (out === amount) return;
+      if (ends && !ends.includes(hp - out)) {
+        count('EV changed amounts missing their own display');
+        return;
+      }
+      if (!changed.has(amount)) changed.set(amount, new Set());
+      changed.get(amount).add(out);
+    };
+    const query = (amount, max, hp, ends, face, cache) => {
       const prior = hp > 0 && (cache.get(null) || cache.get(hp));
       if (!verifying) {
         if (!ev && prior) budget.reused++;
@@ -13609,7 +13620,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
       if (prior) {
         count('EV Damage events reused');
-        if (!VERIFY_ROWS && !verifying) return prior.flipped;
+        if (!VERIFY_ROWS && !verifying) {
+          retain(amount, prior.out, hp, ends);
+          return prior.flipped;
+        }
       }
       readsHP = readsMax = false;
       chance = face;
@@ -13623,10 +13637,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       finally { probing = false; calculating--; }
       if (prior && (out !== prior.out || flipped !== prior.flipped)) throw new Error('VERIFY_ROWS changed an EV Damage event');
       if (!Number.isInteger(out) || out < 0 || target.hp !== hp || target.maxhp !== max || target.baseMaxhp !== max) fail();
-      if (out !== amount) {
-        if (!changed.has(amount)) changed.set(amount, new Set());
-        changed.get(amount).add(out);
-      }
+      retain(amount, out, hp, ends);
       restore();
       if (!readsMax && hp > 0) cache.set(readsHP ? hp : null, { out, flipped });
       return flipped;
@@ -13649,8 +13660,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }));
       for (const amount of amounts) {
         const no = new Map(), yes = new Map();
-        for (const [max, hp] of starts) {
-          if (query(amount, max, hp, false, no)) query(amount, max, hp, true, yes);
+        for (const [max, hp, ends] of starts) {
+          if (query(amount, max, hp, ends, false, no)) query(amount, max, hp, ends, true, yes);
         }
       }
     } finally {

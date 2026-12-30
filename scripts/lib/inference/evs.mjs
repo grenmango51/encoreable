@@ -2842,8 +2842,9 @@ function readTraining(context) {
       for (const [j, max] of maxima.entries()) {
         if (allowed && !allowed[j]) continue;
         const displays = displaysFor(target, max);
-        if (d.after.token !== '0' && !displays.has(d.after.token)) continue;
-        for (const hp of displays.get(d.before.token) || []) starts.push([max, hp]);
+        const ends = displays.get(d.after.token);
+        if (d.after.token !== '0' && !ends) continue;
+        for (const hp of displays.get(d.before.token) || []) starts.push([max, hp, d.after.token !== '0' && ends]);
       }
       return starts;
     },
