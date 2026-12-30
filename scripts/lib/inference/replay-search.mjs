@@ -5607,19 +5607,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Or it had to go ahead: a Choice item that it was only guessed to hold left it nothing
     // but the move it had used before. Without that item its hits can need another one.
-    const tryUnlocked = async () => {
+    const tryUnlocked = async (base = best) => {
+      const diff = difference(base), got = String(diff.actual).split('|');
       // Some moves are told before anyone acts (Focus Punch).
       const move = got[1] === 'move' ? got[3] : got[1] === '-singleturn' && got[3]?.replace(/^move: /, '');
-      const slot = actors[1] || shownBy(got[2]), set = slot && best.sets[slot.s][slot.i];
-      if (!move || !set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
+      if (!move) return false;
+      const slot = actorsOf(diff)[1] || shownBy(got[2]), set = slot && base.sets[slot.s][slot.i];
+      if (!set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
       const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
         .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2]);
       if (before?.split('|')[3] !== move) return false;
-      const trial = !done() && await test(replace(best.sets, slot, { item: '' }), best);
+      const trial = !done() && await test(replace(base.sets, slot, { item: '' }), base);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
       const moved = [`${slot.side}:${slot.i}:item`];
-      if (!further() && arriving(difference(trial))) await placed({ trial, moved });
+      if (further()) return true;
+      // Either partner can be locked into a move ahead of the same
+      // knockout. Each retry frees one more choice.
+      const other = difference(trial);
+      if (other.turn === diff.turn && other.index === diff.index && other.actual !== diff.actual &&
+        await tryUnlocked(trial)) return true;
+      if (arriving(other)) await placed({ trial, moved });
       const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved };
       // With other moves to choose from it can have been the slower one.
       if (step && !further() && !readable(fitted)) await placed(step);
