@@ -5739,7 +5739,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         // Raising Speed can overtake a rival that acted first. Drop
         // a guessed Speed item even if the rival's set is known.
-        if (stat !== 'spe' || raced >= 2 || paceOf(trial, slot) !== 'early') continue;
+        if (stat !== 'spe' || raced >= 2) continue;
+        // An earlier shared field effect can be the only comparison
+        // this Speed reverses. Try the rival's equipment there too.
+        const end = closing(d) && shownBy(d.actual.split('|')[2]) === slot;
+        if (!end && paceOf(trial, slot) !== 'early') continue;
         raced++;
         if (slot.items.length && dex.items.get(trial.sets[slot.s][slot.i].item).onModifySpe) {
           const freed = !done() && await test(replace(trial.sets, slot, { item: '' }), trial);
@@ -5749,7 +5753,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (freed && !further() && readable(freed)) await solveHits(freed, [[false, true], [true, true]], slot);
           if (further()) return [];
         }
-        const rival = mover(d.expected, d);
+        const rival = end ? shownBy(d.expected.split('|')[2]) : mover(d.expected, d);
         if (!rival || rival.pinned) continue;
         const model = new Battle({ formatid });
         try { if (await tryRival(model, { ...step, rival })) return []; }
