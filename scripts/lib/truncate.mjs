@@ -127,14 +127,6 @@ export async function truncateAtTurn(raw, target, { reseed = false } = {}) {
   const lines = inputLogLines(raw);
   if (!lines.length) throw new Error('input log is empty');
 
-  const bad = lines.find(l => /^>p[1-4] .*\bdefault\b/.test(l));
-  if (bad) {
-    throw new Error(
-      `input log contains a "default" choice (${bad}) - an auto-chosen targeted move is ` +
-      `recorded without its target and cannot be replayed (an upstream defect: send explicit targets, never /choose default)`
-    );
-  }
-
   const startAt = lines.findIndex(l => l.startsWith('>start '));
   if (startAt < 0) throw new Error('input log has no >start line');
   if (!lines[startAt].includes('"formatid":"')) {
