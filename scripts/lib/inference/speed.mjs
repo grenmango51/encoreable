@@ -1618,8 +1618,9 @@ export function attachSpeed(battle, {
     }
     // A cached Speed used to order handlers and a Speed read at
     // queue sort can come from the same item. Handler and switch
-    // orders already have a fixed priority. Keep ties possible.
-    const heldOrder = (X, Y, speeds, u, v, pu, pv) => {
+    // orders already have a fixed priority. Keep the comparator's
+    // tie decision with every equipment class that uses the order.
+    const heldOrder = (X, Y, speeds, strict = false, u, v, pu, pv) => {
       if (!speedInputs || !X || !Y || X === Y) return;
       // Either participant can be hidden. For a given holder, let
       // the other have any Speed and priority the simulator allowed
@@ -1634,7 +1635,7 @@ export function attachSpeed(battle, {
         if (!Number.isFinite(fixed)) return;
         const remember = (speed, queue) => {
           if (!heldOrders.has(speed.state)) heldOrders.set(speed.state, []);
-          const order = { rec, fast, speed, queue, fixed, priority, bound };
+          const order = { rec, fast, speed, queue, fixed, priority, bound, strict };
           heldOrders.get(speed.state).push(order);
           return order;
         };
@@ -1664,7 +1665,7 @@ export function attachSpeed(battle, {
         const a = left?.[kind], b = right?.[kind];
         const key = kind + ':' + [X.id, Y.id].sort().join();
         if (!pairedOrders.has(key)) pairedOrders.set(key, []);
-        const pair = [a || { rec: X, fast: true, other: right }, b || { rec: Y, fast: false, other: left }];
+        const pair = [a || { rec: X, fast: true, other: right, strict }, b || { rec: Y, fast: false, other: left, strict }];
         pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
       };
       if (left?.item || right?.item) add('item');
@@ -1682,7 +1683,7 @@ export function attachSpeed(battle, {
       const Y = byPokemon.get(v.pokemon);
       if (speedInputs && u.action.choice === 'move' && v.action.choice === 'move' &&
           shown.get(u.action)?.on && shown.get(v.action)?.on) {
-        heldOrder(X, Y, S.speeds, u, v, pu, pv);
+        heldOrder(X, Y, S.speeds, false, u, v, pu, pv);
       }
       if (Math.max(...pu) !== Math.min(...pv)) return;
       const rule = X && Y && X !== Y ? ruleOf(X, Y, S.speeds, S.turn, `${label(X)} ${verbOf(u.action)} before ${label(Y)}`) : null;
@@ -1720,7 +1721,7 @@ export function attachSpeed(battle, {
       const name = it => (entry.kind === 'eachEvent' ? entry.eventid : it.effect?.name || entry.eventid);
       const strict = !!entry.strict?.(x, y);
       const rule = ruleOf(x.rec, y.rec, entry.speeds, entry.turn, `${label(x.rec)}'s ${name(x)} came before ${label(y.rec)}'s ${name(y)}`, strict);
-      if (rule && x.plain && y.plain) heldOrder(x.rec, y.rec, entry.speeds);
+      if (rule && x.plain && y.plain) heldOrder(x.rec, y.rec, entry.speeds, strict);
       if (rule) rules.push(rule);
     };
     for (const entry of eventSorts) {
@@ -2132,7 +2133,7 @@ export function attachSpeed(battle, {
     // for every class on both sides before it can stand for another.
     const classes = [...a.classes, ...b.classes], orders = new Map();
     for (const [k, [first]] of pairs.entries()) {
-      const key = first.fast + ':' + classes.map(c => c.rows[k]).join();
+      const key = first.fast + ':' + first.strict + ':' + classes.map(c => c.rows[k]).join();
       if (!orders.has(key)) orders.set(key, k);
     }
     const cost = orders.size * a.live.length * b.live.length * a.classes.length * b.classes.length;
@@ -2145,13 +2146,13 @@ export function attachSpeed(battle, {
         const [x, y] = [left.profile[k], right.profile[k]];
         const [fast, slow] = first.fast ? [x, y] : [y, x];
         if (fast.p < slow.p) { possible = false; break; }
-        if (fast.p === slow.p) checks.push({ fast: first.fast, x: x.table, y: y.table });
+        if (fast.p === slow.p) checks.push({ fast: first.fast, strict: first.strict, x: x.table, y: y.table });
       }
       if (!possible) continue;
       for (let i = 0; i < a.live.length; i++) if (left.allowed[i] && a.rec.flat.spe[i]) {
         for (let j = 0; j < b.live.length; j++) if (right.allowed[j] && b.rec.flat.spe[j]) {
           if (left.supported[i] && right.supported[j]) continue;
-          if (checks.every(({ fast, x, y }) => !(fast ? outOfOrder(x[i], y[j]) : outOfOrder(y[j], x[i])))) {
+          if (checks.every(({ fast, strict, x, y }) => !(fast ? outOfOrder(x[i], y[j], strict) : outOfOrder(y[j], x[i], strict)))) {
             left.supported[i] = right.supported[j] = 1;
             a.live[i] = b.live[j] = 1;
           }
@@ -2208,7 +2209,7 @@ export function attachSpeed(battle, {
       const remaining = new Set(speed.ids.filter(id => !excluded?.has(id)).map(classOf));
       for (const id of remaining) {
         const alive = rec.flat.spe.slice();
-        for (const { fast, speed, queue, fixed, priority } of orders) {
+        for (const { fast, speed, queue, fixed, priority, strict } of orders) {
           const rows = speed.groups.get(id) || speed.groups.get('');
           if (!rows) continue;
           if (queue) {
@@ -2219,7 +2220,7 @@ export function attachSpeed(battle, {
             if (best !== priority) { alive.fill(0); break; }
           }
           for (let i = 0; i < alive.length; i++) {
-            if (alive[i] && rows.every(r => fast ? outOfOrder(r.table[i], fixed) : outOfOrder(fixed, r.table[i]))) alive[i] = 0;
+            if (alive[i] && rows.every(r => fast ? outOfOrder(r.table[i], fixed, strict) : outOfOrder(fixed, r.table[i], strict))) alive[i] = 0;
           }
         }
         byItem.set(id, alive);

@@ -92,14 +92,32 @@ async function checkIllusion() {
     channel: 0, battleDate: '2026-12-07', threads: 1,
   };
   const spectator = await inferSpreads(spectatorOptions);
-  // The team is searched like any other, so it is a legal one; that it replays
-  // the log proves none of its items, and rules out no spread.
+  // Both holders can make the very same announcement. In the second
+  // battle Zoroark leads disguised as the last member, Persian.
+  const disguised = structuredClone(teams);
+  disguised[1][0].item = 'Air Balloon';
+  disguised[1][2].item = '';
+  const [alternate] = await previewBattle(formatid, disguised, ['1342', '1243']);
+  assert.deepEqual(alternate, observed);
   assert.equal(spectator.complete, true);
   assert.equal(spectator.stop, 'complete');
-  for (const team of spectator.sets) {
+  for (const [s, team] of spectator.sets.entries()) {
     assert(!itemClauseProblems(formatid, team)?.length);
-    assert(team.every(set => set.item && set.boxes.item === 'assumed'));
+    for (const [i, set] of team.entries()) {
+      assert.equal(set.boxes.item, 'assumed');
+      // When Item Clause displaces a duplicate guess, the other
+      // possible holder may have an empty slot in the replay witness.
+      if (s !== 1 || (i !== 0 && i !== 2)) {
+        assert(set.item);
+        continue;
+      }
+      assert.equal(typeof set.item, 'string');
+      assert(set.boxes.assumedItems.includes('Air Balloon'));
+      const choices = spectator.equipment?.get(`p2:${i}`);
+      if (choices) assert(choices.items.includes('') && choices.items.includes('Air Balloon'));
+    }
   }
+  assert([0, 2].some(i => spectator.sets[1][i].item === 'Air Balloon'));
   assert.deepEqual(spectator.pokemon.map(p => p.spreads), Array(12).fill(2869926885));
   const certificate = await certifyRanges(spectator, { ...spectatorOptions, maxProbes: 0 });
   assert(Object.values(certificate).some(stats => Object.values(stats).some(range => range.min || range.max)));
