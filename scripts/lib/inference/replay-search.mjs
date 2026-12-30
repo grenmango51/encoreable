@@ -6498,16 +6498,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // incoming hit, refit the hit on the fresh Substitute itself.
       const live = last?.cover && last.cover.amount < last.cover.behind &&
         (last.last?.hit || last.intact && last.cover);
-      if (giver ? !last.slot || !giver.slot : !training.evs || !live && !fittedCovers.has(last?.slot)) return;
+      const fresh = giver && !last.remainder.earlier.length;
+      if (giver ? !giver.slot || !fresh && !last.slot : !training.evs || !live && !fittedCovers.has(last?.slot)) return;
       const own = read.lines.filter(line => line.who === last.who);
-      if (giver && last.remainder.earlier.length && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
+      if (giver && !fresh && !own.some(line => line !== last && line.remainder?.maker.slot === giver.slot)) return;
       const worn = giver && own.flatMap(line => line.remainder?.earlier || []).find(hit => hit.source !== last.cover.source);
       // A healing item can explain the first drain only because the
       // earlier hit took too much. Try strengthening the maker's defence
       // instead, keeping one maximum for both Substitutes.
       const defence = worn?.reads[1];
       if (defence && defence.slot === giver.slot && !giver.slot.pinned && giver.slot.items.length &&
-          !last.remainder.earlier.length && guessedHeal(last.slot, start.sets)) {
+          fresh && last.slot && guessedHeal(last.slot, start.sets)) {
         const { slot, stat } = defence;
         const key = 'onModify' + validator.dex.stats.shortNames[stat];
         const bare = replace(start.sets, last.slot, { item: '' });
@@ -6526,8 +6527,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) return true;
         }
       }
-      const history = { lines: coveredHistory(own, last.who) };
-      const both = { lines: coveredHistory(read.lines, last.who) };
+      // A fresh Substitute can leave no dice to change. Check the
+      // whole pair of HP histories even when the rolls stay put.
+      const history = { lines: coveredHistory(own, last.who), jointRolls: fresh };
+      const both = { lines: coveredHistory(read.lines, last.who), jointRolls: fresh };
       const trySpread = async sets => {
         if (!rollsFor(model, history, start.built.dice, sets, start.sets, training)) return;
         const trial = await testFit(model, both, start, sets);
@@ -6555,7 +6558,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!last?.intact?.slot || !last.slot) return;
       }
       const possible = ({ slot, who }) => {
-        if (slot.pinned || slot.max) return [sets => sets];
+        if (!slot || slot.pinned || slot.max) return [sets => sets];
         const set = start.sets[slot.s][slot.i], missed = read.missedHP(who);
         const wrong = unshownBy(formatid, set, shares, slot, turns);
         // A new maximum can undo a hit from well before the Substitute.
@@ -6582,11 +6585,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         };
         // The smallest maximum at these IVs can fit the recoil even
         // when all the nearby ones leave too much HP.
-        const low = (!giver || !last.remainder.earlier.length) && fullHp({ ...set, evs: { ...set.evs, hp: 0 } });
+        const low = !giver && fullHp({ ...set, evs: { ...set.evs, hp: 0 } });
         return [{}, ...nearbyHp(formatid, set, training, Infinity)].filter(patch => {
           const max = fullHp({ ...set, ...patch });
           return !missed(max) && !wrong(max);
-        }).filter((patch, i) => i < 6 || low && fullHp({ ...set, ...patch }) === low).map(refit);
+        }).filter((patch, i) => i < 6 || fresh && slot === giver.slot || low && fullHp({ ...set, ...patch }) === low).map(refit);
       };
       // Even the first hit can need another maximum on the maker.
       // It must leave the Substitute up while giving enough recoil.
