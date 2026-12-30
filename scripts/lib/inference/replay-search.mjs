@@ -7883,6 +7883,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // recovery. Try removing it before changing the order.
       const { from: cause, of: giver } = tagsOf(String(diff.actual));
       const extraHeal = got[1] === '-heal' && (want[1] !== '-heal' || want[2] !== got[2]);
+      // The next turn can be hidden behind several items that
+      // reacted to the same entry. Keep each removal for the next.
+      if (want[1] === 'turn' && got[1] === '-enditem' && await tryAnnouncement(best)) break experiments;
       if (/^item: /.test(cause) && (giver && giver !== got[2] || extraHeal) && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
       if (/^ability: /.test(cause)) {
