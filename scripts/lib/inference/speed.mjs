@@ -1647,8 +1647,8 @@ export function attachSpeed(battle, {
           heldOrders.get(speed.state).push(order);
           return order;
         };
-        // Keep each ability's priority with its Speed. Without a
-        // priority table we need a tie even at the favourable extremes.
+        // Keep each ability's priority with its Speed. If another
+        // effect can change priority, allow every observed choice.
         const read = speeds.get(rec);
         const { ability, held } = read || {};
         let innate;
@@ -1659,7 +1659,10 @@ export function attachSpeed(battle, {
           // A priority effect need not change Speed. Give an
           // unobserved ability the most favourable Speed at this sort.
           innate = remember(ability || { ...priorityRows, groups: new Map([['', [best]]]) }, priorityRows);
-        } else if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) innate = remember(ability);
+        } else if (ability) {
+          const open = actor && Math.max(...pu) !== Math.min(...pv);
+          innate = remember(ability, open ? { groups: new Map([['', fast ? pu : pv]]) } : undefined);
+        }
         const queue = actor?.moves?.held;
         const item = held && (!actor || queue && queue.id === actor.action.move.id && queue.state === held.state)
           ? remember(held, queue) : null;
@@ -1667,17 +1670,21 @@ export function attachSpeed(battle, {
       };
       const left = keep(X, Y, true, u, pv), right = keep(Y, X, false, v, pu);
       if (X.kn.known || Y.kn.known) return;
-      // Use the same two stored Speeds throughout. Each pass holds
-      // one kind of equipment fixed and leaves the other free.
-      const add = kind => {
-        const a = left?.[kind], b = right?.[kind];
-        const key = kind + ':' + [X.id, Y.id].sort().join();
+      // A holder's item and its opponent's ability can both be
+      // needed for a tie. Keep the same axis per actor across sorts.
+      const add = (kind, other = kind) => {
+        const a = left?.[kind], b = right?.[other];
+        const key = [X.id + ':' + kind, Y.id + ':' + other].sort().join();
         if (!pairedOrders.has(key)) pairedOrders.set(key, []);
         const pair = [a || { rec: X, fast: true, other: right, strict }, b || { rec: Y, fast: false, other: left, strict }];
         pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
       };
       if (left?.item || right?.item) add('item');
-      if (originalAbilities && (left?.ability || right?.ability)) add('ability');
+      if (originalAbilities && (left?.ability || right?.ability)) {
+        add('ability');
+        if (left?.ability && right?.item) add('ability', 'item');
+        if (left?.item && right?.ability) add('item', 'ability');
+      }
       // Even fixed equipment can leave gaps between attainable
       // Speeds. Comparing only the two extremes misses those gaps.
       if (left && right && !left.item && !right.item && !left.ability && !right.ability) add('plain');
