@@ -14659,13 +14659,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       } else if (result && channelView(battle.log.slice(start), channel).length === 1) result();
       return out;
     };
-    // A public side condition can make silence on entry informative.
-    // Ask its actual callback for every possible starting HP under
-    // each equipment assignment. A single silent path is sufficient.
-    let entryRows = 3200;
-    function silentEntry(rec, handler, run) {
+    // A public side condition tells on an item or ability both
+    // when it speaks and when it stays silent. An assignment needs
+    // one compatible entry HP. All other effects may vary freely.
+    const entryRows = [3200, 3200];
+    function checkEntry(rec, handler, run) {
       const { effect, state: slot } = handler, p = rec.pokemon;
-      if (!training.rejectEntry || !entryRows || rec.kn.known || !announced.has(slot) ||
+      if (!training.rejectEntry || rec.kn.known || !announced.has(slot) ||
           slot.target !== p.side || p.side.sideConditions[effect.id] !== slot ||
           p.species !== rec.startSpecies || moved(p) || changedItems.has(p)) return;
       const slots = liveSlots(true);
@@ -14681,8 +14681,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         e.line.startsWith('|swap|') || e.line.startsWith(`|switch|${p}|`) || e.line.startsWith(`|drag|${p}|`)));
       if (!last || !/^\|(switch|drag)\|/.test(last.line)) return;
       const next = view.find(e => e.at > last.at && e.at < prefix.cutoffAt &&
-        (e.line.startsWith('|turn|') || e.line.startsWith('|swap|') || tells(e.line)));
-      if (!next?.line.startsWith('|turn|')) return;
+        (e.line.startsWith('|turn|') || e.line.startsWith('|swap|') || tells(e.line) ||
+          e.line.startsWith(`|faint|${p}`)));
+      if (!next) return;
+      const shown = tells(next.line);
+      if (shown ? next !== view.find(e => e.at >= start) : !next.line.startsWith('|turn|')) return;
+      const budget = Number(shown);
+      if (!entryRows[budget]) return;
       const starts = training.attackerHP(rec);
       if (!starts?.length) return;
       const undo = [], results = new Map();
@@ -14692,17 +14697,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const ask = () => {
         for (const { hp, maxhp } of starts) {
           for (face of [false, true]) {
-            if (!entryRows) uncertain();
-            entryRows--;
+            if (!entryRows[budget]) uncertain();
+            entryRows[budget]--;
             drew = false;
-            const mandatory = guarded(() => {
+            const activated = guarded(() => {
               p.baseMaxhp = p.maxhp = maxhp;
               p.hp = hp;
               calculating++;
               try { run(); } finally { calculating--; }
               return channelView(battle.log.slice(start), channel).some(e => tells(e.line));
             });
-            if (!mandatory) return false;
+            if (activated === shown) return false;
             if (!drew) break;
           }
         }
@@ -14731,7 +14736,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           if (rejected.length) cuts.push([candidate, rejected]);
         }
         return () => {
-          if (battle.log.length === start) for (const args of cuts) training.rejectEntry(...args);
+          if (shown ? battle.log[next.at] !== next.line : battle.log.length !== start) return;
+          for (const args of cuts) training.rejectEntry(...args);
         };
       } finally {
         checkingEntry = false;
@@ -14801,7 +14807,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               Reflect.ownKeys(p.statusState).some(k => !['id', 'target', 'effectOrder', 'source', counter?.key].includes(k))) return run();
         } else if (liveSlots().some(s => s.rec === rec && s.kind === effect.effectType.toLowerCase())) return run();
         const entry = condition && (callbackName === 'onSwitchIn' || callbackName === 'onEntryHazard') &&
-          independent(() => silentEntry(rec, handler, run), null);
+          independent(() => checkEntry(rec, handler, run), null);
         // A residual can take HP from one slot and return it to
         // another. Both actors must be public, with one on the
         // supplied side. Require the exact line on that side in each
