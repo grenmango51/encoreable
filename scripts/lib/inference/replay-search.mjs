@@ -6641,33 +6641,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const end = read.lines.at(-1);
       if (!end?.slot || !start.built.pins) return;
       const link = line => donorOf(line) || line.equal || line.back?.dealt;
-      const links = read.lines.filter(line => link(line)?.slot);
-      const involved = new Set([end.slot]);
-      for (const slot of involved) for (const line of links) {
-        if (line.slot === slot) involved.add(link(line).slot);
-        if (link(line).slot === slot && line.slot) involved.add(line.slot);
+      const links = read.lines.filter(line => link(line)?.who);
+      const involved = new Set([end.who]);
+      for (const who of involved) for (const line of links) {
+        if (line.who === who) involved.add(link(line).who);
+        if (link(line).who === who) involved.add(line.who);
       }
       if (involved.size < 2) return;
-      const lines = read.lines.filter(line => involved.has(line.slot));
-      const last = end.step ? lines.findLast(line => line.slot === end.slot && !line.step) : end;
+      const lines = read.lines.filter(line => involved.has(line.who));
+      const last = !link(end) && end.step ? lines.findLast(line => line.slot === end.slot && (!line.step || link(line))) : end;
       if (!last || !link(last) && !last.hit) return;
-      const incident = links.filter(line => line.slot === last.slot || link(line).slot === last.slot);
+      const incident = links.filter(line => line.slot === last.slot || link(line).who === last.who);
       if (!link(last) && !incident.some(line => line.shared?.dealt === last ||
-          line.slot === last.hit?.reads[0]?.slot && link(line).slot === last.slot)) return;
+          line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
       if (last === end && link(last) && incident.length < 2 && !moreDonors &&
-          !links.some(line => line.slot === link(last).slot)) return;
+          !links.some(line => line.who === link(last).who)) return;
       const changes = new Map(), order = [];
       const add = (slot, stat = 'hp', value) => {
         if (!slot || slot.pinned || stat === 'hp' && slot.max) return;
         const key = slot.side + slot.i + stat;
         if (changes.has(key)) return;
         const set = training.settled(start.sets[slot.s][slot.i]);
-        const field = { slot, stat, value, set, patches: [] };
+        const field = { slot, stat, value, set };
         changes.set(key, field);
         order.push(field);
       };
-      for (const slot of involved) add(slot);
+      for (const who of involved) add(lines.find(line => line.who === who)?.slot);
       for (const line of lines.toReversed()) {
+        if (line.spent && !line.now) continue;
         for (const input of line.hit?.reads || []) if (input?.slot) add(input.slot, input.stat, input.value);
       }
       const choices = field => {
@@ -6686,7 +6687,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
         const patches = [1, 2, 3, 4, 8, 12, 16].flatMap(d => [-d, d])
           .map(d => heldSpread(model, set, stat, value + d, natures, training)).filter(Boolean);
-        if (!set.evs[stat]) patches.push(heldEnd(model, set, stat, false, natures, training, unread(slot, diff)));
+        if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, unread(slot, diff)));
         if (training.evs && topIv(training, set, stat) > (set.ivs?.[stat] ?? training.ivCap)) {
           patches.unshift({ ivs: { ...set.ivs, [stat]: topIv(training, set, stat) } });
         }
@@ -6710,23 +6711,43 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (rolls) {
           const pins = withRolls(start.built.pins, rolls);
           const trial = await test(sets, { ...start, built: { ...start.built, pins } }, 'rolls');
-          if (trial && ++plays && reach(trial)) return true;
+          if (trial) { plays++; if (reach(trial)) return true; }
         } else if (failed && moved.length < 3) queue.push({ sets, moved, failed });
       };
       for (const field of order) {
-        for (const patch of edits(field).slice(0, 16)) {
+        const donor = field.stat === 'hp' && link(end)?.slot === field.slot;
+        const transfer = donor && read.hits.find(hit => hit.turn === end.turn && hit.index === end.index && hit.given?.slot === field.slot && hit.exact);
+        const room = transfer && transfer.exact.room(end.max);
+        const fits = patch => {
+          const set = { ...field.set, ...patch };
+          const max = hpAt(model, bodyIn(model, field.slot, set), set, set.evs.hp);
+          return transfer.exact.amounts(max / transfer.given.value).flat().some(n => n >= room[0] && n <= room[1]);
+        };
+        const nearby = room ? edits(field).filter(fits) : edits(field);
+        if (room && !edits(field).slice(0, 4).some(fits)) field.restricted = true;
+        for (const patch of nearby.slice(0, 16)) {
           if (finished()) return;
           if (await attempt(replace(start.sets, field.slot, patch), [field])) return true;
         }
       }
+      queue.sort((a, b) => Number(!!b.moved[0].restricted) - Number(!!a.moved[0].restricted) ||
+        lines.indexOf(b.failed) - lines.indexOf(a.failed));
       for (const { sets, moved, failed } of queue) {
-        const hit = failed.hit || link(failed)?.hit;
-        for (const field of order) {
-          if (moved.includes(field)) continue;
+        // A failed shared roll can depend on what was left by every
+        // earlier hit in either history, including a different donor.
+        const dependencies = new Set([failed, failed.spent].filter(Boolean));
+        for (const line of dependencies) {
+          if (link(line)) dependencies.add(link(line));
+          if (line.last && !line.held && line.last.now !== line.last.max) dependencies.add(line.last);
+        }
+        const around = [...dependencies].flatMap(line => [
+          ...(line.hit?.reads || []).toReversed().map(r => r?.slot && changes.get(r.slot.side + r.slot.i + r.stat)),
+          line.slot && changes.get(line.slot.side + line.slot.i + 'hp'),
+        ]);
+        for (const field of new Set(around)) {
+          if (!field || moved.includes(field)) continue;
           const { slot, stat } = field;
-          if (stat === 'hp' ? slot !== failed.slot && slot !== link(failed)?.slot :
-              !hit?.reads.some(r => r?.slot === slot && r.stat === stat)) continue;
-          for (const patch of edits(field).slice(0, 5)) {
+          for (const patch of edits(field).slice(0, stat === 'hp' ? 3 : 2)) {
             if (finished()) return;
             let edit = patch;
             if (moved.some(f => f.slot === slot)) {
