@@ -512,10 +512,10 @@ export function abilitiesByStatus(formatid, set, abilities, lines, side) {
   return [...fit, ...abilities.filter(ability => !fit.includes(ability))];
 }
 
-/** The typed variants behind one public name (Hidden Power), with how many of its hits each of them
- * allows by how well they did. None where no hit tells. What it hit can have been something else than it
- * showed, so this only says what to try first. */
-export function variantsByHits(dex, lines, side, name, move) {
+/** Count the hits whose effectiveness agrees with each variant of a move.
+ * The variants can come from the Dex (Hidden Power) or from items the move
+ * can spend. A target may be disguised, so this only orders guesses. */
+export function variantsByHits(dex, lines, side, name, move, variants) {
   const species = new Map(), turned = new Map(), hits = [];
   let target;
   for (const line of lines) {
@@ -539,8 +539,8 @@ export function variantsByHits(dex, lines, side, name, move) {
     }
   }
   const effect = (type, types) => (dex.getImmunity(type, types) ? Math.sign(dex.getEffectiveness(type, types)) : null);
-  return !hits.length ? [] : dex.moves.all().filter(other => other.id === move.id && other.name !== move.name)
-    .map(({ name: variant, type }) => ({ name: variant, type, fits: hits.filter(hit => effect(type, hit.types) === hit.effect).length, all: hits.length }));
+  return !hits.length ? [] : (variants || dex.moves.all().filter(other => other.id === move.id && other.name !== move.name))
+    .map(({ name, type, basePower }) => ({ name, type, basePower, fits: hits.filter(hit => effect(type, hit.types) === hit.effect).length, all: hits.length }));
 }
 
 /** A search move is never evidence. In particular, Showdown must accept

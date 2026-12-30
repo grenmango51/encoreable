@@ -491,7 +491,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) { line.left = from; from.spent = line; }
       const shares = line.reversed || line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
-      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max ||
+      // A heal cut short in the trial can still be a regular step
+      // in the log. Fit the amount offered before Showdown capped it.
+      const clipped = line.now === max && heal && line.kind === '-heal' && shown?.[1] < 1;
+      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped ||
         line.kind === '-sethp' || line.healed?.by || shares;
       // A recorded full heal starts a new interval. If the trial fell
       // short, keep its uncapped step for fitting a new maximum without
@@ -506,7 +509,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const fraction = heal?.fraction;
         const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
         const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? undefined : portions.get(line.at - 1);
-        line.stay.steps.push(stepOf(max, line.now - last.now, exact, fraction ? cutting('heal') : direct));
+        line.stay.steps.push(stepOf(max, clipped ? heal.amount : line.now - last.now, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
       line.shift = reset ? 0 : last.shift + (line.now - last.now) / max;
@@ -1334,7 +1337,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       // A drain that filled the bar in the trial can leave room on
       // another roll of the same hit, even at the original maximum.
       const change = last && (under || survives || now && (now !== max || line.shared)) && !line.held && changeAt(line);
-      const full = now === line.max && !(line.shared && change);
+      const full = now === line.max && !(change && (line.shared || line.step && room?.[1] < 1));
       const together = other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other]);
       const share = together && ((state, changes, die, face) => {
         met.add(pair.other);
