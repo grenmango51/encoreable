@@ -5172,6 +5172,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return further();
     };
     const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
+    // An intervening cost or recovery can hide the preceding drain.
+    // Follow the same holder until a full heal, a hit or a transfer.
+    const previousDonor = line => {
+      while (line?.step && !donorOf(line) && line.now && line.now !== line.max) line = line.last;
+      return donorOf(line);
+    };
     // A hit that left both participants on the same HP can tie
     // their maxima together even before the first transfer.
     const sharedEarlier = (lines, end) => {
@@ -5207,7 +5213,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       if (!(giver || drain) || done()) return false;
       if (readable(best) && (moreDonors || lines[diff.index - 1]?.includes('|0 fnt') &&
-          donorOf((await hitsOf(best, diff)).lines.at(-1)?.last)?.who)) {
+          previousDonor((await hitsOf(best, diff)).lines.at(-1)?.last)?.who)) {
         await solveHits(best);
         if (further() || done()) return true;
       }
@@ -6630,7 +6636,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const last = after ? end.last : end, shared = last?.shared || last?.step && last.last?.shared;
       // The preceding donor may have paid with all its remaining HP
       // too. Keep each of the gains on one recipient maximum.
-      const previous = last?.ofRest && donorOf(last.last);
+      const previous = last?.ofRest && previousDonor(last.last);
       const spent = earlierDonor(last) || previous;
       // A later transfer can return part of the gains in the other
       // direction. Even a donor that started at full HP can give.
