@@ -471,6 +471,12 @@ function waited(lines) {
       // Before 3db46c58e a drop on entry could wait until the
       // next turn's first update. The cure now closes the entry.
       if (entered && told[1] === `|-clearnegativeboost|${holder}|[silent]`) {
+        // From 7bb2fd186 the entry cure already ran at the same
+        // priority as the energy. Keep their observed order.
+        if (energy.test(lines[end]) && !playedBefore(lines, EFFECT_ORDER)) {
+          out.push(...told);
+          continue;
+        }
         const turn = out.findLastIndex(l => l !== '|' && !l.startsWith('|t:|'));
         if (out[turn]?.startsWith('|turn|')) {
           const entry = out.findLastIndex((l, k) => k < turn && NEXT_ACTION.test(l));
