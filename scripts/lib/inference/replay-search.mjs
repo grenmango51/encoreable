@@ -6644,7 +6644,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const source = direct && read.lines.findLast(line => line.slot === direct &&
         (strike === last ? line.shared?.dealt?.slot === last.slot : line.shared?.dealt === strike));
       const dealt = gift || (spent || after ? last.left : source ? strike : shared?.dealt);
-      if (!dealt?.who || !last.slot) return;
+      // A returning attack can be the first transfer. Keep the hit
+      // that preceded it on the very same pair of spreads.
+      const returned = shared?.dealt?.slot && last.last?.hit?.reads[0]?.slot === shared.dealt.slot;
+      if (!dealt?.who || !last.slot && !returned) return;
       const holder = source || last;
       const holders = new Map([[holder.who, holder], [dealt.who, dealt]]);
       if (spent || gift) {
@@ -6659,12 +6662,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A switch can put an earlier recoil on a different target.
       // Keep that target's rolls with the attacker's HP, even when
       // the new hit is the first difference in the replay.
-      const prior = spent || gift || read.lines.findLast(line => line.slot === holder.slot &&
+      const prior = spent || gift || holder.slot && read.lines.findLast(line => line.slot === holder.slot &&
         line.shared !== shared && line.shared?.dealt?.slot && (!source || line.shared.dealt.slot !== dealt.slot))?.shared.dealt;
       const equal = end.shared?.dealt?.equal || end.step && sharedEarlier(read.lines, end);
-      // A returning attack can be the first transfer. Keep the hit
-      // that preceded it on the very same pair of spreads.
-      const returned = shared?.dealt?.slot && last.last?.hit?.reads[0]?.slot === shared.dealt.slot;
       if (!source && !prior?.who && !after && !equal && !moreDonors && !returned) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
       // A recovery between a hit and the knockout can obscure the
