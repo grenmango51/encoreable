@@ -6627,7 +6627,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // Keep an isolated pass/fail question apart from callbacks that
     // prepared the move itself. Record which listeners Showdown consulted
     // in the actual step. A second lookup outside that step still counts.
-    // The damage rows and the Damage event make their own inquiries.
+    // The damage rows and the Damage event make their own inquiries
+    // on every impact, including later hits on the same target.
     if (natureHits && !readTraining) {
       for (const [step, name] of [
         ['hitStepTryHitEvent', 'onTryHit'],
@@ -6637,7 +6638,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const run = actions[step];
         actions[step] = function (targets, source, move) {
           const prep = prepLooked;
-          if (!prep?.start || prep.frozen || state.dry || !move.spreadHit || move.smartTarget ||
+          if (!prep?.start || prep.frozen || state.dry || move.smartTarget ||
               !byPokemon.get(source)?.kn.known) return run.apply(this, arguments);
           const names = prep.names;
           prep.names = new Map();
