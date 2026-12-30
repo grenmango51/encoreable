@@ -432,10 +432,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // If only the trial held at 1 HP, the ordinary hit in the
       // recording starts where the survival announcements began.
       const count = heldBefore(log, i);
-      // A low maximum can print one HP as more than one percent.
-      // The private trial gives the exact HP behind the same announcement.
-      const held = count && (turns[turn]?.[index - count] === log[i - count] ||
-        heldHit(turns[turn] || [], index - count) ? 'both' : 'here');
+      // At the mismatched damage line, the same announcement can
+      // precede two different percentages for a single remaining HP.
+      const same = count && turn === lastTurn && index === firstIndex && turns[turn]?.[index - count] === log[i - count];
+      const held = count && (same || heldHit(turns[turn] || [], index - count) ? 'both' : 'here');
       if (held === 'here') index -= count;
       // The two lines of a move that sets the HP of both go together.
       if (turn === lastTurn && index > lastIndex && !(index === lastIndex + 1 && p[1] === '-sethp' && lines.at(-1)?.kind === '-sethp' && lines.at(-1).index === lastIndex)) break;
