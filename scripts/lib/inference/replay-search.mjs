@@ -2865,6 +2865,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
   const tried = new Set(), halves = {}, readings = new WeakMap();
+  const pairedEffect = turns.some(turn => turn.some(l => l.startsWith('|-activate|') && l.includes('|[of] ')));
   // Several fits start at the very same trial, with the same dice
   // and first difference. A later drain or recoil can teach us how a
   // share is rounded. Re-read the trial if either answer has changed.
@@ -5737,7 +5738,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (trial && trial.score[0] < diff.turn) {
           const earlier = difference(trial).expected;
           if (earlier?.startsWith('|-heal|') && shownBy(earlier.split('|')[2]) === slot) {
-            if (await refitHeld([slot], item)) return true;
+            if (await refitHeld([slot], item, { through })) return true;
             continue;
           }
         }
@@ -5769,13 +5770,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // transfers can match with HP that leaves no room for the second.
     const receipt = line => tagsOf(line).from === 'drain' || line.includes('|[silent]');
     let through = diff.index;
-    if (want[1] === '-heal' && receipt(diff.expected) && Number.isFinite(best.score[2])) {
+    if (want[1] === '-heal' && Number.isFinite(best.score[2])) {
       const turn = turns[diff.turn];
       for (let i = diff.index + 1; i < turn.length && !turn[i].startsWith('|move|'); i++) {
         if (turn[i].startsWith(`|-heal|${want[2]}|`) && receipt(turn[i])) through = i;
       }
     }
-    const moreDonors = through > diff.index;
+    const moreDonors = through > diff.index && receipt(diff.expected);
     // Keep speculative observations local. After the mismatch the
     // simulator must still identify the same HP changes and recipients.
     const readThrough = async (start, index) => {
@@ -5783,6 +5784,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const end = read.lines.at(-1);
       if (end?.turn === diff.turn && end.index === index &&
           read.lines.every(l => l.turn < diff.turn || l.index <= diff.index || l.line)) return read;
+    };
+    // An earlier hit on each of two holders can read the same
+    // rewritten stat. On return one may be using its natural value.
+    const writtenPair = (hits, hit) => {
+      for (const field of ['raises', 'against']) {
+        const own = hit?.[field];
+        if (!own?.slot) continue;
+        const prior = hits.find(h => h[field]?.written === own.slot && h[field].stat === own.stat)?.[field];
+        if (!prior) continue;
+        const peer = hits.find(h => h[field]?.written && h[field].written !== own.slot &&
+          h[field].stat === own.stat && h[field].value === prior.value)?.[field].written;
+        if (peer && !peer.pinned) return { own, peer, field };
+      }
     };
     const tryHistory = async read => {
       const model = new Battle({ formatid });
@@ -5811,6 +5825,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      if (direct && diff.turn > 1 && pairedEffect) {
+        const { hits } = await hitsOf(best, diff);
+        if (writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
+          await solveHits(best, [[false, true]]);
+          if (done() || further()) return true;
+        }
+      }
       const component = direct ? null : connectedHistory(await hitsOf(best, diff));
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
@@ -5827,6 +5848,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           return turn.findLastIndex((line, i) => i >= at && hp(line) && line.split('|')[2] === target);
         };
         let index = lastDisplay(first), lastTarget;
+        // An earlier transfer already ties the recipient's HP to
+        // another hit. Even one later display can pin the intervening
+        // roll. Refit the whole chain with the current equipment.
+        if (direct && index > first && turn.slice(0, first).some(l => l.startsWith(`|-heal|${want[2]}|`) && receipt(l))) {
+          if (await refitHeld([], null, { through: index, near: true }) || done()) return true;
+        }
         if (index <= diff.index || !turn.slice(first + 1, index).some(hp)) {
           // A spread attack ties its recipients through the same set.
           // Try their rolls and maxima together, including any later
@@ -5868,7 +5895,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (guessedHeal(slot, best.sets)) guessed.add(slot);
         if (source.who === end.gift?.who) others.set(slot, line.turn);
       }
-      if ((end.transfer || end.ofRest) && guessed.size && !done() && await refitHeld([...guessed], '')) return true;
+      if (donorOf(end) && guessed.size && !done() && await refitHeld([...guessed], '')) return true;
       // The first disagreement can be a later residual on either end
       // of the transfer, even when the giver is no longer active.
       if (!retriedRolls && !done() && (end.gains || end.meets || end.gift || moreDonors || end.step ||
@@ -7137,10 +7164,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
-    const refitHeld = async (holders, item, settings) => {
+    const refitHeld = async (holders, item, { through, ...settings } = {}) => {
       const model = new Battle({ formatid });
       try {
-        await refitEquipment(model, best, withEquipment(best, holders, { item }), settings);
+        const again = withEquipment(best, holders, { item });
+        // A later transfer can distinguish maxima that reproduce
+        // the earlier recovery under the changed item.
+        const later = through > diff.index && await readThrough(again, through);
+        await refitEquipment(model, best, again, settings, later);
         return further();
       } finally { model.destroy(); }
     };
@@ -7156,6 +7187,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { changed, other, sets } = await fitEquipment(model, start, again, settings, later);
       const played = await testFit(model, other, { ...start, sets: changed }, sets);
       if (played && better(played.score, next.score)) next = played;
+      return { changed, other, played };
     };
     // `by` says how many times larger each hit gets with each of them.
     const offer = (gear, slot, field, names, own, times) => {
@@ -7240,9 +7272,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { end, lines } = history, { slot } = end;
       if (advanced || done() || moreDonors || !end.step || !guessedHeal(slot, start.sets) ||
           !lines.some(line => line.slot === slot && line.ofRest && line.kind === '-heal')) return advanced;
+      // Changing both maxima can also require different damage stats.
       const again = withEquipment(start, [slot], { item: '' });
-      const other = await readHits(again, slots, turns, channel, difference(start));
-      const sets = replace(start.sets, slot, again.patch);
+      const { changed: sets, other, played } = await refitEquipment(model, start, again);
+      if (played && reach(played) || done()) return true;
       return solveHistory(model, other, { ...start, sets }, reach);
     };
     // A switch can hide the earlier hit that left the donor with
@@ -7447,6 +7480,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             for (const { slot, patch } of lowered) sets = replace(sets, slot, { ivs: Object.fromEntries(Object.entries(patch.ivs).map(([stat, iv]) => [stat, stat === 'spe' ? iv : iv | 1])) });
             let played = await testFit(model, read, trial, sets, crossed && 'speeds');
             if (!played) break;
+            // If fitting the natural value undoes an earlier hit,
+            // try the opposite edit on the other holder. The replay
+            // checks whether this preserves the rewritten inputs.
+            const earlier = !done() && better(trial.score, played.score) && hitAt(difference(played));
+            const pair = earlier && writtenPair(read.hits, hit);
+            if (pair && [pair.own.slot, pair.peer].includes(earlier[pair.field]?.written)) {
+              const { own: { slot, stat, value }, peer } = pair;
+              const natural = set => model.statModify(model.dex.species.get(set.species).baseStats,
+                { ...set, ivs: { [stat]: set.ivs?.[stat] ?? training.ivCap } }, stat);
+              const delta = natural(sets[slot.s][slot.i]) - value;
+              const set = sets[peer.s][peer.i], natures = fixed(peer) ? [set.nature] : model.dex.natures.all().map(n => n.name);
+              const patch = delta && heldSpread(model, set, stat, natural(trial.sets[peer.s][peer.i]) - delta, natures, training, unread(peer, d));
+              const both = patch && await testFit(model, read, trial, replace(sets, peer, patch));
+              if (both && better(both.score, played.score)) played = both;
+            }
             // The hit before a heal that is off can have been any roll that printed
             // the same.
             played = await otherDice(played);

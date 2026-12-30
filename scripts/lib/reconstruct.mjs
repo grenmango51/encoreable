@@ -1380,12 +1380,25 @@ function choiceFor(side, plan, state, notes) {
       // A change of Defence between hits can make a weaker party
       // member look stronger. Compare them on one scale for ordering.
       const values = new Map();
-      const defence = (who, stage) => {
+      const defence = (who, stage, critical) => {
         if (!stage) return 1;
-        const key = `${who}|${stage}`;
+        const key = `${who}|${stage}|${critical}`;
         if (!values.has(key)) {
           const mon = battle.getSide(identSide(who)).pokemon.find(p => p.name === identName(who));
-          values.set(key, mon ? askedDry(battle, () => mon.calculateStat('def', stage)) / mon.storedStats.def : 1);
+          values.set(key, mon ? askedDry(battle, () => {
+            if (!critical) return mon.calculateStat('def', stage);
+            // Ask which boost the simulator actually reads on a
+            // critical hit. Keep the preview Pokemon unchanged.
+            const source = side.pokemon[0], target = Object.create(mon);
+            target.boosts = { ...mon.boosts, def: stage };
+            let value;
+            target.calculateStat = (...args) => (value = mon.calculateStat(...args));
+            const move = battle.dex.getActiveMove(attack.id);
+            move.willCrit = true;
+            move.allies = [source];
+            battle.actions.getDamage(source, target, move);
+            return value ?? mon.calculateStat('def', stage);
+          }) / mon.storedStats.def : 1);
         }
         return values.get(key);
       };

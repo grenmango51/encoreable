@@ -167,6 +167,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       b.runEvent = function (event, target, source, effect, value, ...rest) {
         const mine = current && /^Modify(?:Atk|Def|SpA|SpD)$/.test(event) && current, spare = mine && spareMove(effect);
         const got = runEvent.call(this, event, target, source, effect, value, ...rest), own = mine && got !== value && mine.reads[mine.side];
+        // A damage handler can scale an already rounded share.
+        // Keep its measured factor for the next maximum instead
+        // of guessing the fraction from the final whole loss.
+        if (event === 'Damage' && portion && value > 0 && got > 0 && got !== value) portion.share *= got / value;
         if (!own) return got;
         const { log: { length }, prng } = this;
         current = { reads: [], cuts: [] };
@@ -308,11 +312,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         clamped = { amount, got, at: this.log.length, event: this.event };
         return got;
       };
-      for (const by of ['damage', 'heal']) {
+      for (const by of ['damage', 'heal', 'directDamage']) {
         const inner = b[by];
         b[by] = function (amount, target = this.event?.target, ...args) {
           const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
-          portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
+          // A direct cost may still carry the fractional part that
+          // distinguishes its share from a simpler one at another maximum.
+          portion = !target?.maxhp ? null : by === 'directDamage' ?
+            { share: amount / target.maxhp, fractional: !Number.isInteger(amount) } :
+            times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
           clamped = null;
           if (by === 'heal' && portion && offered && offered.event === this.event && target === this.event.target &&
               offered.at === this.log.length && offered.made === amount) portion.offer = offered.apply;
@@ -411,7 +419,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             const stored = this.storedStats[stat];
             const owner = mon.transformed && copied.has(mon) ? copied.get(mon) :
               stored === b.statModify(this.species.baseStats, this.set, stat) ? slot : null;
-            asker.reads.push({ slot: owner, stat, value: stored, species: this.species.name,
+            asker.reads.push({ slot: owner, written: owner === null ? slot : undefined, stat, value: stored, species: this.species.name,
               made: [{ value, made: value, apply: x => x }] });
           }
           return value;
@@ -1095,7 +1103,7 @@ function shareStep(max, by, exact, near = false) {
       return near ? [Math.min(...all), Math.max(...all)] : all[0];
     };
   };
-  const { share, times } = exact || {}, simple = share > 0 && (near || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
+  const { share, times } = exact || {}, simple = share > 0 && (near || exact.fractional || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
   const asked = simple && cutAs(share, times);
   if (asked) return asked;
   for (let q = 1; size && q <= max; q++) {
