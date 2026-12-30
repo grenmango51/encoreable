@@ -5502,7 +5502,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
       const direct = want[1] === '-damage' && !tagsOf(diff.expected).from;
       const component = direct ? null : connectedHistory(await hitsOf(best, diff));
-      const hit = component?.end?.shared?.dealt;
+      // When the recipient of a share has a known set, only the
+      // original target can move. Otherwise fit the recipient first.
+      const hit = component?.end.slot ? null : component?.end.shared?.dealt;
       const first = direct ? diff.index : hit?.turn === diff.turn && hit.line ? hit.index : -1;
       const tryLater = async () => {
         if (first < 0 || moreDonors) return false;
