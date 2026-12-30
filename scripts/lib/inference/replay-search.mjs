@@ -2317,15 +2317,14 @@ function* namedStatTrials(diff, slot, set, dex, fixedNature, training) {
   for (const nature of natures) yield { nature, evs: fullEvs({ [stat]: training.cap }) };
 }
 
-// Klutz leaves its holder's item without effect: no item tells itself apart
-// from another there, whatever hit it is tried on.
-function stopsItem(formatid, set, ability) {
+// Ask Showdown which options the proposed lead has before a move.
+function asLead(formatid, set, ask) {
   const battle = new Battle({ formatid });
   try {
-    for (const side of ['p1', 'p2']) battle.setPlayer(side, { name: side, team: [{ ...set, ability, item: 'Leftovers' }] });
+    for (const side of ['p1', 'p2']) battle.setPlayer(side, { name: side, team: [{ ...set }] });
     const mon = battle.sides[0].pokemon[0];
     mon.isActive = true;
-    return mon.ignoringItem();
+    return ask(mon);
   } finally { battle.destroy(); }
 }
 
@@ -2492,8 +2491,8 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         .map(x => x.item.name);
     };
     const variants = moveVariants(dex, set, prior, unmasked ?? observed, side);
-    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants,
-      working: abilities.filter(ability => !stopsItem(formatid, set, ability)) });
+    const working = abilities.filter(ability => !asLead(formatid, { ...set, ability, item: 'Leftovers' }, p => p.ignoringItem()));
+    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants, working });
     // A forced move late in a stay may reveal an item needed for
     // earlier damage. Try the lock before fitting those hits.
     if (!pinned && items.length && !clause && struggled.some(who => identSide(who) === side && identName(who) === name)) {
@@ -2503,6 +2502,19 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         slots.at(-1).guessedLock = true;
         return withBoxes(set, { ...guesses[0], item: item.name });
       }
+    }
+    // A guessed ability can suppress a visible item effect.
+    // A guessed item can hide the transformation the player used.
+    // Prefer a compatible start, leaving every candidate available.
+    if (!pinned && set.boxes?.item === 'read' && set.item && working.length && !working.includes(set.ability) &&
+        observed.some(line => line.startsWith('|-') && tagsOf(line).from === 'item: ' + set.item &&
+          line.split('|')[2]?.startsWith(side) && identName(line.split('|')[2]) === name) &&
+        legalSet(current, { ...set, ...guesses[0], ability: working[0] })) {
+      return withBoxes(set, { ...guesses[0], ability: working[0] });
+    }
+    if (!pinned && set.boxes?.teraType === 'read' && set.item && items.includes('') &&
+        !asLead(formatid, set, p => p.canTerastallize) && legalSet(current, { ...set, ...guesses[0], item: '' })) {
+      return withBoxes(set, { ...guesses[0], item: '' });
     }
     return withBoxes(set, guesses[0]);
   }));
@@ -5381,16 +5393,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Recoil takes a share of the HP left after earlier drains.
       // Refit those hits without a guessed healing item on the fallen target.
       const fallen = from === 'Recoil' && felled(diff, turns);
-      // A fixed hit can reveal that an earlier drain left too
-      // little HP. Retry the item on whoever gained from that hit.
+      // An earlier drain can pin the recipient to the wrong maximum.
+      // Retry the item on whoever gained from that hit.
       let prior;
       if (!from && want[1] === '-damage' && slots.some(slot => guessedHeal(slot, best.sets))) {
-        const acted = turns[diff.turn].slice(0, diff.index).findLast(line => line.startsWith('|move|'));
-        if (shareName(diff.expected, acted, validator.dex)?.startsWith('hit ')) {
-          const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
-          prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
-            guessedHeal(line.slot, best.sets))?.slot;
-        }
+        const { lines } = await hitsOf(best, diff), target = shownBy(want[2]);
+        prior = lines.findLast(line => line.shared?.dealt?.slot === target && line.shared?.sign > 0 &&
+          guessedHeal(line.slot, best.sets))?.slot;
       }
       // A fresh Substitute can fix the maker's maximum. Check it
       // against earlier shares before moving either maximum alone.
