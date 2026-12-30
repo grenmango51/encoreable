@@ -5603,11 +5603,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
-        // A healing item that fits here can change how much the
-        // same recipient got from a different opponent earlier.
-        if (trial && trial.score[0] < diff.turn && from === 'drain') {
+        // A healing item can affect more than one kind of recovery.
+        // Refit the earlier transfer and this heal under the same item.
+        if (trial && trial.score[0] < diff.turn) {
           const earlier = difference(trial).expected;
-          if (earlier?.startsWith('|-heal|') && tagsOf(earlier).from === from && shownBy(earlier.split('|')[2]) === slot) {
+          if (earlier?.startsWith('|-heal|') && shownBy(earlier.split('|')[2]) === slot) {
             if (await refitHeld([slot], item)) return true;
             continue;
           }
