@@ -2182,7 +2182,10 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
       }
       // A later residual can distinguish the maximum of a Substitute
       // maker who has already switched out. Start at the far end.
-      if (end.step && history.some(line => line.remainder?.maker?.slot === slot)) field.first = all.toReversed();
+      if (end.step && history.some(line => line.remainder?.maker?.slot === slot)) {
+        field.first = all.toReversed();
+        field.maker = true;
+      }
       // With no visible loss on one side, include the uninvested
       // maximum and sample a wider range of offensive inputs.
       const low = end.cover && all.find(patch => patch.evs?.hp < (training.evs ? 4 : 1) && !patch.ivs);
@@ -2198,9 +2201,11 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
     if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, free(slot)));
     const high = training.evs && topIv(training, set, stat);
     if (high > (set.ivs?.[stat] ?? training.ivCap)) patches.unshift({ ivs: { ...set.ivs, [stat]: high } });
-    // A later display can need a distant endpoint. On a transfer
-    // already tied to earlier hits, try preserving those stats first.
-    if (residual && end.step) patches.unshift(heldEnd(model, set, stat, true, natures, training, free(slot)));
+    // A later residual or a copied HP total can need a distant
+    // endpoint. On other transfers preserve earlier stats first.
+    if (end.step && (residual || history.some(line => line.equal))) {
+      patches.unshift(heldEnd(model, set, stat, true, natures, training, free(slot)));
+    }
     if (mixed) patches.unshift(...[0, training.cap].map(v => ({ evs: invest(set.evs, stat, v, training.budget) })));
     if (end.cover) {
       field.wide = Array.from({ length: 8 }, (_, i) =>
@@ -2240,7 +2245,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         const fitting = moreDonors && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
       } else {
-        const full = end.remainder || (later || end.step && field.first || moreDonors && slot === end.slot) && stat === 'hp';
+        const full = end.remainder || field.maker || (later || moreDonors && slot === end.slot) && stat === 'hp';
         patches = (field.first || all).slice(0, full ? Infinity : 16);
       }
       for (let [rank, patch] of patches.entries()) {
