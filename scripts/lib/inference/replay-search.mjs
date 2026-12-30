@@ -2243,9 +2243,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         const near = !failed && field.first || all;
         patches = slot === end.slot && !end.meets ? near.slice(0, 12) : end.step ? near.toReversed() : near;
       } else if (failed) {
-        // Changing a maximum can move the other end of an earlier
-        // transfer well beyond its nearest few alternatives.
-        const fitting = (moreDonors || end.step && moved.some(f => f.stat === 'hp')) && field.fitting?.(sets);
+        const fitting = moreDonors && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
       } else {
         const full = end.remainder || field.maker || (later || moreDonors && slot === end.slot) && stat === 'hp';
