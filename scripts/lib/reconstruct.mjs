@@ -253,6 +253,7 @@ function planSegment(segment, dex, readAnnouncements) {
       if (hint) announced.set(i, hint.id);
     }
   }
+  const stoppedAction = (kind, line) => kind === 'cant' || kind === '-damage' && tagsOf(line).from === 'confusion';
   // Nor does what stops one that goes after another with Pursuit, as that one leaves.
   const stopped = new Set();
   let hunted = null;
@@ -260,7 +261,7 @@ function planSegment(segment, dex, readAnnouncements) {
     const [, kind, who = '', what] = line.split('|');
     if (kind === '-activate' && what === 'move: Pursuit') hunted = who.slice(0, 3);
     else if (/^(?:switch|drag|faint)$/.test(kind) && who.slice(0, 3) === hunted) hunted = null;
-    else if (kind === 'cant' && hunted && who.slice(0, 2) !== hunted.slice(0, 2)) stopped.add(i);
+    else if (hunted && who.slice(0, 2) !== hunted.slice(0, 2) && stoppedAction(kind, line)) stopped.add(i);
   }
   const firstAction = segment.findIndex((l, i) => !announced.has(i) && !stopped.has(i) && /^\|(move|cant)\|/.test(l));
   const cutoff = firstAction < 0 ? segment.length : firstAction;
@@ -366,7 +367,7 @@ function planSegment(segment, dex, readAnnouncements) {
 
     // A self-hit gives the same clue to the invisible choice's
     // priority as a refusal: this is where it tried to move.
-    const stoppedHere = kind === 'cant' || kind === '-damage' && tagsOf(line).from === 'confusion';
+    const stoppedHere = stoppedAction(kind, line);
     // An Instruct has its target use its last move again, which that one did not choose here.
     if (kind === '-singleturn' && parts[3] === 'move: Instruct') instructed.add(parts[2]);
     else if ((stoppedHere || kind === 'move') && instructed.delete(parts[2])) continue;
