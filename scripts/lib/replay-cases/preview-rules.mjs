@@ -48,6 +48,20 @@ export default async ({ played, readOff, searchReplay, bench }) => {
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 
+  // A wildcard can have just one match in the older generations
+  // allowed by this format. Its ban can hide the next preview ban.
+  const allowed = 'gen9nationaldex@@@+pokemon:xerneas,+pokemon:roaringmoon';
+  const hidden = played(allowed, [
+    [{ species: 'Slowbro', ability: 'Own Tempo', moves: ['Calm Mind'] },
+      { species: 'Xerneas', ability: 'Fairy Aura', moves: ['Protect'] },
+      { species: 'Roaring Moon', ability: 'Protosynthesis', moves: ['Protect'] }],
+    [{ species: 'Espeon', ability: 'Synchronize', moves: ['Calm Mind'] }],
+  ], ['team 123', 'team 1'], [['move 1', 'move 1']], 0);
+  assert(hidden.observed.includes('|poke|p1|Xerneas-*|'));
+  hidden.formatid = formatWhenPlayed('gen9nationaldex', hidden.observed);
+  assert.equal(hidden.formatid, allowed);
+  assert.deepEqual(readOff(hidden)[0].map(set => set.species), ['Slowbro', 'Xerneas', 'Roaring Moon']);
+
   // The first team can make an item forme legal without covering
   // the base species in the second team's preview.
   for (const [base, item] of [['Dialga', 'Adamant Crystal'], ['Palkia', 'Lustrous Globe']]) {

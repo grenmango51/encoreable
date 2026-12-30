@@ -314,7 +314,11 @@ function rejectedPreview(validator, set, lines, side) {
   // A wildcard stands for any of its formes. Where today's rules take none of them, all may have been allowed.
   if (set.boxes.maskedForm) {
     if (set.boxes.entered) return;
-    const formes = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !sp.battleOnly && !/Gmax$/.test(sp.forme) && !sp.isNonstandard);
+    // A species from a previous generation can be the only
+    // obtainable match for a National Dex wildcard.
+    const past = validator.ruleTable.has('+tag:past');
+    const formes = dex.species.all().filter(sp => sp.baseSpecies === species.baseSpecies && !sp.battleOnly &&
+      !/Gmax$/.test(sp.forme) && (!sp.isNonstandard || past && sp.isNonstandard === 'Past'));
     const reasons = formes.map(sp => validator.checkSpecies({ species: sp.name, name: sp.name, ability: sp.abilities[0], item: '', moves: [] }, sp, sp, {}));
     return reasons.length && reasons.every(Boolean) ? { rule: formes.map(sp => `+pokemon:${sp.id}`).join(), reason: reasons[0] } : undefined;
   }
