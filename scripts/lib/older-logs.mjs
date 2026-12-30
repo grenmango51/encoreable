@@ -241,6 +241,14 @@ function replaced(lines) {
     // ended. Today it runs at Start. Neither participant may be the
     // entrant whose arrival first made this copy possible.
     if (out[i].includes('|[from] ability: Trace|') && playedBefore(lines, SWITCHES_TOGETHER)) {
+      // The copier's own item used to start before the copy.
+      // Keep any announcements of the copied ability with it.
+      const [, holder, item] = /^\|-item\|([^|]+)\|([^|]+)$/.exec(out[first - 1]) || [];
+      if (holder === copier && Dex.items.get(item).onStart && lines.includes('|gen|9') && lines.includes('|gametype|singles')) {
+        out.splice(i, 0, ...out.splice(first - 1, 1));
+        first--;
+        i--;
+      }
       const by = out[i].split('|[of] ')[1];
       let at = first;
       while (at && out[at - 1].startsWith('|faint|')) at--;
