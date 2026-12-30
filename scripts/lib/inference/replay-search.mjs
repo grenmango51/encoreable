@@ -2057,6 +2057,7 @@ function connectedHistory(read, diff) {
   // the same displayed recovery, or two rolls before a full heal.
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
   const residual = later || end.step && (!!end.last?.gains?.read ||
+    ['switch', 'drag'].includes(end.kind) && end.by > 0 ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Two hits on the same target can share their damage stats but
@@ -5704,6 +5705,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (end?.turn === diff.turn && end.index === index &&
           read.lines.every(l => l.turn < diff.turn || l.index <= diff.index || l.line)) return read;
     };
+    const tryHistory = async read => {
+      const model = new Battle({ formatid });
+      try {
+        await solveHistory(model, read, best, trial => {
+          if (better(trial.score, next.score)) next = trial;
+          return further();
+        });
+        return further() || done();
+      } finally { model.destroy(); }
+    };
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
       const direct = want[1] === '-damage' && !tagsOf(diff.expected).from;
@@ -5758,14 +5769,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           read.recipients = hits.map(l => l.who);
         } else if (!end.step || end.step === 1 && end.last?.now !== end.max && !read.lines.some(l => l.turn === diff.turn &&
             l.shared?.dealt?.who === end.who && l.shared.dealt.index === first)) return false;
-        const model = new Battle({ formatid });
-        try {
-          await solveHistory(model, read, best, trial => {
-            if (better(trial.score, next.score)) next = trial;
-            return further();
-          });
-          return further() || done();
-        } finally { model.destroy(); }
+        return tryHistory(read);
       };
       if (await tryLater()) return true;
       if (!component) return false;
@@ -7851,8 +7855,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // ability Showdown checked when it left several turns ago.
       const returning = ['switch', 'drag'].includes(want[1]) && want[1] === got[1] && want[2] === got[2] &&
         Number.isFinite(best.score[2]) && shownBy(want[2]);
+      // A gain between displays can also need earlier rolls
+      // and the maximum that works across several returns.
       if (returning && !returning.pinned && validator.dex.abilities.get(best.sets[returning.s][returning.i].ability).onSwitchOut &&
-          await tryEarlierItems(returning)) break experiments;
+          (await tryEarlierItems(returning) || await tryHistory(await hitsOf(best, diff)))) break experiments;
       // An optional move can make Showdown lower an IV used on this
       // hit. Try the opening spread without that move before changing it.
       if (best.sets === teams && training.evs && want[1] === '-damage') for (const slot of relevant) {
