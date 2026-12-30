@@ -7262,7 +7262,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * Every dry run of the evidence pass goes through here. `extra` names
    * Pokemon off the field that the run may change.
    */
-  function guarded(fn, extra = [], keepHP = null) {
+  function guarded(fn, extra = [], keepHP = null, fixedItem = null) {
     if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
     state.dry++;
     const dry = st.dry;
@@ -7271,6 +7271,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // the one before handed back, which is the run's first snapshot: it is
     // taken once and handed back after each.
     const outer = rowRun && state.dry === rowRun.depth && (extra === rowRun.extra || (!extra.length && !rowRun.extra?.length));
+    // A question about one specified item keeps it fixed in every
+    // rerun. Only the other slots (including its holder's ability)
+    // can vary. A getItem() inside the callback would otherwise ask
+    // about the entire item pool and exhaust the assignment budget.
+    const ask = fixedItem ? () => withHidden([fixedItem], fn) : fn;
     const watch = state.dry === 1 && hiddenSlots.length && !hiddenSafe;
     const skipRestore = Boolean(outer && rowRun.skipRestore && !rowRun.used && !watch);
     if (skipRestore) rowRun.used = true;
@@ -7287,11 +7292,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (outer) rowRun.clean = false;
     try {
-      if (!watch) return fn();
+      if (!watch) return ask();
       const roll = st.dry.roll;
       const from = battle.log.length;
-      const slotsAtStart = liveSlots(true);
-      const { out, looked } = recording(fn);
+      const slots = liveSlots(true);
+      const slotsAtStart = fixedItem ? slots.filter(s => s !== fixedItem[0]) : slots;
+      const { out, looked } = recording(ask);
       const printed = battle.log.slice(from);
       // The same question from the same start under an assignment: the same
       // answer and the same lines. Its own dry state is handed back after.
@@ -7310,7 +7316,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         inGuardedAgain++;
         try {
           const before = battle.log.length;
-          const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
+          const { out: alt, looked: more } = recording(() => withHidden(assign, ask));
           const lines = battle.log.slice(before);
           // An HP reader can keep different endpoints, provided that
           // every other field agrees and it retains the entire union.
@@ -7581,12 +7587,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const locks = [];
       for (const { item, condition, event } of offer.locks) {
         if (event !== kind || ownReadItem(p) === item.id) continue;
-        const state = independent(() => guarded(() => withHidden([[offer.slot, item.id]], () => {
+        const state = independent(() => guarded(() => {
           if (p.ignoringItem() || p.volatiles[condition.id]) return;
           singleEvent.call(battle, event, item, p.itemState, p, target, move, kind === 'ModifyMove' ? move : undefined);
           const lock = p.volatiles[condition.id];
           if (lock?.move === move.id && !lock.duration) return { id: condition.id, target: p, move: lock.move, sourceEffect: item };
-        })), null);
+        }, [], null, [offer.slot, item.id]), null);
         if (state) locks.push({ item, effect: condition, state });
       }
       if (locks.length || kind === 'ModifyMove') active.set(p, {
@@ -7617,10 +7623,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const denied = new Map();
             for (const { item, effect, state } of tests) {
               if (ownReadItem(p) === item.id) continue;
-              const ids = independent(() => guarded(() => withHidden([[offer.slot, item.id]], () => {
+              const ids = independent(() => guarded(() => {
                 singleEvent.call(battle, 'DisableMove', effect, state, p);
                 return p.moveSlots.filter(m => m.disabled === true && m.disabledSource === item.name).map(m => m.id);
-              })), null);
+              }, [], null, [offer.slot, item.id]), null);
               if (ids?.length) denied.set(item.id, ids);
             }
             if (denied.size) requests.set(p, { turn: battle.turn, state: p.itemState, moves: p.moveSlots, denied });
