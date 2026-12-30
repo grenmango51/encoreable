@@ -2048,7 +2048,7 @@ function connectedHistory(read, diff) {
   // A later residual can distinguish two stat values that gave
   // the same displayed recovery, or two rolls before a full heal.
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
-  const residual = later || end.step && (!!end.last?.gains?.read ||
+  const residual = later || !!end.gains?.read || end.step && (!!end.last?.gains?.read ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Two hits on the same target can share their damage stats but
@@ -2214,6 +2214,18 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
     if (end.cover) {
       field.wide = Array.from({ length: 8 }, (_, i) =>
         ({ evs: invest(set.evs, stat, Math.min(training.cap, Math.ceil(training.cap / 8) * i), training.budget, undefined, 'hp') }));
+    }
+    // A gain can depend on a hidden stat even when the recipient
+    // is known. Rank the stat by the uncapped amount Showdown gave
+    // and let the same history check both gains and reversals.
+    const input = end.gains?.read;
+    if (input?.slot === slot && input.stat === stat) {
+      const hit = read.hits.find(h => h.raises === input);
+      const room = hit?.exact?.room(hit.max);
+      if (room && Number.isFinite(room[1])) {
+        const range = room.map(n => n / hit.top);
+        patches.unshift(scaledStat(model, set, stat, (range[0] + range[1]) / 2, fixed(slot), training, false, range));
+      }
     }
     return patches.filter(Boolean);
   };
@@ -4527,13 +4539,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               .map(by => turns[missed.turn]?.[missed.index + by]).find(line => line?.startsWith('|-sethp|'))?.split('|')[2]);
             const gave = giver && slots.find(x => x.side === identSide(giver) && x.name === identName(giver));
             if (gave && !holders.includes(gave)) holders.push(gave);
-            // A move can heal by a stat instead (Strength Sap).
-            const amounts = !hit && !giver && kind === '-heal' && !tagsOf(missed.expected).from ?
-              (await statHints(trial, slots, channel, missed, false)).amounts : [];
-            // What is given is a share of the giver's maximum, shown out of the taker's.
-            const times = (gave || amounts.length) && gainOff(missed, turns);
+            const times = gave && gainOff(missed, turns);
             const split = gave && kind === '-sethp' && splitOff(trial, missed, turns, channel);
-            const hints = [...times ? amounts : [],
+            const hints = [
               ...holders.map(slot => ({ slot, by: slot, stat: 'hp', raises: Boolean(hit?.shares) && slot === hit.target })),
               ...hit ? readings(hit.target) : []];
             for (const read of hints) {
@@ -4552,7 +4560,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (spent && stat === 'hp' || !hit && (spent || moved.includes(step) || back)) continue;
               // An amount no hit dealt follows from the maximum alone. A heal can
               // need one far off: the nearest eight, then eight over the rest.
-              const wanted = power ? [...new Set(hit.steps.map(power))].filter(times => times !== 1) : stat === 'hp' || hit ? (stat === 'hp' && hit?.shares || hit?.steps)?.map(times => attack ? times : 1 / times) : times;
+              const wanted = power ? [...new Set(hit.steps.map(power))].filter(times => times !== 1) :
+                (stat === 'hp' && hit?.shares || hit?.steps)?.map(times => attack ? times : 1 / times);
               const patches = spent ? [] : stat !== 'hp' || hit && !hit.diff ? wanted.map(times => scaledStat(model, set, stat, times,
                 options.sets[slot.s][slot.i].nature, training, moved.includes(`${slot.side}:${slot.i}:spe`), [Math.min(...wanted), Math.max(...wanted)]))
                 : likelyHp(model, trial, slot, larger).filter((_, i, all) => i < 8 ||
@@ -5605,31 +5614,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further() || done()) return true;
       }
       const transfer = fallen || prior;
-      if (!gained && !transfer && !(want[1] === '-damage' && from?.startsWith('ability: ') &&
-          validator.dex.abilities.get(from.slice(9)).onSourceTryHeal)) return false;
+      if (!gained && !transfer) return false;
       const slot = !transfer && shownBy(want[2]), donor = prior || (fallen || of) && shownBy(fallen || of);
-      // A heal from another stat can be cut at full HP. Scale the stat
-      // by what Showdown offered before the cut, not the two percentages.
-      if (slot && (!gained || !want[4] && !got[4])) {
-        const { hits } = await readHits(best, slots, turns, channel, diff, halves);
-        const hit = hits.find(h => h.key === position && h.gained === gained && h.raises?.slot);
-        const room = hit?.exact?.room(hit.max);
-        if (room && Number.isFinite(room[1]) && !hit.raises.slot.pinned) {
-          const { slot: donor, stat } = hit.raises, model = new Battle({ formatid });
-          try {
-            const range = room.map(hp => hp / hit.top);
-            const patch = scaledStat(model, best.sets[donor.s][donor.i], stat, (range[0] + range[1]) / 2,
-              options.sets[donor.s][donor.i].nature, training, false, range);
-            if (await tryChange(donor, patch)) return true;
-          } finally { model.destroy(); }
-        }
-      }
-      if (!gained && !transfer) {
-        const last = (await hitsOf(best, diff)).lines.at(-1);
-        if (!last?.healed?.reversed || !donorOf(last)) return false;
-        await solveHits(best);
-        return further() || done();
-      }
       // A fixed recipient leaves the donor's maximum to explain the
       // return hit. Try the paired edit first in that case. Otherwise
       // a refit on the recipient can spare the wider search.
@@ -5782,7 +5768,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if ((end.transfer || end.ofRest) && guessed.size && !done() && await refitHeld([...guessed], '')) return true;
       // The first disagreement can be a later residual on either end
       // of the transfer, even when the giver is no longer active.
-      if (!retriedRolls && !done() && (end.meets || end.gift || moreDonors || end.step ||
+      if (!retriedRolls && !done() && (end.gains || end.meets || end.gift || moreDonors || end.step ||
           donorOf(end) && history.some(line => line !== end && (donorOf(line) || line.equal)))) {
         // With a supplied team there may be just one maximum to fit.
         // Otherwise try to preserve both maxima before freeing them.
