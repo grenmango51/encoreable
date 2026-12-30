@@ -6540,6 +6540,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (further()) return true;
         }
       }
+      if (!globalThis.process?.env?.REFERENCE) return;
       // A fresh Substitute can leave no dice to change. Check the
       // whole pair of HP histories even when the rolls stay put.
       const history = { lines: coveredHistory(own, last.who), jointRolls: fresh };
@@ -6639,8 +6640,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // The walks only order trials. Showdown checks the whole team.
     const solveHistory = async (model, read, start, reach) => {
       const end = read.lines.at(-1);
-      if (!end?.slot || !start.built.pins) return;
-      const link = line => donorOf(line) || line.equal || line.back?.dealt;
+      if (!end || !start.built.pins) return;
+      const link = line => line.remainder?.maker || line.intact || donorOf(line) || line.equal || line.back?.dealt;
       const links = read.lines.filter(line => link(line)?.who);
       const involved = new Set([end.who]);
       for (const who of involved) for (const line of links) {
@@ -6648,13 +6649,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (link(line).who === who) involved.add(line.who);
       }
       if (involved.size < 2) return;
-      const lines = read.lines.filter(line => involved.has(line.who));
-      const last = !link(end) && end.step ? lines.findLast(line => line.slot === end.slot && (!line.step || link(line))) : end;
+      const history = read.lines.filter(line => involved.has(line.who));
+      const lines = coveredHistory(history, end.who);
+      const last = !link(end) && end.step ? history.findLast(line => line.who === end.who && (!line.step || link(line))) : end;
       if (!last || !link(last) && !last.hit) return;
-      const incident = links.filter(line => line.slot === last.slot || link(line).who === last.who);
+      const incident = links.filter(line => line.who === last.who || link(line).who === last.who);
       if (!link(last) && !incident.some(line => line.shared?.dealt === last ||
           line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
-      if (last === end && link(last) && incident.length < 2 && !moreDonors &&
+      if (!last.cover && last === end && link(last) && incident.length < 2 && !moreDonors &&
           !links.some(line => line.who === link(last).who)) return;
       const changes = new Map(), order = [];
       const add = (slot, stat = 'hp', value) => {
@@ -6669,17 +6671,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const who of involved) add(lines.find(line => line.who === who)?.slot);
       for (const line of lines.toReversed()) {
         if (line.spent && !line.now) continue;
-        for (const input of line.hit?.reads || []) if (input?.slot) add(input.slot, input.stat, input.value);
+        for (const input of (line.cover || line.hit)?.reads || []) if (input?.slot) add(input.slot, input.stat, input.value);
       }
       const choices = field => {
         const { slot, stat, value, set } = field;
         if (stat === 'hp') {
           const who = lines.find(line => line.slot === slot).who;
           const missed = read.missedHP(who), body = bodyIn(model, slot, set);
-          return nearbyHp(formatid, set, training, Infinity).filter(patch => {
+          const maxima = nearbyHp(formatid, set, training, Infinity).filter(patch => {
             const next = { ...set, ...patch };
             return !missed(hpAt(model, body, next, next.evs.hp));
           });
+          const low = maxima.find(p => p.evs?.hp < 4 && !p.ivs);
+          if (low && end.cover) maxima.unshift(low);
+          return maxima;
         }
         const natures = [set.nature];
         if (!set.evs[stat] && !options.sets[slot.s][slot.i].nature) {
@@ -6690,6 +6695,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, unread(slot, diff)));
         if (training.evs && topIv(training, set, stat) > (set.ivs?.[stat] ?? training.ivCap)) {
           patches.unshift({ ivs: { ...set.ivs, [stat]: topIv(training, set, stat) } });
+        }
+        if (end.cover) for (let v = 0; v <= training.cap; v += 16) {
+          patches.push({ evs: invest(set.evs, stat, v, training.budget, undefined, 'hp') });
         }
         return patches.filter(Boolean);
       };
@@ -6712,7 +6720,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const pins = withRolls(start.built.pins, rolls);
           const trial = await test(sets, { ...start, built: { ...start.built, pins } }, 'rolls');
           if (trial) { plays++; if (reach(trial)) return true; }
-        } else if (failed && moved.length < 3) queue.push({ sets, moved, failed });
+        } else if (failed && moved.length < 4) {
+          const entry = { sets, moved, failed };
+          queue.push(entry);
+          return entry;
+        }
       };
       for (const field of order) {
         const donor = field.stat === 'hp' && link(end)?.slot === field.slot;
@@ -6725,29 +6737,34 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         };
         const nearby = room ? edits(field).filter(fits) : edits(field);
         if (room && !edits(field).slice(0, 4).some(fits)) field.restricted = true;
-        for (const patch of nearby.slice(0, 16)) {
+        for (const patch of nearby.slice(0, end.remainder ? 96 : 16)) {
           if (finished()) return;
-          if (await attempt(replace(start.sets, field.slot, patch), [field])) return true;
+          if (await attempt(replace(start.sets, field.slot, patch), [field]) === true) return true;
         }
       }
-      queue.sort((a, b) => Number(!!b.moved[0].restricted) - Number(!!a.moved[0].restricted) ||
+      if (!end.cover) queue.sort((a, b) => Number(!!b.moved[0].restricted) - Number(!!a.moved[0].restricted) ||
         lines.indexOf(b.failed) - lines.indexOf(a.failed));
-      for (const { sets, moved, failed } of queue) {
+      const extend = async ({ sets, moved, failed }) => {
         // A failed shared roll can depend on what was left by every
         // earlier hit in either history, including a different donor.
         const dependencies = new Set([failed, failed.spent].filter(Boolean));
         for (const line of dependencies) {
           if (link(line)) dependencies.add(link(line));
+          if (line.substitute) dependencies.add(line.substitute.maker);
           if (line.last && !line.held && line.last.now !== line.last.max) dependencies.add(line.last);
         }
         const around = [...dependencies].flatMap(line => [
-          ...(line.hit?.reads || []).toReversed().map(r => r?.slot && changes.get(r.slot.side + r.slot.i + r.stat)),
+          ...((line.cover || line.hit)?.reads || []).toReversed().map(r => r?.slot && changes.get(r.slot.side + r.slot.i + r.stat)),
           line.slot && changes.get(line.slot.side + line.slot.i + 'hp'),
         ]);
+        if (end.cover && failed.cover) around.unshift(changes.get(link(failed)?.slot?.side + link(failed)?.slot?.i + 'hp'));
         for (const field of new Set(around)) {
           if (!field || moved.includes(field)) continue;
           const { slot, stat } = field;
-          for (const patch of edits(field).slice(0, stat === 'hp' ? 3 : 2)) {
+          const domain = edits(field);
+          const nearby = end.cover && stat !== 'hp' ? domain.filter(x => !x.ivs && x.evs && x.evs[stat] % 32 === 0) :
+            domain.slice(0, stat === 'hp' ? 3 : 2);
+          for (const patch of nearby) {
             if (finished()) return;
             let edit = patch;
             if (moved.some(f => f.slot === slot)) {
@@ -6755,10 +6772,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               edit = { evs: invest(set.evs, stat, (patch.evs || field.set.evs)[stat], training.budget),
                 ivs: { ...set.ivs, [stat]: (patch.ivs || field.set.ivs)?.[stat] ?? training.ivCap }, nature: patch.nature || set.nature };
             }
-            if (await attempt(replace(sets, slot, edit), [...moved, field])) return true;
+            const outcome = await attempt(replace(sets, slot, edit), [...moved, field]);
+            if (outcome === true) return true;
+            if (outcome && end.cover && (outcome.failed !== failed || stat === "hp") && await extend(outcome)) return true;
           }
         }
-      }
+      };
+      for (const node of queue) if (finished() || await extend(node)) return further();
     };
     // Two successive knockouts can transfer the HP from the first
     // into the recoil of the second.
