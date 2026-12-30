@@ -498,8 +498,8 @@ function recoverChargeTargets(plans) {
 }
 
 /**
- * An Instruct repeats a move at the place its user had chosen. Where a foe had drawn
- * that one to itself (Rage Powder), only the repeated one shows the choice.
+ * A repeated move can reveal the target originally chosen before
+ * redirection. A lock can carry that choice over several turns.
  */
 function recoverRepeatedTargets(plans, segments) {
   const last = new Map();
@@ -513,7 +513,7 @@ function recoverRepeatedTargets(plans, segments) {
       if (kind !== 'move') continue;
       const action = Object.values(plans[t].actions).flat().find(x => x?.user === who && x.moveid === toID(what) && x.target === target);
       const before = last.get(who);
-      if (!instructed.delete(who)) last.set(who, action);
+      if (!instructed.delete(who) && tagsOf(line).from !== 'lockedmove') last.set(who, action);
       else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') && target.slice(0, 3) !== before.target?.slice(0, 3)) {
         Object.assign(before, { aimed: target, landsOn: t });
       }
@@ -1336,10 +1336,10 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
   // And the hits of a Beat Up, each as strong as the one it goes by.
   const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
   if (hits) {
-    const { strengths, defence } = hits;
+    const { strengths, defence, screen } = hits;
     const off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence)];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence, screen)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
   }
@@ -1374,7 +1374,7 @@ function choiceFor(side, plan, state, notes) {
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
     const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
-      const { battle } = side, { basePowerCallback } = battle.dex.moves.get('Beat Up');
+      const { battle } = side, attack = battle.dex.moves.get('Beat Up'), { basePowerCallback } = attack;
       const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
       // A change of Defence between hits can make a weaker party
       // member look stronger. Compare them on one scale for ordering.
@@ -1388,7 +1388,27 @@ function choiceFor(side, plan, state, notes) {
         }
         return values.get(key);
       };
-      return { strengths, defence };
+      // A screen can change the relative strength of a critical hit.
+      const scales = new Map();
+      const screen = name => {
+        if (scales.has(name)) return scales.get(name);
+        const effect = battle.dex.conditions.get(name.replace(/^move: /, ''));
+        if (!effect.onAnyModifyDamage) return 1;
+        const source = side.pokemon[0], target = side.foe.pokemon[0];
+        const scale = crit => {
+          const move = battle.dex.getActiveMove(attack.id);
+          target.getMoveHitData(move).crit = crit;
+          return askedDry(battle, () => battle.singleEvent('AnyModifyDamage', effect, { target: target.side }, source, target, move, 100,
+            function (...args) {
+              this.event.modifier = 1;
+              effect.onAnyModifyDamage.apply(this, args);
+              return this.event.modifier;
+            }));
+        };
+        scales.set(name, scale(true) / scale(false));
+        return scales.get(name);
+      };
+      return { strengths, defence, screen };
     });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
@@ -5126,7 +5146,12 @@ async function resolveTurnOnce(t, common, subs, subTurn, sample, budget, { defer
     const previous = blamed && run.steer.get(blamed.i).previous;
     if (previous !== undefined) order = [...order.filter(d => d.i === previous), ...order.filter(d => d.i !== previous)];
     single: for (const draw of order) {
-      if ((subs[draw.i] !== undefined && draw.i !== previous) || !reach(draw)) continue;
+      // A pair can suppress one effect and expose another. If the
+      // endpoint tried for the last die only matched more fields,
+      // try its interior faces before giving up on the pair.
+      const endpoint = fieldTrial && commits.length > fieldTrial.at + 1 && commits.at(-1).i === draw.i &&
+        !draw.chance && draw.hi - draw.lo + 1 > ROLLS;
+      if ((subs[draw.i] !== undefined && draw.i !== previous && !endpoint) || !reach(draw)) continue;
       const same = v => run.steer?.get(draw.i)?.groups.get(v) || [v];
 
       let best = score;
@@ -6189,12 +6214,18 @@ async function reconstructOnce({
       // Try that same index under the discovered layout before dropping
       // it or any later dice. No other team's state is reused.
       if (stopAtMismatch && common.turnPlays && keep && common.radices[t]) {
+        // A changed moveset can have more legal choices than the
+        // earlier team. Its old radix makes the last ones unreachable.
+        const width = run.slotDigits?.[t]?.reduce((n, d) => d.hidden ? n * d.options.length : n, 1);
+        const changed = width > common.radices[t] && !pins.proof;
+        if (changed) common.radices[t] = width;
         const aligned = await playTrial('after recovering the choice layout');
         if (aligned.badTurn === null || aligned.badTurn > t) {
           count('choice layouts recovered');
           run = aligned;
           continue;
         }
+        if (changed) run = aligned;
       }
       const hasDownstreamPins = Object.keys(subs).some(i => subTurn[i] >= t) || variants.slice(t + 1).some(Boolean);
       if (!hasDownstreamPins && !pins.proof) break;
@@ -6498,9 +6529,10 @@ async function reconstructOnce({
     };
     // In a short closed trial, the first hidden slot's moves and
     // targets can exhaust the budget before a later slot changes
-    // priority. Use the same sampling as the open-sheet search.
+    // priority. A longer move list can push the previous priority
+    // past the budget too. Sample as in the open-sheet search.
     const sampleChoices = samplePriorities || (!openSheet && stopAtMismatch && !maxBacktracks &&
-      allVariants > variantBudget && slotDigits?.filter(d => d.hidden).length > 1);
+      allVariants > variantBudget && (slotDigits?.filter(d => d.hidden).length > 1 || unseenForT > layouts?.[t]));
     const orderFirst = sampleChoices && !maxBacktracks && differentActors(run.diffs[0]);
     // A choice the replay never showed often matters only by where it
     // sorted. In early rounds try one of each simulator priority with

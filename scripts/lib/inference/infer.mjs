@@ -483,23 +483,34 @@ function healedLeaving(formatid, { species, level }, ability) {
  * few of them do. `fits` says it of any other reading.
  */
 function steadyReadings(open, unmaskedFor, told) {
-  const breakOf = (lines) => {
-    const last = new Map();
+  const breakOf = (lines, earlier = false) => {
+    const last = new Map(), entered = new Map();
     for (const [at, line] of lines.entries()) {
       const p = line.split('|'), field = HP_FIELD[p[1]];
       if (!field || !/^p[12]/.test(p[2])) continue;
       const who = `${identSide(p[2])}: ${identName(p[2])}`, [hp, max] = String(p[field]).split('/').map(parseFloat);
       if (field === 4 && p[1] !== 'replace' && last.has(who) && told(who, last.get(who), hp, max)) return { at, who };
+      // A revealed disguise that first appears already hurt can
+      // have left at that HP under another name. Follow the chain
+      // backwards as an opening guess only.
+      if (earlier && field === 4 && p[1] !== 'replace' && !last.has(who) && hp < max && told(who, max, hp, max)) {
+        const prior = open.filter(stay => {
+          const name = `${stay.side}: ${stay.name}`;
+          return stay.side === identSide(p[2]) && stay.end <= at && entered.get(name) === stay.at && last.get(name) === hp;
+        });
+        if (prior.length) return { at, prior };
+      }
+      if (field === 4) entered.set(who, at);
       last.set(who, hp);
     }
     return null;
   };
   const queue = [[]], steady = [];
   for (let n = 0; n < queue.length && n < 64 && !(steady.length && queue[n].length > steady[0].length); n++) {
-    const forced = queue[n], off = breakOf(unmaskedFor(forced));
+    const forced = queue[n], off = breakOf(unmaskedFor(forced), true);
     if (!off) { steady.push(forced); continue; }
-    for (const { at } of open.filter(stay => stay.at <= off.at && !forced.includes(stay.at) &&
-      `${stay.side}: ${stay.name}` === off.who).sort((a, b) => b.at - a.at)) {
+    const earlier = off.prior || open.filter(stay => stay.at <= off.at && `${stay.side}: ${stay.name}` === off.who);
+    for (const { at } of earlier.filter(stay => !forced.includes(stay.at)).sort((a, b) => b.at - a.at)) {
       const next = [...forced, at].sort((a, b) => a - b);
       if (!queue.some(other => String(other) === String(next))) queue.push(next);
     }

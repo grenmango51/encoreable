@@ -757,6 +757,10 @@ function forceLine(parts) {
 	return `force ${parts.outcome} ${parts.subject || 'any'} ${parts.move || '-'} ${parts.target || '-'}`;
 }
 
+// A doubles auto-choice can serialize as a targeted move with no
+// target. Keep the submitted command for just the request it answered.
+const automatic = new WeakSet();
+
 /**
  * Adds `>rng` to the input-log grammar of a `BattleStream` class, idempotently.
  *
@@ -772,6 +776,11 @@ function teachStream(BattleStream) {
 	const original = proto._writeLine;
 	proto._writeLine = function (type, message) {
 		if (this.battle) keepTargets(this.battle);
+		if (/^p[1-4]$/.test(type)) {
+			const request = this.battle?.[type]?.activeRequest;
+			if (request && message === 'default') automatic.add(request);
+			else automatic.delete(request);
+		}
 		if (type !== 'rng') return original.call(this, type, message);
 		if (!this.battle) throw new Error('">rng" before ">start"');
 		applyLine(this.battle, message);
@@ -796,6 +805,7 @@ function withTargets(line, battle) {
 	const m = /^>(p[1-4]) (.*)$/.exec(String(line));
 	if (!m || battle.activePerHalf <= 1) return line;
 	const side = battle.sides[Number(m[1][1]) - 1];
+	if (automatic.has(side?.activeRequest)) return `>${m[1]} default`;
 	const actions = side && side.choice && side.choice.actions;
 	if (!actions || !actions.length) return line;
 	let changed = false;
