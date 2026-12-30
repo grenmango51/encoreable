@@ -5983,13 +5983,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // but the move it had used before. Without that item its hits can need another one.
     const tryUnlocked = async (base = best) => {
       const diff = difference(base), got = String(diff.actual).split('|');
-      // Some moves are told before anyone acts (Focus Punch).
-      const move = got[1] === 'move' ? got[3] : got[1] === '-singleturn' && got[3]?.replace(/^move: /, '');
-      if (!move) return false;
-      const slot = actorsOf(diff)[1] || shownBy(got[2]), set = slot && base.sets[slot.s][slot.i];
+      // A choice can announce itself on the departing target before
+      // its user is stopped. Try releasing the opposing user's lock.
+      const triggered = got[1] === '-activate' && diff.expected?.startsWith('|switch|');
+      const move = got[1] === 'move' ? got[3] : (triggered || got[1] === '-singleturn') && got[3]?.replace(/^move: /, '');
+      if (!move || triggered && !validator.dex.moves.get(move).beforeTurnCallback) return false;
+      const who = triggered ? turns[diff.turn].slice(diff.index + 1).find(line =>
+        line.startsWith('|cant|') && identSide(line.split('|')[2]) !== identSide(got[2]))?.split('|')[2] : got[2];
+      if (!who) return false;
+      const slot = actorsOf(diff)[1] || shownBy(who), set = slot && base.sets[slot.s][slot.i];
       if (!set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
       const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
-        .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === got[2]);
+        .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === who);
       if (before?.split('|')[3] !== move) return false;
       const trial = !done() && await test(replace(base.sets, slot, { item: '' }), base);
       if (!trial) return false;
