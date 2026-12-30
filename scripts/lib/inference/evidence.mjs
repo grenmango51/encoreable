@@ -5107,7 +5107,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, natureOf = null, disguiseCandidates = null, guide = false, focusSet = null }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, natureOf = null, disguiseCandidates = null, guide = false, focusSet = null, moveVetoes }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
@@ -5159,7 +5159,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   const recordTrace = !ev && !focusSet && (!lenient || guide === true) && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, focusSet,
+    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, focusSet, moveVetoes,
   });
 }
 
@@ -5179,7 +5179,7 @@ async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null, moveVetoes }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -5217,7 +5217,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
           rawCache: cache, pureCache: simCache,
-          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, readTraining, focusSet,
+          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, readTraining, focusSet, moveVetoes,
         });
       }
       await stream.write(line);
@@ -5546,7 +5546,7 @@ function watchProp(p, prop, onGet, onSet) {
   return () => Object.defineProperty(p, prop, { ...desc, value: cur });
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, rawCache = cache, pureCache = simCache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, rawCache = cache, pureCache = simCache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null, moveVetoes }) {
   const activeFocus = focusSet instanceof Set && !record && !keepJoints && !readTraining && !ev ? focusSet : null;
   const VERIFY_TRACE = verifyTrace();
   const VERIFY_ROWS = verifyRows();
@@ -7521,7 +7521,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // whole replay makes an earlier hit diverge. Ask the item to
   // install its condition on a shown move, then ask the condition
   // whether the next shown move could pass BeforeMove.
-  if (training?.rejectLock && hiddenSlots.length && !view.some(e => e.line.startsWith('|swap|'))) watchMoveVetoes();
+  const rejectLock = training?.rejectLock || (moveVetoes && !ev && !lenient && prefix.verifiedAll &&
+    !disguiseCandidates?.size && ((rec, item) => {
+      if (!moveVetoes.has(rec.id)) moveVetoes.set(rec.id, new Set());
+      moveVetoes.get(rec.id).add(item);
+    }));
+  if (rejectLock && hiddenSlots.length && !view.some(e => e.line.startsWith('|swap|'))) watchMoveVetoes();
   function watchMoveVetoes() {
     // Look ahead only to avoid probes. Require one direct action
     // per turn and verify it against the original queue below.
@@ -7626,7 +7631,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             displayed?.at === battle.log.length && displayed.name === name && battle.dex.moves.get(name).id === move.id) {
           const req = requests.get(p);
           if (req && req.turn === battle.turn && req.state === p.itemState && req.moves === p.moveSlots && req.move === move.id) {
-            for (const [id, ids] of req.denied) if (ids.includes(move.id)) training.rejectLock(slot.rec, id);
+            for (const [id, ids] of req.denied) if (ids.includes(move.id)) rejectLock(slot.rec, id);
           }
           const later = shown(p, 1);
           const next = new Map();
@@ -7649,7 +7654,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
               const lock = p.volatiles[key];
               if (lock?.move === move.id && !lock.duration) return { id: key, move: lock.move };
             })), null);
-            if (result === false) training.rejectLock(slot.rec, id);
+            if (result === false) rejectLock(slot.rec, id);
             else if (result) next.set(id, result);
           }
           if (next.size) active.set(p, {

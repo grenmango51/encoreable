@@ -4481,10 +4481,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   )) : teams);
   let bestSets = startOf(currentSets);
   let best;
+  const moveVetoes = new Map();
   const readPlayback = async () => {
     best = absorb(await inferSpreads({
       ...options, sets: bestSets, playback, forced: playback.built.forced, hypotheses: false, noRestarts: true, readings: false,
-      finalIfRebuilt: true, hidden: hiddenOf(bestSets), finalBefore, joints: false,
+      finalIfRebuilt: true, hidden: hiddenOf(bestSets), finalBefore, joints: false, moveVetoes,
     }));
     // The team replays whatever its bench holds, and a slot the usage cut
     // leaves nothing for still makes the reading partial.
@@ -5056,7 +5057,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       const readRes = absorb(await inferSpreads({
         ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
         hypotheses: false, noRestarts: true, readings: false,
-        finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false,
+        finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false, moveVetoes,
         simCache, finalCache: basePassCache,
       }));
       if (!playback) {
@@ -5064,6 +5065,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
       }
       best = readRes;
+    }
+    // Keep the ordinary equipment search and its budgets intact.
+    // The full reading can disprove a candidate even where a trial
+    // with the witness's stats diverged long before the move.
+    if (!disguises.length && before === Infinity && !options.pin && best.complete) {
+      for (const [id, ruledOut] of moveVetoes) {
+        const items = survivingItems.get(id);
+        const kept = items?.filter(item => !ruledOut.has(toID(item)));
+        if (!kept?.length || kept.length === items.length) continue;
+        count('held items ruled out by a selected move', items.length - kept.length);
+        survivingItems.set(id, kept);
+      }
     }
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
@@ -6252,6 +6265,7 @@ async function inferOnce({
             return [n, { count: sum.spreads, stats: sum.stats }];
           }))];
         })) : null;
+        const moveVetoes = who === 'final' && !first && options.moveVetoes ? new Map() : null;
         const keepBaseLinks = wantJoints && [...knowledge.values()].filter(jointSlice).length > 1;
         const basePass = await evidencePass({
           inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient,
@@ -6259,7 +6273,11 @@ async function inferOnce({
           // Read the union once on the final scaffold. Earlier passes keep
           // the existing per-nature search and witness selection.
           natureHits: who === 'final' && !first,
+          moveVetoes,
         });
+        if (moveVetoes && !basePass.hiddenTaint && !basePass.cutoff) {
+          for (const [id, ids] of moveVetoes) options.moveVetoes.set(id, ids);
+        }
         if (basePass.readJoints) {
           readJoints = basePass.readJoints;
           delete basePass.readJoints;
