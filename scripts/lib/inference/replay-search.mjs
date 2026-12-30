@@ -3758,11 +3758,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                   if (slot !== by || stat === 'spe') continue;
                   const evs = invest(fast.evs, stat, training.cap, training.budget, null, 'spe');
                   const hit = !done() && await test(replace(sets, by, { evs }), placed);
-                  if (!hit) continue;
+                  if (!hit || !better(hit.score, placed.score)) continue;
                   if (better(hit.score, next.score)) next = hit;
-                  // A spread attack can now match the first target
-                  // but still need a refit on the second.
-                  if (!further() && readable(hit) && better(hit.score, placed.score)) await solveHits(hit, undefined, by);
+                  // The attack can still need a different IV or a
+                  // change on the second target of a spread hit.
+                  if (!further() && readable(hit)) await solveHits(hit, undefined, by);
                   if (further()) return true;
                 }
               }
