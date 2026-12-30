@@ -7098,6 +7098,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { changed, other, sets } = await fitEquipment(model, start, again, settings, later);
       const played = await testFit(model, other, { ...start, sets: changed }, sets);
       if (played && better(played.score, next.score)) next = played;
+      return { changed, other, played };
     };
     // `by` says how many times larger each hit gets with each of them.
     const offer = (gear, slot, field, names, own, times) => {
@@ -7182,9 +7183,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { end, lines } = history, { slot } = end;
       if (advanced || done() || moreDonors || !end.step || !guessedHeal(slot, start.sets) ||
           !lines.some(line => line.slot === slot && line.ofRest && line.kind === '-heal')) return advanced;
+      // Changing both maxima can also require different damage stats.
       const again = withEquipment(start, [slot], { item: '' });
-      const other = await readHits(again, slots, turns, channel, difference(start));
-      const sets = replace(start.sets, slot, again.patch);
+      const { changed: sets, other, played } = await refitEquipment(model, start, again);
+      if (played && reach(played) || done()) return true;
       return solveHistory(model, other, { ...start, sets }, reach);
     };
     // A switch can hide the earlier hit that left the donor with
