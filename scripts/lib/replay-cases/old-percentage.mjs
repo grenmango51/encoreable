@@ -14,7 +14,8 @@ export default ({ played }) => {
   assert.equal(printed(10, 'gen3ou-1'), line);
   assert.equal(printed(48, 'gen3ou-1'), line);
   assert.equal(printed(77, 'gen3ou-1'), line);
-  assert.equal(printed(78, 'gen3ou-1'), last('gen3ou'));
+  assert.equal(printed(94, 'gen3ou-1'), line);
+  assert.equal(printed(95, 'gen3ou-1'), last('gen3ou'));
   assert.equal(printed(48, ''), last('gen3ou'));
   assert.equal(printed(10, 'smogtours-gen3ou-1'), last('gen3ou'));
   assert(last('gen3ou').includes('|14/100 tox'));
