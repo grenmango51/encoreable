@@ -17,6 +17,7 @@ export default async ({ played }) => {
   const hidden = game.sets[1].map(s => ({ ...s, boxes: { item: 'assumed' } }));
   const r = await inferSpreads({ ...game, sets: [game.sets[0], hidden], known: [true, false] });
   assert(r.complete && !r.warnings.length);
+  assert(r.census.counts['EV Damage events shared by HP order'] > 0);
   assert(r.events.some(e => e.damage && e.turn === 2));
   const target = r.pokemon.find(p => p.id === 'p2:0');
   for (const { sets } of [game, other]) {

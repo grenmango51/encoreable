@@ -312,6 +312,23 @@ function publicPower(src) {
     .replace(/\b[a-zA-Z_]\w*\b/g, id => locals.has(id) ? '' : id);
   return /^[\s\d<>=!&|*/+();{}-]+$/.test(expression);
 }
+// A Damage callback with a single guard comparing the amount and HP
+// inputs can take the same path for many maxima. Recognise only a
+// conjunction of comparisons and fixed chance calls. Entering the body
+// must immediately make a call we watch. In that case run every query.
+function comparesHealth(src) {
+  const match = /^onDamage\((\w+),\s*(\w+),\s*\w+,\s*(\w+)\)\s*\{\s*if\s*\((.*?)\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*\}$/.exec(src);
+  if (!match) return false;
+  const [, amount, mon, effect, test, body] = match;
+  const fields = new Set([amount, mon + '.hp', mon + '.maxhp']);
+  if (!test.split(/\s*&&\s*/).every(term => {
+    if (/^this\.randomChance\(\d+,\s*\d+\)$/.test(term)) return true;
+    const pair = term.split(/\s*(?:===|!==|[<>]=?)\s*/);
+    if (pair.length !== 2) return false;
+    return pair.every(t => fields.has(t)) || (pair[0] === effect + '?.effectType' && /^["']\w+["']$/.test(pair[1]));
+  })) return false;
+  return /^\s*this\.add\(/.test(body) || /^\s*if\s*\(\s*(\w+)\.useItem\(\)/.exec(body)?.[1] === mon;
+}
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
@@ -329,6 +346,7 @@ function getFnMeta(fn) {
     moveGuard: tg ? { field: tg[2], value: tg[3] } :
       field ? { field: field[2] ? 'fields' : 'flags', value: field[2] || field[3] } : null,
     publicPower: publicPower(src),
+    comparesHealth: comparesHealth(src),
     hpModifier: hpModifier(src),
     emptyStateGuard: sg ? sg[1] : null,
     stateful: STATEFUL_RE.test(src),
@@ -5603,8 +5621,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Check hidden alternatives and cached rows without using up the EV
   // proof budget midway through a row. The census still counts all
   // simulator events, including nested checks, exactly once.
-  let checkedEvents = 0, checkingAt = null;
-  const proofEvents = () => (checkingAt ?? eventsNow()) - checkedEvents;
+  let checkedEvents = 0, checkingAt = null, sharedHealthEvents = 0;
+  const proofEvents = () => (checkingAt ?? eventsNow()) - checkedEvents + sharedHealthEvents;
   const verifyAlternatives = (fn, kind = 'EV hidden verification events') => {
     // A Stat Point reading has its own search meter. Checking another
     // hidden assignment must not use a later equipment class's share.
@@ -10084,11 +10102,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         rolling = false;
         const handlers = battle.findEventHandlers(target, 'Damage', source);
         const hasEvent = !!handlers.length || effect.onDamage !== undefined;
+        const compareHealth = effect.onDamage === undefined && handlers.length > 0 &&
+          handlers.every(h => typeof h.callback === 'function' && getFnMeta(h.callback).comparesHealth);
         const watchEvent = run => {
           reading = 'Damage';
           try { return run(); } finally { reading = null; }
         };
-        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, watchEvent, start, verifyTarget, reversed: test?.flip, shift });
+        result = readBranch({ branch, effect, assign, read, assignments, hasEvent, compareHealth, watchEvent, start, verifyTarget, reversed: test?.flip, shift });
         throw end;
       }));
       try {
@@ -13454,7 +13474,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       hit.draws[0].chance && hit.draws[0].chanceNum === 1 && hit.draws[1].i === hit.rollAt;
     const readImmunity = !ev && !fixedDamage && byPokemon.get(hit.source)?.kn.known && !hit.modifiedMove;
     const preparedHit = { ...hit, preparation: prep, fixedCrit, readImmunity, alignChance: !ev && !fixedDamage };
-    const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, watchEvent, assign, immune, reversed, shift }) => {
+    const replay = preparedReplay(preparedHit, ctx, ({ branch, effect, hasEvent, compareHealth, watchEvent, assign, immune, reversed, shift }) => {
       if (!verifying) {
         // A table that used to stop at the miss must not displace
         // a later hit or its independent link to the HP history.
@@ -13486,7 +13506,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // already covering every start needs no extra support.
       const probe = row => verifying || !witness || !row.some(witness);
       const changed = hasEvent ? watchEvent(() =>
-        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget)) : null;
+        trainingDamageEvents(hit.source, hit.target, effect, starts, new Set([...rows.values()].filter(probe).flat()), verifying, budget, compareHealth)) : null;
       if (hasEvent && !verifying && budget.reused > budget.probes) spare = forCached;
       for (const [value, row] of rows) {
         const all = new Set(row);
@@ -13578,7 +13598,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
   // Keep the original amount as well as every returned amount across
   // all possible starting HP displays. An event needing another random
   // draw or an unmodelled stat makes the entire reading unusable.
-  function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget) {
+  function trainingDamageEvents(source, target, move, starts, amounts, verifying, budget, compareHealth) {
     const exhausted = () => {
       // A later table can still fit. Keep the shared reader's
       // independent HP links after an incomplete batch, too.
@@ -13601,7 +13621,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // event actually used. A cached answer costs no new Damage event.
     // Keep the full preflight price and the shared reader's event cap.
     let chance, flipped, readsHP, readsMax, probing;
-    const restore = snapshot(battle);
+    let called = false, restore;
+    const unwatchCalls = [];
     const query = (amount, max, hp, face, cache) => {
       const prior = hp > 0 && (cache.get(null) || cache.get(hp));
       if (!verifying) {
@@ -13617,6 +13638,25 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         count('EV Damage events reused');
         if (!VERIFY_ROWS && !verifying) return prior.flipped;
       }
+      // Keep the ordinary HP cache and its probe charges exactly as
+      // before. A separate negative key encodes all three orderings,
+      // within one amount, assignment and chance face. The simulator
+      // supplies both the answer and whether it asked for the chance.
+      const key = compareHealth && hp > 0 && max > 0
+        ? -14 + 9 * Math.sign(hp - max) + 3 * Math.sign(amount - hp) + Math.sign(amount - max) : null;
+      const shared = key !== null && cache.get(key);
+      if (shared && !prior && !verifying && !checkingHidden) {
+        count('EV Damage events shared by HP order');
+        // A verified row runs the full event instead, so it has
+        // already paid its ordinary event charge.
+        if (!VERIFY_ROWS) {
+          if (ev) sharedHealthEvents++;
+          if (!shared.readsMax) cache.set(shared.readsHP ? hp : null, shared);
+          return shared.flipped;
+        }
+      }
+      called = false;
+      const before = eventsNow();
       readsHP = readsMax = false;
       chance = face;
       flipped = false;
@@ -13629,6 +13669,13 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       finally { probing = false; calculating--; }
       if (prior && (out !== prior.out || flipped !== prior.flipped)) throw new Error('VERIFY_ROWS changed an EV Damage event');
       if (!Number.isInteger(out) || out < 0 || target.hp !== hp || target.maxhp !== max || target.baseMaxhp !== max) fail();
+      if (shared && (out !== shared.out || flipped !== shared.flipped || readsHP !== shared.readsHP ||
+          readsMax !== shared.readsMax || called || eventsNow() - before !== 1)) {
+        throw new Error('VERIFY_ROWS changed a Damage event at equal HP order');
+      }
+      if (key !== null && !called && out === amount && eventsNow() - before === 1) {
+        cache.set(key, { out, flipped, readsHP, readsMax });
+      }
       if (out !== amount) {
         if (!changed.has(amount)) changed.set(amount, new Set());
         changed.get(amount).add(out);
@@ -13638,6 +13685,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       return flipped;
     };
     try {
+      if (compareHealth) {
+        for (const [obj, method] of [[target, 'useItem'], [battle, 'add']]) {
+          const original = obj[method];
+          unwatchCalls.push(override(obj, method, function (...args) {
+            called = true;
+            return original.apply(this, args);
+          }));
+        }
+      }
+      // Include the method watchers in each restore. Remove them
+      // only after the final restore has handed the battle back.
+      restore = snapshot(battle);
       watchTraining(undo, fail, fail, target);
       for (const key of ['hp', 'maxhp', 'baseMaxhp']) {
         const unwatch = watchProp(target, key, () => {
@@ -13661,7 +13720,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     } finally {
       for (const u of undo.reverse()) u();
-      restore();
+      try { restore?.(); } finally { for (const stop of unwatchCalls) stop(); }
     }
     return changed;
   }
