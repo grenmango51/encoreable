@@ -2030,7 +2030,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     return sets.get(own.key);
   };
   for (const { chains, pairs } of histories) {
-    if (pairs.length < 2) continue;
+    if (pairs.length < 2 && !chains.some(chain => chain.lines.some(line => line.meets?.first))) continue;
     const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), inputs = chains.flatMap(chain => chain.inputs);
     const lines = chains.flatMap((chain, k) => chain.lines.map((line, i) => ({ ...line, k, i }))).sort((a, b) => a.at - b.at || a.k - b.k);
     const simple = ties.filter(tie => !tie.count && tie.chains.every(chain => chains.includes(chain)));
@@ -2047,8 +2047,14 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const goThrough = wholes => {
       const rows = chains.map((chain, k) => chain.wholes.get(wholes[k]));
       let states = new Set([0]), before = pairs[0][0];
-      for (const { k, i, part, gain, portion } of lines) {
+      for (let at = 0; at < lines.length; at++) {
+        const { k, i, part, gain, portion, meets } = lines[at];
         const { span, by } = rows[k][i], next = new Set(), whole = wholes[k];
+        // The two visible HP changes use one pair of exact values,
+        // including the rolls of earlier drains in this same history.
+        const other = lines[at + 1], pair = meets?.first && other?.meets?.key === meets.key &&
+          span && rows[other.k][other.i].span;
+        if (pair) at++;
         const place = 4096 ** k;
         const each = part && eachAt(part), first = firsts.has(part), second = then.has(part);
         for (const state of states) {
@@ -2056,6 +2062,15 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
           const add = (hp, roll) => next.add(state % rollsAt + (hp - was) * place + roll * rollsAt);
           if (!span || span[1] < 1) { add(0, left); continue; }
           const shows = hp => hp >= span[0] && hp <= span[1];
+          if (pair) {
+            const there = 4096 ** other.k, prior = Math.floor(state / there) % 4096;
+            if (!was || !prior) return { count: 0, parts: pairs[0] };
+            const shared = meets.both(was, prior);
+            if (!shared) return { count: 0, parts: pairs[0] };
+            const a = Math.min(whole, shared[0]), b = Math.min(wholes[other.k], shared[1]);
+            if (shows(a) && within(b, pair)) next.add(state + (a - was) * place + (b - prior) * there);
+            continue;
+          }
           if (was && portion) { const hp = was + portion(was); if (shows(hp)) add(hp, left); }
           else if (was && part) {
             const pinned = second && given && given <= each.length;
@@ -2423,7 +2438,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
         together([[maxOf(other, side, { evs: { ...other.evs, hp }, nature: other.nature }), side], [maxOf(by, theirs, { evs: moved.get(by), nature: by.nature }), theirs]]));
       if (fit(other.evs.hp)) continue;
       const fits = [];
-      for (let hp = 0; hp <= cap; hp += step) if (fit(hp)) fits.push(hp);
+      for (let hp = other.least; hp <= cap; hp += step) if (fit(hp)) fits.push(hp);
       const evs = fits.length && paid(other, 'hp', pick(fits));
       if (!evs) return;
       moved.set(other, evs);
@@ -2500,7 +2515,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const evs = paid(state, 'hp', random() < 0.5 ? pick(printing(state)) : anywhere());
       if (!evs) continue;
       const max = maxOf(state, side, { evs, nature: state.nature }), fits = [];
-      for (let hp = 0; hp <= cap; hp += step) {
+      // With another share to match, the second participant can
+      // need a lower IV even when this pair fits at full IV.
+      const third = bound.get(state).some(t => t.other !== state2) || bound.get(state2).some(t => t.other !== state);
+      for (let hp = third ? state2.least : 0; hp <= cap; hp += step) {
         if (together([[max, side], [maxOf(state2, side2, { evs: { ...state2.evs, hp }, nature: state2.nature }), side2]])) fits.push(hp);
       }
       const evs2 = fits.length && paid(state2, 'hp', pick(fits));
