@@ -5565,9 +5565,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // class leaves the whole spread domain open. Ask the same question
     // over groups instead, keeping the other hidden slots open. Only
     // intersect after a complete cover, including every ability.
-    if (expandedFormat(formatid) && channel && known?.[channel - 1]) {
+    if (expandedFormat(formatid) && (!channel || known?.[channel - 1])) {
       const open = fielded.filter(({ s, i }) => {
         const id = `p${s + 1}:${i}`;
+        // With neither side known, only finish partial covers.
+        if (!channel && !(equipClasses.get(id)?.length > 1)) return false;
         return finalHidden[id]?.items?.length > 8 && !stage2bComplete.has(id);
       }).sort((a, b) => {
         const spA = spreadsLeft(prunedBaseKn.get(`p${a.s + 1}:${a.i}`));
@@ -5577,31 +5579,36 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         return fullA - fullB || spB - spA;
       });
       const groupEvents = eventsNow(), groupStart = readingEvents();
-      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + 2_500_000 * budgetScale);
+      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 2_500_000 : 400_000) * budgetScale);
       const withinGroups = () => Date.now() < deadline && readingEvents() < until;
       if (open.length && withinGroups()) {
         // Find stateful items the dry alternatives couldn't read. Missing
         // a hint can cost a cut, never a candidate.
         const scout = prunedHiddenOf(bestSets);
-        for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
-        await settleClosedFocus({
-          inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
-          focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
-        });
+        if (channel) {
+          for (const { s, i } of open) scout[`p${s + 1}:${i}`].statefulItems = new Set();
+          await settleClosedFocus({
+            inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
+            focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
+          });
+        }
         const full = refBase.wantTurns.length - 1;
         const scoutCost = readingEvents() - groupStart;
-        const agenda = open.map(({ s, i }) => {
+        const unfinished = open.map(({ s, i }) => {
           const pid = `p${s + 1}:${i}`;
-          const { items, statefulItems, abilities } = scout[pid];
-          return { s, i, pid, abilities, groups: groupedItems(dex, items, statefulItems) };
+          return { s, i, pid, abilities: scout[pid].abilities };
         });
+        const agenda = channel ? unfinished.map(t => {
+          const { items, statefulItems } = scout[t.pid];
+          return { ...t, groups: groupedItems(dex, items, statefulItems) };
+        }) : [];
         const split = pool => [0, 1].map(parity => ({ pool: pool.filter((_, n) => n % 2 === parity) }));
-        const refine = [], extra = [], unfinished = agenda.slice();
+        const refine = [], extra = [];
         // Keep the classes already narrower than half the holder's
         // spreads. Ask about each remaining item with every ability,
         // reading individual natures only after the faster passes.
         const finish = ({ s, i, pid, abilities }, natures = false) => {
-          const cutoff = spreadsLeft(prunedBaseKn.get(pid)) / 2;
+          const cutoff = spreadsLeft(prunedBaseKn.get(pid)) / (channel ? 2 : 1);
           const classes = equipClasses.get(pid) || [];
           const broad = classes.filter(c => spreadsLeft(c.knowledge) >= cutoff);
           const items = new Set(broad.flatMap(c => c.items));
@@ -5612,7 +5619,10 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (!union) union = cloneOneKn(c.knowledge);
             else uniteKnowledge(union, c.knowledge);
           }
-          const groups = [...items].map(item => ({ item }));
+          // A fixed item can disturb the order before the first hit.
+          // In a spectator view keep the rebuilt order and ask the
+          // simulator about all remaining items together on each hit.
+          const groups = channel ? [...items].map(item => ({ item })) : [{ pool: [...items] }];
           return { s, i, pid, abilities, groups, union, natures };
         };
         targets: while (withinGroups() && (agenda.length || refine.length || extra.length || unfinished.length)) {
@@ -5620,7 +5630,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
           // hit. Finish the covers with damage evidence first, including
           // any groups that need another split.
           const hit = agenda.findIndex(t => best.hitPartners?.get(t.pid)?.length);
-          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), true);
+          const task = agenda.length ? agenda.splice(Math.max(0, hit), 1)[0] : refine.shift() || extra.shift() || finish(unfinished.shift(), !!channel);
           if (!task) continue;
           const { s, i, pid, abilities, groups } = task;
           const base = prunedBaseKn.get(pid);
