@@ -2121,10 +2121,10 @@ function linkedHistory(read, moreDonors, diff) {
     line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
   const roots = [...inputs.values()].filter(f => !end.slot || survives || f.stat === 'hp' || f.stat === 'spe' || direct.has(key(f.slot, f.stat)));
   const tied = !survives && history.some(line => line.equal || line.meets);
-  return { history, end, partner, lines, roots, related, tied, moreDonors, later, mixed, diff };
+  return { history, end, partner, lines, roots, related, tied, moreDonors, later, residual, mixed, diff };
 }
 
-function historyChoices(model, read, start, { end, history, mixed }, { training, formatid, bodyIn, fixed, free }) {
+function historyChoices(model, read, start, { end, history, residual, mixed }, { training, formatid, bodyIn, fixed, free }) {
   // A shared amount can point directly at a distant maximum.
   // Prefer it to nearby values when the recipient stays fixed.
   const transfers = read.hits.filter(hit => hit.exact && history.some(line =>
@@ -2193,7 +2193,9 @@ function historyChoices(model, read, start, { end, history, mixed }, { training,
     if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, free(slot)));
     const high = training.evs && topIv(training, set, stat);
     if (high > (set.ivs?.[stat] ?? training.ivCap)) patches.unshift({ ivs: { ...set.ivs, [stat]: high } });
-    if (end.step) patches.unshift(heldEnd(model, set, stat, true, natures, training, free(slot)));
+    // A later display can need a distant endpoint. On a transfer
+    // already tied to earlier hits, try preserving those stats first.
+    if (residual && end.step) patches.unshift(heldEnd(model, set, stat, true, natures, training, free(slot)));
     if (mixed) patches.unshift(...[0, training.cap].map(v => ({ evs: invest(set.evs, stat, v, training.budget) })));
     if (end.cover) {
       field.wide = Array.from({ length: 8 }, (_, i) =>
