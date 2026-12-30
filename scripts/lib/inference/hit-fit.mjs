@@ -1414,7 +1414,9 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
             if (die && !free(state, die, face)) continue;
             const changes = state.changes + (die ? more(state, die, face) : 0);
             const [least, most] = die ? (ranges[face] ??= range(face, hp)) : range(face, hp);
-            if (!now && hp + least <= 0) {
+            // A proposed spread can reproduce a recorded knockout
+            // even when the trial left the target alive.
+            if ((!now || room?.[1] === 0) && hp + least <= 0) {
               if (together) share(state, changes, die, face);
               else add(0, changes, state, die, face);
             }
