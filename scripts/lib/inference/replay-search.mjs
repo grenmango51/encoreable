@@ -2030,7 +2030,7 @@ function connectedHistory(read) {
     if (line.who === who) involved.add(link(line).who);
     if (link(line).who === who) involved.add(line.who);
   }
-  if (involved.size < 2) return;
+  if (involved.size < 2 && !(end.step && end.last)) return;
   const history = read.lines.filter(line => involved.has(line.who));
   return { end, history, links, involved, link };
 }
@@ -2043,12 +2043,13 @@ function linkedHistory(read, moreDonors, diff) {
   // can be the first display to distinguish two earlier rolls.
   const last = history.findLast(line => line.who === end.who && (!line.step || link(line)));
   const given = links.findLast(line => line.transfer && line.gift.who === end.who);
-  if (!last && !given) return;
+  const solo = involved.size === 1;
+  if (!solo && !last && !given) return;
   // A residual after an exchange of fixed amounts has no shared
   // roll to repair. Leave those two maxima to the ordinary pair fit.
   if (last !== end && last?.transfer && !history.some(line => line.shared || line.ofRest)) return;
   const partner = last && (link(last) || last.last?.meets?.other) || given;
-  if (!partner && !links.some(line => line.shared?.dealt === last ||
+  if (!solo && !partner && !links.some(line => line.shared?.dealt === last ||
       line.slot && line.slot === last.hit?.reads[0]?.slot && link(line).who === last.who)) return;
   if (partner && last === end && !end.cover && !end.transfer && !last.equal && !moreDonors && !links.some(line =>
     line !== last && (line.who === last.who || link(line).who === last.who || line.who === partner.who))) return;
@@ -2091,7 +2092,7 @@ function linkedHistory(read, moreDonors, diff) {
     line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
   const roots = [...inputs.values()].filter(f => !end.slot || f.stat === 'hp' || direct.has(key(f.slot, f.stat)));
   const tied = history.some(line => line.equal || line.meets);
-  return { history, end, partner, lines, roots, related, tied, moreDonors, diff };
+  return { history, end, partner, lines, roots, related, tied, moreDonors, diff, solo };
 }
 
 function historyChoices(model, read, start, { end, history }, { training, formatid, bodyIn, fixed, free }) {
@@ -2165,7 +2166,7 @@ function historyChoices(model, read, start, { end, history }, { training, format
 // Search linked displays with one set of rolls. A conflict names the
 // first line the private walk could not match. It just guides the next
 // edit. Only a validated team played through the log can advance us.
-async function fitHistory({ end, partner, lines, roots, related, tied, moreDonors, diff }, start, choices, { replace, training, fit, reach, done }) {
+async function fitHistory({ end, partner, lines, roots, related, tied, moreDonors, diff, solo }, start, choices, { replace, training, fit, reach, done }) {
   const queue = [], seen = new Set();
   let plays = 0;
   const finished = () => done() || plays >= 5 || seen.size >= 320;
@@ -2185,7 +2186,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         const fitting = moreDonors && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
       } else {
-        patches = (field.first || all).slice(0, end.remainder || moreDonors && slot === end.slot && stat === 'hp' ? Infinity : 16);
+        patches = (field.first || all).slice(0, solo && stat === 'hp' || end.remainder || moreDonors && slot === end.slot && stat === 'hp' ? Infinity : 16);
       }
       for (let patch of patches) {
         if (finished()) return;
@@ -5416,10 +5417,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     const moreDonors = through > diff.index;
     const tryShared = async () => {
-      if (done() || !Number.isFinite(best.score[2]) || !(want[1] === '-heal' || want[1] === '-sethp' ||
-          want[1] === '-damage' && tagsOf(diff.expected).from)) return false;
-      const component = connectedHistory(await hitsOf(best, diff));
+      if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
+      const direct = want[1] === '-damage' && !tagsOf(diff.expected).from;
+      const turn = turns[diff.turn];
+      const tail = direct ? turn.findLastIndex((line, i) => i > diff.index &&
+        line.split('|')[2] === want[2] && /^\|-(?:heal|damage)\|/.test(line)) : -1;
+      if (direct && tail < 0) return false;
+      // Another change to the same HP later in this turn can disambiguate
+      // the maximum. Use the extra lines only when their actors still agree.
+      const read = direct ? await readHits(best, slots, turns, channel, { ...diff, index: tail }, { ...halves }) :
+        await hitsOf(best, diff);
+      const component = connectedHistory(read);
       if (!component) return false;
+      if (direct || component.involved.size === 1) {
+        const { end } = component;
+        if (end.turn !== diff.turn || end.index !== (direct ? tail : diff.index) || end.gains || !end.slot || end.slot.pinned ||
+            read.lines.some(l => l.turn === diff.turn && l.index >= diff.index && !l.line)) return false;
+        const model = new Battle({ formatid });
+        try {
+          await solveHistory(model, read, best, trial => {
+            if (better(trial.score, next.score)) next = trial;
+            return further();
+          });
+          return further() || done();
+        } finally { model.destroy(); }
+      }
       const { history, end } = component, others = new Map(), guessed = new Set();
       // Earlier gains in the same component may have fitted only with
       // an assumed healing item. Remove it and read the complete chain
