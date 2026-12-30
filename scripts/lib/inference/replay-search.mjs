@@ -4336,25 +4336,28 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A call can check for its own slot without occupying a chosen one.
       return failedOnlyIn(got, want) && !moves.includes(move.name) && await tryChange(source, { moves: [...moves, move.name] });
     };
-    // Some moves are told of before anybody acts (Focus Punch). Where only the trial tells of
-    // one, for a Pokemon that was stopped or knocked out before it showed its choice, it had
-    // chosen another: one of each priority is enough to find when that would have come.
+    // A guessed move may announce itself before its user is stopped.
+    // Preserve the choice of attack or status as well as priority:
+    // an earlier action could have depended on that choice.
     const tryUntold = async () => {
-      const { dex } = validator, early = move => move.priorityChargeCallback || move.beforeTurnCallback;
-      const told = move => Boolean(early(move)) && [early(move), move.condition?.onStart].some(tell => /-singleturn/.test(String(tell)));
-      const slot = got[1] === '-singleturn' && told(dex.moves.get(String(got[3]).replace(/^move: /, ''))) &&
-        slots.find(x => x.side === identSide(got[2]) && x.name === identName(got[2]));
+      const { dex } = validator, announced = announcedMove(dex, got);
+      const slot = announced && shownBy(got[2]);
       const set = slot && best.sets[slot.s][slot.i], guessed = set?.boxes?.standIns || [];
       if (!guessed.length || slot.pinned || turns[diff.turn].some(line => line.startsWith(`|move|${got[2]}|`))) return false;
       // Of one that never showed a move every one is a guess.
       const moves = set.moves.filter(name => !guessed.includes(name));
       if (moves.length === set.moves.length) return false;
-      const kinds = new Map(moves.map(name => dex.moves.get(name)).filter(move => !told(move)).map(move => [placeOf(move, set), null]));
+      const early = move => move.priorityChargeCallback || move.beforeTurnCallback;
+      const told = move => Boolean(early(move)) && [early(move), move.condition?.onStart].some(tell => /-singleturn/.test(String(tell)));
+      const fits = move => move.id !== announced.id && !told(move);
+      const kind = move => [placeOf(move, set), move.category === 'Status'].join('|');
+      const kinds = new Map(moves.map(name => dex.moves.get(name)).filter(fits).map(move => [kind(move), null]));
       for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
-        const move = dex.moves.get(id), place = placeOf(move, set);
-        if (!told(move) && !kinds.has(place)) kinds.set(place, move);
+        const move = dex.moves.get(id);
+        if (fits(move) && !kinds.has(kind(move))) kinds.set(kind(move), move);
       }
-      const others = [...kinds].filter(([, move]) => move).sort(([a], [b]) => Math.abs(a) - Math.abs(b)).map(([, move]) => [...moves, move.name]);
+      const others = [...kinds.values()].filter(Boolean)
+        .sort((a, b) => Math.abs(placeOf(a, set)) - Math.abs(placeOf(b, set))).map(move => [...moves, move.name]);
       for (const chosen of [...moves.length ? [moves] : [], ...others]) if (await tryChange(slot, { moves: chosen })) return true;
       return false;
     };
@@ -6133,8 +6136,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // the new item is still in place. None of this is an exclusion.
     // A named refusal also needs a legal choice. A guessed item
     // can leave the simulator offering only a different move.
-    const named = want[1] === 'cant' && want[4] && got[1] === 'move' && got[2] === want[2] &&
-      got[3] !== want[4] && shownBy(want[2]);
+    // A preparation can be the first line of the refused choice.
+    const triedMove = want[1] === 'cant' ? want[4] : want[1] === '-prepare' && announcedMove(validator.dex, want)?.name;
+    const named = triedMove && got[1] === 'move' && got[2] === want[2] &&
+      got[3] !== triedMove && shownBy(want[2]);
     const mendRefused = async () => {
       for (const { slot, patch } of refusedFor(best)) if (await tryChange(slot, patch)) return true;
       // A forced Struggle can also hide a transformation: Showdown
