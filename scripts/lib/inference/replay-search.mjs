@@ -4988,10 +4988,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const trial = !done() && await test(replace(best.sets, slot, edit), best);
           if (!trial) continue;
           if (better(trial.score, next.score)) next = trial;
+          if (further()) return true;
           retryEarlier(trial, { s: slot.s, i: slot.i, natures });
           // A changed defence can first miss long before the berry.
           // Fit every hit up to the meal together, with its nature held.
-          if (!further() && training.evs && better(best.score, trial.score) && !done()) {
+          if (training.evs && better(best.score, trial.score) && !done()) {
             const read = await hitsOf(best, diff);
             const fit = fitHits(model, read.hits, trial.sets, { training, only: slot, fixed: () => true,
               near: true, health: true, paces: read.paces, ranks: read.ranks, chains: read.chains, splits: read.splits, steps: 3800 });
@@ -5004,7 +5005,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // Refitting an earlier hit can otherwise give the eater
           // the very nature we just changed to match the berry.
           const [rival, early] = actorsOf(difference(trial));
-          const fitted = !further() && (readable(trial) || rival) ? await solveHits(trial, undefined, slot) : trial;
+          const fitted = readable(trial) || rival ? await solveHits(trial, undefined, slot) : trial;
           if (further()) return true;
           // The eater may now outrun the attacker. A faster item
           // can cost the attacker damage on the very same hit.
