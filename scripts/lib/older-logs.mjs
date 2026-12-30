@@ -1900,8 +1900,9 @@ function missedAfterSwitch(lines) {
   return out;
 }
 
-// Until 14 March 2024 an Upper Hand asked whether it met anything only after its target's
-// immunity: against one that had come in or moved already it fails before that now.
+// Until d7832d973 (14 March 2024) the check for a queued move
+// came after an immunity or a terrain block. Ask today's callback
+// only when we can see the target's choice or know it already acted.
 const ASKED_LATE = Date.UTC(2024, 2, 15);
 function askedFirst(lines) {
   if (!playedBefore(lines, ASKED_LATE)) return lines;
@@ -1909,11 +1910,20 @@ function askedFirst(lines) {
   for (const [i, line] of lines.entries()) {
     const [, kind, who, what, target] = line.split('|');
     if (kind === 'turn') acted.clear();
-    if (kind === 'move' && what === 'Upper Hand' && acted.has(target) && lines[i + 1] === `|-immune|${target}`) {
-      out[i] = `|move|${who}|Upper Hand||[still]`;
-      out[i + 1] = `|-fail|${who}`;
-    }
     if (kind === 'move' || kind === 'switch' || kind === 'drag') acted.add(who);
+    if (kind !== 'move' || what !== 'Upper Hand' || !target) continue;
+    const block = lines[i + 1], field = `|-activate|${target}|move: `;
+    if (block !== `|-immune|${target}` && !(block?.startsWith(field) && Dex.moves.get(block.slice(field.length)).terrain)) continue;
+    if (!acted.has(target)) {
+      const later = lines.slice(i + 2).find(l => /^\|(?:turn|upkeep|swap|switch|drag)(?:\||$)/.test(l) ||
+        l.startsWith(`|move|${target}|`) || l.startsWith(`|-start|${target}|`));
+      if (!later?.startsWith(`|move|${target}|`) || later.includes('[from]')) continue;
+      const move = Dex.moves.get(later.split('|')[3]);
+      const queue = { willMove: () => ({ choice: 'move', move }) };
+      if (!move.exists || Dex.moves.get(what).onTry.call({ queue }, {}, {}) !== false) continue;
+    }
+    out[i] = `|move|${who}|${what}||[still]`;
+    out[i + 1] = `|-fail|${who}`;
   }
   return out;
 }
