@@ -6662,7 +6662,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const prior = spent || gift || read.lines.findLast(line => line.slot === holder.slot &&
         line.shared !== shared && line.shared?.dealt?.slot && (!source || line.shared.dealt.slot !== dealt.slot))?.shared.dealt;
       const equal = end.shared?.dealt?.equal || end.step && sharedEarlier(read.lines, end);
-      if (!source && !prior?.who && !after && !equal && !moreDonors) return;
+      // A returning attack can be the first transfer. Keep the hit
+      // that preceded it on the very same pair of spreads.
+      const returned = shared?.dealt?.slot && last.last?.hit?.reads[0]?.slot === shared.dealt.slot;
+      if (!source && !prior?.who && !after && !equal && !moreDonors && !returned) return;
       const lines = read.lines.filter(line => line.who === prior?.who || holders.has(line.who));
       // A recovery between a hit and the knockout can obscure the
       // hit that set the donor's remaining HP. Follow the same HP
@@ -6735,11 +6738,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       // The final hit may have taken the donor's full HP. Try both
       // maxima with the earlier rolls that still fit the recovery.
-      if ((after || equal) && dealt.slot) {
+      if ((after || equal || returned) && dealt.slot) {
         // Even a small difference in the share can put the donor
         // well outside the nearest few maxima. Screen all of them
         // against the rolls before sending a team to the simulator.
-        const donors = nearby(dealt, Infinity), self = nearby(last);
+        const donors = nearby(dealt, Infinity), self = nearby(last, returned ? Infinity : 12);
         // The earlier equality can require a large simultaneous
         // change. Start at the far end of the compatible interval.
         if (equal && end.step) donors.reverse();
