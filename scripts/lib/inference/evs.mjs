@@ -3300,8 +3300,8 @@ function fitTransferLinks(joint, profiles, transfer) {
       return [i, j, wider];
     });
     const test = { ...joint, ivTransferLinks: groups };
-    const size = ivProducts(test).length;
-    if (size * profiles.length <= budget || fitsVectors(test, profiles, size, budget)) return groups;
+    const width = ivProducts(test).length;
+    if (width * profiles.length <= budget || fitsVectors(test, profiles, width, budget)) return groups;
   }
 }
 

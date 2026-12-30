@@ -60,4 +60,27 @@ export default async () => {
       assert.equal(evSummary(small).spreads, spreads);
     }
   }
+
+  // More than 320 nature and IV products, but only two patterns
+  // of possible Attack investments. Some investments have the same
+  // IV count on different rows and cannot share their actual IVs.
+  const wide = evKnowledge({ cap: 1, ivCap: 31, budget: 0 });
+  wide.axes = [];
+  wide.ivClasses = Array.from({ length: 64 }, (_, n) => n)
+    .filter(n => stats.reduce((parity, _, j) => parity ^ ((n >> j) & 1), 0) === 0);
+  for (const stat of stats) wide.pairs[stat] = [3, 12];
+  const labels = Array.from({ length: 12 }, (_, i) => 'nature' + i);
+  wide.conditional.atk = labels.map((name, i) => ({
+    natures: [name], pairs: i % 2 ? [0, 3] : [12, 0],
+  }));
+  for (let budget = 0; budget <= 6; budget++) {
+    wide.budget = budget;
+    const valid = Array.from({ length: 64 }, (_, n) => n).filter(n =>
+      stats.reduce((sum, _, j) => sum + ((n >> j) & 1), 0) <= budget);
+    const summary = evSummary(wide);
+    assert.equal(summary.spreads, valid.length);
+    assert.equal(evSets(wide), valid.length * (labels.length / 2) * wide.ivClasses.length);
+    assert.equal(summary.natures.length, budget ? labels.length : labels.length / 2);
+    for (const s of stats) assert.equal(summary.ivs[s].count, budget ? 4 : 2);
+  }
 };
