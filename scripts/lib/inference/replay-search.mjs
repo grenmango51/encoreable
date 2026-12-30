@@ -2089,8 +2089,9 @@ function linkedHistory(read, moreDonors, diff) {
 function historyChoices(model, read, start, { end, history }, { training, formatid, bodyIn, fixed, free }) {
   // A shared amount can point directly at a distant maximum.
   // Prefer it to nearby values when the recipient stays fixed.
-  const transfers = read.hits.filter(hit => hit.exact && hit.given && history.some(line =>
-    line.turn === hit.turn && line.index === hit.index && (line.ofRest || line.transfer || line.equal && !end.slot)));
+  const transfers = read.hits.filter(hit => hit.exact && history.some(line =>
+    line.turn === hit.turn && line.index === hit.index && (hit.given ? line.ofRest || line.transfer || line.equal :
+      line.hit && !line.hit.roll && !line.hit.reads.some(Boolean))));
   return field => {
     const { slot, stat, value } = field;
     const set = field.set = training.settled(start.sets[slot.s][slot.i]);
@@ -2107,7 +2108,7 @@ function historyChoices(model, read, start, { end, history }, { training, format
       // Check each maximum against all of its observed transfers
       // while holding the others still. Prefer a change that works
       // on every row. Joint edits can still use the full domain.
-      const links = transfers.filter(hit => hit.target === slot || hit.given.slot === slot);
+      const links = transfers.filter(hit => hit.target === slot || hit.given?.slot === slot);
       if (links.length) {
         const offered = (other, original, sets) => {
           if (!other || sets[other.s][other.i] === start.sets[other.s][other.i]) return original;
@@ -2118,9 +2119,9 @@ function historyChoices(model, read, start, { end, history }, { training, format
           const max = maximum(patch);
           return links.every(({ target, max: original, given, exact }) => {
             const whole = target === slot ? max : offered(target, original, sets);
-            const source = given.slot === slot ? max : offered(given.slot, given.value, sets);
+            const source = given && (given.slot === slot ? max : offered(given.slot, given.value, sets));
             const room = exact.room(whole);
-            return room && exact.amounts(source / given.value, [], 1, whole)
+            return room && exact.amounts(given ? source / given.value : 1, [], 1, whole)
               .flat().some(n => n >= room[0] && n <= room[1]);
           });
         });
@@ -2170,7 +2171,8 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
       if (tied && (end.slot || failed) && stat === 'hp') {
         // Equal displays can put a donor far from its guessed maximum.
         // Start at the far end if it was a later step that disagreed.
-        patches = slot === end.slot ? all.slice(0, 12) : end.step ? all.toReversed() : all;
+        const near = !failed && field.first || all;
+        patches = slot === end.slot ? near.slice(0, 12) : end.step ? near.toReversed() : near;
       } else if (failed) {
         const fitting = moreDonors && field.fitting?.(sets);
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
