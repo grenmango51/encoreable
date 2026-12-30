@@ -10,7 +10,7 @@
 
 import { battleLines } from '../protocol.mjs';
 import { ACTION_START, SOFT_PRETURN, identName, identSide, override, sameButHp as sameDisplay, tagsOf } from '../reconstruct.mjs';
-import { KEYS, SPAN, canonicalNatureName, cloneKnowledge, intersectKnowledge, orderSpeeds } from './knowledge.mjs';
+import { SPAN, canonicalNatureName, orderEvidenceSpeeds } from './knowledge.mjs';
 
 const OPENS_MOVE = /^\|(move|cant)\||^\|-(?:activate|end)\|[^|]+\|confusion$|^\|-activate\|[^|]+\|move: Attract(?:\||$)|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$/;
 const MEGA = new Set(['megaEvo', 'megaEvoX', 'megaEvoY']);
@@ -1647,8 +1647,8 @@ export function attachSpeed(battle, {
           heldOrders.get(speed.state).push(order);
           return order;
         };
-        // Keep each ability's priority with its Speed. Without a
-        // priority table we need a tie even at the favourable extremes.
+        // Keep each ability's priority with its Speed. If another
+        // effect can change priority, allow every observed choice.
         const read = speeds.get(rec);
         const { ability, held } = read || {};
         let innate;
@@ -1659,7 +1659,10 @@ export function attachSpeed(battle, {
           // A priority effect need not change Speed. Give an
           // unobserved ability the most favourable Speed at this sort.
           innate = remember(ability || { ...priorityRows, groups: new Map([['', [best]]]) }, priorityRows);
-        } else if (ability && (!actor || Math.max(...pu) === Math.min(...pv))) innate = remember(ability);
+        } else if (ability) {
+          const open = actor && Math.max(...pu) !== Math.min(...pv);
+          innate = remember(ability, open ? { groups: new Map([['', fast ? pu : pv]]) } : undefined);
+        }
         const queue = actor?.moves?.held;
         const item = held && (!actor || queue && queue.id === actor.action.move.id && queue.state === held.state)
           ? remember(held, queue) : null;
@@ -1667,17 +1670,21 @@ export function attachSpeed(battle, {
       };
       const left = keep(X, Y, true, u, pv), right = keep(Y, X, false, v, pu);
       if (X.kn.known || Y.kn.known) return;
-      // Use the same two stored Speeds throughout. Each pass holds
-      // one kind of equipment fixed and leaves the other free.
-      const add = kind => {
-        const a = left?.[kind], b = right?.[kind];
-        const key = kind + ':' + [X.id, Y.id].sort().join();
+      // A holder's item and its opponent's ability can both be
+      // needed for a tie. Keep the same axis per actor across sorts.
+      const add = (kind, other = kind) => {
+        const a = left?.[kind], b = right?.[other];
+        const key = [X.id + ':' + kind, Y.id + ':' + other].sort().join();
         if (!pairedOrders.has(key)) pairedOrders.set(key, []);
         const pair = [a || { rec: X, fast: true, other: right, strict }, b || { rec: Y, fast: false, other: left, strict }];
         pairedOrders.get(key).push(X.id < Y.id ? pair : pair.reverse());
       };
       if (left?.item || right?.item) add('item');
-      if (originalAbilities && (left?.ability || right?.ability)) add('ability');
+      if (originalAbilities && (left?.ability || right?.ability)) {
+        add('ability');
+        if (left?.ability && right?.item) add('ability', 'item');
+        if (left?.item && right?.ability) add('item', 'ability');
+      }
       // Even fixed equipment can leave gaps between attainable
       // Speeds. Comparing only the two extremes misses those gaps.
       if (left && right && !left.item && !right.item && !left.ability && !right.ability) add('plain');
@@ -2012,7 +2019,7 @@ export function attachSpeed(battle, {
     const multiFast = fast.kn.natures && !fast.kn.nature && tfByNature;
     const multiSlow = slow.kn.natures && !slow.kn.nature && tsByNature;
     // Both sides multi-nature: neither flat domain can be narrowed here
-    // (orderSpeeds narrows each nature slice afterward).
+    // (orderEvidenceSpeeds narrows each nature slice afterward).
     if (multiFast && multiSlow) return false;
     const fastNat = fast.kn.nature && canonicalNatureName(fast.kn.nature);
     const slowNat = slow.kn.nature && canonicalNatureName(slow.kn.nature);
@@ -2310,19 +2317,9 @@ export function attachSpeed(battle, {
       }
       return;
     }
-    const speedMap = new Map();
-    for (const rec of linked) {
-      readNature(rec, SPEED_READ);
-      if (rec.kn.natures && !rec.kn.nature) {
-        const cloned = cloneKnowledge(new Map([[rec.id, rec.kn]])).get(rec.id);
-        intersectKnowledge(cloned, rec.chain ? (rec.chain.size === KEYS ? { size: KEYS } : [...rec.chain.keys()]) : rec.knKeys, rec.flat, rec.ties);
-        speedMap.set(rec.id, cloned);
-      } else {
-        speedMap.set(rec.id, { ...(rec.kn.nature ? { nature: rec.kn.nature } : {}), dom: rec.flat });
-      }
-    }
-    orderSpeeds(
-      speedMap,
+    for (const rec of linked) readNature(rec, SPEED_READ);
+    orderEvidenceSpeeds(
+      linked,
       rules.map(r => ({
         fast: r.fast.id, slow: r.slow.id, tf: r.tf, ts: r.ts,
         ...(r.tfByNature ? { tfByNature: r.tfByNature } : {}),
@@ -2330,11 +2327,6 @@ export function attachSpeed(battle, {
         ...(r.strict ? { strict: true } : {}),
       })),
     );
-    for (const rec of linked) {
-      if (rec.kn.natures && !rec.kn.nature) {
-        rec.flat.spe.set(speedMap.get(rec.id).dom.spe);
-      }
-    }
     state.watchReal?.('every order at once');
     if (before) {
       const cuts = linked.map(rec => cutOf(rec, before.get(rec))).filter(Boolean);
