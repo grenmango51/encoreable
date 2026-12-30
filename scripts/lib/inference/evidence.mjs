@@ -277,6 +277,7 @@ const MAXHP_CHECK_RE = /\.maxhp\b/;
 const HEAL_CALL_RE = /\bheal\s*\(/;
 const PURE_RATIO_RE = /^\s*onModifyCritRatio\s*\(\s*(\w+)\s*\)\s*\{\s*return\s+\1\s*\+\s*\d+\s*;?\s*\}$/;
 const ANNOUNCED_PRIO_RE = /^onFractionalPriority\(\w+,\s*(\w+),[^)]*\)\s*\{([^{}]*)\{\s*if\s*\(\1\.eatItem\(\)\)\s*\{\s*this\.add\(["']-activate["'],\s*\1,[^;]*\);\s*return\s+[\d.]+;?\s*\}\s*\}\s*\}$/;
+const PURE_LOCK_AFTER_RE = /^onAfterMove\((\w+)\)\s*\{\s*\1\.addVolatile\(['"]([^'"]+)['"]\);\s*\}$/;
 const PURE_LOCK_MODIFY_RE = /^\s*onModifyMove\s*\([^)]*\)\s*\{\s*\w+\.addVolatile\(\s*['"]([^'"]+)['"]\s*\)\s*;?\s*\}$/;
 const PURE_BEFORE_VETO_RE = /\b(?:chainModify|modify|damage|heal|boost|sethp|setStatus|addVolatile|random|randomChance)\b|\bmove\.\w+\s*=/;
 // Recognize a single constant modifier guarded only by the holder's
@@ -312,6 +313,15 @@ function publicPower(src) {
     .replace(/\b[a-zA-Z_]\w*\b/g, id => locals.has(id) ? '' : id);
   return /^[\s\d<>=!&|*/+();{}-]+$/.test(expression);
 }
+// Permit a single loop with an independent test of each Dex move.
+// The simulator still supplies and runs the entire predicate.
+function slotLocalDisable(fn) {
+  const match = /^onDisableMove\((\w+)\)\s*\{\s*for\s*\(const (\w+) of \1\.moveSlots\)\s*\{\s*const (\w+) = this\.dex\.moves\.get\(\2\.id\);\s*if\s*\(([^()]*)\)\s*\{\s*\1\.disableMove\(\2\.id\);\s*\}\s*\}\s*\}$/.exec(String(fn));
+  if (!match) return false;
+  const test = match[4].replace(/["']\w+["']/g, '').replace(/(\w+)\.\w+/g, (field, obj) => obj === match[3] ? '' : field);
+  return /^[\s=!&|]+$/.test(test);
+}
+
 // A Damage callback with a single guard comparing the amount and HP
 // inputs can take the same path for many maxima. Recognise only a
 // conjunction of comparisons and fixed chance calls. Entering the body
@@ -5116,7 +5126,7 @@ function replayEvidenceTrace(trace, { knowledge, cache, simCache = cache, exact 
   };
 }
 
-async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, natureOf = null, disguiseCandidates = null, guide = false, focusSet = null }) {
+async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache, simCache = cache, record, exact = false, truth = null, beforeTurn = Infinity, lenient = false, fixedParty = false, joints = false, traceOnly = false, hidden = null, natureHits = false, natureOf = null, disguiseCandidates = null, guide = false, focusSet = null, moveVetoes }) {
   // The reads under every hidden item and ability have no trace: a pass with
   // any is never replayed from one, nor records one.
   const hiddenAny = !!hidden && Object.keys(hidden).length > 0;
@@ -5168,7 +5178,7 @@ async function evidencePassOnce({ inputLog, observed, channel, knowledge, cache,
   const recordTrace = !ev && !focusSet && (!lenient || guide === true) && !truth && !hiddenAny && !cache.has(traceKey);
   return evidencePassFull({
     lines, pre, view, prefix, observed, channel, knowledge, cache, simCache,
-    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, focusSet,
+    record, exact, guessRolls: guide === 'rolls', truth, beforeTurn, lenient, fixedParty, recordTrace, traceKey, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, focusSet, moveVetoes,
   });
 }
 
@@ -5188,7 +5198,7 @@ async function trainingEvidence({ inputLog, observed, channel, knowledge, hidden
   });
 }
 
-async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null }) {
+async function evidencePassFull({ lines, pre, view, prefix, observed, channel, knowledge, cache, simCache, record, exact, guessRolls = false, truth, beforeTurn, lenient, fixedParty = false, recordTrace, traceKey, joints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null, moveVetoes }) {
   // A lenient pass reads every line the rebuilt battle printed with another HP
   // as the replay printed it.
   if (prefix.hpOnly.size) {
@@ -5226,7 +5236,7 @@ async function evidencePassFull({ lines, pre, view, prefix, observed, channel, k
         ctx = attachInference(stream.battle, {
           view, prefix, channel, knowledge, cache: closedCache(cache), simCache: closedCache(simCache),
           rawCache: cache, pureCache: simCache,
-          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, readTraining, focusSet,
+          record, exact: exact || guessRolls, truth, observed, lenient, fixedParty, recordTrace, joints, hidden, hitKeys, natureHits, natureOf, disguiseCandidates, readTraining, focusSet, moveVetoes,
         });
       }
       await stream.write(line);
@@ -5555,7 +5565,7 @@ function watchProp(p, prop, onGet, onSet) {
   return () => Object.defineProperty(p, prop, { ...desc, value: cur });
 }
 
-function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, rawCache = cache, pureCache = simCache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null }) {
+function attachInference(battle, { view, prefix, channel, knowledge, cache, simCache = cache, rawCache = cache, pureCache = simCache, record, exact = false, truth = null, observed = null, lenient = false, fixedParty = false, recordTrace = false, joints: keepJoints = false, hidden = null, hitKeys, natureHits, natureOf = null, disguiseCandidates, readTraining, focusSet = null, moveVetoes }) {
   const activeFocus = focusSet instanceof Set && !record && !keepJoints && !readTraining && !ev ? focusSet : null;
   const VERIFY_TRACE = verifyTrace();
   const VERIFY_ROWS = verifyRows();
@@ -7270,7 +7280,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
    * Every dry run of the evidence pass goes through here. `extra` names
    * Pokemon off the field that the run may change.
    */
-  function guarded(fn, extra = [], keepHP = null) {
+  function guarded(fn, extra = [], keepHP = null, fixedItem = null) {
     if (ev && dryProof && !checkingHidden && state.overBudget()) throw UNRESOLVED_DRY;
     state.dry++;
     const dry = st.dry;
@@ -7279,6 +7289,11 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     // the one before handed back, which is the run's first snapshot: it is
     // taken once and handed back after each.
     const outer = rowRun && state.dry === rowRun.depth && (extra === rowRun.extra || (!extra.length && !rowRun.extra?.length));
+    // A question about one specified item keeps it fixed in every
+    // rerun. Only the other slots (including its holder's ability)
+    // can vary. A getItem() inside the callback would otherwise ask
+    // about the entire item pool and exhaust the assignment budget.
+    const ask = fixedItem ? () => withHidden([fixedItem], fn) : fn;
     const watch = state.dry === 1 && hiddenSlots.length && !hiddenSafe;
     const skipRestore = Boolean(outer && rowRun.skipRestore && !rowRun.used && !watch);
     if (skipRestore) rowRun.used = true;
@@ -7295,11 +7310,12 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (outer) rowRun.clean = false;
     try {
-      if (!watch) return fn();
+      if (!watch) return ask();
       const roll = st.dry.roll;
       const from = battle.log.length;
-      const slotsAtStart = liveSlots(true);
-      const { out, looked } = recording(fn);
+      const slots = liveSlots(true);
+      const slotsAtStart = fixedItem ? slots.filter(s => s !== fixedItem[0]) : slots;
+      const { out, looked } = recording(ask);
       const printed = battle.log.slice(from);
       // The same question from the same start under an assignment: the same
       // answer and the same lines. Its own dry state is handed back after.
@@ -7318,7 +7334,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         inGuardedAgain++;
         try {
           const before = battle.log.length;
-          const { out: alt, looked: more } = recording(() => withHidden(assign, fn));
+          const { out: alt, looked: more } = recording(() => withHidden(assign, ask));
           const lines = battle.log.slice(before);
           // An HP reader can keep different endpoints, provided that
           // every other field agrees and it retains the entire union.
@@ -7525,6 +7541,158 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     battle, state, memo, guarded, recs, byPokemon, byIdent, view, prefix, record, events, label, note, checks, hpLine,
     hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint, checkRow,
   });
+
+  // A holder can reveal a lock even if changing its item in the
+  // whole replay makes an earlier hit diverge. Ask the item to
+  // install its condition on a shown move, then ask the condition
+  // whether the next shown move was offered for selection.
+  const rejectLock = training?.rejectLock || (moveVetoes && !ev && !lenient && prefix.verifiedAll &&
+    !disguiseCandidates?.size && ((rec, item) => {
+      if (!moveVetoes.has(rec.id)) moveVetoes.set(rec.id, new Set());
+      moveVetoes.get(rec.id).add(item);
+    }));
+  if (rejectLock && hiddenSlots.length && !view.some(e => e.line.startsWith('|swap|'))) watchMoveVetoes();
+  function watchMoveVetoes() {
+    // Look ahead only to avoid probes. Require one direct action
+    // per turn and verify it against the original queue below.
+    const moves = new Map();
+    let turn = 0;
+    for (const { line, at } of view) {
+      if (at >= prefix.cutoffAt) break;
+      if (line.startsWith('|turn|')) turn = Number(line.slice(6));
+      if (!line.startsWith('|move|')) continue;
+      const [, , who, name] = line.split('|');
+      const key = turn + '|' + who;
+      const direct = !/\|\[(?:still|from|notarget)\]/.test(line);
+      moves.set(key, direct && !moves.has(key) ? { at, name } : null);
+    }
+    const shown = (p, offset = 0) => moves.get(battle.turn + offset + '|' + p);
+    const choices = new Map(), active = new WeakMap();
+    for (const slot of hiddenSlots) {
+      if (slot.kind !== 'item') continue;
+      const locks = [];
+      for (const id of slot.ids) {
+        const item = battle.dex.items.get(id);
+        const key = item.onModifyMove && getFnMeta(item.onModifyMove).pureLockCond;
+        const after = item.onAfterMove && PURE_LOCK_AFTER_RE.exec(String(item.onAfterMove))?.[2];
+        const condition = (key || after) && battle.dex.conditions.get(key || after);
+        if (condition?.onDisableMove && !condition.duration) {
+          locks.push({ item, condition, event: key ? 'ModifyMove' : 'AfterMove' });
+        }
+      }
+      // The pinned item handler iterates slots independently. Don't
+      // let a callback that consults other slots use guessed moves.
+      const disabling = slot.ids.map(id => battle.dex.items.get(id)).filter(item =>
+        item.onDisableMove && slotLocalDisable(item.onDisableMove));
+      if (!locks.length && !disabling.length) continue;
+      const rec = slot.rec, p = rec.pokemon;
+      const ability = hiddenSlots.find(s => s.kind === 'ability' && s.rec === rec);
+      const original = () => {
+        if (changedItems.has(p) || moved(p) || ownReadItem(p) !== slot.setId) return false;
+        if (!ability) return true;
+        const live = liveSlots().find(s => s.kind === 'ability' && s.rec === rec);
+        return live && originalAbility(rec, live);
+      };
+      choices.set(p, { slot, locks, disabling, original });
+    }
+    if (!choices.size) return;
+    function remember(offer, action, kind, p, target, move) {
+      // Only the two item callbacks which install a condition without
+      // any other work. Ask at their actual event, before the next request.
+      if (!shown(p, 1) || !move || action?.pokemon !== p || action.move?.id !== move.id ||
+          p.lastMove?.id !== move.id || !offer.original()) return;
+      if (kind === 'AfterMove' && action !== active.get(p)?.shown) return;
+      const locks = [];
+      for (const { item, condition, event } of offer.locks) {
+        if (event !== kind || ownReadItem(p) === item.id) continue;
+        const state = independent(() => guarded(() => {
+          if (p.ignoringItem() || p.volatiles[condition.id]) return;
+          singleEvent.call(battle, event, item, p.itemState, p, target, move, kind === 'ModifyMove' ? move : undefined);
+          const lock = p.volatiles[condition.id];
+          if (lock?.move === move.id && !lock.duration) return { id: condition.id, target: p, move: lock.move, sourceEffect: item };
+        }, [], null, [offer.slot, item.id]), null);
+        if (state) locks.push({ item, effect: condition, state });
+      }
+      if (locks.length || kind === 'ModifyMove') active.set(p, {
+        turn: battle.turn, state: p.itemState, action, move: move.id, locks, shown: kind === 'AfterMove' && action,
+        stay: p.volatiles, moves: p.moveSlots, ids: p.moveSlots.map(s => s.id),
+      });
+    }
+    // Ask at the actual request. A suppression can end before the
+    // action, or start after the player was asked to choose.
+    const requests = new WeakMap(), event = battle.runEvent;
+    battle.runEvent = function (kind, p, ...args) {
+      const offer = !state.dry && !state.ended && choices.get(p);
+      if (offer) {
+        if (kind === 'ModifyMove' || kind === 'AfterMove') {
+          remember(offer, current, kind, p, args[0], args[1]);
+        } else if (kind === 'DisableMove') {
+          requests.delete(p);
+          const prior = active.get(p);
+          active.delete(p);
+          const tests = offer.disabling.map(item => ({ item, effect: item, state: p.itemState }));
+          // Switching replaces volatiles. A changed moveset can end a
+          // lock even though its holder stayed on the field.
+          if (prior?.shown && prior.turn + 1 === battle.turn && prior.state === p.itemState &&
+              prior.stay === p.volatiles && p.hasMove(prior.move) && prior.moves === p.moveSlots &&
+              prior.ids.every((id, i) => p.moveSlots[i]?.id === id)) tests.push(...prior.locks);
+          if (tests.length && p.isActive && shown(p) && offer.original() &&
+              !battle.findEventHandlers(p, 'LockMove').length && !battle.findEventHandlers(p, 'SemiLockMove').length) {
+            const denied = new Map();
+            for (const { item, effect, state } of tests) {
+              if (ownReadItem(p) === item.id) continue;
+              const ids = independent(() => guarded(() => {
+                singleEvent.call(battle, 'DisableMove', effect, state, p);
+                return p.moveSlots.filter(m => m.disabled === true && m.disabledSource === item.name).map(m => m.id);
+              }, [], null, [offer.slot, item.id]), null);
+              if (ids?.length) denied.set(item.id, ids);
+            }
+            if (denied.size) requests.set(p, { turn: battle.turn, state: p.itemState, moves: p.moveSlots, denied });
+          }
+        } else if (kind === 'OverrideAction') {
+          const request = requests.get(p);
+          if (request && request.turn === battle.turn && !battle.findEventHandlers(p, kind, args[0]).length) {
+            request.move = args[1]?.id;
+          } else requests.delete(p);
+        }
+      }
+      return event.call(this, kind, p, ...args);
+    };
+    // A second action inserted during the turn can print an ordinary
+    // move line with no source tag. Only the original queue entry
+    // answers the request. Even an identical new entry is untrusted.
+    const queued = new WeakSet(), run = battle.runAction;
+    let current;
+    battle.runAction = function (action) {
+      if (state.dry || state.ended) return run.call(this, action);
+      if (action.choice === 'beforeTurn') {
+        for (const a of battle.queue.list) if (a.choice === 'move') queued.add(a);
+      }
+      const previous = current;
+      current = queued.has(action) ? action : null;
+      try { return run.call(this, action); } finally { current = previous; }
+    };
+    const add = battle.addMove;
+    battle.addMove = function (kind, p, name, ...rest) {
+      const offer = !state.dry && !state.ended && kind === 'move' && choices.get(p);
+      if (offer && battle.log.length < prefix.cutoffAt) {
+        const move = battle.activeMove;
+        const displayed = shown(p);
+        if (move && current?.pokemon === p && current.move?.id === move.id && !current.sourceEffect &&
+            !move.isZ && !move.isMax && !move.isExternal && !move.sourceEffect && !move.hasBounced &&
+            !move.callsMove && p.hasMove(move.id) && p.lastMove?.id === move.id && offer.original() &&
+            displayed?.at === battle.log.length && displayed.name === name && battle.dex.moves.get(name).id === move.id) {
+          const req = requests.get(p);
+          if (req && req.turn === battle.turn && req.state === p.itemState && req.moves === p.moveSlots && req.move === move.id) {
+            for (const [id, ids] of req.denied) if (ids.includes(move.id)) rejectLock(offer.slot.rec, id);
+          }
+          const pending = active.get(p);
+          if (pending?.action === current) pending.shown = current;
+        }
+      }
+      return add.call(this, kind, p, name, ...rest);
+    };
+  }
 
   /**
    * What a dry calculation keeps of the hit data the real one ran with: that
