@@ -8125,6 +8125,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             await solveHits(best, [[false, true], [false, false]]);
             if (further()) break experiments;
           }
+          // The weakest end can leave the same display as a nearby
+          // choice without forcing a lower Attack on the next hit.
+          if (parseInt(want[3]) > parseInt(got[3])) {
+            const weak = await test(replace(best.sets, slot, { happiness: 255 - strong }), best);
+            if (weak && better(weak.score, next.score)) next = weak;
+            if (further()) break experiments;
+          }
           for (let lo = 1, hi = 254; lo <= hi && !done();) {
             const happiness = (lo + hi) >> 1;
             const played = await test(replace(best.sets, slot, { happiness }), best);
