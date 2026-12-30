@@ -435,7 +435,7 @@ export function syncKnowledge(kn) {
   kn.ties = {};
   let first = true;
   let allBudgeted = true;
-  let summaryHasTies = false, full = false;
+  let summaryHasTies = false, full = false, normalized = false;
   for (const sub of kn.natures.values()) {
     if (!sub.dom.atk.includes(1) || !sub.dom.spa.includes(1) || !sub.dom.spe.includes(1) || !sub.keys.includes(1)) continue;
     if (!sub.budgeted) allBudgeted = false;
@@ -455,7 +455,10 @@ export function syncKnowledge(kn) {
         for (let v = 0; v < SPAN; v++) if (sd[v]) dd[v] = 1;
       }
     } else {
-      uniteSingleKnowledge(kn, sub, false);
+      // The first union projects the cloned ties onto the live domains.
+      // Later unions only add support to that private summary.
+      uniteSingleKnowledge(kn, sub, false, normalized);
+      normalized = true;
       summaryHasTies = hasTies(kn.ties);
     }
   }
@@ -815,7 +818,7 @@ function tiedBudget(keys, dom, ties, spent) {
   return { key: k => keyOkStamps[k] === stampOf, flat: FLAT.map(x => v => flatOk[x][v] === 1) };
 }
 
-function uniteSingleKnowledge(kn, other, link = true) {
+function uniteSingleKnowledge(kn, other, link = true, normalized = false) {
   if (kn === other || !other.keys.includes(1)) return;
   if (!kn.keys.includes(1)) {
     const c = cloneSingle(other);
@@ -851,11 +854,14 @@ function uniteSingleKnowledge(kn, other, link = true) {
     linkKeys(kn, other, left);
     linkKeys(other, kn, right);
   }
+  // Keyed pairs still need the old, unmixed tables of both inputs below.
+  const reuse = normalized && !kn.ties[KEYED] && !other.ties?.[KEYED];
   const ties = {};
   for (const s of [...tied].filter(n => n.includes('|'))) {
     const [a, b] = s.split('|');
-    const m = new Uint8Array(SPAN * SPAN);
-    for (const src of [kn, other]) {
+    const previous = reuse && kn.ties[s];
+    const m = previous || new Uint8Array(SPAN * SPAN);
+    for (const src of previous ? [other] : [kn, other]) {
       const own = src.ties?.[s];
       const domA = src.dom[a];
       const domB = src.dom[b];
@@ -876,8 +882,9 @@ function uniteSingleKnowledge(kn, other, link = true) {
     ties[s] = m;
   }
   for (const s of [...tied].filter(n => !n.includes('|'))) {
-    const tie = newTie();
-    for (const src of [kn, other]) {
+    const previous = reuse && kn.ties[s];
+    const tie = previous || newTie();
+    for (const src of previous ? [other] : [kn, other]) {
       const [lo, hi] = maskWords(src.dom[s]);
       const own = src.ties?.[s];
       const keys = src.keys;
@@ -1047,6 +1054,96 @@ export function uniteKnowledge(kn, other) {
   uniteSingleKnowledge(kn, other);
 }
 
+// When spending every point is optional, a key fits if its cheapest
+// allowed triple fits. With no pairs the cheapest choices are independent.
+// Keys allowing identical choices can pool their flat projections at the
+// largest remaining budget. A single witness there suffices for a value.
+function tightenAtMost({ keys, dom, ties }) {
+  const words = FLAT.map(s => maskWords(dom[s]));
+  const pairs = pairsOf(ties);
+  let moved = false;
+  const [a, b, c] = FLAT.map(s => ties[s]);
+  const [[xa, ya], [xb, yb], [xc, yc]] = words;
+  const [ab, ac, bc] = pairRows(pairs);
+  const low = n => n >= 31 ? -1 : (1 << (n + 1)) - 1;
+  const first = (lo, hi) => lo ? 31 - Math.clz32(lo & -lo) : hi ? 32 : Infinity;
+  const memo = new Map(), groups = [];
+  let liveA = 0, liveB = 0, liveC = 0, topA = 0, topB = 0, topC = 0;
+  let last;
+  for (let k = 0; k < KEYS; k++) {
+    if (!keys[k]) continue;
+    const room = BUDGET - KEY_SUM[k];
+    const i = 2 * k;
+    const al = a ? xa & a[i] : xa, ah = a ? ya & a[i + 1] : ya;
+    const bl = b ? xb & b[i] : xb, bh = b ? yb & b[i + 1] : yb;
+    const cl = c ? xc & c[i] : xc, ch = c ? yc & c[i + 1] : yc;
+    const x = first(al, ah), y = first(bl, bh), z = first(cl, ch);
+    if (x + y + z > room) { keys[k] = 0; moved = true; continue; }
+    if (!pairs.length) {
+      const ra = room - y - z, rb = room - x - z, rc = room - x - y;
+      liveA |= al & low(ra); liveB |= bl & low(rb); liveC |= cl & low(rc);
+      if (ra >= 32) topA |= ah;
+      if (rb >= 32) topB |= bh;
+      if (rc >= 32) topC |= ch;
+      continue;
+    }
+    // A signed low word plus the high bit selects a unique 33-bit mask.
+    const ka = al + ah * 2 ** 32, kb = bl + bh * 2 ** 32, kc = cl + ch * 2 ** 32;
+    if (!last || ka !== last.ka || kb !== last.kb || kc !== last.kc) {
+      let byB = memo.get(ka);
+      if (!byB) memo.set(ka, byB = new Map());
+      let byC = byB.get(kb);
+      if (!byC) byB.set(kb, byC = new Map());
+      last = byC.get(kc);
+      if (!last) {
+        // For each pair, the remaining stat must satisfy both rows.
+        // Its first allowed value gives the cheapest completion.
+        const as = wordValues(al, ah), bs = wordValues(bl, bh);
+        let min = Infinity;
+        for (const u of as) {
+          if (u + y + z >= min) break;
+          for (const v of bs) {
+            if (u + v + z >= min) break;
+            if (ab && !rowHas(ab, u, v)) continue;
+            const lo = cl & (ac ? ac[2 * u] : -1) & (bc ? bc[2 * v] : -1);
+            const hi = ch & (ac ? ac[2 * u + 1] : 1) & (bc ? bc[2 * v + 1] : 1);
+            min = Math.min(min, u + v + first(lo, hi));
+          }
+        }
+        last = { ka, kb, kc, as, bs, cl, ch, min, room: -1 };
+        groups.push(last);
+        byC.set(kc, last);
+      }
+    }
+    if (room < last.min) { keys[k] = 0; moved = true; continue; }
+    if (room > last.room) last.room = room;
+  }
+  for (const { as, bs, cl, ch, room } of groups) {
+    if (room < 0) continue;
+    for (const u of as) for (const v of bs) {
+      const left = room - u - v;
+      if (left < 0) break;
+      if (ab && !rowHas(ab, u, v)) continue;
+      const lo = cl & low(left) & (ac ? ac[2 * u] : -1) & (bc ? bc[2 * v] : -1);
+      const hi = left < 32 ? 0 : ch & (ac ? ac[2 * u + 1] : 1) & (bc ? bc[2 * v + 1] : 1);
+      if (!(lo || hi)) continue;
+      if (u < 32) liveA |= 1 << u; else topA = 1;
+      if (v < 32) liveB |= 1 << v; else topB = 1;
+      liveC |= lo;
+      topC |= hi;
+    }
+  }
+  for (const [s, lo, hi] of [['atk', liveA, topA], ['spa', liveB, topB], ['spe', liveC, topC]]) {
+    const values = dom[s];
+    for (let v = 0; v < SPAN; v++) {
+      if (!values[v] || (v < 32 ? (lo >>> v) & 1 : hi)) continue;
+      values[v] = 0;
+      moved = true;
+    }
+  }
+  return moved;
+}
+
 function tightenSingle(kn) {
   const min0 = kn.dom.atk.indexOf(1);
   const min1 = kn.dom.spa.indexOf(1);
@@ -1091,6 +1188,10 @@ function tightenSingle(kn) {
       }
     }
     return moved;
+  }
+  if (!kn.spent && !kn.ties[KEYED]) {
+    kn.budgeted = true;
+    return tightenAtMost(kn);
   }
   const keys = hasTies(kn.ties) ? maskKeys(kn.keys) : null;
   const fits = keys ? tiedBudget(keys, kn.dom, kn.ties, kn.spent) : budgetTestFromMask(kn.keys, kn.dom, kn.spent);
