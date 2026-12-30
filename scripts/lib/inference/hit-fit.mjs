@@ -143,9 +143,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (!bits.length && current && !current.steps) current.cuts.push(amount);
         return trunc(amount, ...bits);
       };
+      let offered;
       b.modify = function (value, ...by) {
         const made = modify.call(this, value, ...by);
         const apply = x => modify.call({ trunc }, x, ...by);
+        // A callback can modify its target's maximum just before it
+        // asks for a heal. Keep Showdown's rounding for other maxima.
+        offered = !current && this.event?.target?.maxhp === value ?
+          { event: this.event, at: this.log.length, made, apply } : null;
         // How effective a move is passes through here as well, by a factor of one.
         if (current?.steps && apply(4096) !== 4096) current.steps.push({ value, made, apply, rolled: current.roll !== undefined });
         // The same for the two stats themselves, the attacking one first.
@@ -195,13 +200,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             asked = new Set();
             const { random } = b, drawn = [];
             b.random = function (...range) {
-              drawn.push(range);
+              drawn.push([range[0], range[1], b.log.length]);
               return random.apply(this, range);
             };
             try {
-              const amount = damageCallback.apply(this, args), [[from, to] = []] = drawn;
+              const amount = damageCallback.apply(this, args), [[from, to, at] = []] = drawn;
               // One that draws its own amount can have taken any of them (Psywave).
               if (drawn.length === 1 && to !== undefined) {
+                mine.draw = { at, from, to };
                 mine.faces = Array.from({ length: to - from }, (_, k) => {
                   b.random = () => from + k;
                   return b.clampIntRange(damageCallback.apply(this, args), 1);
@@ -306,12 +312,19 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         clamped = { amount, got, at: this.log.length, event: this.event };
         return got;
       };
-      for (const by of ['damage', 'heal']) {
+      for (const by of ['damage', 'heal', 'directDamage']) {
         const inner = b[by];
         b[by] = function (amount, target = this.event?.target, ...args) {
           const outer = portion, same = clamped?.event === this.event && clamped.at === this.log.length && clamped.got > 0, times = same ? amount / clamped.got : 0;
-          portion = !target?.maxhp ? null : times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
+          // A direct cost may still carry the fractional part that
+          // distinguishes its share from a simpler one at another maximum.
+          portion = !target?.maxhp ? null : by === 'directDamage' ?
+            { share: amount / target.maxhp, fractional: !Number.isInteger(amount) } :
+            times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
           clamped = null;
+          if (by === 'heal' && portion && offered && offered.event === this.event && target === this.event.target &&
+              offered.at === this.log.length && offered.made === amount) portion.offer = offered.apply;
+          offered = null;
           // Some give back a share of all that a move dealt, here with a single hit (Shell Bell).
           const { totalDamage } = this.activeMove || {}, dealt = totalDamage > 0 && amount > 0 ? hits.filter(x => x.used === this.activeMove && !x.behind) : [];
           if (portion && by === 'heal' && dealt.length === 1 && dealt[0].source === target && Object.values(this.effect || {}).some(fn => typeof fn === 'function' && /\.totalDamage\b/.test(String(fn)))) {
@@ -436,7 +449,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // If only the trial held at 1 HP, the ordinary hit in the
       // recording starts where the survival announcements began.
       const count = heldBefore(log, i);
-      const held = count && (heldHit(turns[turn] || [], index - count) ? 'both' : 'here');
+      // At the mismatched damage line, the same announcement can
+      // precede two different percentages for a single remaining HP.
+      const same = count && turn === lastTurn && index === firstIndex && turns[turn]?.[index - count] === log[i - count];
+      const held = count && (same || heldHit(turns[turn] || [], index - count) ? 'both' : 'here');
       if (held === 'here') index -= count;
       // The two lines of a move that sets the HP of both go together.
       if (turn === lastTurn && index > lastIndex && !(index === lastIndex + 1 && p[1] === '-sethp' && lines.at(-1)?.kind === '-sethp' && lines.at(-1).index === lastIndex)) break;
@@ -512,7 +528,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // and rounding of the simulator's move effect on each recipient.
         const fraction = heal?.fraction;
         const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
-        const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? undefined : portions.get(line.at - 1);
+        const portion = portions.get(line.at - 1);
+        const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? portion?.offer : portion;
         line.stay.steps.push(stepOf(max, clipped ? heal.amount : line.now - last.now, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
@@ -707,13 +724,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (own && seen?.shown && line.shown && !line.held && seen.who !== line.who &&
             seen.max === other.max && seen.now === other.hp && line.now === other.hp) {
           line.equal = seen;
-          // A full bar fixes the user's HP at its maximum. The ordinary
-          // ratio fit already has that value, with no roll to reconsider.
-          if (!seen.held && seen.shown[0] < 1) exact = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
+          // A full bar needs no roll in the ratio fit. Keep the
+          // projection for other recipients of that same HP total.
+          if (!seen.held) line.copy = { leftBy: `${seen.turn}|${seen.index}`, full: seen.last?.shown?.[0] === 1,
             room: max => wholes(line, max), amounts: times => {
             const range = wholes(seen, Math.round(other.max * times));
             return range ? [Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)] : [];
           } };
+          if (seen.shown[0] < 1) exact = line.copy;
         }
         const had = exact ? seen.shown : seen && behind(seen) || [other.hp / other.max, other.hp / other.max];
         // What it takes, or what it leaves where both are asked for, is the user's HP.
@@ -1085,7 +1103,7 @@ function shareStep(max, by, exact, near = false) {
       return near ? [Math.min(...all), Math.max(...all)] : all[0];
     };
   };
-  const { share, times } = exact || {}, simple = share > 0 && (near || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
+  const { share, times } = exact || {}, simple = share > 0 && (near || exact.fractional || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
   const asked = simple && cutAs(share, times);
   if (asked) return asked;
   for (let q = 1; size && q <= max; q++) {
@@ -1098,9 +1116,9 @@ function shareStep(max, by, exact, near = false) {
 }
 
 // The same where something made more of that share once it was cut.
-function raisedStep(raised, max, by, ...rest) {
-  if (!raised) return shareStep(max, by, ...rest);
-  const step = shareStep(max, raised.value, ...rest);
+function raisedStep(raised, max, by, exact, near) {
+  const step = typeof exact === 'function' ? exact : shareStep(max, raised?.value ?? by, exact, near);
+  if (!raised) return step;
   return other => {
     const cut = step(other);
     return Array.isArray(cut) ? cut.map(raised.apply) : raised.apply(cut);
@@ -1229,6 +1247,20 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   for (const line of lines) {
     if (line.hit && !struckBy.has(line.hit)) struckBy.set(line.hit, line.who);
     const hit = line.intact || live && line === lines.at(-1) ? line.cover : line.hit;
+    // A callback can have rolled the amount itself, including on an
+    // unprinted hit to a Substitute. Index its simulator answers from
+    // zero here and restore the original range when pinning the draw.
+    if (hit?.draw) {
+      const { at, from, to } = hit.draw;
+      const drawn = dice?.find(d => !d.chance && d.at === at && d.from === from && d.to === to &&
+        !used.has(d) && hit.faces[d.value - from] === hit.amount);
+      hit.die = drawn && { ...drawn, value: drawn.value - from, offset: from, count: hit.faces.length };
+      if (!drawn) continue;
+      used.add(drawn);
+      faces.set(hit.die, hit.die.value);
+      hit.onFace = face => hit.faces[face];
+      continue;
+    }
     if (hit?.rolledAt == null) continue;
     hit.die = draws.get(hit.rolledAt)?.find(d => !used.has(d) &&
       (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02));
@@ -1327,7 +1359,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         if (!(next.get(key)?.changes <= changes)) next.set(key, { hps, changes, from, die, face, open });
       };
       // Whether a state leaves a roll free to be that one, and what it adds to the changes.
-      const free = (state, die, face) => { const set = state.open?.find(x => x[0] === die); return set ? set[1] === face : !(given.has(die) && given.get(die) !== face || refused.has(`${die.i} ${face}`)); };
+      const free = (state, die, face) => { const set = state.open?.find(x => x[0] === die); return set ? set[1] === face : !(given.has(die) && given.get(die) !== face || refused.has(`${die.i} ${face + (die.offset ?? 0)}`)); };
       const more = (state, die, face) => Number(face !== die.value && !state.open?.some(x => x[0] === die));
       // The fewest for all that the others can have, where it goes on from any HP.
       const any = () => {
@@ -1376,7 +1408,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           const hp = state.hps[k];
           if (hp === null) continue;
           const fixed = die && state.open?.find(x => x[0] === die)?.[1];
-          const end = !die ? 1 : fixed == null ? ROLLS : fixed + 1;
+          const end = !die ? 1 : fixed == null ? die.count ?? ROLLS : fixed + 1;
           for (let face = fixed ?? 0; face < end; face++) {
             if (die && !free(state, die, face)) continue;
             const changes = state.changes + (die ? more(state, die, face) : 0);
@@ -1412,7 +1444,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       else for (const state of states.values()) {
         const hp = state.hps[k];
         if (!change) add(line.held ? now : hp + now - last.now, state.changes, state);
-        else for (let face = 0; face < ROLLS; face++) {
+        else for (let face = 0; face < (change[0].count ?? ROLLS); face++) {
           if (!free(state, change[0], face)) continue;
           for (const by of change[1](face)) {
             if (hp + by > 0) add(Math.min(max, hp + by), state.changes + more(state, change[0], face), state, change[0], face);
@@ -1470,7 +1502,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const settle = (dice, given, found) => {
     if (!dice.length) return found;
     const [die, ...rest] = dice;
-    const wanted = [die.value, ...tied.get(die).map(who => found.get(who).get(die)), ...Array(ROLLS).keys()];
+    const wanted = [die.value, ...tied.get(die).map(who => found.get(who).get(die)), ...Array(die.count ?? ROLLS).keys()];
     for (const face of new Set(wanted)) {
       if (face === undefined) continue;
       if (left-- <= 0) return;
@@ -1488,7 +1520,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
 }
 
 function pinsFor(rolls) {
-  return { subs: Object.fromEntries(rolls.map(([die, face]) => [die.i, face])),
+  return { subs: Object.fromEntries(rolls.map(([die, face]) => [die.i, face + (die.offset ?? 0)])),
     turns: Object.fromEntries(rolls.map(([die]) => [die.i, die.mark])) };
 }
 
@@ -1524,7 +1556,7 @@ export function rollsFor(model, { lines, jointRolls, conflict }, dice, sets, bef
   };
   const dealt = new Map(), amounts = hit => {
     if (!dealt.has(hit)) {
-      const [raises, against] = hit.reads, of = hit.raw && hit.roll ? rollsOf(hit) : !raises && !against && !hit.roll && (() => [hit.amount]);
+      const [raises, against] = hit.reads, of = hit.raw && hit.roll ? rollsOf(hit) : !raises && !against && !hit.roll && (() => hit.faces || [hit.amount]);
       const at = [raises, against].map(now), scale = hit.pace ? power(hit) : 1;
       dealt.set(hit, of && of(at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1) * scale, at, scale));
     }
