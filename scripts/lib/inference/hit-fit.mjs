@@ -167,6 +167,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       b.runEvent = function (event, target, source, effect, value, ...rest) {
         const mine = current && /^Modify(?:Atk|Def|SpA|SpD)$/.test(event) && current, spare = mine && spareMove(effect);
         const got = runEvent.call(this, event, target, source, effect, value, ...rest), own = mine && got !== value && mine.reads[mine.side];
+        // A damage handler can scale an already rounded share.
+        // Keep its measured factor for the next maximum instead
+        // of guessing the fraction from the final whole loss.
+        if (event === 'Damage' && portion && value > 0 && got > 0 && got !== value) portion.share *= got / value;
         if (!own) return got;
         const { log: { length }, prng } = this;
         current = { reads: [], cuts: [] };
