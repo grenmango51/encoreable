@@ -2603,6 +2603,19 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         !asLead(formatid, set, p => p.canTerastallize) && legalSet(current, { ...set, ...guesses[0], item: '' })) {
       return withBoxes(set, { ...guesses[0], item: '' });
     }
+    // A move may gain its user's type through an unannounced ability.
+    // Try that before compensating with a different defence on the target.
+    if (!pinned && training.evs && set.boxes?.shownMoves?.length) for (const ability of abilities) {
+      if (ability === set.ability || !dex.abilities.get(ability).onModifyType) continue;
+      const changes = asLead(formatid, { ...set, ability }, mon => set.boxes.shownMoves.some(shown => {
+        const move = dex.getActiveMove(shown);
+        if (move.category === 'Status' || mon.hasType(move.type)) return false;
+        mon.battle.singleEvent('ModifyType', mon.getAbility(), mon.abilityState, mon, null, move, move);
+        return mon.hasType(move.type) && variantsByHits(dex, unmasked ?? observed, side, name, move, [move])
+          .some(hit => hit.fits === hit.all);
+      }));
+      if (changes && legalSet(current, { ...set, ...guesses[0], ability })) return withBoxes(set, { ...guesses[0], ability });
+    }
     return withBoxes(set, guesses[0]);
   }));
   model.destroy();
@@ -6340,10 +6353,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const made = [];
       for (const slot of actors || relevant.filter(x => !x.pinned)) {
         const set = best.sets[slot.s][slot.i], moved = [`${slot.side}:${slot.i}:swap`];
-        for (const patch of [
-          ...slot.abilities.filter(ability => toID(ability) !== toID(set.ability)).map(ability => ({ ability })),
-          ...actors ? [] : [...typed(slot), ...unseen(slot)],
-        ]) {
+        const abilities = slot.abilities.filter(a => toID(a) !== toID(set.ability));
+        const patches = abilities.map(ability => ({ ability }));
+        // A guessed item can send its user last as soon as it loses
+        // priority. Retry without both guesses to keep an earlier order.
+        const { dex } = validator;
+        if (slot.items.includes('') && dex.items.get(set.item).onFractionalPriority && dex.abilities.get(set.ability).onModifyPriority) {
+          for (const ability of abilities) if (!dex.abilities.get(ability).onModifyPriority) patches.push({ ability, item: '' });
+        }
+        if (!actors) patches.push(...typed(slot), ...unseen(slot));
+        for (const patch of patches) {
           if (done()) return [];
           const trial = await test(replace(best.sets, slot, patch), best);
           if (!trial) continue;
