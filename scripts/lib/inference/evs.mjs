@@ -2850,6 +2850,11 @@ function readTraining(context) {
     proposing: !!context.suggest,
     trialView: context.suggest && context.view,
     repeatHit: context.suggest?.repeatHit,
+    rejectLock: context.originalAbilities && !context.suggest && ((rec, item) => {
+      if (!refused.has(rec.id)) refused.set(rec.id, new Set());
+      refused.get(rec.id).add(item);
+      count('EV held items ruled out by a later move');
+    }),
     outgoing: context.suggest?.outgoing,
     trialHistory: !!context.suggest?.history,
     damage: damageReader(context, spaceOf, displaysFor, chains, links, { heldStats, abilityStats, currentForme }),

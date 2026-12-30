@@ -7508,6 +7508,70 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     hidden: hiddenForSpeed, couldBeDisguised, tainted: () => hiddenTaint, checkRow,
   });
 
+  // A holder can reveal a lock even if changing its item in the
+  // whole replay makes an earlier hit diverge. Ask the item to
+  // install its condition on a shown move, then ask the condition
+  // whether the next shown move could pass BeforeMove.
+  if (training?.rejectLock && hiddenSlots.length && !view.some(e => e.line.startsWith('|swap|'))) {
+    const choices = new Map(), active = new WeakMap();
+    for (const slot of hiddenSlots) {
+      if (slot.kind !== 'item') continue;
+      const locks = [];
+      for (const id of slot.ids) {
+        const item = battle.dex.items.get(id);
+        const key = item.onModifyMove && getFnMeta(item.onModifyMove).pureLockCond;
+        const condition = key && battle.dex.conditions.get(key);
+        if (condition?.onBeforeMove && !condition.duration && isPureBeforeMoveVeto(condition)) {
+          locks.push({ id, item, condition });
+        }
+      }
+      if (locks.length) choices.set(slot.rec.pokemon, { slot, locks });
+    }
+    const add = battle.addMove;
+    battle.addMove = function (kind, p, name, ...rest) {
+      const offer = !state.dry && !state.ended && kind === 'move' && choices.get(p);
+      if (offer && battle.log.length < prefix.cutoffAt) {
+        const { slot, locks } = offer;
+        const move = battle.activeMove;
+        const line = view.find(e => e.at === battle.log.length)?.line;
+        const prior = active.get(p);
+        active.delete(p);
+        if (move && !move.isZ && !move.isMax && !move.isExternal && !move.sourceEffect && !move.hasBounced &&
+            !move.callsMove && p.hasMove(move.id) && p.lastMove?.id === move.id && !moved(p) && !changedItems.has(p) &&
+            line?.startsWith(`|move|${p}|${name}|`) && !/\|\[(?:still|from|notarget)\]/.test(line) &&
+            battle.dex.moves.get(name).id === move.id) {
+          const next = new Map();
+          // Switching (even out and back in the same turn) replaces
+          // volatiles. A changed moveset can end a lock at DisableMove.
+          const same = prior && prior.state === p.itemState && prior.stay === p.volatiles &&
+            prior.turn + 1 === battle.turn && p.hasMove(prior.move) && prior.moves === p.moveSlots &&
+            prior.ids.every((id, i) => p.moveSlots[i]?.id === id);
+          for (const { id, item, condition } of locks) {
+            if (p.item === id) continue;
+            const key = condition.id;
+            const result = independent(() => guarded(() => withHidden([[slot, id]], () => {
+              if (p.ignoringItem() || p.volatiles[key]) return;
+              if (same && prior.next.has(id)) {
+                const state = { ...prior.next.get(id), target: p };
+                if (battle.singleEvent('BeforeMove', condition, state, p, battle.activeTarget, move) === false) return false;
+              }
+              battle.singleEvent('ModifyMove', item, p.itemState, p, battle.activeTarget, move, move);
+              const lock = p.volatiles[key];
+              if (lock?.move === move.id && !lock.duration) return { id: key, move: lock.move };
+            })), null);
+            if (result === false) training.rejectLock(slot.rec, id);
+            else if (result) next.set(id, result);
+          }
+          if (next.size) active.set(p, {
+            turn: battle.turn, state: p.itemState, move: move.id, next,
+            stay: p.volatiles, moves: p.moveSlots, ids: p.moveSlots.map(s => s.id),
+          });
+        }
+      }
+      return add.call(this, kind, p, name, ...rest);
+    };
+  }
+
   /**
    * What a dry calculation keeps of the hit data the real one ran with: that
    * the move came through its target's Protect, which the simulator decided in
