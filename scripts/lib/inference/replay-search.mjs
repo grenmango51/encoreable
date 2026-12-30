@@ -2199,7 +2199,7 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
     }
     const patches = [1, 2, 3, 4, 8, 12, 16].flatMap(d => [-d, d])
       .map(d => heldSpread(model, set, stat, value + d, natures, training));
-    if (!set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, free(slot)));
+    if (!end.slot || !set.evs[stat]) patches.unshift(heldEnd(model, set, stat, false, natures, training, free(slot)));
     const high = training.evs && topIv(training, set, stat);
     if (high > (set.ivs?.[stat] ?? training.ivCap)) patches.unshift({ ivs: { ...set.ivs, [stat]: high } });
     // A later residual or a copied HP total can need a distant
@@ -2247,7 +2247,12 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         patches = field.wide || (fitting?.length ? fitting : all.slice(0, stat === 'hp' ? 3 : 2));
       } else {
         const full = end.remainder || field.maker || (later || moreDonors && slot === end.slot) && stat === 'hp';
-        patches = (field.first || all).slice(0, full ? Infinity : 16);
+        const domain = field.first || all;
+        patches = domain.slice(0, full ? Infinity : 16);
+        // If the last recipient is fixed, a partner may need both
+        // a distant maximum and a low damage stat. Keep the nearby
+        // maxima first, then work back from the far end.
+        if (!end.slot && stat === 'hp') patches.push(...domain.slice(patches.length).reverse());
       }
       for (let [rank, patch] of patches.entries()) {
         if (finished()) return;
