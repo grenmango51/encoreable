@@ -9010,7 +9010,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         bucket.rows.set(k, { row, events: evCost });
       }
     };
-    const readAltRow = (patches, posts) => {
+    const readAltRow = (patches, posts, stat) => {
       const useBuckets = altBuckets && !hiddenTaint && !checkingHidden;
       const localKey = useBuckets ? JSON.stringify(patches.map(p => [p.stats, p.maxhp, p.hp])) : null;
       let pKey = null;
@@ -9054,6 +9054,15 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             const evCost = earlier ? (localCached || pureCached).events : readingEvents() - from;
             if (!localEarlier) storeRow(bucket, localKey, row, evCost);
             if (!pureEarlier && pureBucket) storeRow(pureBucket, pKey, row, evCost);
+          }
+          // EV rows never use either alternative cache above. Keep
+          // their original amounts before merging the assignments.
+          if (hit.natureAxis?.equipment) for (const { amounts, index } of hit.natureAxis.equipment) {
+            const id = hit.alts[i][index][1];
+            if (!amounts.has(id)) amounts.set(id, new Map());
+            const values = amounts.get(id);
+            if (!values.has(stat)) values.set(stat, new Set());
+            for (const amount of row) values.get(stat).add(amount);
           }
           for (let j = 0; j < row.length; j++) out.push(row[j]);
         }
@@ -9452,6 +9461,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const defence = by === 'd' && S.kn.known && dep.owner === T && dep.stat === hit.def;
         if (dep.variants && (attack || defence) && (projectNature === true || projectNature === dep.owner.id)) {
           hit.natureAxis = { dep, attack, assignments: prepared?.assignments ?? 1, byAmount: uDs.map(() => new Map()) };
+          if (ev && !prepared && natureHits.holdDamage && hit.alts?.length <= PREPARED_LIMIT) {
+            // An unasked id shares the inert row. An equivalent item
+            // could instead have shared an active row, so skip that slot.
+            hit.natureAxis.equipment = hit.alts[0].flatMap(([slot], index) => {
+              if (slot.rec !== dep.owner || hit.alts.every(a => a[index][1] === hit.alts[0][index][1])) return [];
+              if (slot.kind === 'ability' ? !originalAbility(dep.owner, slot) :
+                  changedItems.has(dep.owner.pokemon) || slot.ids.some(id => itemEquiv.has(id))) return [];
+              return [{ slot, index, amounts: new Map() }];
+            });
+          }
         }
       }
       const unionRow = (uA, uD, read, byAmount) => {
@@ -9800,7 +9819,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             count('class rows computed');
             if (hit.natureUnion) count('nature damage class rows computed');
             const patches = rowPatches(uT, uS, uA, uD);
-            if (hit.alts) return readAltRow(patches, altPosts);
+            if (hit.alts) return readAltRow(patches, altPosts, hit.natureAxis?.attack ? uA.vec[0] : uD.vec[0]);
             const read = fresh => {
               if (fresh) return dryRow(hit, patches, new Map());
               const sm = ensureStageMemo();
@@ -10930,10 +10949,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       && axis.assignments * groups.size * Math.max(...axis.byAmount.map(row => row.size)) <= 131072
       ? new Map() : null;
     if (axis && !support) count('nature projections over the HP row budget');
-    const recordLeft = (g, left, stats) => {
+    const recordLeft = (g, left, stats, amount) => {
       if (left === null) return;
       if (!support.has(g)) support.set(g, []);
-      support.get(g).push([left, stats]);
+      support.get(g).push([left, stats, amount]);
     };
     let sourceStates = hit.sStates;
     let sourceMembers = hit.sMembers;
@@ -11054,7 +11073,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (let j = 0; j < from.length; j++) shifted[j] = from[j] + delta;
             translated = { pairs: shifted, rs, fatal };
           }
-          if (support) translatedSupport = delta ? source.support.map(([left, stats]) => [left + delta, stats]) : source.support;
+          if (support) translatedSupport = delta ? source.support.map(([left, stats, amount]) => [left + delta, stats, amount]) : source.support;
           count('damage tables shifted within a class');
           if (!VERIFY_ROWS) {
             if (hit.natureUnion) {
@@ -11103,10 +11122,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (const [amount, stats] of axis.byAmount[dIdx]) {
               if (!modified && typeof amount === 'number' && amount >= 0 && amount < h && (amount | 0) === amount) {
                 if (amount > supportMax) supportMax = amount;
-                recordLeft(g, h - amount, stats);
+                recordLeft(g, h - amount, stats, amount);
               } else {
                 supportMax = Infinity;
-                recordLeft(g, outcome(amount).left, stats);
+                recordLeft(g, outcome(amount).left, stats, amount);
               }
             }
           }
@@ -11343,7 +11362,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
             for (let j = 0; j < from.length; j++) shifted[j] = from[j] + delta;
             translatedD = { pairs: shifted, rs, fatal, bms };
           }
-          if (support) translatedDSupport = delta ? srcD.support.map(([left, stats]) => [left + delta, stats]) : srcD.support;
+          if (support) translatedDSupport = delta ? srcD.support.map(([left, stats, amount]) => [left + delta, stats, amount]) : srcD.support;
           count('damage tables shifted within a defence');
           if (!VERIFY_ROWS) {
             if (support) support.set(g, translatedDSupport);
@@ -11413,10 +11432,10 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           for (const [amount, stats] of axis.byAmount[hit.classInfo.dIdxOf[d]]) {
             if (simpleDamage && typeof amount === 'number' && amount >= 0 && amount < h && (amount | 0) === amount) {
               if (amount > supportMaxD) supportMaxD = amount;
-              recordLeft(g, h - amount, stats);
+              recordLeft(g, h - amount, stats, amount);
             } else {
               supportMaxD = Infinity;
-              for (const o of outcome(amount)) recordLeft(g, o.left, stats);
+              for (const o of outcome(amount)) recordLeft(g, o.left, stats, amount);
             }
           }
         }
@@ -11560,7 +11579,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     const S = hit.S;
     return {
       dim: hit.def,
-      natureAxis: support && { dep: axis.dep, attack: axis.attack, support },
+      natureAxis: support && { dep: axis.dep, attack: axis.attack, support,
+        equipment: axis.equipment && !natureHits.covered?.has(ctx.startAt) && axis.equipment },
       table,
       rolls,
       lethal,

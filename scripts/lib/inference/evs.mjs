@@ -2803,6 +2803,7 @@ function readTraining(context) {
   const typing = !context.suggest && readTypes(context);
   const heldStats = new Map(), abilityStats = new Map(), orders = new Map();
   const refused = new Map(), refusedAbilities = new Map();
+  let revisit;
   // A private HP trial returns its proposals before the order pass.
   // It never reads a Speed table or projects an order.
   const speed = !context.suggest && attachSpeed(battle, {
@@ -3139,9 +3140,18 @@ function readTraining(context) {
       // but require incompatible investments. Recheck the other
       // actors' Speed bounds without the newly excluded choices.
       if (losses() > lostBefore) speed.apply(rules, refused, null, refusedAbilities);
+      // The shared HP reader may rule out equipment that still
+      // supported another actor's Speed. Reuse the completed orders.
+      const prior = losses();
+      revisit = () => {
+        if (losses() === prior) return [];
+        const from = events.length;
+        speed.apply(rules, refused, null, refusedAbilities);
+        return events.slice(from);
+      };
       if (typing) applyTypes(typing, events, context.summaries);
     },
-    result: () => ({ checks, events, refused, refusedAbilities, hiddenTaint: tainted(),
+    result: () => ({ checks, events, refused, refusedAbilities, revisit, hiddenTaint: tainted(),
       item: [...heldStats, ...orders].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
       ability: [...abilityStats].map(([space, { rec, ...axis }]) => ({ id: rec.id, space, ...axis })),
     }),
@@ -3212,7 +3222,10 @@ function equipmentDamage(answer, knowledge, equipment, kind) {
     if (reading) intersectEVs(rec.kn, reading);
     for (const [space, axis] of axes) projectEquipment(rec, space, axis, omitted, before);
     const kept = choices[field].filter(value => !omitted.has(toID(value)));
-    if (kept.some(value => toID(value) === toID(rec.pokemon.set[kind]))) choices[field] = kept;
+    if (kept.some(value => toID(value) === toID(rec.pokemon.set[kind]))) {
+      choices[field] = kept;
+      refused.set(id, omitted);
+    }
     return true;
   }
   return { record, finish };
@@ -3590,6 +3603,9 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           const ability = !extra.hiddenTaint && damage?.ability.finish(rec.id, before);
           if (!extra.hiddenTaint && !possible.size && rec.refusedAbilities) {
             excludeAbilities(rec.id, rec.refusedAbilities);
+            const lost = answer.refusedAbilities.get(rec.id) || new Set();
+            for (const id of rec.refusedAbilities) lost.add(id);
+            answer.refusedAbilities.set(rec.id, lost);
           }
           intersectHits(kn, rec);
           const change = cut({ kn, id: rec.id, name: units.find(u => u.id === rec.id).name }, before, summaries);
@@ -3598,6 +3614,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
               held ? `${change.pokemon}'s hits and orders with one item` : `${change.pokemon}'s HP history`,
             shown: 'Stored stats and HP across observed hits', cuts: [change] });
         }
+        if (!extra.hiddenTaint && damage) events.push(...answer.revisit());
       }
     } else {
       uncertain(0, 'Stat evidence', 'the input log did not reproduce the observed channel');
