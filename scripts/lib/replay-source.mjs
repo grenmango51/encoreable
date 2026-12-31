@@ -75,7 +75,7 @@ export function formatFromTier(lines) {
  * What made a trap (Whirlpool) take more each turn than it does by itself, or hold for
  * longer: the items Showdown asks its source for, by the line that tells of the start.
  */
-function tightened(dex, lines) {
+function tightened(dex, lines, unfinished) {
   const trap = dex.conditions.get('partiallytrapped'), held = new Map(), hp = new Map(), items = new Map();
   if (!trap.onResidual) return items;
   const who = name => `${name.slice(0, 2)}${name.slice(name.indexOf(':'))}`;
@@ -104,7 +104,12 @@ function tightened(dex, lines) {
     if (++start.turns > bare.turns && start.turns <= more.turns && more.length) items.set(start.at, more.length);
     // The last of its HP can be less than the share, and what is shown hides up to a point at each end.
     const hidden = of === 100 || of === 48 ? 1 : 0, least = (before - after - hidden) / of;
-    if (more.strength && after > 0 && (hidden ? least >= bare.share : least > bare.share) && least <= more.share) items.set(start.at, more.strength);
+    if (more.strength && (hidden ? least >= bare.share : least > bare.share) && least <= more.share) {
+      // A knockout gives only a lower bound. If even that needs
+      // the larger share, try its item without requiring it.
+      if (after > 0) items.set(start.at, more.strength);
+      else if (after === 0 && unfinished) unfinished.set(start.at, more.strength);
+    }
   }
   return items;
 }
@@ -115,7 +120,7 @@ function tightened(dex, lines) {
  * that tells of the start. With them what made a trap stronger.
  */
 function lengthened(dex, lines, unfinished) {
-  const since = new Map(), items = tightened(dex, lines);
+  const since = new Map(), items = tightened(dex, lines, unfinished);
   let turn = 0, residual = false;
   const ask = ({ at, effect }, pool) => {
     const source = { hasItem: id => { pool.set(at, id); return false; }, hasAbility: () => false };
