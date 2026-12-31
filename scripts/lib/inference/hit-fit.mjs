@@ -109,7 +109,7 @@ function shareOf(token, printed) {
  * keeps how a drain and a recoil are cut to whole numbers, for the next trial.
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: firstIndex, through: lastIndex = firstIndex, expected, actual }, halves = {}) {
-  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversedDrains = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [];
+  const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversedDrains = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [], tasted = new Map();
   // Whoever the log shows to act next, and who did instead. Two that switch go by those whose
   // places they take.
   const parted = [expected, actual].map(String), switching = parted.every(line => line.startsWith('|switch|')), queued = [];
@@ -400,11 +400,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return added;
         };
         speeds.set(mon, () => getStat.call(mon, 'spe', false, false));
+        // Something can ask for the nature itself (which taste it dislikes).
+        const { getNature } = mon;
+        mon.getNature = function () { if (slot) tasted.set(`${slot.side}${slot.i}|${b.turn}`, { slot, turn: b.turn }); return getNature.call(this); };
         let { hp } = mon;
         // What a move's power takes from the IVs alone (Hidden Power through Gen 5).
         let { hpPower } = mon;
         Object.defineProperty(mon, 'hpPower', { configurable: true, enumerable: true, set(value) { hpPower = value; }, get() { if (current) current.tuned = mon; return hpPower; } });
-        Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
+        Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); if (current) (current.hps ??= new Set()).add(mon); return hp; } });
         // The whole of a heal, before it is cut at the maximum.
         const { heal, damage } = mon;
         // A move can read a stat to heal (Strength Sap). Keep that
@@ -807,7 +810,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
         ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used) } }),
-        asks: trial.built.held && asksOf(hit), tuned: hit.tuned === hit.source, raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
+        asks: trial.built.held && asksOf(hit), minds: trial.built.held && [...hit.hps || []].map(mon => owners.get(mon)).filter(Boolean), tuned: hit.tuned === hit.source, powered: hit.used?.isZ && hit.used, raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
@@ -1144,7 +1147,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const starts = lines.filter(line => line.who === who && !line.step && line.stay.steps.length);
       return max => starts.filter(line => !wholes(line, max)).length;
     };
-    return { log: raw, hits: found, lines, missedHP, ranks, turned, paces: [...paces.values()], reversed, overtaken: Boolean(overtaken), chains, splits };
+    return { log: raw, hits: found, lines, missedHP, ranks, turned, paces: [...paces.values()], reversed, overtaken: Boolean(overtaken), chains, splits, tasted: [...tasted.values()] };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -1717,10 +1720,11 @@ function dice(seed) {
  * right. `unshown` counts the lines a slot's maximum cannot print, and `ranks` holds
  * the stats that have to stay the largest. With `paces` the Speeds are free as far as
  * those stay in order. `maxima` holds the HP investment of some slots at another value.
+ * `tastes` has the natures that a slot can have for what asked for it.
  * `gear` holds other items for a slot, or other abilities as a `patch`, each with the times it would have made each hit of.
  * Returns the changed sets by slot, how many hits and compared stats stay `unfit` and how many Speeds `unpaced`.
  */
-export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, only, jointHP, refitPower = false, steps = 24000 }) {
+export function fitHits(model, hits, sets, { training, fixed, seed = 1, health = false, near = false, unshown, ranks = [], paces, chains = [], splits: shared = [], maxima, gear, tastes, only, jointHP, refitPower = false, steps = 24000 }) {
   const { natures } = model.dex, random = dice(seed), pick = list => list[Math.floor(random() * list.length)];
   const step = training.evs ? 4 : 1, cap = training.evs ? 252 : training.cap;
   // Each nature that differs in more than its name, as a sign for each stat.
@@ -1786,9 +1790,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
           excess -= take;
         }
       }
-      states.set(slot, { slot, set, own, held, least, first, evs, nature: own, legal: new Map(), tables: new Map(), hits: [], chains: [],
+      states.set(slot, { slot, set, given, own, held, least, first, evs, nature: own, legal: new Map(), tables: new Map(), hits: [], chains: [],
         worn: 0, gear: [null, ...gear?.get(slot) || []],
-        natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => paces || kind.signs.spe === own.signs.spe) });
+        natures: fixed(slot) ? [own] : [...kinds.values()].filter(kind => (paces || kind.signs.spe === own.signs.spe) && (tastes?.get(slot)?.has(kind.name) ?? true)) });
     }
     return states.get(slot);
   };
@@ -2895,10 +2899,33 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   count('hit fit repeated HP inputs', repeated);
   count('hit fit HP path queries', paths);
   count('hit fit HP chains scanned', scans);
-  return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))
-    .map(({ slot, set, legal, own, least, evs, nature, worn, gear }) => ({ slot, worn: gear[worn], patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
-      evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
-      ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) } })),
+  const points = ({ evs, ivs }, s) => (ivs?.[s] ?? training.ivCap) + Math.floor((evs[s] || 0) / step);
+  const patchOf = ({ slot, set, legal, own, least, evs, nature, worn, gear }) => ({ nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
+    evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
+    ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ slot, set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) });
+  // The spreads with each maximum of a slot that the lines leave, if hits could take anything, from the smallest.
+  const wholes = slot => {
+    const state = states.get(slot), by = new Map();
+    if (!state) return [];
+    const { evs } = state, every = maximaOf(state), fewest = Math.min(...every.map(hp => missing(state, hp)));
+    for (let hp = Math.min(...every) - step; hp >= state.least && missing(state, hp) === fewest; hp -= step) every.push(hp);
+    for (const hp of every) {
+      const next = levelled(state, hp);
+      if (!next) continue;
+      state.evs = next;
+      const whole = maxOf(state, {});
+      if (!by.has(whole)) by.set(whole, { count: [...state.chains].reduce((sum, chain) => sum + splits(chain, true), 0), patch: patchOf(state) });
+    }
+    state.evs = evs;
+    const least = Math.min(...[...by.values()].map(x => x.count));
+    return [...by].filter(([, x]) => x.count === least).sort(([a], [b]) => a - b).map(([, x]) => x.patch);
+  };
+  return Object.assign(all.map(state => {
+    const { slot, own, least, evs, nature, worn, gear, given, first } = state, patch = patchOf(state);
+    // It can begin a point off where no IV it may have makes up for the EVs.
+    const changed = worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s] || least && points(patch, s) !== points(given, s));
+    return changed && { slot, worn: gear[worn], patch };
+  }).filter(Boolean),
   // The fewest that any seed leaves, and whether this one was done almost as it began.
-  { wrong: astray, unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
+  { wrong: astray, unpaced, unfit, wholes, fewest: unfit && steps ? bottom : 0, still: at < 128 });
 }

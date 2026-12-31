@@ -160,15 +160,17 @@ export function holdTo(battle, sofar, channel, off) {
     return switchIn.call(this, mon, ...rest);
   };
   // Of what one sort put together, who prints first in the replay goes first.
-  const place = (list, same, keyOf) => {
+  // One that was gone (`goneAt`) before it printed anything only comes after those before that.
+  const place = (list, same, keyOf, goneAt = () => Infinity) => {
     for (const x of list) {
       const group = list.flatMap((y, i) => (same(x, y) ? [i] : [])).filter(i => holderOf(list[i]));
       if (group.length < 2 || group[0] !== list.indexOf(x)) continue;
-      const keyed = group.map(i => [list[i], keyOf(list[i])]).filter(([, key]) => key < Infinity), at = group.filter(i => keyed.some(([y]) => y === list[i]));
+      const keyed = group.map(i => { const y = list[i], key = keyOf(y); return key < Infinity ? [y, key] : [y, goneAt(y), true]; }).filter(([, key]) => key < Infinity), at = group.filter(i => keyed.some(([y]) => y === list[i]));
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
       for (let k = 1; k < keyed.length; k++) {
-        const [one, two] = [keyed[k - 1][0], keyed[k][0]];
-        naturals.after.set(two, keyed.slice(0, k).map(([x]) => x));
+        const before = keyed.slice(0, k).filter(([, , gone]) => !gone).map(([x]) => x), one = before.at(-1), two = keyed[k][0];
+        if (!one) continue;
+        naturals.after.set(two, before);
         naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed));
       }
     }
@@ -193,6 +195,9 @@ export function holdTo(battle, sofar, channel, off) {
         // One in disguise can drop it before it acts.
         const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
         const at = lines.findIndex(line => shows.test(line) && !line.includes('[from]') && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
+        return at < 0 ? Infinity : at;
+      }, (x) => {
+        const mon = holderOf(x), at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|drag|${mon}|`) || line.startsWith(`|-damage|${mon}|0`));
         return at < 0 ? Infinity : at;
       });
       return;

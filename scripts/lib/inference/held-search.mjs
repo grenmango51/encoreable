@@ -15,7 +15,7 @@
  */
 import { createRequire } from 'module';
 import { identName, identSide } from '../reconstruct.mjs';
-import { replayMovePool } from '../replay-teams.mjs';
+import { replayMovePool, zMoveOptions } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 import { effectMatchesLooked } from './equipment.mjs';
@@ -228,6 +228,20 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const amiss = ({ unfit, unpaced }) => unfit + unpaced, toldBy = patches => amiss(patches) && JSON.stringify(patches.wrong.map(({ whole, ...x }) => (whole ? `${whole.side}:${whole.i}` : x)));
     const endOf = trial => (trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial));
     const read = (trial, end) => readHits(trial, slots, turns, channel, end, halves);
+    // Showdown can ask for a nature itself: those under which that turn still prints what it did.
+    const tastes = new Map(), told = new Set();
+    const taste = async (trial, tasted) => {
+      for (const { slot, turn } of tasted) {
+        const { side, i, s } = slot, set = trial.sets[s][i], key = `${side}${i}|${turn}|${set.item}|${set.ability}`;
+        if (slot.pinned || options.sets[s][i].nature || told.has(key)) continue;
+        told.add(key);
+        const again = await turnsAgain(trial, turns, turn, turn, channel);
+        if (!again) continue;
+        const names = validator.dex.natures.all().map(nature => nature.name).filter(value => (!tastes.has(slot) || tastes.get(slot).has(value)) && again.play([{ side, i, field: 'nature', value }])?.at >= again.start.at);
+        work.probes += 25;
+        if (names.length) tastes.set(slot, new Set(names));
+      }
+    };
     // The least change first, then spreads from anywhere.
     const fit = (read, sets, ways = [[true, 1], [false, 1], [false, 98], [false, 195]], gear) => {
       const unshown = slot => { const set = sets[slot.s][slot.i]; return counts.get(set) || counts.set(set, unshownBy(formatid, set, shares, slot, turns)).get(set); };
@@ -235,7 +249,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const maxima = new Map(slots.filter(slot => slot.max && fullHp(sets[slot.s][slot.i]) === slot.max).map(slot => [slot, sets[slot.s][slot.i].evs.hp]));
       let patches;
       for (const [near, seed] of ways) {
-        const other = fitHits(model, read.hits, sets, { training, health: true, refitPower: true, near, seed, unshown, maxima, gear, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        const other = fitHits(model, read.hits, sets, { training, health: true, near, seed, unshown, maxima, gear, tastes, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
         if (!patches || amiss(other) < amiss(patches)) patches = other;
         if (!amiss(patches)) break;
@@ -249,45 +263,61 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const wholes = patches.wrong.filter(x => x.whole).map(({ whole: { side, i, name } }) => ({ side, name, whole: `${side}:${i}` }));
       const changing = ({ side, name }) => turns.flatMap((lines, turn) => (lines.some(line => /^\|-(?:heal|damage)\|/.test(line) && identSide(line.split('|')[2]) === side && identName(line.split('|')[2]) === name) ? [turn] : []));
       const places = [...new Set([...patches.wrong.filter(x => x.turn >= 0).map(x => x.turn), ...wholes.flatMap(changing)])].filter(turn => turn >= 0 && turn <= end.turn).slice(0, 4);
-      const found = [];
-      for (const turn of places) {
-        // What does nothing on that turn can have begun as the one it is about came in (Unburden).
-        const those = patches.wrong.filter(x => x.turn === turn), names = new Set(those.flatMap(x => x.order || []));
-        const since = Math.min(...[...names].map(name => cameIn(name, turn)));
-        for (const first of new Set([turn, ...since >= turn - 3 ? [since] : []])) {
+      const found = [], parting = [], made = [];
+      // Weighs what else could be behind these from the turn itself, or from when those they are about came in.
+      const weighed = async back => {
+        for (const turn of places) {
+          const those = patches.wrong.filter(x => x.turn === turn), names = new Set(those.flatMap(x => x.order || hits.hits.filter(hit => hit.key === `${turn}|${x.index}`)
+            .flatMap(hit => [hit.source, hit.target]).filter(Boolean).map(({ side, name }) => `${side}: ${name}`)));
+          const first = back ? Math.max(turn - 3, Math.min(...[...names].map(name => cameIn(name, turn)))) : turn;
+          if (back && !(first < turn)) continue;
           const again = await turnsAgain(trial, turns, first, turn, channel), from = turns.slice(first, turn).flat().length;
           if (!again) continue;
           const wrong = [...those.map(({ order, ...x }) => (order ? { pair: order, from } : { ...x, index: x.index + from })), ...wholes];
           const asks = asked => freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, asked, [], false);
-          const about = ({ changes }) => first === turn || changes.some(({ side, i }) => [...names].some(name => again.whose(name) === `${side}:${i}`));
-          const other = weighing(again, asked => asks(asked).filter(about), wrong);
-          found.push(...other);
-          if (other.some(x => x.helps && !x.parts)) break;
+          const about = ({ changes }) => !back || changes.some(({ side, i }) => [...names].some(name => again.whose(name) === `${side}:${i}`));
+          found.push(...weighing(again, asked => asks(asked).filter(about), wrong));
         }
-      }
+      };
+      await weighed();
       // What it is guessed to have can tie its IVs: a move by its type, an ability by the event it comes from.
       const about = new Set(patches.wrong.flatMap(({ turn, index, whole }) => (whole ? [whole] : hits.hits.filter(hit => hit.key === `${turn}|${index}`)
         .flatMap(hit => [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot]))).filter(slot => slot && !slot.pinned));
       for (const slot of about) {
-        const { side, i, s, abilities } = slot, set = trial.sets[s][i], own = training.settled?.(set) ?? set;
-        const offer = (field, patch, helps, parts = false) => found.push({ changes: [{ side, i, field, value: patch[field], patch }], helps, parts });
+        const { dex } = validator, { side, i, s, abilities } = slot, set = trial.sets[s][i], own = training.settled?.(set) ?? set;
+        const offer = (field, patch, helps, parts = false, said) => found.push({ changes: [{ side, i, field, value: patch[field], patch }], helps, parts, said });
         if (training.evs) {
           const moves = withoutFillers(set), free = set => STAT_IDS.reduce((n, stat) => n + training.ivsOf(set, stat, true).length, 0);
           const bare = { ivs: undefined, hpType: undefined }, looser = patch => free({ ...own, ...patch, hpType: undefined }) > free(own);
           if (moves && looser({ moves })) offer('moves', { ...bare, moves }, 3);
           for (const ability of abilities) if (ability !== set.ability && looser({ ability })) offer('ability', { ...bare, ability }, 2);
         }
+        // What only shows in how hard some hits were goes to the fit, with how much harder it makes them.
+        const mine = hits.hits.filter(hit => hit.source === slot), tuned = mine.filter(hit => hit.tuned), powered = mine.filter(hit => hit.powered), behind = [];
         // The IVs behind a power, each as they are or the other way round where the type goes by neither.
-        const tuned = hits.hits.filter(hit => hit.tuned && hit.source === slot), powerOf = ivs => validator.dex.getHiddenPower(ivs);
         if (training.evs && tuned.length) {
-          const ivs = Object.fromEntries(STAT_IDS.map(stat => [stat, own.ivs?.[stat] ?? training.ivCap])), now = powerOf(ivs), ways = new Map();
+          const ivs = Object.fromEntries(STAT_IDS.map(stat => [stat, own.ivs?.[stat] ?? training.ivCap])), powerOf = ivs => dex.getHiddenPower(ivs), now = powerOf(ivs), ways = new Map();
           for (let mask = 1; mask < 64; mask++) {
             const other = Object.fromEntries(STAT_IDS.map((stat, k) => [stat, mask >> k & 1 ? ivs[stat] ^ 2 : ivs[stat]])), { type, power } = powerOf(other);
             if (type === now.type && power !== now.power && !ways.has(power)) ways.set(power, other);
           }
-          const gear = [...ways].map(([power, ivs]) => ({ patch: { ivs }, by: new Map(tuned.map(hit => [hit.key, power / now.power])) }));
-          const best = fit(hits, trial.sets, [[true, 1], [false, 1]], new Map([[slot, gear]])).find(x => x.slot === slot)?.worn;
-          if (best) offer('ivs', best.patch, 3);
+          behind.push(['ivs', [...ways].map(([power, ivs]) => ({ patch: { ivs }, by: new Map(tuned.map(hit => [hit.key, power / now.power])) }))]);
+        }
+        // The move that a crystal powered.
+        for (const { powered: { name, category, basePower } } of new Map(powered.map(hit => [hit.powered.name, hit])).values()) {
+          const guessed = set.boxes?.standIns || [], shown = set.moves.filter(move => !guessed.includes(move)), ways = new Map();
+          for (const { move } of zMoveOptions(formatid, set.species, name)) {
+            const base = dex.moves.get(move), power = base.zMove?.basePower;
+            if (!power || power === basePower || base.category !== category || !set.moves.includes(move) && shown.length > 3 || ways.has(power) && !set.moves.includes(move)) continue;
+            ways.set(power, [move, ...shown.filter(x => x !== move), ...guessed.filter(x => x !== move)].slice(0, 4));
+          }
+          behind.push(['moves', [...ways].map(([power, moves]) => ({ patch: { moves }, by: new Map(powered.filter(hit => hit.powered.name === name).map(hit => [hit.key, power / basePower])) }))]);
+        }
+        for (const [field, gear] of behind) {
+          const best = gear.length && fit(hits, trial.sets, [[true, 1], [false, 1]], new Map([[slot, gear]])).find(x => x.slot === slot)?.worn;
+          // The same crystal then goes to that move.
+          const said = field === 'moves' && best ? trial.built.inputLog.flatMap((line, k) => { const other = line.startsWith(`>${side} `) && line.replace(/move \S+ zmove/, `move ${toID(best.patch.moves[0])} zmove`); return other && other !== line ? [[k, other]] : []; }) : [];
+          if (best) offer(field, best.patch, 3, false, said);
         }
         for (const patch of typed(slot, trial, end)) offer(patch.moves ? 'moves' : 'hpType', patch, 1);
         // Another of its moves can print the same (a Z-Move of that type), and one that goes by the
@@ -300,40 +330,45 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         }
       }
       // The power of some hits goes by Speeds, and what others take by HP: which way is for Showdown to say.
-      const asks = patches.wrong.flatMap(({ turn, index }) => hits.hits.filter(hit => hit.key === `${turn}|${index}`).flatMap(hit => hit.asks || []));
+      const asks = patches.wrong.flatMap(({ turn, index }) => hits.hits.filter(hit => hit.key === `${turn}|${index}`).flatMap(hit => [...hit.asks || [], ...(hit.minds || []).map(slot => ({ slot, stat: 'hp' }))]));
       for (const { slot, stat } of new Map(asks.filter(({ slot }) => !slot.pinned).map(x => [`${x.slot.side}${x.slot.i}${x.stat}`, x])).values()) {
         const { side, i, s } = slot, set = training.settled?.(trial.sets[s][i]) ?? trial.sets[s][i];
-        for (const k of [0, 1, 2, 3]) {
-          const evs = invested(set, stat, training.evs ? 84 * k : Math.round(training.cap * k / 3)), ivs = !k && training.evs && { ...set.ivs, [stat]: training.ivsOf(set, stat)[0] };
-          found.push({ changes: [{ side, i, field: 'evs', value: evs, patch: { evs, ...ivs && { ivs } } }], helps: 1, parts: false });
-        }
+        // The least and the most HP it can have, and one between.
+        const wholes = stat === 'hp' ? patches.wholes(slot) : [];
+        const ways = stat === 'hp' ? [...new Set([0, wholes.length - 1, wholes.length >> 1])].flatMap(k => wholes[k] || []) :
+          [0, 1, 2, 3].map(k => ({ evs: invested(set, stat, training.evs ? 84 * k : Math.round(training.cap * k / 3)), ...!k && training.evs && { ivs: { ...set.ivs, [stat]: training.ivsOf(set, stat)[0] } } }));
+        for (const patch of ways) found.push({ changes: [{ side, i, field: 'evs', value: patch.evs, patch }], helps: 1, parts: false });
       }
-      const parting = [], made = [];
       const consider = async (trial, end) => {
         const other = await read(trial, end), patches = fit(other, trial.sets, [[true, 1]]);
         made.push({ sets: trial.sets, patches, trial: trial.score && trial, likely: amiss(patches) });
         return !amiss(patches);
       };
       // Of those that do the same here the third is no likelier to go with all else than the second.
-      const alike = new Map(), nth = x => { const n = alike.get(x.does) || 0; if (x.does) alike.set(x.does, n + 1); return n; };
-      for (const { changes, helps, parts, picks, said = [] } of found.sort((a, b) => a.parts - b.parts || b.helps - a.helps).filter(x => nth(x) < 3).slice(0, 32)) {
-        if (done()) continue;
-        let { sets } = trial, again = trial;
-        for (const { side, i, field, value, choice, patch } of changes) {
-          const slot = slots.find(x => x.side === side && x.i === i), other = patch || { [field]: value ?? (choice && justChosen(sets[slot.s][i], choice)) };
-          if (!patch && other[field] === undefined) continue;
-          sets = replace(sets, slot, other);
-          again = withEquipment(again, [slot], other);
+      const alike = new Map(), nth = x => { const n = alike.get(x.does) || 0; if (x.does) alike.set(x.does, n + 1); return n; }, tried = new Set();
+      for (const back of [false, true]) {
+        if (back) await weighed(back);
+        for (const { changes, helps, parts, picks, said = [] } of found.splice(0).sort((a, b) => a.parts - b.parts || b.helps - a.helps).filter(x => nth(x) < 3).slice(0, 32)) {
+          const key = JSON.stringify(changes);
+          if (done() || tried.has(key)) continue;
+          tried.add(key);
+          let { sets } = trial, again = trial;
+          for (const { side, i, field, value, choice, patch } of changes) {
+            const slot = slots.find(x => x.side === side && x.i === i), other = patch || { [field]: value ?? (choice && justChosen(sets[slot.s][i], choice)) };
+            if (!patch && other[field] === undefined) continue;
+            sets = replace(sets, slot, other);
+            again = withEquipment(again, [slot], other);
+          }
+          // The next play makes the same choice again.
+          const inputLog = again.built.inputLog.slice();
+          for (const [i, command] of said) inputLog[i] = command;
+          again = { sets, built: { ...choosing(trial.built, picks), inputLog, held: true }, ...said.length && { score: trial.score } };
+          const parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
+          if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
+            // It hides what comes after it, so a second change has to go with it.
+            if (helps && parting.length < 6) parting.push({ sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: amiss(patches) + 0.5 });
+          } else if (await consider(again, end)) return made;
         }
-        // The next play makes the same choice again.
-        const inputLog = again.built.inputLog.slice();
-        for (const [i, command] of said) inputLog[i] = command;
-        again = { sets, built: { ...choosing(trial.built, picks), inputLog, held: true }, ...said.length && { score: trial.score } };
-        const parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
-        if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
-          // It hides what comes after it, so a second change has to go with it.
-          if (helps && parting.length < 6) parting.push({ sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: amiss(patches) + 0.5 });
-        } else if (await consider(again, end)) return made;
       }
       return [...made, ...parting];
     };
@@ -341,7 +376,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     try {
       for (let round = 0; round < 6 && !done(); round++) {
         const end = endOf(trial);
-        const reading = async trial => { const hits = await read(trial, end); return { trial, hits, patches: fit(hits, trial.sets) }; };
+        const reading = async trial => { const hits = await read(trial, end); await taste(trial, hits.tasted); return { trial, hits, patches: fit(hits, trial.sets) }; };
         let now = await reading(trial), least = now, astray = 0;
         const open = [], met = new Set([toldBy(now.patches)]);
         for (let more = 0; more < 6 && amiss(now.patches) && !done(); more++) {
