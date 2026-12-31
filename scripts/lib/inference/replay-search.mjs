@@ -5863,6 +5863,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // To keep the same damage across a boost, the attacker may
+      // need to ignore it and the target to soften both hits.
+      if (direct && diff.turn > 1) {
+        const line = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'));
+        const user = line && shownBy(line.split('|')[2]), target = shownBy(want[2]);
+        if (user && target && user !== target && !user.pinned && !target.pinned && target.abilities.length) {
+          const { dex } = validator;
+          for (const ability of user.abilities) {
+            if (!dex.abilities.get(ability).onAnyModifyBoost) continue;
+            const prev = turns.slice(0, diff.turn).findLastIndex(t => t.includes(line));
+            if (prev < 1 || !turns.slice(prev, diff.turn + 1).some(t => t.some(l => l.startsWith(`|-boost|${want[2]}|`)))) continue;
+            const move = dex.moves.get(line.split('|')[3]);
+            const changed = replace(best.sets, user, { ability });
+            for (const other of target.abilities) {
+              if (easedBy(dex, other, move) === 1) continue;
+              const again = withEquipment(withEquipment(best, [user], { ability }), [target], { ability: other });
+              if (await refitChanged(again, { steps: 4000 }, { ...best, sets: changed }) || done()) return true;
+            }
+          }
+        }
+      }
       if (direct && diff.turn > 1 && pairedEffect) {
         const { hits } = await hitsOf(best, diff);
         if (writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
@@ -7239,13 +7260,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
     const refitHeld = (holders, item, settings) => refitChanged(withEquipment(best, holders, { item }), settings);
-    const refitChanged = async (again, { through, ...settings } = {}) => {
+    const refitChanged = async (again, { through, ...settings } = {}, start = best) => {
       const model = new Battle({ formatid });
       try {
         // A later transfer can distinguish maxima that reproduce
         // the earlier recovery under the changed item.
         const later = through > diff.index && await readThrough(again, through);
-        await refitEquipment(model, best, again, settings, later);
+        await refitEquipment(model, start, again, settings, later);
         return further();
       } finally { model.destroy(); }
     };
