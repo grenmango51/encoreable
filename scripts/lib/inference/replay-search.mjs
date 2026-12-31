@@ -2565,6 +2565,9 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   for (const row of Object.values(usage?.sets || {})) {
     for (const item of row.items) popular.set(item, (popular.get(item) || 0) + 1);
   }
+  // Even an uncredited immunity can come from an item. Keep its
+  // hint for the opening guess, but let the search try other types.
+  const variantLines = (unmasked ?? observed).map(line => line.startsWith('|-immune|') ? '|' : line);
   const struggled = observed.filter(line => /^\|move\|[^|]+\|Struggle\|/.test(line)).map(line => line.split('|')[2]);
   const teams = sets.map((team, s) => team.map((set, i) => {
     if (known[s]) return set;
@@ -2690,7 +2693,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
         .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
         .map(x => x.item.name);
     };
-    const variants = moveVariants(dex, set, prior, unmasked ?? observed, side);
+    const variants = moveVariants(dex, set, prior, variantLines, side);
     const working = abilities.filter(ability => !asLead(formatid, { ...set, ability, item: 'Leftovers' }, p => p.ignoringItem()));
     slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants, working });
     // A forced move late in a stay may reveal an item needed for
@@ -4770,9 +4773,17 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // Every other variant of a move this slot could have. The set's IVs, and the type
     // the validator noted in it, belong to the one it has now.
+    // Editing an earlier move can shift this one, or remove a
+    // guessed one altogether. A copied move has no slot to find.
+    const variantsOf = (slot, set) => slot.variants.map(v => {
+      if (v.j < 0) return v;
+      const id = validator.dex.moves.get(v.name).id;
+      const j = set.moves.findIndex(m => validator.dex.moves.get(m).id === id);
+      return j < 0 ? null : { ...v, j };
+    }).filter(Boolean);
     const typed = (slot, { sets } = best) => {
       const set = sets[slot.s][slot.i], packed = pack(sets[slot.s], slot.s);
-      const others = slot.variants.filter(({ j, name, type }) => (j < 0 ? type !== set.hpType : name !== set.moves[j]));
+      const others = variantsOf(slot, set).filter(({ j, name, type }) => (j < 0 ? type !== set.hpType : name !== set.moves[j]));
       if (!others.length) return [];
       // The validator filled in the IVs a set left open.
       const ivs = set.ivs || packed && Teams.unpack(packed)[slot.i]?.ivs;
@@ -7739,7 +7750,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const set = training.settled(start.sets[holder.s][holder.i]);
           const high = { ...set, ivs: { ...set.ivs, hp: training.ivCap }, evs: invest(set.evs, 'hp', training.cap, training.budget) };
           if (lost(holder, set) && !lost(holder, high)) {
-            for (const { j, name } of holder.variants) {
+            for (const { j, name } of variantsOf(holder, set)) {
               if (j < 0 || done()) continue;
               const patch = typedSpread(model, high, name, training, unread(holder, missed));
               if (!patch || lost(holder, { ...high, ...patch })) continue;
@@ -7887,8 +7898,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       try {
         for (const slot of slots) {
           const set = start.sets[slot.s][slot.i], { types } = dex.species.get(set.species);
-          const held = slot.variants.find(({ j, name }) => name === set.moves[j]) ||
-            slot.variants.find(({ j, name }) => j >= 0 && toID(set.moves[j]) === dex.moves.get(name).id);
+          const variants = variantsOf(slot, set);
+          const held = variants.find(({ j, name }) => name === set.moves[j]) ||
+            variants.find(({ j, name }) => j >= 0 && toID(set.moves[j]) === dex.moves.get(name).id);
           if (!held) continue;
           const dealt = hits.filter(hit => hit.raises?.slot === slot && moveOf(hit) === dex.moves.get(held.name).id);
           if (!dealt.length || paired && !dealt.some(hit => hit.turn === difference(start).turn)) continue;
