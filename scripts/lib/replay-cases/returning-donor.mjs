@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // The target of Endeavor switches out, then returns at the same
   // percentage under either guess. Its remaining HP distinguishes
   // the earlier user's maxima only when a third Pokémon drains it.
@@ -13,9 +13,9 @@ export default async ({ played, searchReplay }) => {
     ['move 1', 'switch 2'], ['move 2', 'move 1']], 0);
   for (const set of game.sets.flat()) set.level ??= 100;
   game.sets[0][0].ivs.hp = 31;
-  const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
-  assert.match(start.built.report.diffs[0].expected, /Hitmonchan\|92\/100\|\[from\] drain/);
-  const { built, work } = await start.more(() => true);
+  const start = await parting({ ...game, known: [false, false] });
+  assert.match(start.expected, /Hitmonchan\|92\/100\|\[from\] drain/);
+  const { built, work } = await searchReplay({ ...game, known: [false, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 3, String(work.rebuilds));
 };

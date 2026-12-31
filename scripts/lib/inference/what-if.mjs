@@ -15,6 +15,7 @@ import { battleLines } from '../protocol.mjs';
 import { SOFT_PRETURN, sameButHp } from '../reconstruct.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { holdAgain, holdTo } from '../hold.mjs';
+import { install } from '../rng-control.mjs';
 import { installClosedLookups, rosterIndexOf } from './equipment.mjs';
 
 const { Battle, BattleStream, Dex } = createRequire(import.meta.url)('pokemon-showdown');
@@ -149,6 +150,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       by = b?.turn || 0;
       await stream.write(command);
       const { battle } = stream;
+      // Each die has its number only where the generator is watched from the first one on.
+      if (battle && !battle.__rng) install(battle);
       if (!battle?.p2?.team) continue;
       if (!held) { held = true; holdAgain(battle, turns, channel); }
       if (steps.length) watch(battle);
@@ -364,17 +367,18 @@ export function weighing(again, inputs, wrong) {
     const times = [...base.amounts].map(([at, amount]) => [at, (to.amounts.get(at) ?? amount) / amount]);
     // Two that more than Speed tells apart now are in order at any.
     const gaps = [...base.gaps].map(([key, gap]) => [key, !to.gaps.has(key) && (!parts || parseInt(key, 10) <= to.at) ? Infinity : (to.gaps.get(key) ?? gap) - gap]);
+    // What it brings can depend on a die that nobody threw before.
+    const lucky = () => !other && [...to.odd.keys()].filter(n => /\|chance\|/.test(to.odd[n])).slice(0, 3).some(n => weigh({ changes, step }, { [n]: 1 }));
     if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) {
       if (!parts && changes.length === 1 && changes[0].field === 'die') idle.push({ changes, step });
+      else if (!parts) return lucky();
       return;
     }
     const helps = wrong.some(({ index, more, pair, from = 0, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) :
       pair ? gaps.some(([key, by]) => by > 0.004 && parseInt(key, 10) >= from && pair.every(name => `${key}|`.includes(`|${name}|`))) : times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
     // Dice that show are for the lines to find.
     if (parts && (other || changes.some(x => x.field === 'die'))) return;
-    // What it brings can depend on a die that nobody threw before.
-    if (!helps && !other) for (const n of [...to.odd.keys()].filter(n => /\|chance\|/.test(to.odd[n])).slice(0, 3)) if (weigh({ changes, step }, { [n]: 1 })) return;
-    if (other && !helps) return;
+    if (!helps && (other || lucky())) return;
     const at = changes.map(({ side, i, field, value }) => `${side}${i}${field} ${field === 'item' ? asksOf(value) : ''}`);
     const does = `${parts} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`, key = `${at} ${does}`;
     if (!found.has(key)) found.set(key, { changes, helps, parts, chance: Boolean(other), said: to.said, picks: to.picks, strays: to.strays, does: changes.map(x => `${who(x)}${x.field}`) + does });
@@ -387,9 +391,14 @@ export function weighing(again, inputs, wrong) {
     const faces = of ? [!value] : to - from <= 10 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value) : [];
     if (i !== undefined) for (const to of faces) weigh({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: of ? (to ? 0 : of - 1) : to }] });
   }
-  // A die that does nothing was thrown for what somebody could have held.
-  if (![...found.values()].some(x => x.helps && !x.parts)) for (const die of idle.slice(0, 6)) for (const { changes, step } of singles) {
-    if (changes.length === 1 && changes[0].field === 'item' && changes[0].value) weigh({ changes: [...changes, ...die.changes], step: Math.min(step, die.step) });
+  // A die that does nothing was thrown for what somebody could have held. Showdown can ask for that
+  // only once it comes up (a Quick Claw through Gen 3).
+  if (![...found.values()].some(x => x.helps && !x.parts)) for (const die of idle.slice(0, 6)) {
+    const reads = again.asked.slice();
+    again.play(die.changes, die.step, {}, (pid, event) => reads.push({ pid, event, step: die.step }), true);
+    for (const { changes, step } of inputs(reads)) {
+      if (changes.length === 1 && changes[0].field === 'item' && changes[0].value) weigh({ changes: [...changes, ...die.changes], step: Math.min(step, die.step) });
+    }
   }
   // Two that stand together can each do nothing without the other (Plus and Minus).
   const abilities = singles.filter(({ changes: [x, y] }) => !y && x.field === 'ability');
@@ -424,7 +433,9 @@ export function offering(again, inputs, wants) {
   if (again.offers([], wants, (pid, event) => reads.push({ pid, event, step: 0 }))) return { found: [], plays: 1 };
   const singles = inputs(reads.concat([...wants.keys()].map(pid => ({ pid, event: '#item:*', step: 0 })))), soon = singles.filter(x => !x.late);
   let plays = 1 + singles.length;
-  const found = singles.filter(x => asks(x.changes));
+  // A guessed item that has to go is a likelier cause than another ability.
+  const found = singles.filter(x => asks(x.changes)), bare = ({ changes: [{ field, value }] }) => field === 'item' && !value;
+  found.sort((a, b) => bare(b) - bare(a));
   if (!found.length) for (const [k, a] of soon.slice(0, 40).entries()) for (const b of soon.slice(0, k)) {
     if (clash(a.changes, b.changes) || found.length > 9) continue;
     plays++;

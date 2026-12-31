@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { clearCensus, takeCensus } from '../inference/census.mjs';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // After a quiet opening the targets alternate. Changing a roll on
   // either one can upset the next recoil even with the same damage bar.
   const game = played('gen9championsnationaldex', [
@@ -13,9 +13,9 @@ export default async ({ played, searchReplay }) => {
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.hp = 9;
   clearCensus();
-  const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
-  assert.match(start.built.report.diffs[0].expected, /Staraptor.*Recoil/);
-  const { built, work } = await start.more(() => true);
+  const start = await parting({ ...game, known: [false, false] });
+  assert.match(start.expected, /Staraptor.*Recoil/);
+  const { built, work } = await searchReplay({ ...game, known: [false, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 10, String(work.rebuilds));
   assert((takeCensus().counts['hit fit annealing steps'] || 0) <= 48000);

@@ -568,6 +568,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const { pins, dice } = trial.built, rolls = pins && rollsFor(model, hits, dice, sets, trial.sets, training);
         const from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
         let played = rolls && await play(sets, from, 'rolls', false);
+        // A tie that fell the other way in an earlier turn drew all that comes after it anew.
+        const { pins: ties, report: { complete } = {} } = played?.built || {};
+        if (ties && !complete && Object.entries(rolls.subs).some(([i, face]) => ties.subs[i] !== face)) {
+          const again = await play(sets, { ...played, built: { ...played.built, pins: withRolls(ties, rolls) } }, 'rolls', false);
+          if (again && better(again.score, played.score)) played = again;
+        }
         if (!played?.built.report.complete) {
           const other = await play(sets, from, 'speeds', false);
           if (!played || other && better(other.score, played.score)) played = other;

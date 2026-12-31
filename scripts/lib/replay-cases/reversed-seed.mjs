@@ -17,7 +17,7 @@ export default async ({ played, searchReplay }) => {
   const losses = lines.filter(l => l.line?.includes('Liquid Ooze'));
   assert.equal(losses.length, 9);
   const last = losses.pop();
-  assert.equal(last.ofRest?.who, slots[1]);
+  assert.equal(`${last.ofRest?.who}`, 'p2 Tentacruel');
   assert(last.ofRest.sharesOf(last.left.last.now).includes(-last.by));
   for (const loss of losses) assert.equal(loss.transfer(loss.gift.max), loss.by);
 

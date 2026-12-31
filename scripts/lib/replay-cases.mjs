@@ -11,8 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { searchReplay } from './inference/replay-search.mjs';
+import { hypotheses, searchReplay } from './inference/replay-search.mjs';
 import { inTodaysLines } from './older-logs.mjs';
+import { reconstruct } from './reconstruct.mjs';
 import { setsFromLog } from './replay-source.mjs';
 import { checkedTeam } from './replay-teams.mjs';
 
@@ -35,9 +36,17 @@ export const played = (formatid, teams, lead, choices, channel, seed = '1,2,3,4'
 };
 // Both teams hidden, read off the log.
 export const readOff = game => sides.map(side => setsFromLog(game.observed, side, game.formatid, { standIn: true, channel: 0 }).sets);
+// Where the guess a search starts from, played as it stands, parts from the replay: what makes the guess wrong.
+export const parting = async options => {
+  const packedTeams = hypotheses(options).teams.map((team, s) => Teams.pack(checkedTeam(options.formatid, team, sides[s], { trial: true })));
+  const { report } = await reconstruct({ ...options, packedTeams, guessed: sides.filter((_, s) => !options.known[s]), trialPlan: {},
+    maxProbes: 96, maxVariants: 4, maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true, fixedReadings: true });
+  assert(!report.complete, 'the guess is not wrong');
+  return report.diffs[0];
+};
 
 const others = ['Venusaur Overgrow', 'Charizard Blaze', 'Pidgeot Keen Eye', 'Arbok Intimidate'].map(both => both.split(/ (.*)/));
-const helpers = { played, readOff, searchReplay,
+const helpers = { played, readOff, parting, searchReplay,
   // Teammates that stay in the back, for the formats that want a full team.
   spare: { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] },
   bench: others.map(([species, ability]) => ({ species, ability, evs: { hp: 32 }, moves: ['Protect'] })) };

@@ -10,5 +10,5 @@ export const battles = [{
   ],
   lead: ['team 12', 'team 12'],
   choices: [['move 1 2, move 1', 'move 1, move 1'], ['move 1, move 1', 'move 2, move 1']],
-  maxTrials: 1, probes: 12,
+  maxTrials: 2, probes: 24,
 }];

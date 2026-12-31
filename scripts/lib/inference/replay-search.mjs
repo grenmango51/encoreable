@@ -624,7 +624,7 @@ function comparesAttacks(move) {
   return move?.onModifyMove && ['atk', 'spa'].every(stat => new RegExp(`getStat\\(["']${stat}["']`).test(String(move.onModifyMove)));
 }
 
-function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked }) {
+export function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked }) {
   const dex = Dex.forFormat(formatid);
   const usage = formatGuesses(formatid, battleDate);
   // A proposed disguise can give the same displayed name two

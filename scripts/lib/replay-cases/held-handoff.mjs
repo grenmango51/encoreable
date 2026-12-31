@@ -3,7 +3,7 @@ import { readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
 
-export default async ({ played, readOff, searchReplay }) => {
+export default async ({ played, readOff, parting }) => {
   // The handoff happens between using the survival item and showing
   // the HP it left. Both targets must still share the attacker's stat.
   const game = played('gen9doublesou', [
@@ -22,6 +22,6 @@ export default async ({ played, readOff, searchReplay }) => {
   // The trial doesn't trigger the survival item. Its first difference
   // should still tell the search to strengthen the hit.
   const [, theirs] = readOff(game);
-  const { built } = await searchReplay({ ...game, sets: [game.sets[0], theirs], known: [true, false], maxTrials: 1 });
-  assert.equal(built.report.diffs[0].hit?.expected, '|-damage|p2a: Wartortle|0 fnt');
+  const diff = await parting({ ...game, sets: [game.sets[0], theirs], known: [true, false] });
+  assert.equal(diff.hit?.expected, '|-damage|p2a: Wartortle|0 fnt');
 };

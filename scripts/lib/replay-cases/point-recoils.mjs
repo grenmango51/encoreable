@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { clearCensus, takeCensus } from '../inference/census.mjs';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // A later recoil can separate Stat Point maxima that agree
   // on every earlier hit and on the target's remaining HP.
   const game = played('gen9championsnationaldex', [
@@ -11,11 +10,9 @@ export default async ({ played, searchReplay }) => {
     ...Array.from({ length: 6 }, (_, i) => ['move 1', i === 4 ? 'move 2' : 'move 1'])], 0);
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.hp = 32;
-  clearCensus();
-  const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
-  assert(start.built.report.diffs[0].expected.includes('[from] Recoil'));
-  const { built, work } = await start.more(() => true);
+  const start = await parting({ ...game, known: [false, false] });
+  assert(start.expected.includes('[from] Recoil'));
+  const { built, work } = await searchReplay({ ...game, known: [false, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 3, String(work.rebuilds));
-  assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
 };

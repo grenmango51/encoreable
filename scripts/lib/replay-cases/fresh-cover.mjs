@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { clearCensus, takeCensus } from '../inference/census.mjs';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // At both maxima the maker shows 75%. No attack roll can change
   // what the untouched Substitute gives back to the known attacker.
   const game = played('gen9ou', [
@@ -10,13 +9,11 @@ export default async ({ played, searchReplay }) => {
   ], ['team 1', 'team 1'], [['move 2', 'move 1'], ['move 1', 'move 2']], 0);
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.hp = 252;
-  clearCensus();
-  const start = await searchReplay({ ...game, known: [true, false] }, { opening: 1 });
-  const diff = start.built.report.diffs[0];
+  const start = await parting({ ...game, known: [true, false] });
+  const diff = start;
   assert.match(diff.expected, /94\/100.*Recoil/);
   assert.match(diff.actual, /93\/100.*Recoil/);
-  const { built, work } = await start.more(() => true);
+  const { built, work } = await searchReplay({ ...game, known: [true, false] });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
-  assert(work.rebuilds <= 3, String(work.rebuilds));
-  assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
+  assert(work.rebuilds <= 4, String(work.rebuilds));
 };

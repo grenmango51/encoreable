@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // The guessed ability speaks first. Correcting it exposes another
   // announcement at the same line, this time on the other entrant.
   const game = played('gen9doublesou', [
@@ -14,8 +14,8 @@ export default async ({ played, searchReplay }) => {
   assert(game.observed.some(l => l.endsWith('|move: Sticky Web')));
   Object.assign(game.sets[0][2], { ability: 'Pressure', boxes: { ability: 'assumed' } });
   Object.assign(game.sets[0][3], { item: '', boxes: { item: 'assumed' } });
-  const first = await searchReplay({ ...game, known: [false, true], maxTrials: 1 });
-  assert.equal(first.built.report.diffs[0].actual, '|-ability|p1a: Corviknight|Pressure');
+  const first = await parting({ ...game, known: [false, true] });
+  assert.equal(first.actual, '|-ability|p1a: Corviknight|Pressure');
   const result = await searchReplay({ ...game, known: [false, true], maxTrials: 16 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
 };

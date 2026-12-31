@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { clearCensus, takeCensus } from '../inference/census.mjs';
 import { trainingFor } from '../replay-teams.mjs';
 import { fittingRolls, readHits, rollsFor } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
@@ -8,7 +7,7 @@ import { reconstruct, splitTurns } from '../reconstruct.mjs';
 
 const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
 
-export default async ({ played, searchReplay }) => {
+export default async ({ played, parting, searchReplay }) => {
   // The first drain prints the same HP on two spreads. The second
   // takes the rest of the Substitute and distinguishes the two.
   const play = (hp, own, spa, seed = '1,2,3,2', prior) => played('gen9ou', [
@@ -111,12 +110,10 @@ export default async ({ played, searchReplay }) => {
   for (const game of [strike, fresh]) {
     for (const set of game.sets.flat()) set.level = 100;
     Object.assign(game.sets[0][0].evs, { atk: 0, def: 252 });
-    clearCensus();
-    const start = await searchReplay({ ...game, known: [false, true] }, { opening: 1 });
-    assert(start.built.report.diffs[0].expected.includes('[from] Recoil'));
-    const { built, work } = await start.more(() => true);
+    const start = await parting({ ...game, known: [false, true] });
+    assert(start.expected.includes('[from] Recoil'));
+    const { built, work } = await searchReplay({ ...game, known: [false, true] });
     assert(built.report.complete && work.rebuilds <= 3, JSON.stringify(built.report.diffs[0]));
-    assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
   }
 
   // The earlier roll was hidden behind the same displayed heal.

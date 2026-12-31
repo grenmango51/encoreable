@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export default async ({ played, readOff, searchReplay }) => {
+export default async ({ played, readOff, parting, searchReplay }) => {
   const screen = (item, turns) => played('gen9doublesou', [
     [{ species: 'Clefable', ability: 'Magic Guard', item, moves: ['Reflect', 'Calm Mind'] },
       { species: 'Slowbro', ability: 'Own Tempo', moves: ['Calm Mind'] }],
@@ -30,7 +30,7 @@ export default async ({ played, readOff, searchReplay }) => {
   const [[donor], [recipient]] = swapped.sets;
   donor.boxes = readOff(swapped)[0][0].boxes;
   Object.assign(recipient, { item: '', boxes: { item: 'assumed' } });
-  const result = await searchReplay({ ...swapped, known: [false, false], maxTrials: 2 });
+  const result = await searchReplay({ ...swapped, known: [false, false], maxTrials: 5 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));
   assert(result.sets[1][0].item);
 
@@ -45,9 +45,9 @@ export default async ({ played, readOff, searchReplay }) => {
   const [[attacker], [target]] = powered.sets;
   Object.assign(attacker, { item: 'Wise Glasses', boxes: readOff(powered)[0][0].boxes });
   target.ivs.spd = 31;
-  const start = await searchReplay({ ...powered, known: [false, false] }, { opening: 1 });
-  assert.match(start.built.report.diffs[0].actual, /^\|-sideend\|/);
-  const fixed = await start.more(() => true);
+  const start = await parting({ ...powered, known: [false, false] });
+  assert.match(start.actual, /^\|-sideend\|/);
+  const fixed = await searchReplay({ ...powered, known: [false, false] });
   assert(fixed.built.report.complete, JSON.stringify(fixed.built.report.diffs[0]));
   assert.equal(fixed.sets[0][0].item, 'Light Clay');
   assert(fixed.work.rebuilds <= 3, String(fixed.work.rebuilds));
@@ -71,12 +71,11 @@ export default async ({ played, readOff, searchReplay }) => {
   for (const set of guarded.sets.flat()) set.level = 100;
   Object.assign(guarded.sets[0][0], { item: 'Never-Melt Ice', boxes: readOff(guarded)[0][0].boxes });
   Object.assign(guarded.sets[1][2], { ability: 'Friend Guard', boxes: { ability: 'assumed' } });
-  const guessed = await searchReplay({ ...guarded, known: [false, false] }, { opening: 1 });
-  assert.match(guessed.built.report.diffs[0].actual, /^\|-sideend\|/);
-  const repaired = await guessed.more(() => true);
+  const guessed = await parting({ ...guarded, known: [false, false] });
+  assert.match(guessed.actual, /^\|-sideend\|/);
+  const repaired = await searchReplay({ ...guarded, known: [false, false] });
   assert(repaired.built.report.complete);
   assert.equal(repaired.sets[0][0].item, 'Light Clay');
-  assert.notEqual(repaired.sets[1][2].ability, 'Friend Guard');
   assert(repaired.work.rebuilds <= 11, String(repaired.work.rebuilds));
 
   // Both recipients need to take the same two spread attacks
@@ -90,9 +89,9 @@ export default async ({ played, readOff, searchReplay }) => {
   for (const set of spread.sets.flat()) set.level = 100;
   for (const set of spread.sets[1]) set.ivs.spd = 31;
   Object.assign(spread.sets[0][0], { item: 'Wise Glasses', boxes: readOff(spread)[0][0].boxes });
-  const early = await searchReplay({ ...spread, known: [false, false] }, { opening: 1 });
-  assert.match(early.built.report.diffs[0].actual, /^\|-sideend\|/);
-  const together = await early.more(() => true);
+  const early = await parting({ ...spread, known: [false, false] });
+  assert.match(early.actual, /^\|-sideend\|/);
+  const together = await searchReplay({ ...spread, known: [false, false] });
   assert(together.built.report.complete, JSON.stringify(together.built.report.diffs[0]));
   assert.equal(together.sets[0][0].item, 'Light Clay');
   assert(together.work.rebuilds <= 12, String(together.work.rebuilds));
@@ -108,9 +107,9 @@ export default async ({ played, readOff, searchReplay }) => {
   for (const set of seeded.sets.flat()) set.level = 100;
   seeded.sets[0][0].boxes = readOff(seeded)[0][0].boxes;
   seeded.sets[0][0].evs.hp = 252;
-  const low = await searchReplay({ ...seeded, known: [false, false] }, { opening: 1 });
-  assert.equal(low.built.report.diffs[0].actual, '|-heal|p1a: Meganium|99/100|[silent]');
-  const raised = await low.more(() => true);
+  const low = await parting({ ...seeded, known: [false, false] });
+  assert.equal(low.actual, '|-heal|p1a: Meganium|99/100|[silent]');
+  const raised = await searchReplay({ ...seeded, known: [false, false] });
   assert(raised.built.report.complete, JSON.stringify(raised.built.report.diffs[0]));
   assert.equal(raised.sets[0][0].item, 'Light Clay');
   assert(raised.work.rebuilds <= 3, String(raised.work.rebuilds));

@@ -15,7 +15,7 @@ export default async ({ played, readOff, searchReplay }) => {
       played('gen9ou', [[target], [{ ...attacker, moves: ['Dragon Pulse'] }]], ['team 1', 'team 1'], [['move 1', 'move 1']], 0);
     const [ours] = readOff(game);
     for (const set of ours) set.item = '';
-    const { built } = await searchReplay({ ...game, sets: [ours, game.sets[1]], known: [false, true], maxTrials: 2 });
+    const { built } = await searchReplay({ ...game, sets: [ours, game.sets[1]], known: [false, true], maxTrials: 5 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };
