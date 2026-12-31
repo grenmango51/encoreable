@@ -68,7 +68,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         // Some effects only look at what it holds, and then print that.
         const printed = set.item && d.actual.includes(`|${set.item}`) && d.actual.split('|').some(x => again.whose(x) === pid);
         const own = Math.min(since('item', set.item), asked.get('#item:*') ?? Infinity, printed ? soonest : Infinity), likes = new Set();
-        for (const item of ['', plainItem(set)]) if (item !== undefined && item !== set.item) offer('item', own, item);
+        // Then the replay names the one to have.
+        const told = printed ? items.find(item => item && item !== set.item && d.expected.split('|').includes(item)) : undefined;
+        for (const item of [told, '', plainItem(set)]) if (item !== undefined && item !== set.item) offer('item', own, item);
         for (const item of [...items, ...dex.items.all().filter(item => item.exists && !items.includes(item.name) && canHold(validator, set, item)).map(item => item.name)]) {
           const at = item && item !== set.item ? since('item', item) : Infinity;
           if (at === Infinity) continue;
@@ -196,6 +198,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const turn = name ? visible.slice(0, d.turn + 1).findIndex(lines => lines.some(line => line.startsWith(`|move|${name}|`))) : -1;
     return turn < 0 ? undefined : turn;
   };
+  // The turn on which one whose choice was refused took the moves of another.
+  const copiedAt = (d, sets) => {
+    const names = d.refused.map(pid => { const set = sets[pid[1] - 1][pid.slice(3)]; return `${pid.slice(0, 2)} ${set.name || set.species}`; });
+    const turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(line => line.startsWith('|-transform|') && names.includes(line.split('|')[2].replace(/^(p[12])[a-d]?:/, '$1'))));
+    return turn < 0 ? undefined : turn;
+  };
   const cameIn = (name, turn) => Math.max(0, turns.slice(0, turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag|replace)\|/.test(line) && line.split('|')[2].replace(/^(p[12])[a-d]/, '$1') === name)));
   // The same stats as far as another nature can have them.
   const withNature = (set, slot, nature, d) => {
@@ -212,7 +220,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
    * `aside` gets a play of each other change that would do as well.
    */
   const forward = async (base, kept = [], goal = base.score, depth = 0, aside) => {
-    const d = difference(base), { dex } = validator;
+    // The replay can stop short of what the trial prints.
+    const { expected = '', actual = '', ...at } = difference(base), d = { ...at, expected, actual }, { dex } = validator;
     let far = base;
     const passed = trial => {
       if (trial && better(trial.score, far.score)) far = trial;
@@ -221,9 +230,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     if (base.built.report.complete || done()) return far;
     let found = [], all = [];
     // Showdown refused a choice: ask which change has it offered.
-    if (d.index < 0) {
-      const again = d.refused?.length && await turnsAgain(base, visible, d.turn, d.turn, channel);
-      if (!again) return far;
+    if (d.index < 0) for (const first of d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets)]) : []) {
+      if (found.length || first === undefined) continue;
+      const again = await turnsAgain(base, visible, first, d.turn, channel);
+      if (!again) continue;
       const lines = visible[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||
         lines.find(line => line.startsWith(`|switch|${pid.slice(0, 2)}`)) || '');
       const wants = new Map(shown.map((line, k) => { const [, kind, , what, move] = line.split('|'); return [d.refused[k], kind === 'move' ? toID(what) : kind === 'cant' ? toID(move) : '']; }));

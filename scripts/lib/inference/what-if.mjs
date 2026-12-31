@@ -203,12 +203,17 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       for (const { id } of mon.moveSlots) battle.singleEvent('DisableMove', battle.dex.getActiveMove(id), null, mon);
     }
   };
-  const play = (changes, at = 0, other = {}, ask, past = false) => {
+  const play = (changes, at = 0, other = {}, ask, past = false, then) => {
     const { used, places, commands: done } = steps[at], battle = reopen(steps[at]);
     const left = new Map([...thrown].map(([key, values]) => [key, values.slice(used.get(key) || 0)]));
     const odd = [];
+    // What stops a move throws the same die whichever move it is.
+    const sameStop = key => {
+      const parts = key.split('|'), [move, , effect] = parts.slice(-3), rest = parts => String(parts.with(-3, ''));
+      return effect && effect !== move ? [...left].find(([other, values]) => values.length && rest(other.split('|')) === rest(parts))?.[1] : undefined;
+    };
     overDice(battle, (key, throwIt, outcomes) => {
-      const values = left.get(key);
+      const values = left.get(key)?.length ? left.get(key) : sameStop(key);
       return values?.length ? values.shift() : outcomes[outcomes.length > 1 && other[odd.push(key) - 1] || 0];
     });
     // Its place in the party changes with every switch.
@@ -236,7 +241,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     };
     try {
       const chosen = new Map(), aimed = new Map();
-      for (const { side, i, field, value, choice, powered, nth, to } of changes) {
+      for (const { side, i, field, value, choice, powered, nth, to, turn } of changes) {
         if (field === 'die') left.get(value)[nth - (used.get(value) || 0)] = to;
         if (side === undefined || field === 'next') continue;
         const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
@@ -245,7 +250,9 @@ export async function turnsAgain(trial, turns, first, last, channel) {
           chosen.set(`${side}:${mon.position}`, battle.toID(choice) + (powered ? ' zmove' : ''));
           (picks[last] ??= { p1: [], p2: [] })[side][mon.position] = battle.toID(choice);
         }
-        if (field === 'aim') aimed.set(`${side}:${mon.position}`, value);
+        if (field === 'aim') aimed.set(`${turn ?? last}|${side}:${mon.position}`, value);
+        // The next play of that turn goes through all that it can choose from the start.
+        if (field === 'aim' && turn) picks[turn] ??= { p1: [], p2: [] };
       }
       // What bars a choice is asked for before the first action.
       begun = true;
@@ -257,7 +264,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         const [, side, text] = /^>(p[12]) (.*)$/.exec(command), parts = text.split(', ');
         if (battle.ended || battle.turn > last) break;
         const deciding = battle.turn === last && battle.requestState === 'move';
-        if (deciding) for (const [k, part] of parts.entries()) if (aimed.has(`${side}:${k}`)) parts[k] = `${part.replace(/ [+-]?[12]$/, '')} ${aimed.get(`${side}:${k}`)}`;
+        const aim = k => (battle.requestState === 'move' ? aimed.get(`${battle.turn}|${side}:${k}`) : undefined);
+        for (const [k, part] of parts.entries()) if (aim(k)) parts[k] = `${part.replace(/ [+-]?[12]$/, '')} ${aim(k)}`;
         const others = deciding ? [...parts.keys()].filter(k => chosen.has(`${side}:${k}`)) : [];
         // Showdown says which target such a move takes, or one that is no longer locked into its own.
         const added = k => WITH_MOVE.find(([shows]) => lately.some(line => shows.test(line) && line.split('|')[2].startsWith(`${side}${'abcd'[k]}: `)))?.[1] || '';
@@ -281,21 +289,23 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (!made || so().at === at) break;
       }
     } catch (e) { if (e !== DIVERGED) return null; }
-    try { return so(); } finally { battle.destroy(); }
+    try { return { ...so(), then: then?.(battle, party) }; } finally { battle.destroy(); }
   };
-  /** Whether each of `wants` could choose so with these changes as the turns begin: a move by its id, or to leave with none. */
+  const canChoose = (battle, party, wants) => [...wants].every(([pid, id]) => {
+    const [mon] = [...party].find(([, other]) => other === pid);
+    if (!id) { mon.trapped = false; battle.runEvent('TrapPokemon', mon); return !mon.trapped; }
+    return mon.getMoveRequestData().moves.some(move => move.id === id && !move.disabled) && !mon.moveSlots.some(slot => slot.id === id && slot.disabled);
+  });
+  /** Whether each of `wants` could choose so with these changes as the last of these turns begins: a move by its id, or to leave with none. */
   const offers = (changes, wants, ask) => {
+    if (first < last) return Boolean(play(changes, 0, {}, ask, false, (battle, party) => battle.turn === last && canChoose(battle, party, wants))?.then);
     const battle = reopen(steps[0]), party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, steps[0].places[k]]));
     const find = pid => [...party].find(([, other]) => other === pid)[0];
     try {
       for (const { side, i, field, value } of changes) if (value !== undefined) swapped(battle, find(`${side}:${i}`), field, value);
       if (ask) overReads(battle, party, ask);
       askChoices(battle);
-      return [...wants].every(([pid, id]) => {
-        const mon = find(pid);
-        if (!id) { mon.trapped = false; battle.runEvent('TrapPokemon', mon); return !mon.trapped; }
-        return mon.getMoveRequestData().moves.some(move => move.id === id && !move.disabled) && !mon.moveSlots.some(slot => slot.id === id && slot.disabled);
-      });
+      return canChoose(battle, party, wants);
     } catch { return false; } finally { battle.destroy(); }
   };
   /** What this Pokemon was as the first of these turns began, which can be other than its set says. */
@@ -305,7 +315,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
-  return { start, steps: steps.length, wanted, asked, dice, whose, play, offers, now, overridden };
+  return { start, first, last, steps: steps.length, wanted, asked, dice, whose, play, offers, now, overridden };
 }
 
 /** Where the lines of a battle part from the replay's, which come by turn, in more than HP. */
@@ -453,8 +463,8 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       bys.push(by);
       asks.push(...reads.filter(x => x.pid === who(by)));
     }
-    // How long something lasts can show at any line on the way.
-    const lasts = changes[0].field === 'die' && changes[0].turn !== undefined;
+    // How long something lasts, or whom a choice made on an earlier turn was aimed at, can show at any line on the way.
+    const lasts = changes[0].turn !== undefined;
     if (to?.at !== start.at && !(lasts && to?.at >= 0)) return;
     if (to.line === start.line) {
       const alone = changes.length === 1, more = alone || changes.some(x => x.choice) ? fresh(reads, step) : [];
@@ -475,8 +485,10 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const ahead = actor && isAct(start.line) && attempt([], again.steps - 1);
   const onlyOrder = ahead?.at > start.at;
   if (onlyOrder) first = [];
-  // A move that failed can have been aimed at anyone.
-  const aims = actor && /^\|move\|[^|]*\|[^|]*\|\|/.test(line) ? [1, 2, -1, -2].map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value }] })) : [];
+  // A move that failed can have been aimed at anyone, and so can one that was chosen on an earlier turn.
+  const failed = /^\|move\|[^|]*\|[^|]*\|\|/.test(line), released = again.first < again.last && /\[from\] ?lockedmove/.test(line) && start.line?.startsWith(line.split('|', 4).join('|'));
+  const [, foe, place] = /^\|move\|[^|]*\|[^|]*\|(p[12])([ab]): /.exec(line) || [], shown = foe && (foe === side ? -1 : 1) * (1 + (place === 'b'));
+  const aims = actor && (failed || released) ? [1, 2, -1, -2].sort((a, b) => (b === shown) - (a === shown)).map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value, ...released && { turn: again.first } }] })) : [];
   const dice = again.dice.filter(die => die.turn === again.dice.at(-1).turn && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
