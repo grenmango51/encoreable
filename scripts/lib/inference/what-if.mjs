@@ -182,14 +182,20 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
         if (choice) chosen.set(`${side}:${mon.position}`, battle.toID(choice));
       }
       if (at) battle.turnLoop();
-      else for (const [k, request] of battle.getRequests(battle.requestState).entries()) battle.sides[k].activeRequest = request;
+      // What they could choose can change as well: ask again as Showdown does when a turn ends.
+      else if (chosen.size || changes.some(x => x.field === 'item' || x.field === 'ability')) for (const mon of battle.getAllActive()) {
+        for (const slot of mon.moveSlots) Object.assign(slot, { disabled: false, disabledSource: '' });
+        battle.runEvent('DisableMove', mon);
+        for (const { id } of mon.moveSlots) battle.singleEvent('DisableMove', battle.dex.getActiveMove(id), null, mon);
+      }
+      if (!at) for (const [k, request] of battle.getRequests(battle.requestState).entries()) battle.sides[k].activeRequest = request;
       for (const command of commands.slice(done)) {
         const [, side, text] = /^>(p[12]) (.*)$/.exec(command), parts = text.split(', ');
         if (battle.ended || battle.turn > last) break;
         const k = battle.turn === last && battle.requestState === 'move' ? parts.findIndex((_, k) => chosen.has(`${side}:${k}`)) : -1;
         // Showdown says which target such a move takes.
         const tries = k < 0 ? [text] : ['', ' 1', ' 2', ' -1', ' -2'].map(aim => parts.with(k, `move ${chosen.get(`${side}:${k}`)}${aim}`).join(', '));
-        if (!tries.some(choice => battle.choose(side, choice))) break;
+        if (!tries.some(choice => battle.choose(side, choice))) return { at: -1, odd, refused: k >= 0 };
       }
     } catch (e) { if (e !== DIVERGED) return null; }
     try { return so(); } finally { battle.destroy(); }
@@ -207,17 +213,23 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
 /**
  * The changes that take the turns past the line they stopped on, the furthest first. `inputs` says
  * what may change by what was read: lists of `{ side, i, field, value }` to change together, each
- * with the step it matters from. Where none does, one that puts something else on that line may
- * have uncovered another, so go on from there. With `masked`, one that only threw dice of its own
- * may have been hidden by another: look for that among what was read because of it.
+ * with the step it matters from. Where none does it alone, more than one thing is wrong:
+ *  - one that puts something else on that line may have uncovered another, so go on from there;
+ *  - one that only threw dice of its own may have been stopped by another, which is then among
+ *    what was read because of it (with `masked`);
+ *  - a choice can be refused for what its user holds or is, or for what a foe is;
+ *  - two that each do the same hide one another: take away both.
  */
 export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, masked = true } = {}) {
-  const { start } = again, found = [], met = new Set([start.line]);
-  let plays = 0, front = [{ changes: [], step: Infinity }];
+  const { start } = again, found = [], refused = [], met = new Set([start.line]);
+  let plays = 0;
+  const names = ({ value, choice }) => [value, choice].filter(name => typeof name === 'string' && name);
+  const clash = (a, b) => a.some(x => b.some(y => x.side === y.side && x.i === y.i && x.field === y.field));
   const ask = (changes, step) => {
     let answer = null, odd = [];
-    // A die nobody threw before can also fall another way.
-    for (let flip = -1; flip < Math.min(odd.length, 5) && plays < most; flip++) {
+    // A die nobody threw before can also fall another way. Those of a choice that was never
+    // shown would come after it.
+    for (let flip = -1; flip < (changes.some(x => x.choice) ? 0 : Math.min(odd.length, 4)) && plays < most; flip++) {
       plays++;
       const to = again.play(changes, step, flip < 0 ? [] : [flip]);
       if (!to) break;
@@ -226,42 +238,54 @@ export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, mask
       if (answer.at > start.at) break;
     }
     if (answer?.at > start.at) { found.push(answer); return; }
+    if (answer?.refused && !changes.some(x => refused.some(({ changes: [y] }) => x.side === y.side && x.i === y.i))) refused.push({ changes, step });
     if (answer?.at !== start.at) return;
-    const turned = answer.line !== start.line, kind = turned ? answer.line : masked && odd.length && `${changes.map(c => `${c.side}${c.i}${c.field}`)} ${odd}`;
-    if (!kind || met.has(kind)) return;
+    const turned = answer.line !== start.line, kind = turned ? answer.line : odd.length && `${changes.map(c => `${c.side}${c.i}${c.field}`)} ${odd}`;
+    // One that gives itself away there explains nothing.
+    if (!kind || met.has(kind) || turned && changes.some(change => names(change).some(name => answer.line?.includes(name)))) return;
     met.add(kind);
-    return { changes, step, turned };
+    return { changes, step, turned, odd };
   };
-  const reads = (changes, step) => {
+  const reads = (changes, step, other = []) => {
     const list = [];
-    again.play(changes, step, [], (pid, event) => list.push({ pid, event, step }));
+    again.play(changes, step, other, (pid, event) => list.push({ pid, event, step }));
     return list;
   };
-  for (let depth = 0; depth < deep && front.length && !found.length; depth++) {
-    const on = [];
-    for (const { changes, step: from, turned } of front) {
-      let asked = depth ? reads(changes, from) : again.asked;
-      if (depth && !turned) {
-        const before = new Map();
-        for (const { pid, event } of reads([], from)) before.set(pid + event, (before.get(pid + event) || 0) + 1);
-        asked = asked.filter(({ pid, event }) => {
-          const left = before.get(pid + event) || 0;
-          before.set(pid + event, left - 1);
-          return left <= 0;
-        });
-      }
-      for (const { step, changes: more } of inputs(asked, depth)) {
-        if (more.some(x => changes.some(y => x.side === y.side && x.i === y.i && x.field === y.field))) continue;
-        on.push(ask([...changes, ...more], Math.min(step, from)));
+  const singles = inputs(again.asked, true), made = singles.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
+  let front = made.filter(x => x.turned);
+  for (let depth = 1; depth < deep && !found.length; depth++) {
+    front = front.slice(0, wide).flatMap(({ changes, step }) => inputs(reads(changes, step)).filter(next => !clash(next.changes, changes))
+      .map(next => ask([...changes, ...next.changes], Math.min(step, next.step))).filter(x => x?.turned));
+  }
+  if (masked && !found.length) for (const { changes, step, odd } of made.filter(x => !x.turned).slice(0, 2 * wide)) {
+    const before = new Map(), fresh = [];
+    for (const { pid, event } of reads([], step)) before.set(pid + event, (before.get(pid + event) || 0) + 1);
+    for (const other of [[], ...odd.slice(0, 4).map((_, k) => [k])]) {
+      const seen = new Map();
+      for (const read of reads(changes, step, other)) {
+        const key = read.pid + read.event, times = (seen.get(key) || 0) + 1;
+        seen.set(key, times);
+        if (times > (before.get(key) || 0)) fresh.push(read);
       }
     }
-    front = on.filter(Boolean).sort((a, b) => b.turned - a.turned).slice(0, wide);
+    for (const next of inputs(fresh, true)) if (!clash(next.changes, changes)) ask([...changes, ...next.changes], Math.min(step, next.step));
   }
-  // Many can say the same (every nature that dislikes a taste): a few of each kind will do.
-  const alike = new Map();
-  return { plays, found: found.sort((a, b) => b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes, at, hp }) => {
-    const key = [at, hp, ...changes.map(c => `${c.side}${c.i}${c.field}`)].join();
-    alike.set(key, (alike.get(key) || 0) + 1);
-    return alike.get(key) <= 3;
-  }) };
+  const less = singles.filter(({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value);
+  if (!found.length) for (const { changes: [{ side, i }] } of refused) {
+    const choices = singles.filter(({ changes: [x] }) => x.choice && x.side === side && x.i === i);
+    const freed = less.filter(next => { const to = again.play([...choices[0].changes, ...next.changes]); plays++; return to && !to.refused; });
+    for (const next of freed.slice(0, 2)) for (const { changes } of choices) ask([...next.changes, ...changes], 0);
+  }
+  if (masked && !found.length) {
+    for (const [k, a] of less.entries()) for (const b of less.slice(0, k)) if (!clash(a.changes, b.changes)) ask([...a.changes, ...b.changes], Math.min(a.step, b.step));
+  }
+  // Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon
+  // could have held the furthest will do, and none where that explains it as well.
+  const alike = new Map(), kept = found.sort((a, b) => b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
+    const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), times = alike.get(key) || 0;
+    if (item && !item.value ? times < 4 : times >= (item ? 1 : 3)) alike.set(key, item && !item.value ? 4 : times);
+    else alike.set(key, times + 1);
+    return item && !item.value ? times < 4 : times < (item ? 1 : 3);
+  });
+  return { plays, found: kept };
 }

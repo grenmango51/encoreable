@@ -4862,13 +4862,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (found.length || first === undefined) break;
         const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted);
         if (again?.start.at !== wanted.length - visible[d.turn].length + d.index) continue;
-        const answer = explaining(again, (asked, depth) => freeInputs(base, d, again, asked, held, first < d.turn, depth), { masked: !actorsOf(d).length });
+        const answer = explaining(again, (asked, alone) => freeInputs(base, d, again, asked, held, first < d.turn, alone), { masked: !actorsOf(d).length });
         found = answer.found;
         work.probes += answer.plays;
         count('turns asked again', answer.plays);
       }
       const made = [];
-      for (const { changes } of found.slice(0, depth ? 4 : 10)) {
+      for (const { changes } of found.slice(0, depth ? 3 : 6)) {
         let sets = base.sets, keep;
         for (const { side, i, field, value } of changes) {
           const slot = slots.find(x => x.side === side && x.i === i);
@@ -4884,6 +4884,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       for (const { trial, keep, moved } of made.sort((a, b) => (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) {
         const step = readable(trial) ? { trial } : await placed({ trial, moved }) || actorsOf(difference(trial)).length && { trial };
         const mended = step && !further() ? await solveHits(step.trial, undefined, keep) : trial;
+        // Those hits can have needed what gave way.
+        if (!further() && !depth && readable(mended)) await solveHolding(mended, undefined, moved);
         if (further() || depth < 2 && await explain(mended, [...held, ...moved], depth + 1)) return true;
       }
       return false;
@@ -4908,7 +4910,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // What nothing shown settles among the things Showdown read before this line, each from the
     // action that first read it. Over several turns only the equipment it asked for by its name.
-    const freeInputs = (base, d, again, reads, held, named, depth) => {
+    const freeInputs = (base, d, again, reads, held, named, alone) => {
       const { dex } = validator, free = [], bare = [];
       for (const slot of slots) {
         const { s, i, side, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
@@ -4950,7 +4952,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (read !== undefined) for (const name of set.moves.slice(1)) offer('moves', step, [name, ...set.moves.filter(m => m !== name)]);
         }
         // Who was faster only matters once something else is right.
-        if (depth && now.isActive) for (const value of ['first', 'last']) offer('pace', 0, value);
+        if (!alone && now.isActive) for (const value of ['first', 'last']) offer('pace', 0, value);
         if (!options.sets[s][i].nature) {
           const { plus, minus } = dex.natures.get(set.nature), near = n => (n.plus === plus) * 2 + (n.minus === minus);
           for (const nature of dex.natures.all().filter(n => n.name !== set.nature).sort((a, b) => near(b) - near(a))) offer('nature', asked.get('#nature') ?? Infinity, nature.name);
