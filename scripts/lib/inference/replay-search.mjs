@@ -5177,6 +5177,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Sucker Punch that hit takes an attack, one that failed a move that it cannot be used on.
     const tryAttacks = async () => {
       const { dex } = validator, missed = missedChoice(diff), used = dex.moves.get(want[3]);
+      // This probe supplies only the queued action. A different
+      // callback can need a real Pokemon or the full battle.
+      if (!missed && !String(used.onTry).includes('.queue.willMove(')) return false;
       // The line of one that failed does not say which foe it was used on.
       const aimed = missed ? [want[4]] : failedOnlyIn(want, got) ? [...new Set([got[4], ...[...standing(diff, turns, slots)]
         .filter(([place, x]) => x && x.side !== identSide(want[2])).map(([place, x]) => `${place}: ${x.name}`)])].filter(whom => unsaid(diff.turn, whom)) : [];
