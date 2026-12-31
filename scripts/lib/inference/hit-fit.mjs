@@ -1096,7 +1096,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const starts = lines.filter(line => line.who === who && !line.step && line.stay.steps.length);
       return max => starts.filter(line => !wholes(line, max)).length;
     };
-    return { hits: found, lines, missedHP, ranks, turned, paces: [...paces.values()], reversed, overtaken: Boolean(overtaken), chains, splits };
+    return { log: raw, hits: found, lines, missedHP, ranks, turned, paces: [...paces.values()], reversed, overtaken: Boolean(overtaken), chains, splits };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -1830,7 +1830,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   const wornOf = part => { let force = 0; for (const [state, by] of part.worn) force += by[state.worn]; return force; };
   for (const { fast, slow, asked } of paces || []) {
-    const part = { wrong: 0, asked, pace: [fast, slow].map(({ slot, by, value, species }) => {
+    const part = { wrong: 0, asked, between: [fast.slot, slow.slot], pace: [fast, slow].map(({ slot, by, value, species }) => {
       const state = states.get(slot);
       return state ? { state, stat: 'spe', by, table: tableOf(state, 'spe', species) } : { speed: by * value };
     }) };
@@ -2324,7 +2324,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const { state, table, value, sign } of part.ends) force += sign * (table(state.evs, state.nature) - value);
     const { takes: [from, to], low, floor, ceiling } = part.hit, most = Math.exp(part.base + force), least = most * low;
     part.wrong = 0;
-    if (from > most) part.wrong = Math.log(from / most);
+    part.more = from > most;
+    if (part.more) part.wrong = Math.log(from / most);
     else if (to < least) part.wrong = Math.log(least / Math.max(to, 1e-3));
     if (floor > 0 && force < Math.log(floor)) part.wrong = Math.max(part.wrong, Math.log(floor) - force);
     if (ceiling < Infinity && force > Math.log(ceiling)) part.wrong = Math.max(part.wrong, force - Math.log(ceiling));
@@ -2803,6 +2804,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     else if (found) put(kept);
   }
   const unpaced = parts.filter(part => part.wrong && part.pace).length;
+  // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
+  // whose HP no numbers lead through.
+  const astray = [...new Set([...parts.filter(part => part.wrong), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : []))])]
+    .flatMap(part => (part.pace ? [{ order: part.between }] : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
+    .concat([...new Set([...linked.filter(chain => splits(chain)).map(chain => chain.state), ...unprinted()])].filter(state => state?.slot).map(({ slot }) => ({ whole: slot })));
   count('hit fits');
   count('hit fit annealing steps', steps);
   count('hit fit constraint scores', scores);
@@ -2817,5 +2823,5 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
       ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) } })),
   // The fewest that any seed leaves, and whether this one was done almost as it began.
-  { unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
+  { wrong: astray, unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
 }

@@ -182,9 +182,9 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     // the spreads that go with it are still to come. How far the hits are off says which of two
     // items fits them better.
     let off = 0;
-    holdTo(battle, () => ({ want: wanted, got: told(battle.log, from) }), channel, by => { off += by; });
+    const { at: amounts, gaps } = holdTo(battle, () => ({ want: wanted, got: told(battle.log, from) }), channel, by => { off += by; });
     if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
-    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, barred: battle.turn > last && barred(party) });
+    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, amounts, gaps, barred: battle.turn > last && barred(party) });
     const barred = party => open.some(([pid, move]) => [...party].find(([, id]) => id === pid)?.[0].moveSlots.some(slot => slot.id === move && slot.disabled));
     const ahead = changes.find(x => x.field === 'next');
     battle.runAction = function (action) {
@@ -238,6 +238,44 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
   return { start, steps: steps.length, wanted, asked, dice, whose, play, now, overridden };
+}
+
+/** Where the lines of a battle part from the replay's, which come by turn, in more than HP. */
+export function partsAt(log, turns, channel, last) {
+  const lines = battleLines(extractChannelMessages(log.join('\n'), [channel])[channel]), hard = line => !SOFT_PRETURN.has(line.split('|')[1]);
+  let from = 0;
+  for (let turn = 0; turn <= last; turn++) {
+    const to = lines.findIndex((line, i) => i >= from && line === `|turn|${turn + 1}`), got = lines.slice(from, to < 0 ? undefined : to + 1);
+    const [one, other] = [got, turns[turn] || []].map(x => (turn ? x : x.filter(hard)));
+    const { at } = follows(one, other);
+    if (at < one.length || at < other.length) return { turn, index: at };
+    from += got.length;
+  }
+}
+
+/**
+ * What each single change would make of the hits, the heals and the Speeds of these turns. One
+ * that `parts` prints something else as well. `wrong` has what no spread explains: `{ index, more }` a hit or
+ * a heal by its line, `{ first, second }` two that act in that order, `{ whole }` one whose HP
+ * does not add up. Those that help one of
+ * them come first, and of all that do the same only the first is given.
+ */
+export function weighing(again, inputs, wrong) {
+  const base = again.play([]), found = new Map();
+  if (!base || base.at < 0) return [];
+  for (const { changes, step } of inputs) {
+    if (changes.some(x => x.choice || !['item', 'ability', 'happiness'].includes(x.field))) continue;
+    const to = again.play(changes, step);
+    if (!to || to.at < 0) continue;
+    const parts = to.at < base.at || to.line !== undefined && base.line === undefined;
+    const times = [...base.amounts].map(([at, amount]) => [at, (to.amounts.get(at) ?? amount) / amount]), gaps = [...base.gaps].map(([key, gap]) => [key, (to.gaps.get(key) ?? gap) - gap]);
+    if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) continue;
+    const helps = wrong.some(({ index, more, first, second, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) : first ? gaps.some(([key, by]) => by > 0.004 && key.endsWith(`|${first}|${second}`)) :
+      times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
+    const key = `${parts} ${changes.map(c => `${c.side}${c.i}${c.field}`)} ${times.map(([, by]) => by.toFixed(2))} ${gaps.map(([, by]) => by.toFixed(2))}`;
+    if (!found.has(key)) found.set(key, { changes, helps, parts });
+  }
+  return [...found.values()].sort((a, b) => b.helps - a.helps);
 }
 
 // Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon could

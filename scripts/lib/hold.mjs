@@ -32,13 +32,15 @@ export function holdAgain(battle, turns, channel) {
 /**
  * `sofar()` gives the lines the replay has on this turn and those of the battle. How far the HP
  * that a hit or a heal would have left is from what the replay shows goes to `off`, as a share.
- * `other` of what it gives says where an effect was made to choose the other of two stats.
+ * `other` of what it gives says where an effect was made to choose the other of two stats, `at`
+ * has the same amounts by the line of the replay, and `gaps` how much faster the first of two
+ * was that the replay has act in that order.
  */
 export function holdTo(battle, sofar, channel, off) {
-  const naturals = Object.assign(new Map(), { other: new Set() });
+  const naturals = Object.assign(new Map(), { other: new Set(), at: new Map(), gaps: new Map() });
   let raised, compared;
   const sees = channel < 0 ? 'all' : `p${channel}`;
-  let length = -1, last;
+  let length = -1, last, here = 0;
   // The lines still to come, or none once the two have parted.
   const ahead = () => {
     if (length === battle.log.length) return last;
@@ -46,6 +48,7 @@ export function holdTo(battle, sofar, channel, off) {
     const { want, got } = sofar();
     // Showdown still adds to the line of the last move: whom it reached, or that it failed.
     const open = got.findLastIndex(line => line.startsWith('|move|')), bare = line => line.split('|', 4).join('|');
+    here = got.length;
     return last = got.length <= want.length && got.every((line, i) => line === want[i] || i === open && bare(line) === bare(want[i])) ? want.slice(got.length) : [];
   };
   const hpOf = (line) => line?.split('|').find(x => /^\d+(?:\/\d+)?[a-z]?(?: |$)/.test(x))?.split(' ')[0];
@@ -84,6 +87,7 @@ export function holdTo(battle, sofar, channel, off) {
       if (hp === undefined) return damage.call(this, amount, ...rest);
       const own = raised?.at === battle.log.length && raised.mon === this ? raised.value : amount;
       naturals.set(battle.log.length, -Math.max(Math.trunc(own), 1));
+      naturals.at.set(here, own / this.maxhp);
       off?.(Math.abs(Math.max(this.hp - Math.trunc(own), 0) - hp) / this.maxhp);
       if (hp >= this.hp) this.hp = hp + 1;
       return damage.call(this, this.hp - hp, ...rest);
@@ -92,6 +96,7 @@ export function holdTo(battle, sofar, channel, off) {
       const hp = amount > 0 && this.hp && this.hp < this.maxhp ? nearest(this, next('-heal'), Math.min(this.hp + Math.trunc(amount), this.maxhp)) : undefined;
       if (hp === undefined) return heal.call(this, amount, ...rest);
       naturals.set(battle.log.length, Math.trunc(amount));
+      naturals.at.set(here, amount / this.maxhp);
       off?.(Math.abs(Math.min(this.hp + Math.trunc(amount), this.maxhp) - hp) / this.maxhp);
       if (hp <= this.hp) this.hp = Math.max(hp - 1, 1);
       return heal.call(this, hp - this.hp, ...rest);
@@ -147,6 +152,10 @@ export function holdTo(battle, sofar, channel, off) {
       if (group.length < 2 || group[0] !== list.indexOf(x)) continue;
       const keyed = group.map(i => [list[i], keyOf(list[i])]).filter(([, key]) => key < Infinity), at = group.filter(i => keyed.some(([y]) => y === list[i]));
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
+      for (let k = 1; k < keyed.length; k++) {
+        const [one, two] = [keyed[k - 1][0], keyed[k][0]];
+        naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed));
+      }
     }
   };
   battle.speedSort = function (list, comparator) {
