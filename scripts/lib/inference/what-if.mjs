@@ -349,8 +349,8 @@ const asksOf = item => Object.entries(Dex.items.get(item)).filter(([, value]) =>
 /**
  * What each single change of `inputs` would make of the hits, the heals and the Speeds of these turns. One
  * that `parts` prints something else as well. `wrong` has what no spread explains: `{ index, more }` a hit or
- * a heal by its line, `{ pair }` two whose order `from` some line on is not that of their Speeds, `{ whole }` one whose HP
- * does not add up. Those that help one of them come first, before all those that print the least
+ * a heal by its line, `{ pair }` two whose order `from` some line on is not that of their Speeds, `{ lines }` which of them
+ * change an HP that does not add up. Those that help one of them come first, before all those that print the least
  * besides. Of all that do the same (`does`) only one for each way to do it is given.
  */
 export function weighing(again, inputs, wrong) {
@@ -374,7 +374,7 @@ export function weighing(again, inputs, wrong) {
       else if (!parts) return lucky();
       return;
     }
-    const helps = wrong.some(({ index, more, pair, from = 0, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) :
+    const helps = wrong.some(({ index, more, pair, from = 0, lines }) => (lines ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && lines[at]) :
       pair ? gaps.some(([key, by]) => by > 0.004 && parseInt(key, 10) >= from && pair.every(name => `${key}|`.includes(`|${name}|`))) : times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
     // Dice that show are for the lines to find.
     if (parts && (other || changes.some(x => x.field === 'die'))) return;

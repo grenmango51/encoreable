@@ -358,7 +358,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const amiss = ({ unfit, unpaced }) => unfit + unpaced, farOff = patches => amiss(patches) + Math.min(patches.short, 9) / 10;
     const toldBy = patches => amiss(patches) && JSON.stringify([Math.round(patches.short * 5), ...patches.wrong.map(({ whole, ...x }) => (whole ? `${whole.side}:${whole.i}` : x))]);
     const endOf = trial => (trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial));
-    const read = (trial, end) => readHits(trial, slots, turns, channel, end, halves);
+    const read = (trial, end) => readHits(trial, slots, turns, channel, end, halves, visible);
     // Showdown can ask for a nature itself: those under which that turn still prints what it did.
     const tastes = new Map(), told = new Set();
     const taste = async (trial, tasted) => {
@@ -366,7 +366,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const { side, i, s } = slot, set = trial.sets[s][i], key = `${side}${i}|${turn}|${set.item}|${set.ability}`;
         if (slot.pinned || options.sets[s][i].nature || told.has(key)) continue;
         told.add(key);
-        const again = await turnsAgain(trial, turns, turn, turn, channel);
+        const again = await turnsAgain(trial, visible, turn, turn, channel);
         if (!again) continue;
         const names = validator.dex.natures.all().map(nature => nature.name).filter(value => (!tastes.has(slot) || tastes.get(slot).has(value)) && again.play([{ side, i, field: 'nature', value }])?.at >= again.start.at);
         work.probes += 25;
@@ -401,8 +401,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     // which would change those hits or Speeds. The one that leaves the least unexplained in the
     // whole battle goes on. One that prints something as well may do so for a second wrong guess.
     const otherwise = async (trial, hits, patches, end) => {
-      const wholes = patches.wrong.filter(x => x.whole).map(({ whole: { side, i, name } }) => ({ side, name, whole: `${side}:${i}` }));
-      const changing = ({ side, name }) => turns.flatMap((lines, turn) => (lines.some(line => /^\|-(?:heal|damage)\|/.test(line) && identSide(line.split('|')[2]) === side && identName(line.split('|')[2]) === name) ? [turn] : []));
+      const wholes = patches.wrong.filter(x => x.whole).map(x => x.whole);
+      const itsHP = ({ side, name }, line) => { const [, kind, who] = line.split('|'); return /^-(?:heal|damage)$/.test(kind) && identSide(who) === side && identName(who) === name; };
+      const changing = whole => turns.flatMap((lines, turn) => (lines.some(line => itsHP(whole, line)) ? [turn] : []));
       const places = [...new Set([...patches.wrong.filter(x => x.turn >= 0).map(x => x.turn), ...wholes.flatMap(changing)])].filter(turn => turn >= 0 && turn <= end.turn).slice(0, 4);
       const found = [], parting = [], made = [];
       // Weighs what else could be behind these from the turn itself, or from when those they are about came in.
@@ -412,12 +413,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
             .flatMap(hit => [hit.source, hit.target]).filter(Boolean).map(({ side, name }) => `${side}: ${name}`)));
           const first = back ? Math.max(turn - 3, begins, Math.min(...[...names].map(name => cameIn(name, turn)))) : turn;
           if (back && !(first < turn)) continue;
-          const again = await turnsAgain(trial, turns, first, turn, channel), from = turns.slice(first, turn).flat().length;
+          const again = await turnsAgain(trial, visible, first, turn, channel), from = turns.slice(first, turn).flat().length;
           if (!again) continue;
-          const wrong = [...those.map(({ order, ...x }) => (order ? { pair: order, from } : { ...x, index: x.index + from })), ...wholes];
+          const wrong = [...those.map(({ order, ...x }) => (order ? { pair: order, from } : { ...x, index: x.index + from })), ...wholes.map(whole => ({ lines: turns.slice(first, turn + 1).flat().map(line => itsHP(whole, line)) }))];
           const asks = asked => freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, asked, [], false);
-          const about = ({ changes }) => !back || changes.some(({ side, i }) => [...names].some(name => again.whose(name) === `${side}:${i}`));
-          found.push(...weighing(again, asked => asks(asked).filter(about), wrong));
+          const involved = ({ changes }) => !back || changes.some(({ side, i }) => [...names].some(name => again.whose(name) === `${side}:${i}`));
+          found.push(...weighing(again, asked => asks(asked).filter(involved), wrong));
         }
       };
       await weighed();

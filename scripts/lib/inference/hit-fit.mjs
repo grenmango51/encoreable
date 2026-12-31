@@ -106,9 +106,10 @@ function shareOf(token, printed) {
  * the stats of one Pokemon that an effect compared (Download, Protosynthesis), the
  * one it took first. Where the last line shows that it took another, `turned` has that.
  * `paces` holds each two that Showdown put in order by nothing but their Speeds. `halves`
- * keeps how a drain and a recoil are cut to whole numbers, for the next trial.
+ * keeps how a drain and a recoil are cut to whole numbers, for the next trial. In `turns` a
+ * Pokemon in disguise goes by its own name, in `shown` by the one the battle prints.
  */
-export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: firstIndex, through: lastIndex = firstIndex, expected, actual }, halves = {}) {
+export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index: firstIndex, through: lastIndex = firstIndex, expected, actual }, halves = {}, shown = turns) {
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversedDrains = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [], tasted = new Map();
   // Whoever the log shows to act next, and who did instead. Two that switch go by those whose
   // places they take.
@@ -129,7 +130,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (b.turn > lastTurn) break;
       if (hooked) continue;
       hooked = true;
-      if (trial.built.held) naturals = holdAgain(b, turns, channel);
+      if (trial.built.held) naturals = holdAgain(b, shown, channel);
       printed = printedShares(b.p1.pokemon[0]);
       const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
