@@ -156,6 +156,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     }
     return Object.keys(picks).length ? { ...built, said, pins: variants && { ...built.pins, variants } } : { ...built };
   };
+  // A trial whose next play has these dice, thrown on an earlier turn, come out so.
+  const telling = (built, dice) => {
+    const { pins } = built, by = value => Object.fromEntries(dice.map(x => [x.i, value(x)]));
+    return dice.length && pins ? { ...built, pins: { ...pins, turns: { ...pins.turns, ...by(x => x.turn) }, subs: { ...pins.subs, ...by(x => x.face) } } } : built;
+  };
   // The turn on which what ends or fails to end here began.
   const begunAt = d => {
     // One goes on with a move that it began on the last turn it chose it.
@@ -199,6 +204,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const turn = name ? visible.slice(0, d.turn + 1).findIndex(lines => lines.some(line => line.startsWith(`|move|${name}|`))) : -1;
     return turn < 0 ? undefined : turn;
   };
+  // Where there is no preview the first turn can be played again at the earliest.
+  const begins = validator.ruleTable.has('teampreview') ? 0 : 1;
   // The turn on which one whose choice was refused took the moves of another.
   const copiedAt = (d, sets) => {
     const names = d.refused.map(pid => { const set = sets[pid[1] - 1][pid.slice(3)]; return `${pid.slice(0, 2)} ${set.name || set.species}`; });
@@ -242,7 +249,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       found = answer.found;
       work.probes += answer.plays;
     }
-    for (const first of new Set(d.index < 0 ? [] : [leftAt(d) ?? d.turn, spentAt(d), begunAt(d), enteredAt(d)])) {
+    for (const first of new Set(d.index < 0 ? [] : [leftAt(d) ?? d.turn, spentAt(d), begunAt(d), enteredAt(d)].map(turn => turn && Math.max(turn, begins)))) {
       if (found.length || first === undefined) continue;
       const again = await turnsAgain(base, visible, first, d.turn, channel);
       if (again?.start.at !== visible.slice(first, d.turn).flat().length + d.index) continue;
@@ -266,8 +273,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         if (value !== undefined && field !== 'aim') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : patch || { [field]: value });
         if (field === 'nature') keep = slot;
       }
-      const built = choosing(base.built, picks), { pins } = built, by = value => Object.fromEntries(earlier.map(x => [x.i, value(x)]));
-      if (earlier.length && pins) built.pins = { ...pins, turns: { ...pins.turns, ...by(x => x.turn) }, subs: { ...pins.subs, ...by(x => x.to) } };
+      const built = telling(choosing(base.built, picks), earlier);
       const trial = await play(sets, { ...base, built }, earlier.length ? 'prior' : sets === base.sets ? 'walk' : undefined, true);
       return trial && { trial, sets, keep };
     };
@@ -390,7 +396,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         for (const turn of places) {
           const those = patches.wrong.filter(x => x.turn === turn), names = new Set(those.flatMap(x => x.order || hits.hits.filter(hit => hit.key === `${turn}|${x.index}`)
             .flatMap(hit => [hit.source, hit.target]).filter(Boolean).map(({ side, name }) => `${side}: ${name}`)));
-          const first = back ? Math.max(turn - 3, Math.min(...[...names].map(name => cameIn(name, turn)))) : turn;
+          const first = back ? Math.max(turn - 3, begins, Math.min(...[...names].map(name => cameIn(name, turn)))) : turn;
           if (back && !(first < turn)) continue;
           const again = await turnsAgain(trial, turns, first, turn, channel), from = turns.slice(first, turn).flat().length;
           if (!again) continue;
@@ -482,16 +488,28 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const alike = new Map(), nth = x => { const n = alike.get(x.does) || 0; if (x.does) alike.set(x.does, n + 1); return n; }, tried = new Set();
       for (const back of [false, true]) {
         if (back) await weighed(back);
-        for (const { changes, helps, parts, picks, said = [] } of found.splice(0).sort((a, b) => a.parts - b.parts || b.helps - a.helps).filter(x => nth(x) < 3).slice(0, 32)) {
+        for (const { changes, helps, parts, picks, chance, said = [] } of found.splice(0).sort((a, b) => a.parts - b.parts || b.helps - a.helps).filter(x => nth(x) < 3).slice(0, 32)) {
           const key = JSON.stringify(changes);
           if (done() || tried.has(key)) continue;
           tried.add(key);
           let { sets } = trial, again = trial;
+          const dice = changes.filter(x => x.field === 'die');
           for (const { side, i, field, value, choice, patch } of changes) {
+            if (side === undefined) continue;
             const slot = slots.find(x => x.side === side && x.i === i), other = patch || { [field]: value ?? (choice && justChosen(sets[slot.s][i], choice)) };
             if (!patch && other[field] === undefined) continue;
             sets = replace(sets, slot, other);
             again = withEquipment(again, [slot], other);
+          }
+          if (dice.length) {
+            const played = helps && await play(sets, { ...trial, built: telling(trial.built, dice) }, 'prior', true);
+            if (played && !beyond([end.turn, end.index], played.score) && await consider(played, end)) return made;
+            continue;
+          }
+          // It goes on as it did until the die falls right, which is then the next to be asked about.
+          if (chance) {
+            parting.push({ sets, kept: [], chance, likely: farOff(patches) + 0.3 });
+            continue;
           }
           // The next play makes the same choice again.
           const inputLog = again.built.inputLog.slice();
@@ -518,13 +536,13 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           open.sort((a, b) => a.likely - b.likely);
           now = null;
           while (!now && open.length && !done()) {
-            const { sets, trial, from, kept, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
+            const { sets, trial, from, kept, chance, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
             // One that mends this and undoes that can need a second change to go with it.
             if (patches && (seen(patches) || farOff(patches) > farOff(least.patches) - 0.02 && ++astray > 2)) continue;
             const first = trial || await play(sets, from, kept ? undefined : 'align', true), again = kept && first ? await settle(first, kept, end) : first;
             if (!again || kept ? !again || beyond([end.turn, end.index], again.score) : better(from.score, again.score)) continue;
             const read = await reading(again);
-            if (!kept || !seen(read.patches)) now = read;
+            if (!kept || !seen(read.patches) || chance) now = read;
           }
           if (!now) break;
           if (farOff(now.patches) < farOff(least.patches)) least = now;

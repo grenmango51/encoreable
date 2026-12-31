@@ -249,7 +249,12 @@ export function holdTo(battle, sofar, channel, off) {
       // Showdown prints bad poison as poison.
       const nameOf = effect => (effect?.id === 'tox' ? 'psn' : effect?.name);
       const own = x => { const at = first(holderOf(x), nameOf(x.effect)), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
-      place(list, alike, x => { const at = own(x); return at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : Infinity; });
+      // All that its holder has at that point goes together. What shows of it tells where the rest was.
+      const beside = x => {
+        const y = list.find(y => y !== x && holderOf(y) && holderOf(y) === holderOf(x) && alike(x, y) && own(y) < Infinity);
+        return y ? own(y) + Math.sign((x.subOrder || 0) - (y.subOrder || 0)) / 4 : Infinity;
+      };
+      place(list, alike, x => { const at = own(x); return at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : beside(x); });
     }
   };
   return naturals;

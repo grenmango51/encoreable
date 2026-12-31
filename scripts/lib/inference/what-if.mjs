@@ -120,7 +120,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const rosterOf = battle => new Map(battle.sides.flatMap(side => side.pokemon.map(mon => [mon, `${side.id}:${rosterIndexOf(mon)}`])));
   // Whom a name in the lines stands for.
   const names = new Map(), whose = ident => names.get(ident?.replace(/^(p[12])[a-d]?: /, '$1: '));
-  let from = 0, quiet = false, parted = false, held = !trial.built.held;
+  // The turn whose choices are being carried out: a new one can throw a die of its own as it begins.
+  let from = 0, by = 0, quiet = false, parted = false, held = !trial.built.held;
   const start = { at: 0, line: undefined };
   // The state before each action, so that a change can start where it first matters.
   const step = battle => {
@@ -143,6 +144,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     for (const [i, command] of trial.built.inputLog.entries()) {
       const b = stream.battle;
       if (steps.length && !b.ended && b.turn <= last && /^>p[12] /.test(command)) { commands.push(command); given.push(i); }
+      by = b?.turn || 0;
       await stream.write(command);
       const { battle } = stream;
       if (!battle?.p2?.team) continue;
@@ -158,7 +160,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         // Those after the lines parted say nothing about how the right ones went on.
         if (parted) return value;
         if (!thrown.has(key)) thrown.set(key, []);
-        dice.push({ turn: battle.turn, i, key, nth: thrown.get(key).length, value, outcomes, step: steps.length - 1 });
+        dice.push({ turn: battle.turn, by, i, key, nth: thrown.get(key).length, value, outcomes, step: steps.length - 1 });
         thrown.get(key).push(value);
         return value;
       });
@@ -342,12 +344,12 @@ const asksOf = item => Object.entries(Dex.items.get(item)).filter(([, value]) =>
  * besides. Of all that do the same (`does`) only one for each way to do it is given.
  */
 export function weighing(again, inputs, wrong) {
-  const found = new Map(), refused = new Map(), bases = new Map();
+  const found = new Map(), refused = new Map(), bases = new Map(), idle = [];
   // A play that begins later sorts less.
   const baseOf = step => bases.get(step) || bases.set(step, again.play([], step, {}, undefined, true)).get(step);
-  const weigh = ({ changes, step }) => {
-    if (changes.some(x => !x.choice && !['item', 'ability'].includes(x.field))) return;
-    const to = again.play(changes, step, {}, undefined, true);
+  const weigh = ({ changes, step }, other) => {
+    if (changes.some(x => !x.choice && !['item', 'ability', 'die'].includes(x.field))) return;
+    const to = again.play(changes, step, other, undefined, true);
     if (to?.refused && changes.length === 1) refused.set(who(changes[0]), [...refused.get(who(changes[0])) || [], changes[0]]);
     const base = baseOf(step);
     if (!base || base.at < 0 || !to || to.at < 0) return;
@@ -355,15 +357,33 @@ export function weighing(again, inputs, wrong) {
     const times = [...base.amounts].map(([at, amount]) => [at, (to.amounts.get(at) ?? amount) / amount]);
     // Two that more than Speed tells apart now are in order at any.
     const gaps = [...base.gaps].map(([key, gap]) => [key, !to.gaps.has(key) && (!parts || parseInt(key, 10) <= to.at) ? Infinity : (to.gaps.get(key) ?? gap) - gap]);
-    if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) return;
+    if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) {
+      if (!parts && changes.length === 1 && changes[0].field === 'die') idle.push({ changes, step });
+      return;
+    }
     const helps = wrong.some(({ index, more, pair, from = 0, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) :
       pair ? gaps.some(([key, by]) => by > 0.004 && parseInt(key, 10) >= from && pair.every(name => `${key}|`.includes(`|${name}|`))) : times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
+    // Dice that show are for the lines to find.
+    if (parts && (other || changes.some(x => x.field === 'die'))) return;
+    // What it brings can depend on a die that nobody threw before.
+    if (!helps && !other) for (const n of [...to.odd.keys()].filter(n => /\|chance\|/.test(to.odd[n])).slice(0, 3)) if (weigh({ changes, step }, { [n]: 1 })) return;
+    if (other && !helps) return;
     const at = changes.map(({ side, i, field, value }) => `${side}${i}${field} ${field === 'item' ? asksOf(value) : ''}`);
     const does = `${parts} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`, key = `${at} ${does}`;
-    if (!found.has(key)) found.set(key, { changes, helps, parts, said: to.said, picks: to.picks, strays: to.strays, does: changes.map(x => `${who(x)}${x.field}`) + does });
+    if (!found.has(key)) found.set(key, { changes, helps, parts, chance: Boolean(other), said: to.said, picks: to.picks, strays: to.strays, does: changes.map(x => `${who(x)}${x.field}`) + does });
+    return true;
   };
   const singles = inputs(again.asked);
-  singles.forEach(weigh);
+  for (const x of singles) weigh(x);
+  for (const { by: turn, i, key, nth, value, step } of again.dice) {
+    const [, of] = /\|chance\|\d+\|(\d+)/.exec(key) || [], [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
+    const faces = of ? [!value] : to - from <= 10 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value) : [];
+    if (i !== undefined) for (const to of faces) weigh({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: of ? (to ? 0 : of - 1) : to }] });
+  }
+  // A die that does nothing was thrown for what somebody could have held.
+  if (![...found.values()].some(x => x.helps && !x.parts)) for (const die of idle.slice(0, 6)) for (const { changes, step } of singles) {
+    if (changes.length === 1 && changes[0].field === 'item' && changes[0].value) weigh({ changes: [...changes, ...die.changes], step: Math.min(step, die.step) });
+  }
   // Two that stand together can each do nothing without the other (Plus and Minus).
   const abilities = singles.filter(({ changes: [x, y] }) => !y && x.field === 'ability');
   if (![...found.values()].some(x => x.helps)) for (const [k, one] of abilities.entries()) for (const other of abilities.slice(k + 1)) {
@@ -422,7 +442,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const { start, wanted } = again, line = wanted[start.at] ?? '', isAct = line => /^\|(?:move|switch|cant)\|/.test(line), acts = isAct(line) && again.whose(line.split('|')[2]);
   const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) };
   const aboutOf = line => (line?.match(/p[12][a-d]?: [^|]+/g) || []).map(again.whose);
-  const found = [], near = [], sooner = [], met = new Set([start.line]), refused = new Map(), silent = new Map();
+  const found = [], near = [], sooner = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [];
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1];
   // The furthest that a play with these changes gets. A die nobody threw before can also fall another
@@ -470,6 +490,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       const alone = changes.length === 1, more = alone || changes.some(x => x.choice) ? fresh(reads, step) : [];
       const did = [...new Set(more.map(({ pid, event }) => pid + event)), ...to.odd].sort().join(), key = `${who(changes[0])} ${did}`;
       if (did && (alone || changes.some(x => x.choice)) && !silent.has(key)) silent.set(key, { changes, step, more, odd: to.odd });
+      if (!did && alone && changes[0].field === 'die') idle.push({ changes, step });
       return;
     }
     if (seen.has(to.line)) return;
@@ -493,9 +514,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
   // How long something lasts was drawn when it began.
-  const lasting = again.dice.filter(die => die.turn < again.dice.at(-1).turn && die.i !== undefined && typeof die.value === 'number').flatMap(({ turn, i, key, nth, value, step }) => {
+  const lasting = again.dice.filter(die => die.turn < again.dice.at(-1).turn && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, step }) => {
     const [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
-    return to - from > 1 && to - from <= 8 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value).map(face => ({ step, changes: [{ field: 'die', value: key, nth, to: face, i, turn }] })) : [];
+    return to - from > 1 && to - from <= 8 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value).map(face => ({ step, changes: [{ field: 'die', value: key, nth, to: face, i, turn, face }] })) : [];
   }).slice(-24);
   const singles = onlyOrder ? ordering().map(x => ({ ...x, step: 0 })) : [...aims, ...dice, ...lasting, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
   const isLess = ({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value, less = singles.filter(isLess);
@@ -549,6 +570,8 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       }
     },
     () => { for (const a of dice) for (const b of less) together(a, b); },
+    // A die that does nothing was thrown for what somebody could have held.
+    () => { for (const a of idle) for (const b of soon) if (b.changes[0].field === 'item' && b.changes[0].value) together(a, b); },
     () => { for (const x of silent.values()) for (const next of inputs(x.more)) if (isLess(next)) together(x, next); },
     unlock,
     deeper,
