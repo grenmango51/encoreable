@@ -1,7 +1,7 @@
 /**
  * Step 1 - the simulator in the browser.
  *
- * Every recording under `recordings/` is re-simulated twice: in Node, exactly
+ * Every data-only recording under `recordings/` is re-simulated twice: in Node, exactly
  * as `npm run replay` does, and in a page, inside the Worker the extension
  * ships, started the way the extension starts it (fetch, blob, `new Worker`).
  * The two must agree byte for byte - the input log exactly, the debug log
@@ -82,7 +82,7 @@ export async function run({ root, dist, headful, verbose }) {
 
   const server = await serveStatic(dist, { '/check.html': PAGE });
   const chrome = await launchChrome({ headful });
-  let failures = 0;
+  let failures = 0, legacy = 0;
   try {
     const page = await connect(chrome.port);
     await page.send('Page.enable');
@@ -96,6 +96,15 @@ export async function run({ root, dist, headful, verbose }) {
       const name = posix(root, file);
       const data = JSON.parse(fs.readFileSync(file, 'utf8'));
       const recorded = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog || '');
+      // These early local experiments injected a complete JS interceptor.
+      // No distributed build may run scripts supplied by a recording.
+      if (/^>eval /m.test(recorded)) {
+        const refused = await page.evaluate(`__sim('resim', ${JSON.stringify(recorded)}).then(() => false, err => err.message.includes('Invalid battle log'))`);
+        if (!refused) throw new Error('Accepted embedded JavaScript in ' + name);
+        console.log('  [PASS] refused legacy script recording ' + name);
+        legacy++;
+        continue;
+      }
       let node;
       let page_;
       try {
@@ -138,6 +147,6 @@ export async function run({ root, dist, headful, verbose }) {
     await server.close();
   }
 
-  console.log(`\n  ${files.length - failures} of ${files.length} recordings re-simulate identically in the page and in Node`);
+  console.log(`\n  ${files.length - legacy - failures} of ${files.length - legacy} data-only recordings re-simulate identically in the page and in Node`);
   return failures === 0;
 }

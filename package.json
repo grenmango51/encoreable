@@ -8,6 +8,7 @@
     "node": ">=22.18"
   },
   "scripts": {
+    "website": "npm run extension && node scripts/local-website.mjs",
     "start": "node scripts/local-battle.mjs",
     "battle": "node scripts/local-battle.mjs",
     "replay": "node scripts/local-replay.mjs",

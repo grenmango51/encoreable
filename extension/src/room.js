@@ -21,7 +21,7 @@ import { importTeams, installTextEditor } from './text-editor.js';
   let nextCall = 0;
   let workerReady = null;
   let bundleUrl, engine;
-  let workerUrl = null;
+  let workerUrl = typeof ENCOREABLE_SITE !== 'undefined' && ENCOREABLE_SITE ? new URL('/sim-worker.js', location.href).href : null;
   const log = (...a) => console.debug('[encoreable]', ...a);
 
   // ------------------------------------------------------------ storage
@@ -753,7 +753,8 @@ import { importTeams, installTextEditor } from './text-editor.js';
       }
     }
     banner('Loading…');
-    const res = await fetch('https://replay.pokemonshowdown.com/' + encodeURIComponent(id) + '.json', {signal});
+    const sample = typeof ENCOREABLE_SITE !== 'undefined' && ENCOREABLE_SITE && id === 'gen9championsvgc2026regmd-2729029399';
+    const res = await fetch(sample ? '/example.json' : 'https://replay.pokemonshowdown.com/' + encodeURIComponent(id) + '.json', {signal});
     if (!res.ok) throw new Error('Replay unavailable (' + res.status + ')');
     const replay = await res.json();
     const formatid = replay.formatid || replayFormatId(id);
@@ -774,9 +775,9 @@ import { importTeams, installTextEditor } from './text-editor.js';
       signal.addEventListener('abort', stop, {once:true});
       try {
         return await task.run('reconstructReplay', {
-      source:{name:id, log:replay.log, replay:id}, teams, explicitSides:true,
-      infer:teams[0] ? teams[1] ? null : 'p2' : teams[1] ? 'p1' : 'both',
-      threads:Math.min(4,navigator.hardwareConcurrency || 2),
+          source:{name:id, log:replay.log, replay:id}, teams, explicitSides:true,
+          infer:teams[0] ? teams[1] ? null : 'p2' : teams[1] ? 'p1' : 'both',
+          threads:Math.min(4,navigator.hardwareConcurrency || 2),
         });
       } finally {
         signal.removeEventListener('abort', stop);
@@ -913,6 +914,7 @@ import { importTeams, installTextEditor } from './text-editor.js';
   });
 
   window.encoreable = {
+    ...(typeof ENCOREABLE_SITE !== 'undefined' && ENCOREABLE_SITE ? {openLocal:takeRequest} : {}),
     version: 1,
     openBranch,
     editTeams: async n => {

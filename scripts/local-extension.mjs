@@ -186,7 +186,7 @@ export function bundleOptions(files = embeddedFiles()) {
     legalComments: 'none',
     logLevel: 'silent',
     metafile: true,
-    define: { 'process.env.ENCOREABLE_CLOSED_DEBUG': 'false', 'import.meta.url': '"file:///encoreable/"' },
+    define: { ENCOREABLE_SITE:'false', 'process.env.ENCOREABLE_CLOSED_DEBUG': 'false', 'import.meta.url': '"file:///encoreable/"' },
     plugins: [extensionPlugin(files)],
   };
 }

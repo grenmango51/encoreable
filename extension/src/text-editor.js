@@ -1,9 +1,31 @@
 /** Both teams as Showdown export text: the import before a replay is rebuilt,
  * and Edit teams in the formats with EVs. team-editor.js serves the rest. */
+import { evEditor } from './ev-editor.js';
 import { STAT_IDS as STATS } from '../../scripts/lib/inference/knowledge.mjs';
 const LABELS = ['HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe'];
 
 const CSS = `
+.enc-text-dialog:has(.enc-ev:not([hidden])) {width:904px}
+.enc-ev {display:flex;gap:12px;padding:12px;overflow:auto}
+.enc-ev nav {display:flex;flex-direction:column;min-width:148px;margin:0;gap:2px}
+.enc-ev nav button {display:flex;align-items:center;text-align:left;padding:0 4px;line-height:1}
+.enc-ev nav i {width:40px;height:30px;flex:none}
+.enc-ev article {padding:12px;background:white;border:1px solid #bbb;flex:1;min-width:605px}
+.enc-ev-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.enc-ev-chart {margin-top:8px}
+.enc-ev-chart .statform label {margin:0;font-weight:normal}
+.enc-ev-chart .statform * {box-sizing:content-box}
+.enc-ev-chart .statform .evslidercol,.enc-ev-chart .statform input.evslider {width:160px}
+@media(max-width:820px) {
+  .enc-ev {display:block}
+  .enc-ev nav {flex-direction:row;overflow:auto;margin-bottom:8px}
+  .enc-ev nav strong {display:none}
+  .enc-ev nav button {flex:none}
+  .enc-ev article {min-width:280px}
+  .enc-ev .basestatscol,.enc-ev .graphcol {display:none}
+  .enc-ev-chart .statform .evslidercol,.enc-ev-chart .statform input.evslider {width:clamp(60px,100vw - 325px,160px)}
+}
+
 .enc-text-dialog { width:min(1160px,calc(100vw - 48px)); max-height:calc(100vh - 48px); padding:0; border:1px solid #888; border-radius:6px; background:#f5f5f5; color:#222; box-shadow:0 6px 30px #0005; font:13px Verdana,sans-serif; }
 .enc-text-dialog::backdrop { background:#0005; }
 .enc-text-dialog header { padding:14px 18px 10px; border-bottom:1px solid #bbb; background:linear-gradient(#fff,#e8e8e8); }
@@ -21,7 +43,7 @@ const CSS = `
 .enc-import-dialog textarea { height:min(410px,44vh); }
 .enc-text-dialog textarea:focus { outline:2px solid #6c9bd2; outline-offset:0; }
 .enc-text-dialog textarea[readonly] { background:#fafafa; color:#444; white-space:pre-wrap; }
-.enc-text-dialog footer { display:flex; align-items:center; gap:8px; padding:10px 18px; border-top:1px solid #bbb; background:#eee; }
+.enc-text-dialog footer { position:sticky;bottom:0;z-index:2;display:flex; align-items:center; gap:8px; padding:10px 18px; border-top:1px solid #bbb; background:#eee; }
 .enc-text-dialog .enc-team-status { flex:1; white-space:pre-wrap; max-height:100px; overflow:auto; line-height:1.5; }
 .enc-text-dialog .enc-team-error { color:#9b2323; }
 .enc-text-dialog [hidden] { display:none; }
@@ -270,16 +292,16 @@ export function installTextEditor({ call, apply }) {
     dialog.setAttribute('aria-labelledby', 'enc-team-title');
     dialog.innerHTML = `<header><h2 id="enc-team-title">Edit teams · Turn ${model.turn}</h2>
       <p class="enc-team-source"></p><nav aria-label="Team view">
-      <button type="button" class="button" data-view="sets" aria-pressed="true">Sets to test</button>
+      <button type="button" class="button" data-view="stats">Stats</button><button type="button" class="button" data-view="sets">Import / Export</button>
       <button type="button" class="button" data-view="evidence" aria-pressed="false">Replay evidence</button>
       <button type="button" class="button" data-view="pin" aria-pressed="false" hidden>Pin a Pokémon</button>
-      </nav></header><p class="enc-team-help"></p><div class="enc-team-panes">
+      </nav></header><div class="enc-ev"></div><div class="enc-team-panes">
       <section><label for="enc-team-p1"></label><textarea id="enc-team-p1" spellcheck="false" wrap="off"></textarea></section>
       <section><label for="enc-team-p2"></label><textarea id="enc-team-p2" spellcheck="false" wrap="off"></textarea></section>
       </div><section class="enc-pin-panel" hidden></section><footer><span class="enc-team-status" role="status" aria-live="polite"></span>
       <button type="button" class="button" data-action="reset">Reset edits</button>
       <button type="button" class="button" data-action="cancel">Back to battle</button>
-      <button type="button" class="button" data-action="apply"><strong>Apply and resume</strong></button></footer>`;
+      <button type="button" class="button" data-action="apply"><strong>Apply changes</strong></button></footer>`;
     dialog.querySelector('.enc-team-source').textContent = b.source || 'Encoreable analysis';
     const panes = dialog.querySelector('.enc-team-panes');
     const areas = [...panes.querySelectorAll('textarea')];
@@ -289,7 +311,7 @@ export function installTextEditor({ call, apply }) {
     labels.forEach((label, i) => { label.textContent = `${i ? 'Right' : 'Left'} team · ${model.players[i]}`; });
     const saved = drafts.get(b.n);
     let edited = saved?.token === model.token ? saved.teams.slice() : model.teams.slice();
-    let view = initialView === 'pin' && canPin ? 'pin' : 'sets';
+    let view = initialView === 'pin' && canPin ? 'pin' : 'stats';
     let busy = false;
     let applied = false;
     const status = dialog.querySelector('.enc-team-status');
@@ -300,31 +322,34 @@ export function installTextEditor({ call, apply }) {
       drafts.set(b.n, { token: model.token, teams: edited.slice() });
     };
     const render = () => {
-      panes.hidden = view === 'pin';
+      const ev = dialog.querySelector('.enc-ev');
+      if (view === 'stats') {
+        try { evEditor(ev, model, b.inference, edited, remember); }
+        catch (error) {
+          console.error(error);
+          view = 'sets';
+          status.textContent = 'Check the team export.';
+        }
+      }
+      ev.hidden = view !== 'stats';
+      panes.hidden = view === 'pin' || view === 'stats';
       dialog.querySelector('.enc-pin-panel').hidden = view !== 'pin';
       areas.forEach((area, i) => { area.value = (view === 'sets' ? edited : model.evidence)[i]; area.readOnly = view !== 'sets'; area.wrap = view === 'sets' ? 'off' : 'soft'; });
       dialog.querySelectorAll('[data-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
-      dialog.querySelector('.enc-team-help').textContent = view === 'sets'
-        ? (model.training.evs ? 'Edit EVs, IVs and natures in Showdown format. ' : 'EVs are Champions Stat Points. IVs stay at 31. ') +
-          'Apply changes this branch after verifying the visible history. ' +
-          (model.hiddenRoster ? 'Unseen slots are guesses. You can replace their species.' : 'Inferred sets include guesses.')
-        : view === 'pin' ? 'Hold one Pokémon fixed and check what the replay leaves possible for the others.'
-          : 'Ranges include possibilities the replay could not rule out. Some combinations may still be impossible. Testing a set keeps this evidence unchanged.';
-      applyButton.disabled = view !== 'sets' || busy;
-      resetButton.disabled = view !== 'sets' || busy;
+      applyButton.disabled = resetButton.disabled = busy || !['sets','stats'].includes(view);
       status.hidden = applyButton.hidden = resetButton.hidden = view === 'pin';
     };
     dialog.addEventListener('click', async event => {
       const button = event.target.closest('button');
       if (!button || busy) return;
-      if (button.dataset.view) { remember(); view = button.dataset.view; render(); return; }
+      if (button.dataset.view && button.closest('header')) { remember(); view = button.dataset.view; render(); return; }
       if (button.dataset.action === 'reset') { edited = model.teams.slice(); render(); remember(); return; }
       if (button.dataset.action === 'cancel') { dialog.close(); return; }
       if (button.dataset.action !== 'apply') return;
       remember();
       busy = true;
       dialog.setAttribute('aria-busy', 'true');
-      dialog.querySelectorAll('button, textarea').forEach(el => { el.disabled = true; });
+      dialog.querySelectorAll('button, textarea, .enc-ev input, .enc-ev select').forEach(el => { el.disabled = true; });
       status.classList.remove('enc-team-error');
       status.textContent = 'Checking teams and rebuilding the preceding turns…';
       try {
@@ -339,7 +364,7 @@ export function installTextEditor({ call, apply }) {
         status.classList.add('enc-team-error');
         busy = false;
         dialog.removeAttribute('aria-busy');
-        dialog.querySelectorAll('button, textarea').forEach(el => { el.disabled = false; });
+        dialog.querySelectorAll('button, textarea, .enc-ev input, .enc-ev select').forEach(el => { el.disabled = false; });
         render();
       }
     });
@@ -352,7 +377,7 @@ export function installTextEditor({ call, apply }) {
     document.body.append(dialog);
     render();
     dialog.showModal();
-    (view === 'pin' ? dialog.querySelector('[data-pin-pokemon]') : areas[0]).focus();
+    (view === 'pin' ? dialog.querySelector('[data-pin-pokemon]') : view === 'stats' ? dialog.querySelector('.enc-ev button') : areas[0]).focus();
     areas[0].setSelectionRange(0, 0);
     areas.forEach(area => { area.scrollTop = 0; });
   }

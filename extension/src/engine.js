@@ -13,6 +13,7 @@
  * The page (`room.js`) turns what comes back into frames for the client.
  */
 
+import { checkLog } from './analysis-file.js';
 import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
 import { usualSpreads } from '../../scripts/lib/inference/usage.mjs';
@@ -372,6 +373,7 @@ export async function close(key) {
  * for byte.
  */
 export async function resim(inputLog) {
+  checkLog(inputLog);
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   await stream.write(inputLog);

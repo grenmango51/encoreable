@@ -1,0 +1,12 @@
+{
+  "data/text/en.js": "e6c2c40dad866ccdc4e78f6f5179c68bda577ffcf7f1f015ea055cb3d948ee7f",
+  "data/pokedex-mini.js": "f43d3d96714e100dd78ae5d41634c199611a1d5150709e1bfdbe8f728d7ab41b",
+  "data/pokedex-mini-bw.js": "01e9004e632dc77b874c1e4d124fc1f952d8fe878645fa2a9441baddce7caedd",
+  "data/typechart.js": "f85ae1c82f1f9b5ef1e3dbf6f64ffed06882d8e1be4d66fc9117a179c148c0d5",
+  "data/pokedex.js": "70375cd77c78263ee27e8b9d38bdf2c53fb8bd94a1094d1d7c8aa3ca3afd262b",
+  "data/moves.js": "937f8930915ebf938ac28553e0c7e00a74c6b4aaea7516a541d27ce38b497ac3",
+  "data/items.js": "be70caa0d426d1322b126aff59ce931288cafddb0020abf4fa7ad5f613468d58",
+  "data/abilities.js": "d7adc88264b43bb5225c74f783b36f3c806142a65a6506cbb0c5a7c236bf2947",
+  "data/teambuilder-tables.js": "9f0a694502d8d8551610d95b8f0a953a7d0b89e9719ec36b75af26e7e0b7c695",
+  "data/aliases.js": "4b55b2b772a8de3c0a3f5f6db5f21185335beb73b1c6d4ca4e2436d80acab177"
+}

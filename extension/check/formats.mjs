@@ -47,7 +47,12 @@ async function editor(page, n) {
     document.querySelector('.enc-text-dialog')?.open ? { text: true } :
     document.querySelector('.enc-team-dialog')?.open ? { text: false } : null`);
   assert(!text.error, text.error);
-  if (text.text) return { text: true, exports: await page.evaluate(`[...document.querySelectorAll('.enc-team-panes textarea')].map(a => a.value)`) };
+  if (text.text) {
+    assert(await page.evaluate(`document.querySelectorAll('.enc-ev:not([hidden]) input[type=range]').length === 6 &&
+      document.querySelectorAll('.enc-ev input[name^=iv-]').length === 6 &&
+      !!document.querySelector('.enc-ev select[name=nature]')`), 'native EV and IV form');
+    return { text: true, exports: await page.evaluate(`[...document.querySelectorAll('.enc-team-panes textarea')].map(a => a.value)`) };
+  }
   const exports = [];
   for (const side of ['p1', 'p2']) {
     assert(await click(page, `.enc-team-dialog [data-id="${side}:0"]`));

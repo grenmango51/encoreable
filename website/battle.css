@@ -1,0 +1,7 @@
+#mainmenu,#header .userbar,#header .tabbar,#header .maintabbarbottom,.ps-room.lightframe {display:none!important}
+#header {height:40px!important;background:#e9eff5}
+#header .home {position:absolute;top:10px;left:14px;z-index:200;color:#214b77;text-decoration:none;font:bold 15px Verdana,sans-serif}
+#startup {position:fixed;top:45%;left:0;right:0;text-align:center;font:16px system-ui}
+body {background:#f5f6f8!important}
+#header .logo,.battle-log-add,.timerbutton {display:none!important}
+.battle-log {bottom:0!important}

@@ -6,6 +6,15 @@
 import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 import * as store from './store.js';
 
+async function send(request) {
+  if (location.protocol === 'chrome-extension:') return chrome.runtime.sendMessage(request);
+  sessionStorage.setItem('encoreable-open', JSON.stringify(request));
+  location.assign('/battle.html');
+  return {ok:true};
+}
+const demo = document.querySelector('#demo');
+if (demo) demo.onclick = () => send({op:'open', replay:{id:'gen9championsvgc2026regmd-2729029399',resume:true}, turn:1});
+
 const rows = document.getElementById('rows');
 const empty = document.getElementById('empty');
 const status = document.getElementById('status');
@@ -36,7 +45,7 @@ document.getElementById('open-replay').addEventListener('submit', async event =>
   submit.disabled = true;
   say('');
   try {
-    const reply = await chrome.runtime.sendMessage({ op: 'open', replay: { id, resume: true }, turn: 1 });
+    const reply = await send({ op: 'open', replay: { id, resume: true }, turn: 1 });
     if (!reply?.ok) throw new Error(reply?.error || 'Could not open replay.');
     replay.value = '';
   } catch (err) { say(err.message, 'error'); }
@@ -107,13 +116,13 @@ async function render() {
       button('Open', async () => {
         try {
           if (!turn.reportValidity()) return;
-          const reply = await chrome.runtime.sendMessage({ op: 'open', recordingId: r.id, turn: Number(turn.value) || 1 });
+          const reply = await send({ op: 'open', recordingId: r.id, turn: Number(turn.value) || 1 });
           if (!reply || !reply.ok) throw new Error(reply ? reply.error : 'no answer from the extension');
-          say(`Opened ${r.name} at turn ${turn.value} in a new tab.`, 'ok');
+          say('', 'ok');
         } catch (err) { say(err.message, 'error'); }
       }, 'primary'),
       button('Open analysis', async () => {
-        const reply = await chrome.runtime.sendMessage({ op:'open', recordingId:r.id, resume:true });
+        const reply = await send({ op:'open', recordingId:r.id, resume:true });
         if (!reply?.ok) say(reply?.error || 'Could not open analysis', 'error');
       }),
       button('Export', async () => {
@@ -137,7 +146,7 @@ async function render() {
       actions.querySelector('.primary').disabled = true;
     }
     tr.append(
-      cell(r.name, 'name'),
+      cell(r.analysis ? 'Analysis' : r.name, 'name'),
       players,
       cell(r.turns == null ? '-' : String(r.turns), 'num'),
       cell(kind),
@@ -169,5 +178,21 @@ document.getElementById('import').addEventListener('change', async (event) => {
 
 // A replay opened in another tab can add a recording while this page is hidden.
 const refresh = () => render().catch(err => say(err.message, 'error'));
+window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 refresh();
+
+// A local, opt-in report. Do not copy names, private links, teams or files.
+document.querySelector('#report').onclick = async () => {
+  const groups = new Map();
+  for (const row of await store.list()) {
+    if (!row.reconstructed) continue;
+    const format = String(row.format).split('@@@')[0];
+    if (!replayFormat(format)) continue;
+    const entry = groups.get(format) || {format, complete:0, partial:0};
+    entry[row.complete ? 'complete' : 'partial']++;
+    groups.set(format,entry);
+  }
+  if (!groups.size) return say('No rebuilt replays yet.');
+  download('encoreable-summary.json', JSON.stringify([...groups.values()], null, 2));
+};

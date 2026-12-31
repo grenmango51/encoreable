@@ -22,3 +22,6 @@ extension/dist/
 
 # Battle videos are too big for git.
 recordings/video/
+
+website/dist/
+.wrangler/

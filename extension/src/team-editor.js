@@ -143,7 +143,7 @@ export function installTeamEditor({ call, analyst, apply, prepare, textEditor })
   async function open(b, side = 'p1') {
     if (active) return;
     await prepare(b);
-    if (b.panel?.pokemon.some(p => p.training?.evs)) return textEditor.open(b);
+    if (!b.formatid.includes('champions') || b.panel?.pokemon.some(p => p.training?.evs)) return textEditor.open(b);
     const model = await call('draftModel', b.key);
     if (!window.TeambuilderRoom || !window.BattleStatGuesser) throw new Error('Teambuilder is still loading');
     if (active) return;
