@@ -21,6 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
+import { holdAgain } from '../hold.mjs';
 import { ordersShown } from './order-fit.mjs';
 import { explaining, turnsAgain } from './what-if.mjs';
 import { coveredHistory, fitHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
@@ -1104,7 +1105,7 @@ export async function itemWeights(trial, slot, turn, at, items, computed) {
 }
 
 // Plays the trial again up to a turn, with `hook` put in once the battle has its teams.
-async function playedAgain(trial, turn, hook) {
+async function playedAgain(trial, turn, hook, visible, channel) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   let hooked = false;
@@ -1114,6 +1115,7 @@ async function playedAgain(trial, turn, hook) {
       const b = stream.battle;
       if (!b?.p2?.team) continue;
       if (b.turn > turn) break;
+      if (!hooked && trial.built.held) holdAgain(b, visible, channel);
       if (!hooked) hook(b);
       hooked = true;
     }
@@ -1218,7 +1220,7 @@ export async function itemTimes(trial, slot, items, turn, wanted) {
 
 // For each of these slots, how many times larger the hits get with each of these items or
 // abilities: its own hits, and with an ability all those dealt while it was there.
-async function timesOf(trial, asked, turn, wanted, { save, reuse } = {}) {
+async function timesOf(trial, asked, turn, wanted, { save, reuse, visible, channel } = {}) {
   const all = asked.map(() => []);
   const attacked = new Map();
   await playedAgain(trial, turn, (b) => {
@@ -1256,7 +1258,7 @@ async function timesOf(trial, asked, turn, wanted, { save, reuse } = {}) {
       }
       return amount;
     };
-  });
+  }, visible, channel);
   return all;
 }
 
@@ -3264,30 +3266,81 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   // Whether what stopped a trial says which way its stats have to go.
   const readable = trial => Number.isFinite(trial.score[2]) || !trial.built.report.complete &&
     (Boolean(missedHit(trial, difference(trial), turns, slots)) || weighsHP(validator.dex, difference(trial), turns));
+  // What else each could hold or have, by how many times larger it makes each of the hits, for
+  // those no spread explains. `barred` has what a held trial showed to be wrong.
+  const gearFor = async (trial, read, end, barred) => {
+    const gear = new Map(), keys = new Map(read.hits.filter(hit => hit.at !== undefined).map(hit => [`${hit.turn}|${hit.at}`, hit]));
+    const asked = slots.filter(slot => !slot.pinned).flatMap(slot => ['item', 'ability'].map(field => {
+      const set = trial.sets[slot.s][slot.i], had = toID(set[field]);
+      return { slot, field, names: (field === 'item' ? slot.items : slot.abilities).filter(name => toID(name) !== had && !barred.has(`${slot.s}:${slot.i}:${field}:${toID(name)}`)) };
+    })).filter(x => x.names.length);
+    const all = await timesOf(trial, asked, end.turn, null, { visible: turns, channel });
+    for (const [k, { slot, field }] of asked.entries()) {
+      const own = all[k].map(x => [keys.get(`${x.turn}|${x.at}`), x.weights]).filter(([hit]) => hit), alike = new Map();
+      for (const name of asked[k].names) {
+        const by = own.map(([, weights]) => weights.get(name) ?? 1), key = by.map(x => x.toFixed(3)).join();
+        if (alike.has(key) || by.every(x => x === 1) || by.some(x => !(x > 0))) continue;
+        alike.set(key, { own: own.map(([hit]) => hit), patch: { [field]: name }, by: new Map(own.map(([hit], i) => [hit.key, by[i]])) });
+      }
+      if (alike.size) gear.set(slot, [...gear.get(slot) || [], ...alike.values()]);
+    }
+    return gear;
+  };
   // Every hit and order up to where a held trial got, fitted together. What it settled by then
   // says what is behind each of them, so the first trial that is not held starts from here.
   const spreadsOf = async trial => {
-    const model = new Battle({ formatid }), counts = new Map();
+    const model = new Battle({ formatid }), counts = new Map(), barred = new Set();
     const unshown = slot => counts.get(slot) || counts.set(slot, unshownBy(formatid, trial.sets[slot.s][slot.i], shares, slot, turns)).get(slot);
-    hold = false;
+    const amiss = ({ unfit, unpaced }) => unfit + unpaced;
+    const start = trial;
+    let real;
     try {
-      const end = trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial);
-      const read = await readHits(trial, slots, turns, channel, end, halves);
-      const amiss = ({ unfit, unpaced }) => unfit + unpaced;
-      let patches;
-      // The least change first, then with other maxima, then spreads from anywhere.
-      for (const [health, near, seed] of [[false, true, 1], [true, true, 1], [true, false, 1], [true, false, 98], [true, false, 195]]) {
-        const other = fitHits(model, read.hits, trial.sets, { training, health, near, seed, unshown, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
-        if (!patches || amiss(other) < amiss(patches)) patches = other;
-        if (!amiss(patches)) break;
+      for (let round = 0; round < 6 && !done(); round++) {
+        const end = trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial);
+        const read = await readHits(trial, slots, turns, channel, end, halves);
+        // The least change first, then spreads from anywhere.
+        const fit = gear => {
+          let patches;
+          for (const [near, seed] of [[true, 1], [false, 1], [false, 98], [false, 195]]) {
+            const other = fitHits(model, read.hits, trial.sets, { training, health: true, near, seed, gear, unshown, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+              ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
+            if (!patches || amiss(other) < amiss(patches)) patches = other;
+            if (!amiss(patches)) break;
+          }
+          return patches;
+        };
+        let patches = fit();
+        if (amiss(patches)) {
+          const gear = await gearFor(trial, read, end, barred), other = gear.size && fit(gear);
+          if (other && amiss(other) < amiss(patches)) patches = other;
+        }
+        count('held trials solved');
+        const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
+        const { pins, dice } = trial.built, rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
+        const from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
+        let played = rolls && await test(sets, from, 'rolls');
+        if (!played?.built.report.complete) {
+          const other = await test(sets, from, 'speeds');
+          if (!played || other && better(other.score, played.score)) played = other;
+        }
+        const won = played && (!real || better(played.score, real.score));
+        if (won) real = played;
+        if (real?.built.report.complete || done()) break;
+        // Whether what it now holds goes with the lines, and what each hit does at those spreads.
+        hold = true;
+        const again = await test(sets, trial, 'align');
+        hold = false;
+        const worn = patches.filter(({ patch }) => patch.item !== undefined || patch.ability !== undefined);
+        if (worn.length && (!again || better(trial.score, again.score))) {
+          for (const { slot, patch } of worn) for (const field of ['item', 'ability']) if (patch[field] !== undefined) barred.add(`${slot.s}:${slot.i}:${field}:${toID(patch[field])}`);
+          continue;
+        }
+        if (!again || !won && round && !worn.length) break;
+        trial = again;
       }
-      const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
-      count('held trials solved');
-      const { pins, dice } = trial.built, rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
-      const from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
-      return await test(sets, from, 'speeds') || test(trial.sets, trial, 'speeds');
-    } finally { model.destroy(); }
+      hold = false;
+      return real || await test(start.sets, start, 'speeds');
+    } finally { model.destroy(); hold = false; }
   };
   search: while (!best.built.report.complete && !done()) {
     // Other dice took the same teams further. What was tried from the earlier line

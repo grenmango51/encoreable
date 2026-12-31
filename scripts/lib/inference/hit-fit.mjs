@@ -66,6 +66,7 @@ function sharing(line, dex) {
 const MOST_LOWERED = 3;
 const SUBSTITUTE = /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/;
 
+const tookBy = hit => hit.took ?? hit.amount;
 const tokenOf = line => String(line.split('|')[HP_FIELD[line.split('|')[1]]] || '').split(' ')[0];
 const FULL = /^(\d+)\/\1$/;
 
@@ -502,12 +503,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // Something else can have changed what the hit took: a Focus Sash, a cap.
       if (line && (naturals.has(line.at - 1) ? -naturals.get(line.at - 1) === hit.amount : line.now === Math.max(0, hit.hp - hit.amount))) line.hit ??= hit;
       else if (line?.held && hit.amount >= hit.hp) line.hit ??= hit;
+      // What came of the hit went by the HP that a held trial took.
+      if (line?.hit === hit && naturals.has(line.at - 1)) hit.took = hit.hp - line.now;
       // A share of the HP it had is the same share of any other (Super Fang).
       if (line?.hit === hit && !line.held && hit.asked?.size === 1 && hit.asked.has(hit.target)) line.portion = shareStep(hit.hp, -hit.amount);
     }
     for (const line of lines) {
       const { returns, amount } = line.hit || {}, dealt = returns && !line.held && lines.find(x => x.hit === returns);
-      if (dealt) line.back = { dealt, hit: returns, part: amount / returns.amount, sign: -1, step: shareStep(returns.amount, -amount) };
+      if (dealt) line.back = { dealt, hit: returns, part: amount / tookBy(returns), sign: -1, step: shareStep(tookBy(returns), -amount) };
     }
     // Between two hits a Pokemon gains and loses known shares of its maximum, so
     // every HP printed there narrows the one behind all of them.
@@ -591,7 +594,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // Only the trial fainted. The simulator still supplied the
         // full loss before clipping it to the HP left by earlier rolls.
         if (!line.now) line.by = -lethal.get(line.at - 1);
-        line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.by) / dealt.hit.amount, sign: Math.sign(line.by) };
+        line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.by) / tookBy(dealt.hit), sign: Math.sign(line.by) };
       }
       // What Leech Seed takes from one Pokemon is a share of that one's maximum, and
       // the other gains as much. Such a line says how many times the one is the other,
@@ -699,7 +702,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(line.reversed ? 1 : sign));
     for (const { by, healed, shared, left, reversed, now } of lines) {
       if (!now) continue;
-      const hit = (shared || left)?.hit, sign = reversed ? 1 : Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? hit.amount : hit?.hp - left?.now;
+      const hit = (shared || left)?.hit, sign = reversed ? 1 : Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? tookBy(hit) : hit?.hp - left?.now;
       if (!part || healed?.dealt || !(whole > 0)) continue;
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
@@ -713,7 +716,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (shared) {
         const [from, to] = shared.sign > 0 ? [is[0] - was[1], is[1] - was[0]] : [was[0] - is[1], was[1] - is[0]];
         const { dealt } = shared, share = partOf(line, hit, shared.sign > 0), full = shared.sign > 0 ? FULL.test(tokenOf(line.line)) : is[1] === 0;
-        const change = back?.step || raisedStep(line.healed?.raised, hit.amount, line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign));
+        const change = back?.step || raisedStep(line.healed?.raised, tookBy(hit), line.by, share && { share: share[0] / share[1], times: 1 }, cutsOf(line, shared.sign));
         const step = line.part = !dealt && line.cover ? amount => amount < hit.behind ? change(amount) : [] : change;
         const amounts = hit.raw && hit.roll && amountsOf(hit, x => [step(x)].flat().map(Math.abs));
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(line.who), max: line.max, raises, against,
@@ -1014,11 +1017,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       return stats[first] && { slot: read[0].slot, first: stats[first], others: stats.filter((_, i) => i !== first).map(x => ({ ...x, before: stats.indexOf(x) < first })) };
     };
     // What kind of hit a move makes (Tera Blast) is settled before the line it misses.
-    const settled = ({ turn, at, event }) => turn < lastTurn || turn === lastTurn && event === 'ModifyMove' && indexOf(turn, at) < lastIndex;
-    const ranks = [...alone.filter(settled).map(entry => rankOf(entry)).filter(rank => rank.others.length),
-      ...added.filter(({ turn }) => turn < lastTurn).map(entry => sumOf(entry))];
+    const { held } = trial.built, before = ({ turn, at }) => turn < lastTurn || turn === lastTurn && indexOf(turn, at) < lastIndex;
+    const settled = ({ turn, at, event }) => turn < lastTurn || (held || event === 'ModifyMove') && before({ turn, at });
     // The line names the stat itself, or one of the two ways that a choice between two went.
     const named = /(atk|def|spa|spd|spe)(?=\||$)/, line = turns[lastTurn]?.[lastIndex] || '', stat = named.exec(line)?.[1];
+    // What a held trial was made to take is what the replay names, whatever its stats say.
+    const toldAt = ({ turn, at, event }) => held && event !== 'ModifyMove' && [0, 1].map(k => named.exec(turns[turn]?.[indexOf(turn, at) + k] || '')?.[1]).find(Boolean);
+    const namedOf = entry => { const stat = toldAt(entry); return stat && ((stats, top) => (stats.some(x => x.stat === stat) ? stats.findIndex(x => x.stat === stat) : stats.length === 2 ? 1 - top : top)); };
+    const ranks = [...alone.filter(settled).map(entry => rankOf(entry, namedOf(entry))).filter(rank => rank.others.length),
+      ...added.filter(settled).map(entry => sumOf(entry, Boolean(naturals.other?.has(entry.at))))];
     const chosen = ({ turn, at }) => turn === lastTurn && lastIndex - indexOf(turn, at) >= 0 && lastIndex - indexOf(turn, at) <= 1;
     const choice = stat && alone.findLast(chosen), summed = stat && !choice && added.findLast(chosen);
     const turned = summed ? sumOf(summed, true) : choice && rankOf(choice, (stats, top) => (stats.some(x => x.stat === stat) ? stats.findIndex(x => x.stat === stat) : stats.length === 2 ? 1 - top : -1));

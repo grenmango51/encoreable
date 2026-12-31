@@ -32,10 +32,11 @@ export function holdAgain(battle, turns, channel) {
 /**
  * `sofar()` gives the lines the replay has on this turn and those of the battle. How far the HP
  * that a hit or a heal would have left is from what the replay shows goes to `off`, as a share.
+ * `other` of what it gives says where an effect was made to choose the other of two stats.
  */
 export function holdTo(battle, sofar, channel, off) {
-  const naturals = new Map();
-  let raised;
+  const naturals = Object.assign(new Map(), { other: new Set() });
+  let raised, compared;
   const sees = channel < 0 ? 'all' : `p${channel}`;
   let length = -1, last;
   // The lines still to come, or none once the two have parted.
@@ -69,7 +70,8 @@ export function holdTo(battle, sofar, channel, off) {
   };
   const told = new Map();
   for (const mon of battle.sides.flatMap(side => side.pokemon)) {
-    const { damage, heal, sethp, getBestStat, getHealth } = mon;
+    const { damage, heal, sethp, getBestStat, getHealth, getStat } = mon;
+    mon.getStat = function (...args) { compared = battle.log.length; return getStat.apply(this, args); };
     mon.getHealth = () => {
       const health = getHealth(), { hp, text } = told.get(mon) || {};
       if (hp !== mon.hp) return health;
@@ -97,13 +99,23 @@ export function holdTo(battle, sofar, channel, off) {
     // Which of its stats is the best goes by the spread, and the line about it says so.
     mon.getBestStat = function (...rest) {
       const line = ahead().find(line => new RegExp(`^\\|-(?:start|boost)\\|${this.side.id}[a-d]: `).test(line) && line.split('|')[2] === `${this}`);
-      return /(?:protosynthesis|quarkdrive|\|)(atk|def|spa|spd|spe)(?:\||$)/.exec(line)?.[1] || getBestStat.call(this, ...rest);
+      const own = getBestStat.call(this, ...rest);
+      return /(?:protosynthesis|quarkdrive|\|)(atk|def|spa|spd|spe)(?:\||$)/.exec(line)?.[1] || own;
     };
     mon.sethp = function (to) {
       return sethp.call(this, this.hp && nearest(this, next('-sethp', 2), to) || to);
     };
   }
-  const { runEvent, speedSort } = battle, { switchIn } = battle.actions;
+  const { runEvent, speedSort, boost } = battle, { switchIn } = battle.actions;
+  // What an effect raises after it compared stats (Download) goes by the spreads of those it read.
+  battle.boost = function (boosts, target = this.event?.target, ...rest) {
+    const [[stat, by], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead()[0]?.split('|') || [];
+    if (compared === this.log.length && !more.length && kind === (by > 0 ? '-boost' : '-unboost') && who === `${target}` && other !== stat && Number(times) === Math.abs(by)) {
+      naturals.other.add(this.log.length);
+      boosts = { [other]: by };
+    }
+    return boost.call(this, boosts, target, ...rest);
+  };
   battle.runEvent = function (event, target, source, effect, value, ...rest) {
     // Something can keep it up at 1 HP only where a hit is as much as it has left.
     if (event === 'Damage' && value > 0 && target?.hp) {
