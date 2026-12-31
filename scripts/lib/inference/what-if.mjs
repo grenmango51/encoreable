@@ -73,6 +73,9 @@ const swapped = (battle, mon, field, value) => {
     const slots = baseMoveSlots.map(slot => mon.baseMoveSlots.find(old => old.id === slot.id) || slot);
     if (!mon.transformed) mon.moveSlots = slots.slice();
     mon.baseMoveSlots = slots;
+  } else if (field === 'type') {
+    if (!mon.transformed) mon.hpType = value;
+    mon.baseHpType = value;
   } else {
     mon.set = { ...mon.set, [field]: value };
     if (field === 'happiness') mon.happiness = value;
@@ -81,16 +84,16 @@ const swapped = (battle, mon, field, value) => {
 };
 
 // What Showdown reads of each Pokemon's hidden set goes to `ask`: the events it looks for among its
-// ability and its item, those it asks for by name, and its moves, nature and happiness.
+// ability and its item, those it asks for by name, and its moves, nature, happiness and the type its IVs give.
 function overReads(battle, places, ask) {
   const lookups = installClosedLookups(battle, ask);
   for (const mon of places.keys()) {
     const pid = places.get(mon), { getNature } = mon;
     lookups.hookMon(mon, pid);
-    for (const field of ['moveSlots', 'happiness']) {
+    for (const field of ['moveSlots', 'happiness', 'hpType']) {
       let value = mon[field];
       Object.defineProperty(mon, field, { configurable: true, enumerable: true, set(v) { value = v; },
-        get() { if (field === 'happiness' || battle.event?.id) ask(pid, `#${field}`); return value; } });
+        get() { if (field !== 'moveSlots' || battle.event?.id) ask(pid, `#${field}`); return value; } });
     }
     mon.getNature = function () { ask(pid, '#nature'); return getNature.call(this); };
   }
@@ -376,7 +379,7 @@ function distinct(found) {
   });
 }
 
-const who = x => `${x.side}:${x.i}`, same = (a, b) => a.length === b.length && a.every((x, k) => who(x) === who(b[k]) && x.field === b[k].field && String(x.value) === String(b[k].value) && x.choice === b[k].choice), clash = (a, b) => a.some(x => b.some(y => who(x) === who(y) && x.field === y.field));
+const who = x => (x.side === undefined ? `${x.value}|${x.nth}` : `${x.side}:${x.i}`), same = (a, b) => a.length === b.length && a.every((x, k) => who(x) === who(b[k]) && x.field === b[k].field && String(x.value) === String(b[k].value) && x.choice === b[k].choice), clash = (a, b) => a.some(x => b.some(y => who(x) === who(y) && x.field === y.field));
 
 /** The changes with which Showdown offers the choices it refused, one alone or two together. */
 export function offering(again, inputs, wants) {
@@ -459,8 +462,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       if (key && (alone || changes.some(x => x.choice)) && !silent.has(key)) silent.set(key, { changes, step, more, odd: to.odd });
       return;
     }
-    // The trial already had a die fall every way that shows.
-    if (seen.has(to.line) || changes[0].field === 'die' && !lasts && changes.length === 1) return;
+    if (seen.has(to.line)) return;
     seen.add(to.line);
     // One that gives itself away there explains nothing, unless somebody else was first with the like.
     if (!changes.some(({ field, value, choice }) => field !== 'die' && [value, choice].some(name => name && typeof name === 'string' && to.line?.includes(name)))) return { changes, step, reads, about: aboutOf(to.line) };
@@ -485,7 +487,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   }).slice(-24);
   const singles = onlyOrder ? ordering().map(x => ({ ...x, step: 0 })) : [...aims, ...dice, ...lasting, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
   const isLess = ({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value, less = singles.filter(isLess);
-  let front = soon.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
+  // The trial already had each die fall every way that shows, so one alone comes last.
+  const isDie = ({ changes: [x, y] }) => !y && x.field === 'die';
+  let front = soon.map(({ step, changes }) => ask(changes, step)).filter(Boolean).sort((a, b) => isDie(a) - isDie(b));
   // A choice can be refused for what its user holds, and with one choice free another can show that it was not.
   const freed = new Set(), unlocked = [], unlock = () => {
     for (const [key, { bys: [by, ...bys], base, reads }] of [...refused].filter(([key]) => !freed.has(key)).slice(0, wide)) {
@@ -513,7 +517,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       const last = front.slice(0, wide);
       front = [];
       const isOpen = ({ changes: [x] }) => !x.choice || !unlocked.some(({ changes }) => who(changes[0]) === who(x));
-      for (const nexts of [x => [...unlocked, ...soon.filter(isOpen)].filter(({ changes }) => x.about.includes(who(changes[0]))), x => [...inputs(x.reads).filter(next => !next.late), ...less]]) {
+      for (const nexts of [x => [...unlocked, ...soon.filter(isOpen)].filter(({ changes: [y] }) => y.side === undefined || x.about.includes(who(y))), x => [...inputs(x.reads).filter(next => !next.late), ...less]]) {
         if (found.length) return;
         front.push(...last.flatMap(x => nexts(x).map(next => together(x, next)).filter(Boolean)));
         if (!found.length) unlock();

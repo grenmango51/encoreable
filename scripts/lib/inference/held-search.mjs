@@ -127,6 +127,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         for (const nature of dex.natures.all().filter(n => n.name !== set.nature).sort((a, b) => near(b) - near(a))) offer('nature', asked.get('#nature') ?? Infinity, nature.name);
       }
       offer('happiness', asked.get('#happiness') ?? Infinity, 255 - (set.happiness ?? 255));
+      for (const patch of asked.has('#hpType') ? typed(slot, base, d) : []) {
+        const value = patch.hpType ?? dex.moves.get(patch.moves.find(name => !set.moves.includes(name))).type;
+        free.push({ step: asked.get('#hpType'), changes: [{ side, i, field: 'type', value, patch }] });
+      }
     }
     // The guesses of several can stand in the way together.
     if (bare.length > 1 && !held.some(x => x.endsWith(':moves'))) free.push({ step: Math.min(...bare.map(x => x.step)), changes: bare.flatMap(x => x.changes) });
@@ -244,10 +248,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const earlier = changes.filter(x => x.field === 'die' && x.turn < d.turn);
       if (done() || !earlier.length && changes.every(x => x.side === undefined || x.field === 'aim')) return;
       let sets = base.sets, keep;
-      for (const { side, i, field, value: other, choice } of changes) {
+      for (const { side, i, field, value: other, choice, patch } of changes) {
         if (side === undefined) continue;
         const slot = slots.find(x => x.side === side && x.i === i), value = other ?? (choice && justChosen(sets[slot.s][i], choice));
-        if (value !== undefined && field !== 'aim') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : { [field]: value });
+        if (value !== undefined && field !== 'aim') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : patch || { [field]: value });
         if (field === 'nature') keep = slot;
       }
       const built = choosing(base.built, picks), { pins } = built, by = value => Object.fromEntries(earlier.map(x => [x.i, value(x)]));
@@ -351,6 +355,15 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       }
       return patches;
     };
+    // The IVs behind the power of these hits, each as they are or the other way round where the type goes by neither.
+    const powers = (hits, set) => {
+      const ivs = Object.fromEntries(STAT_IDS.map(stat => [stat, set.ivs?.[stat] ?? training.ivCap])), powerOf = ivs => validator.dex.getHiddenPower(ivs), now = powerOf(ivs), ways = new Map();
+      for (let mask = 1; mask < 64; mask++) {
+        const other = Object.fromEntries(STAT_IDS.map((stat, k) => [stat, mask >> k & 1 ? ivs[stat] ^ 2 : ivs[stat]])), { type, power } = powerOf(other);
+        if (type === now.type && power !== now.power && !ways.has(power)) ways.set(power, other);
+      }
+      return [...ways].map(([power, ivs]) => ({ patch: { ivs }, by: new Map(hits.map(hit => [hit.key, power / now.power])) }));
+    };
     // Where no spreads explain it all, one hidden thing more is other than guessed. Showdown says
     // which would change those hits or Speeds. The one that leaves the least unexplained in the
     // whole battle goes on. One that prints something as well may do so for a second wrong guess.
@@ -389,15 +402,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         }
         // What only shows in how hard some hits were goes to the fit, with how much harder it makes them.
         const mine = hits.hits.filter(hit => hit.source === slot), tuned = mine.filter(hit => hit.tuned), powered = mine.filter(hit => hit.powered), behind = [];
-        // The IVs behind a power, each as they are or the other way round where the type goes by neither.
-        if (training.evs && tuned.length) {
-          const ivs = Object.fromEntries(STAT_IDS.map(stat => [stat, own.ivs?.[stat] ?? training.ivCap])), powerOf = ivs => dex.getHiddenPower(ivs), now = powerOf(ivs), ways = new Map();
-          for (let mask = 1; mask < 64; mask++) {
-            const other = Object.fromEntries(STAT_IDS.map((stat, k) => [stat, mask >> k & 1 ? ivs[stat] ^ 2 : ivs[stat]])), { type, power } = powerOf(other);
-            if (type === now.type && power !== now.power && !ways.has(power)) ways.set(power, other);
-          }
-          behind.push(['ivs', [...ways].map(([power, ivs]) => ({ patch: { ivs }, by: new Map(tuned.map(hit => [hit.key, power / now.power])) }))]);
-        }
+        if (training.evs && tuned.length) behind.push(['ivs', powers(tuned, own)]);
         // The move that a crystal powered. The same crystal then goes to that move.
         const goingTo = move => trial.built.inputLog.flatMap((line, k) => { const other = line.startsWith(`>${side} `) && line.replace(/move \S+ zmove/, `move ${toID(move)} zmove`); return other && other !== line ? [[k, other]] : []; });
         for (const { powered: { name, category, basePower } } of new Map(powered.map(hit => [hit.powered.name, hit])).values()) {
@@ -435,8 +440,19 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           [0, 1, 2, 3].map(k => ({ evs: invested(set, stat, training.evs ? 84 * k : Math.round(training.cap * k / 3)), ...!k && training.evs && { ivs: { ...set.ivs, [stat]: training.ivsOf(set, stat)[0] } } }));
         for (const patch of ways) found.push({ changes: [{ side, i, field: 'evs', value: patch.evs, patch }], helps: 1, parts: false });
       }
-      const consider = async (trial, end) => {
-        const other = await read(trial, end), patches = fit(other, trial.sets, [[true, 1]]);
+      // Another type comes with IVs that give it another power.
+      const consider = async (trial, end, typed) => {
+        let other = await read(trial, end), patches = fit(other, trial.sets, [[true, 1]]);
+        const tuned = typed && amiss(patches) ? other.hits.filter(hit => hit.tuned && hit.source === typed) : [];
+        if (tuned.length) {
+          const { s, i } = typed, set = trial.sets[s][i], gear = powers(tuned, training.settled?.(set) ?? set);
+          const best = fit(other, trial.sets, [[true, 1], [false, 1]], new Map([[typed, gear]])).find(x => x.slot === typed)?.worn;
+          if (best) {
+            trial = { sets: replace(trial.sets, typed, best.patch), built: { ...trial.built, inputLog: withEquipment(trial, [typed], best.patch).built.inputLog } };
+            other = await read(trial, end);
+            patches = fit(other, trial.sets, [[true, 1]]);
+          }
+        }
         made.push({ sets: trial.sets, patches, trial: trial.score && trial, likely: farOff(patches) });
         return !amiss(patches);
       };
@@ -463,7 +479,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
             // It hides what comes after it, so a second change has to go with it.
             if (helps && parting.length < 6) parting.push({ sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: farOff(patches) + 0.5 });
-          } else if (await consider(again, end)) return made;
+          } else if (await consider(again, end, training.evs && changes.some(x => x.patch?.moves || x.patch?.hpType) && slots.find(x => x.side === changes[0].side && x.i === changes[0].i))) return made;
         }
       }
       return [...made, ...parting];
