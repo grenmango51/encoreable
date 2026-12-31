@@ -2867,6 +2867,11 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     divIdx++;
     expected = base.visLines[divIdx];
     actual = next;
+  } else if (!reordered && divRawAt <= actedAt) {
+    // Removing the old effect can change an earlier line. Our proof
+    // starts at the new effect's first action and would miss equipment
+    // Showdown checked before then that could restore that line.
+    return { ...baseInfo, contradicted: false, why: 'before-act' };
   }
   if (pastHp) {
     const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
