@@ -2045,6 +2045,22 @@ function heldEnd(battle, set, stat, most, natures, training, free) {
 
 const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
 
+// If the donor had itself gained HP, its maximum may have been
+// fitted to an earlier transfer. Another recipient of that transfer
+// can need a different item for both amounts to fit.
+export function otherRecipients(history, end) {
+  const others = new Map(), donors = new Set([end.gift.who]);
+  for (const line of history) {
+    if (line.who === end.gift.who && line.transfer && !line.delayed) donors.add(line.gift.who);
+  }
+  for (const line of history) {
+    const { slot } = line;
+    if (line.kind === '-heal' && slot && slot !== end.slot && slot !== end.gift.slot &&
+        donors.has(donorOf(line)?.who)) others.set(slot, line.turn);
+  }
+  return others;
+}
+
 // A hit with neither a roll nor stat inputs can point straight at
 // the target's maximum. Leave copies of another holder's HP linked.
 function fixedDamage(line, hits) {
@@ -5900,7 +5916,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       if (await tryLater()) return true;
       if (!component) return false;
-      const { history, end } = component, others = new Map(), guessed = new Set();
+      const { history, end } = component, guessed = new Set();
       // Earlier gains in the same component may have fitted only with
       // an assumed healing item. Remove it and read the complete chain
       // again. The donor can also have received HP from somebody else.
@@ -5913,7 +5929,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const source = donorOf(line), { slot } = line;
         if (!source || line.kind !== '-heal' || !slot || slot === end.slot) continue;
         if (guessedHeal(slot, best.sets)) guessed.add(slot);
-        if (source.who === end.gift?.who) others.set(slot, line.turn);
       }
       if (donorOf(end) && guessed.size && !done() && await refitHeld([...guessed], '')) return true;
       // The first disagreement can be a later residual on either end
@@ -5927,7 +5942,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (further() || done()) return true;
       }
       if (!end.transfer || !(parseInt(got[3]) > parseInt(want[3]))) return false;
-      for (const [slot, turn] of others) if (await tryMoreHealing(slot, turn)) return true;
+      for (const [slot, turn] of otherRecipients(history, end)) if (await tryMoreHealing(slot, turn)) return true;
       return false;
     };
     const tryMoreHealing = async (slot, turn, through) => {
