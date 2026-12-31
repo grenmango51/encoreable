@@ -22,7 +22,7 @@ export default async ({ played, searchReplay }) => {
     game.sets[1][1].evs.hp = 188;
     game.sets[1][1].ivs.hp = 15;
     clearCensus();
-    const { built, work } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 6, pause: true });
+    const { built, work } = await searchReplay({ ...game, known: [false, false] }, { opening: 6 });
     assert(built.report.complete, JSON.stringify([built.report.diffs[0], work]));
     assert.equal(takeCensus().counts['hit fit annealing steps'] || 0, 0);
   }

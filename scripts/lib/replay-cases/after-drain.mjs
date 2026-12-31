@@ -13,7 +13,7 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['team 12', 'team 12'], [['move 1', 'move 1'], ['switch 2', 'switch 2'], ['move 1', 'move 4'],
     ['move 2', 'move 2'], ['move 3', 'move 3']], 0, '1,2,3,6');
   assert(game.observed.includes('|-damage|p1a: Gyarados|38/100'));
-  const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, null,
-    { opening: 30, pause: true });
+  const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] },
+    { opening: 30 });
   assert(built.report.complete, JSON.stringify([built.report.diffs[0], work]));
 };

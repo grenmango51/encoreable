@@ -10,7 +10,7 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['move 1', 'move 1'], [], 0);
   const sets = readOff(game);
   Object.assign(sets[0][0], { moves: ['Hidden Power Flying'], evs: { hp: 192 } });
-  const start = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 1 });
   const { built, work } = start.more ? await start.more(() => true) : start;
   assert(built.report.complete && work.rebuilds <= 160, `${work.rebuilds} trials`);
 };

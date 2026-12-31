@@ -15,7 +15,7 @@ export default async ({ played, readOff, searchReplay }) => {
   Object.assign(sets[0][0], { nature: 'Gentle', evs: { hp: 96, def: 88, spd: 252 } });
   Object.assign(sets[1][0], { nature: 'Naughty', evs: { atk: 252 }, moves: ['Shadow Claw', 'Shadow Ball'] });
   Object.assign(sets[1][1], { nature: 'Timid', ivs: { atk: 0 }, moves: ['Knock Off', 'Toxic'] });
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 5, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 5 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(built.inputLog.includes('>p2 move shadowball zmove'));
 };

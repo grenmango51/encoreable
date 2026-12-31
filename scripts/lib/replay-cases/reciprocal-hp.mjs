@@ -13,7 +13,7 @@ export default async ({ played, readOff, searchReplay }) => {
         { species: 'Serperior', ability: 'Contrary', moves: ['Substitute', 'Leech Seed'], nature: 'Timid', item: 'Leftovers', evs: { hp: recipient, spe: 252 } }],
     ], ['team 12', 'team 12'], [['move 1', 'switch 2'], ['switch 2', ''], ['move 1', 'move 1'],
       ['move 2', 'move 2'], ['move 2', 'move 1'], ['move 2', 'move 1']], 0, '1,2,3,' + seed);
-    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, null, { opening: 45, pause: true });
+    const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, { opening: 45 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
     assert(work.rebuilds <= 45);
   }

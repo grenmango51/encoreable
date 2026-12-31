@@ -24,6 +24,6 @@ export default async ({ played, searchReplay }) => {
   const short = play(3);
   for (const set of short.sets.flat()) set.level = 100;
   short.sets[1][0].evs.hp = 0;
-  const { built } = await searchReplay({ ...short, known: [true, false] }, null, { opening: 8, pause: true });
+  const { built } = await searchReplay({ ...short, known: [true, false] }, { opening: 8 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

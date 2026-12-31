@@ -20,8 +20,6 @@ import { installClosedLookups, rosterIndexOf } from './equipment.mjs';
 const { Battle, BattleStream, Dex } = createRequire(import.meta.url)('pokemon-showdown');
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
-const shareLeft = line => { const [, hp, most] = /(\d+)\/(\d+)/.exec(line) || []; return most ? hp / most : 0; };
-
 // With how much HP it comes back is no matter of its spread, but for what `holdTo` already allows.
 const agrees = (want, got) => want === got || !/^\|(?:switch|drag)\|/.test(want) && sameButHp(want, got);
 
@@ -192,8 +190,6 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const lately = turns[last] || [];
   const open = [...Map.groupBy(after.slice(0, after.findIndex(line => /^\|(?:switch|drag|cant)\|/.test(line)) >>> 0).filter(line => line.startsWith('|move|') && !line.includes('[from]')), line => line.split('|')[2])]
     .map(([ident, [line]]) => [whose(ident), Dex.toID(line.split('|')[3])]);
-  const acted = new Set(wanted.slice(wanted.findLastIndex((line, k) => k < start.at && line.startsWith('|turn|')) + 1, start.at)
-    .filter(line => /^\|(?:move|cant)\|/.test(line)).map(line => whose(line.split('|')[2])));
   const reopen = ({ state }) => {
     const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
       pokemon: side.pokemon.map(mon => ({ ...mon, set: { ...mon.set, moves: mon.set.moves.slice() } })) })) });

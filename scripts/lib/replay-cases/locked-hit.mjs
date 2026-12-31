@@ -11,6 +11,6 @@ export default async ({ played, searchReplay }) => {
   assert(game.observed.includes('|move|p2a: Dragonite|Struggle|p1a: Overqwil'));
   for (const set of game.sets.flat()) set.level = 100;
   Object.assign(game.sets[1][0], { item: 'Choice Band', boxes: { item: 'assumed' } });
-  const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 8, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 8 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

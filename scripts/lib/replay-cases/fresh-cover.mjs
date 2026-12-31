@@ -11,7 +11,7 @@ export default async ({ played, searchReplay }) => {
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.hp = 252;
   clearCensus();
-  const start = await searchReplay({ ...game, known: [true, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, known: [true, false] }, { opening: 1 });
   const diff = start.built.report.diffs[0];
   assert.match(diff.expected, /94\/100.*Recoil/);
   assert.match(diff.actual, /93\/100.*Recoil/);

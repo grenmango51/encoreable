@@ -14,6 +14,6 @@ export default async ({ played, searchReplay }) => {
   assert(game.observed.includes('|-end|p2a: Corviknight|Substitute'));
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[0][0].evs.spe = 252;
-  const { built } = await searchReplay({ ...game, known: [false, true] }, null, { opening: 12, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, true] }, { opening: 12 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

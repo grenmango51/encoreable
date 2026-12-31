@@ -18,8 +18,8 @@ export default async ({ played, searchReplay }) => {
   const sets = structuredClone(game.sets);
   for (const set of sets[0]) set.level = 100;
   sets[0][1].item = '';
-  const trial = await searchReplay({ ...game, sets, known: [false, false], budgetScale: 0.03 }, null, { pause: true });
+  const trial = await searchReplay({ ...game, sets, known: [false, false], budgetScale: 0.03 }, { opening: true });
   assert(trial.built.report.complete || trial.built.report.diffs[0].turn >= 3);
-  const control = await searchReplay({ ...game, known: [false, false] }, null, { pause: true });
+  const control = await searchReplay({ ...game, known: [false, false] }, { opening: true });
   assert(control.built.report.complete);
 };

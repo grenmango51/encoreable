@@ -13,7 +13,7 @@ export default async ({ played, searchReplay }) => {
     game.sets[1][0].evs.hp = 252;
     const pin = { id: 'p1:0', evs: game.sets[0][0].evs };
     clearCensus();
-    const trial = await searchReplay({ ...game, pin, known: [false, false] }, null, { opening: 1 });
+    const trial = await searchReplay({ ...game, pin, known: [false, false] }, { opening: 1 });
     assert.match(trial.built.report.diffs[0].expected, /Staraptor.*\[from\] Recoil/);
     const { built, work } = await trial.more(() => true);
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));

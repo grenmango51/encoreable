@@ -14,6 +14,6 @@ export default async ({ played, searchReplay }) => {
   for (const set of game.sets.flat()) set.level = 100;
   Object.assign(game.sets[0][0], { ivs: { hp: 31 }, evs: { spd: 112 } });
   game.sets[1][0].evs = { hp: 120, spa: 168 };
-  const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 22, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 22 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

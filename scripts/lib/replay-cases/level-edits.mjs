@@ -11,7 +11,6 @@ export default async ({ played, readOff, searchReplay }) => {
   const sets = readOff(game);
   sets[0][0].nature = 'Adamant';
   sets[1] = game.sets[1];
-  const { built } = await searchReplay({ ...game, battleDate: '2026-12-19', sets, known: [false, true] },
-    null, { pause: true, opening: 5 });
+  const { built } = await searchReplay({ ...game, battleDate: '2026-12-19', sets, known: [false, true] }, { opening: 5 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -28,7 +28,7 @@ export default async ({ played, searchReplay }) => {
     Array(2).fill('move ' + (i < 30 ? 1 : i < 52 ? 2 : 3))), ['move 1', 'move 4']], 0);
   long.sets[0][0].item = '';
   clearCensus();
-  const first = await searchReplay({ ...options, ...long }, null, { pause: true });
+  const first = await searchReplay({ ...options, ...long }, { opening: true });
   const again = await first.more(() => true);
   assert(again.built.rawLog.length + again.built.dice.length > 1024);
   assert.equal(again.built.report.diffs[0].turn, 60);

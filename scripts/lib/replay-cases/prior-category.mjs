@@ -13,7 +13,6 @@ export default async ({ played, readOff, searchReplay }) => {
     { species: 'Furret', gender: 'M', ability: 'Run Away', moves: ['Protect'] }],
   ], ['team 1', 'team 123'], [['move 1', 'move 1'], ['move 1', 'move 2 terastallize'],
     ['pass', 'switch 2'], ['move 2', 'move 1'], ['move 2', 'move 1']], 0, '1,2,3,6');
-  const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] },
-    null, { opening: 20, pause: true });
+  const { built, work } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, { opening: 20 });
   assert(built.report.complete, JSON.stringify([built.report.diffs[0], work]));
 };

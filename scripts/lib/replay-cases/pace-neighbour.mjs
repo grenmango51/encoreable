@@ -17,6 +17,6 @@ export default async ({ played, bench, readOff, searchReplay }) => {
   for (const [s, team] of sets.entries()) for (const [i, set] of team.entries()) Object.assign(set, game.sets[s][i]);
   sets[1][1].item = '';
   Object.assign(sets[0][2], { nature: 'Jolly', evs: { spe: 32 } });
-  const result = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 30, pause: true });
+  const result = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 30 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs));
 };

@@ -193,7 +193,7 @@ export async function screenGame(game, format, maxTrials) {
     phase = 'sets';
     const inputs = enter(source, null, channelOf(source.lines));
     phase = 'search';
-    const trial = await searchReplay({ ...inputs, maxTrials }, null, { priorityPools: !expandedFormat(inputs.formatid) });
+    const trial = await searchReplay({ ...inputs, maxTrials }, { priorityPools: !expandedFormat(inputs.formatid) });
     if (!trial) {
       out.result = 'NO_START';
     } else {

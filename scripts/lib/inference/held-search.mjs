@@ -243,7 +243,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
    */
   const forward = async (base, kept = [], goal = base.score, depth = 0, aside) => {
     // The replay can stop short of what the trial prints.
-    const { expected = '', actual = '', ...at } = difference(base), d = { ...at, expected, actual }, { dex } = validator;
+    const { expected = '', actual = '', ...at } = difference(base), d = { ...at, expected, actual };
     let far = base;
     const passed = trial => {
       if (trial && better(trial.score, far.score)) far = trial;

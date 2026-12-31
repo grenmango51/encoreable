@@ -13,6 +13,6 @@ export default async ({ played, readOff, searchReplay }) => {
   Object.assign(sets[0][1], { item: 'Choice Scarf', evs: { atk: 252 } });
   assert.deepEqual(game.observed.filter(l => l.endsWith('|[from] Sandstorm')).slice(0, 2)
     .map(l => l.split('|')[2]), ['p1a: Staraptor', 'p2a: Manaphy']);
-  const result = await searchReplay({ ...game, sets, pin: { id: 'p2:0', evs: sets[1][0].evs }, known: [false, false] }, null, { opening: 20, pause: true });
+  const result = await searchReplay({ ...game, sets, pin: { id: 'p2:0', evs: sets[1][0].evs }, known: [false, false] }, { opening: 20 });
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs));
 };

@@ -26,7 +26,7 @@ export default async ({ played, readOff, searchReplay }) => {
       const { moves, ability, item } = game.sets[s][i];
       Object.assign(set, { moves, ability, item });
     }
-    const first = await searchReplay({ ...game, sets, known: [false, false], budgetScale }, null, { pause: true });
+    const first = await searchReplay({ ...game, sets, known: [false, false], budgetScale }, { opening: true });
     let passes = 0;
     const { built } = first.more ? await first.more(() => ++passes >= 4) : first;
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));

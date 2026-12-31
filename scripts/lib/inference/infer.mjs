@@ -528,7 +528,7 @@ function steadyReadings(open, unmaskedFor, told) {
  * one's record of what was read, and every spread stays possible.
  * `priorityPools` is `searchReplay`'s; none where no reading has a legal team.
  */
-export async function searchReadings(options, propose = null, { priorityPools = false } = {}) {
+export async function searchReadings(options, { priorityPools = false } = {}) {
   const { formatid, sets, known, channel, pin, onProgress = () => {}, deadline = Infinity } = options;
   const lines = options.observed.filter(l => typeof l === 'string');
   const open = disguisedStays(options, lines);
@@ -537,7 +537,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
   const multiple = sets.some(team => team.filter(set => toID(set.ability) === 'illusion').length > 1);
   const byMoves = multiple || open.some(stay => stay.proved);
   const reading = forced => byMoves || forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
-  if (!open.length && !multiple) return searchReplay(options, propose, { priorityPools });
+  if (!open.length && !multiple) return searchReplay(options, { priorityPools });
   const readings = [];
   const tried = new Set();
   const read = async (forced, from, base = sets) => {
@@ -555,8 +555,7 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     }
     const doubts = { stays: open.filter(stay => !stay.proved && !forced.includes(stay.at)).map(stay => ({ ...stay, line: lines[stay.at], slot: lines[stay.at].split('|')[2].slice(0, 3) })), asked: new Map() };
     if (from) doubts.previous = from.trial;
-    const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts },
-      propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
+    const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts }, { priorityPools, opening: true });
     if (!trial) return;
     readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });
     // The same disguised move can fit two users but the damage only
@@ -4318,16 +4317,9 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const oneSided = player && !expandedFormat(formatid) && known.some(Boolean) && !options.pin &&
     !options.forced?.length && !wide && start === 'default' &&
     options.sets.every((team, s) => known[s] || team.every(set => set.boxes));
-  const propose = !options.pin && (expandedFormat(formatid) || spectator || oneSided) &&
-    !trainingFor(formatid).evs ? async (sets, forced = options.forced) => inferOnce({
-      ...options, sets, forced, hypotheses: false, noRestarts: true, readings: false, joints: false,
-      proposeOnly: true, hidden: null, truth: null, parallel: null, deferSharedAttacks: true, readAhead: true,
-      maxRounds: 6, maxProbes: 160, spend: { rebuilds: 18 * budgetScale, fruitless: new Set() },
-      eventDeadline: Math.min(options.eventDeadline ?? Infinity, readingEvents() + 550_000 * budgetScale),
-    }) : null;
-  let playback = expandedFormat(formatid) ? await searchReadings(options, propose) : null;
+  let playback = expandedFormat(formatid) ? await searchReadings(options) : null;
   if (spectator) {
-    const trial = await searchReadings(options, propose, { priorityPools: true });
+    const trial = await searchReadings(options, { priorityPools: true });
     if (trial?.built.report.complete) {
       count('closed legal spectator starts rebuilt');
       playback = trial;
@@ -4893,7 +4885,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     }
     let teamSearch = null;
     if (oneSided && !best?.complete) {
-      const trial = await searchReplay(options, propose, { priorityPools: true, opening: OPENING_TRIALS });
+      const trial = await searchReplay(options, { priorityPools: true, opening: OPENING_TRIALS });
       if (trial?.built.report.complete) adopt(trial, 'closed openings rebuilt');
       else teamSearch = trial?.more;
     }
@@ -6018,7 +6010,6 @@ async function inferOnce({
   joints = 'final',
   hypotheses = true,
   playback = null,
-  proposeOnly = false,
   // One inferred Pokémon's fixed Stat Points. Its nature is still read from
   // the set or inferred, just as it would be without the pin.
   pin = null,
@@ -9579,11 +9570,6 @@ async function inferOnce({
     stop = built.report.complete ? 'complete' : stalled >= maxRounds ? 'stalled' : rounds >= 4 * maxRounds ? 'rounds' : (Date.now() >= deadline ? 'deadline' : 'eventCap');
   }
   if (stop !== 'complete' && stop !== 'impossible') limits.add(stop);
-
-  // The rounds were conditioned on assumed equipment. The caller takes
-  // only candidate inputs, then validates and replays them independently.
-  // None of the knowledge, including an empty domain, can travel with them.
-  if (proposeOnly) return { built, work };
 
   // A side with an Illusion user can have sent it in disguised as a teammate,
   // and the line that gives it away can be one only its own Stat Points

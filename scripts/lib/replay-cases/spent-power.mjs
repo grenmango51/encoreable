@@ -11,6 +11,6 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 1'], ['move 3', 'move 1']], 0, '1,2,3,7');
   const sets = readOff(game);
   assert.equal(sets[0][0].boxes.item, 'assumed');
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 8, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 8 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

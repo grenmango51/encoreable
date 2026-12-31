@@ -16,6 +16,6 @@ export default async ({ played, searchReplay }) => {
   const i = game.observed.findIndex(l => l.startsWith('|replace|'));
   assert(i > 0 && game.observed[i + 2] === '|-zpower|p1a: Zoroark');
   for (const [lead] of game.sets) Object.assign(lead, { nature: 'Timid', evs: { spe: 252 } });
-  const { built } = await searchReplay({ ...game, known: [false, false] }, null, { opening: 12, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, false] }, { opening: 12 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

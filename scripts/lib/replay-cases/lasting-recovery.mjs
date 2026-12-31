@@ -13,7 +13,7 @@ export default async ({ played, readOff, searchReplay }) => {
   Object.assign(holder, { item: 'Big Root', boxes: readOff(game)[0][0].boxes });
   holder.evs.hp = 252;
   holder.ivs.hp = 31;
-  const start = await searchReplay({ ...game, known: [false, true] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, known: [false, true] }, { opening: 1 });
   assert.match(start.built.report.diffs[0].actual, /^\|-sideend\|/);
   const { built, sets, work } = await start.more(() => true);
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));

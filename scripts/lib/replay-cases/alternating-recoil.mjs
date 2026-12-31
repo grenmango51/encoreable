@@ -13,7 +13,7 @@ export default async ({ played, searchReplay }) => {
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.hp = 9;
   clearCensus();
-  const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
   assert.match(start.built.report.diffs[0].expected, /Staraptor.*Recoil/);
   const { built, work } = await start.more(() => true);
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));

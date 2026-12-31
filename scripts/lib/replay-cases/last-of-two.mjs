@@ -14,7 +14,7 @@ export default async ({ played, searchReplay }) => {
     { species: 'Slowbro', ability: 'Own Tempo', nature: 'Bold', moves: ['Calm Mind'], evs: { hp: 252, def: 252 } }],
   ], ['team 12', 'team 12'], [['move 1 2, move 1 1', 'move 1 1, move 1'], ['move 1 1, move 2', 'move 2, move 1']], 0, '1,2,3,14');
   for (const set of game.sets.flat()) set.level = 100;
-  const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
   assert.match(start.built.report.diffs[0].expected, /Whimsicott\|22\/100/);
   const { built, work } = await start.more(() => true);
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));

@@ -11,7 +11,6 @@ export default async ({ played, readOff, searchReplay }) => {
   ], ['team 1', 'team 1'], [['move 1 zmove', 'move 1']], 0);
   const sets = [readOff(game)[0], game.sets[1]];
   assert.deepEqual(sets[0][0].boxes.shownMoves, []);
-  const { built } = await searchReplay({ ...game, battleDate: '2024-06-01', sets, known: [false, true] },
-    null, { opening: 3, pause: true });
+  const { built } = await searchReplay({ ...game, battleDate: '2024-06-01', sets, known: [false, true] }, { opening: 3 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

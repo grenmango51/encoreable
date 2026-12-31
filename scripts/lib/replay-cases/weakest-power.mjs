@@ -9,7 +9,6 @@ export default async ({ played, readOff, searchReplay }) => {
     [{ species: 'Tyranitar', item: 'Iron Ball', ability: 'Sand Stream', nature: 'Adamant',
       happiness: 255, evs: { hp: 252, atk: 252 }, moves: ['Frustration', 'Fling'] }],
   ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 1', 'move 2']], 0, '1,2,3,7');
-  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false], battleDate: '2025-11-02' },
-    null, { opening: 8, pause: true });
+  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false], battleDate: '2025-11-02' }, { opening: 8 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

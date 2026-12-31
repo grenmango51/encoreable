@@ -15,7 +15,7 @@ import { STAT_IDS } from './knowledge.mjs';
 import { count } from './census.mjs';
 
 const require = createRequire(import.meta.url);
-const { Battle, BattleStream, toID } = require('pokemon-showdown');
+const { Battle, BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 /** A copy of a move to ask one more question with: it can use up a list of its own when it is asked (Beat Up's allies). */
@@ -921,7 +921,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         } } }) });
     }
     for (const entry of lines) {
-      const { turn, index, last, own, gift, who, now, moved, max, line, healed, kind } = entry;
+      const { turn, index, last, own, gift, who, moved, max, line, healed, kind } = entry;
       const was = gift && behind(last.own), is = gift && behind(own);
       // Shown at full HP it can have been any more.
       if (was && is) {

@@ -24,7 +24,7 @@ export default async ({ played, searchReplay }) => {
 
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.def = 0;
-  const start = await searchReplay({ ...game, known: [true, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, known: [true, false] }, { opening: 1 });
   assert.equal(start.built.report.diffs[0].turn, 3);
   let orders = 0;
   const fixed = await start.more(() => ++orders === 2);

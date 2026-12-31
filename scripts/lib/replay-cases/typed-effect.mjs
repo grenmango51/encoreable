@@ -29,7 +29,7 @@ async function earlierTarget({ played, readOff, searchReplay }) {
   const [ours] = readOff(game);
   Object.assign(ours[0], { item: '', nature: 'Adamant', moves: ['Hidden Power Bug', 'Earthquake'] });
   Object.assign(ours[1], game.sets[0][1]);
-  const start = await searchReplay({ ...game, sets: [ours, game.sets[1]], known: [false, true] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, sets: [ours, game.sets[1]], known: [false, true] }, { opening: 1 });
   const { built, work } = start.more ? await start.more(() => true) : start;
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(work.rebuilds <= 24, String(work.rebuilds));

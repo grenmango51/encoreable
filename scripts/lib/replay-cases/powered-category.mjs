@@ -11,6 +11,6 @@ export default async ({ played, readOff, searchReplay }) => {
   const sets = readOff(game), attacker = sets[1][0];
   attacker.moves = ['Sacred Sword', 'Iron Head'];
   attacker.boxes.standIns = ['Iron Head'];
-  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 24, pause: true });
+  const { built } = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 24 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

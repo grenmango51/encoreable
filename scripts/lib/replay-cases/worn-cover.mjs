@@ -112,7 +112,7 @@ export default async ({ played, searchReplay }) => {
     for (const set of game.sets.flat()) set.level = 100;
     Object.assign(game.sets[0][0].evs, { atk: 0, def: 252 });
     clearCensus();
-    const start = await searchReplay({ ...game, known: [false, true] }, null, { opening: 1 });
+    const start = await searchReplay({ ...game, known: [false, true] }, { opening: 1 });
     assert(start.built.report.diffs[0].expected.includes('[from] Recoil'));
     const { built, work } = await start.more(() => true);
     assert(built.report.complete && work.rebuilds <= 3, JSON.stringify(built.report.diffs[0]));

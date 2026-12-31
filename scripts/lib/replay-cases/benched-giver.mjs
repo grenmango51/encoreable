@@ -28,6 +28,6 @@ export default async ({ played, searchReplay }) => {
   assert.equal(chains.find(c => c.slot === slots[0]).items.at(-1).key, `4|${index}`);
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[0][1].evs.hp = 252;
-  const { built } = await searchReplay({ ...game, known: [false, true] }, null, { opening: 9, pause: true });
+  const { built } = await searchReplay({ ...game, known: [false, true] }, { opening: 9 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

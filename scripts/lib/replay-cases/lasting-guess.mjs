@@ -45,7 +45,7 @@ export default async ({ played, readOff, searchReplay }) => {
   const [[attacker], [target]] = powered.sets;
   Object.assign(attacker, { item: 'Wise Glasses', boxes: readOff(powered)[0][0].boxes });
   target.ivs.spd = 31;
-  const start = await searchReplay({ ...powered, known: [false, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...powered, known: [false, false] }, { opening: 1 });
   assert.match(start.built.report.diffs[0].actual, /^\|-sideend\|/);
   const fixed = await start.more(() => true);
   assert(fixed.built.report.complete, JSON.stringify(fixed.built.report.diffs[0]));
@@ -71,7 +71,7 @@ export default async ({ played, readOff, searchReplay }) => {
   for (const set of guarded.sets.flat()) set.level = 100;
   Object.assign(guarded.sets[0][0], { item: 'Never-Melt Ice', boxes: readOff(guarded)[0][0].boxes });
   Object.assign(guarded.sets[1][2], { ability: 'Friend Guard', boxes: { ability: 'assumed' } });
-  const guessed = await searchReplay({ ...guarded, known: [false, false] }, null, { opening: 1 });
+  const guessed = await searchReplay({ ...guarded, known: [false, false] }, { opening: 1 });
   assert.match(guessed.built.report.diffs[0].actual, /^\|-sideend\|/);
   const repaired = await guessed.more(() => true);
   assert(repaired.built.report.complete);
@@ -90,7 +90,7 @@ export default async ({ played, readOff, searchReplay }) => {
   for (const set of spread.sets.flat()) set.level = 100;
   for (const set of spread.sets[1]) set.ivs.spd = 31;
   Object.assign(spread.sets[0][0], { item: 'Wise Glasses', boxes: readOff(spread)[0][0].boxes });
-  const early = await searchReplay({ ...spread, known: [false, false] }, null, { opening: 1 });
+  const early = await searchReplay({ ...spread, known: [false, false] }, { opening: 1 });
   assert.match(early.built.report.diffs[0].actual, /^\|-sideend\|/);
   const together = await early.more(() => true);
   assert(together.built.report.complete, JSON.stringify(together.built.report.diffs[0]));
@@ -108,7 +108,7 @@ export default async ({ played, readOff, searchReplay }) => {
   for (const set of seeded.sets.flat()) set.level = 100;
   seeded.sets[0][0].boxes = readOff(seeded)[0][0].boxes;
   seeded.sets[0][0].evs.hp = 252;
-  const low = await searchReplay({ ...seeded, known: [false, false] }, null, { opening: 1 });
+  const low = await searchReplay({ ...seeded, known: [false, false] }, { opening: 1 });
   assert.equal(low.built.report.diffs[0].actual, '|-heal|p1a: Meganium|99/100|[silent]');
   const raised = await low.more(() => true);
   assert(raised.built.report.complete, JSON.stringify(raised.built.report.diffs[0]));

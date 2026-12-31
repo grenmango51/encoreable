@@ -12,7 +12,7 @@ export default async ({ played, searchReplay }) => {
   const game = play(23, 3), { sets } = play(19, 10);
   for (const set of sets.flat()) set.level ??= 100;
   const pin = { id: 'p2:1', evs: sets[1][1].evs };
-  const start = await searchReplay({ ...game, sets, pin, known: [true, false] }, null, { opening: 20 });
+  const start = await searchReplay({ ...game, sets, pin, known: [true, false] }, { opening: 20 });
   const { built } = start.more ? await start.more(() => true) : start;
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

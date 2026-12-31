@@ -21,7 +21,7 @@ export default async ({ played, readOff, searchReplay }) => {
   }
   sets[0][0].ivs = { spa: 1, spe: 10 };
   sets[1][0].item = '';
-  const start = await searchReplay({ ...game, sets, known: [false, false] }, null, { opening: 25, pause: true });
+  const start = await searchReplay({ ...game, sets, known: [false, false] }, { opening: 25 });
   assert.match(start.built.report.diffs[0].expected, /27\/100/);
   const result = await start.more(() => true);
   assert(result.built.report.complete, JSON.stringify(result.built.report.diffs[0]));

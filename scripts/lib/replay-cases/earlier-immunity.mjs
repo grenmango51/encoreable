@@ -10,6 +10,6 @@ export default async ({ played, readOff, searchReplay }) => {
       moves: ['Low Kick'], evs: { hp: 252, atk: 252, spd: 4 } }],
   ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0, '1,2,3,1');
   const { built } = await searchReplay({ ...game, sets: readOff(game), battleDate: '2025-12-24',
-    known: [false, false] }, null, { opening: 32, pause: true });
+    known: [false, false] }, { opening: 32 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

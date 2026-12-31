@@ -13,7 +13,7 @@ export default async ({ played, searchReplay }) => {
   ], ['team 12', 'team 12'], Array(3).fill(['move 1, move 1', 'move 1, move 1']), 0, '1,2,3,9');
   const game = play(252);
   for (const set of game.sets.flat()) set.level = 100;
-  const start = await searchReplay({ ...game, known: [true, false] }, null, { opening: 1 });
+  const start = await searchReplay({ ...game, known: [true, false] }, { opening: 1 });
   assert.equal(start.built.report.diffs[0].turn, 3);
   const { built, work } = await start.more(() => true);
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
@@ -25,7 +25,7 @@ export default async ({ played, searchReplay }) => {
   const again = play(64);
   for (const set of again.sets.flat()) set.level = 100;
   Object.assign(again.sets[0][0], { item: 'Metronome', boxes: { item: 'assumed' } });
-  const held = await searchReplay({ ...again, known: [false, true] }, null, { opening: 1 });
+  const held = await searchReplay({ ...again, known: [false, true] }, { opening: 1 });
   assert.equal(held.built.report.diffs[0].turn, 3);
   const solved = await held.more(() => true);
   assert(solved.built.report.complete, JSON.stringify(solved.built.report.diffs[0]));

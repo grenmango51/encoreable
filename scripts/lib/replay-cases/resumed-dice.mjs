@@ -8,7 +8,7 @@ export default async ({ played, searchReplay }) => {
     [{ species: 'Blissey', ability: 'Natural Cure', evs: { def: 252 }, moves: ['Calm Mind'] }],
   ], ['team 1', 'team 1'], [['move 2', 'move 1'], ['move 1', 'move 1']], 0);
   Object.assign(game.sets[0][0], { evs: { hp: 4 }, nature: 'Modest' });
-  const first = await searchReplay({ ...game, known: [true, true] }, null, { pause: true });
+  const first = await searchReplay({ ...game, known: [true, true] }, { opening: true });
   const again = await first.more(() => true);
   const { probes, reused } = again.work;
   const repair = await again.more(() => true);

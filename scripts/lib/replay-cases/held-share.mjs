@@ -9,6 +9,6 @@ export default async ({ played, readOff, searchReplay }) => {
     [{ species: 'Ogerpon-Wellspring', ability: 'Water Absorb', item: 'Wellspring Mask',
       moves: ['Swords Dance', 'Horn Leech'], evs: { atk: 252, spe: 252 } }],
   ], ['team 12', 'team 1'], [['switch 2', 'move 1'], ['move 1', 'move 2'], ['move 2', 'move 2']], 0, '1,2,3,1');
-  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, null, { opening: 35, pause: true });
+  const { built } = await searchReplay({ ...game, sets: readOff(game), known: [false, false] }, { opening: 35 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -15,7 +15,6 @@ export default async ({ played, readOff, searchReplay }) => {
   ], 0, '1,2,3,1');
   const sets = readOff(game);
   Object.assign(sets[0][0], { ability: 'Prankster', item: 'Lagging Tail' });
-  const { built } = await searchReplay({ ...game, battleDate: '2025-11-01', sets, known: [false, false] },
-    null, { opening: 18, pause: true });
+  const { built } = await searchReplay({ ...game, battleDate: '2025-11-01', sets, known: [false, false] }, { opening: 18 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

@@ -14,6 +14,6 @@ export default async ({ played, readOff, searchReplay }) => {
   ], 0, '1,2,3,4');
   assert(game.observed.some(l => l.includes('Gliscor|77/100 tox')));
   const { built } = await searchReplay({ ...game, battleDate: '2024-06-01', sets: readOff(game),
-    known: [false, false] }, null, { opening: 20, pause: true });
+    known: [false, false] }, { opening: 20 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };

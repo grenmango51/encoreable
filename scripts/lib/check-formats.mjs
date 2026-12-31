@@ -1949,7 +1949,7 @@ if (mine()) {
   const inf = await searchReplay({
     formatid, channel: 0, observed, sets, known: [false, false], playerNames: source.players,
     threads: 1, battleDate: source.battleDate, sampleSeed: 1,
-  }, null, { priorityPools: true });
+  }, { priorityPools: true });
   assert(inf.built.report.complete);
   const fresh = await playInput(inf.built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);

@@ -4,7 +4,7 @@ import { clearCensus, takeCensus } from '../inference/census.mjs';
 export default async ({ played, searchReplay }) => {
   const check = async (game, most) => {
     clearCensus();
-    const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
+    const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
     const first = start.built.report.diffs[0].expected;
     assert(first.includes('p2a:') && first.includes('[from] Recoil'));
     const { built, work } = await start.more(() => true);
@@ -111,7 +111,7 @@ export default async ({ played, searchReplay }) => {
     [switched, /-damage\|p1a: Espeon\|217\/334/, 3, 18],
   ]) {
     clearCensus();
-    const start = await searchReplay({ ...game, known: [false, false] }, null, { opening: 1 });
+    const start = await searchReplay({ ...game, known: [false, false] }, { opening: 1 });
     assert.equal(start.built.report.diffs[0].turn, turn);
     assert.match(start.built.report.diffs[0].expected, line);
     const { built, work } = await start.more(() => true);

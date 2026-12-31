@@ -15,7 +15,7 @@ export default async ({ played, readOff, searchReplay }) => {
   ], 0, '1,2,3,4');
   const sets = [readOff(game)[0], game.sets[1]];
   Object.assign(sets[0][2], { item: 'Choice Scarf', nature: 'Modest' });
-  const start = await searchReplay({ ...game, sets, known: [false, true], budgetScale: 0.1 }, null, { opening: 1, pause: true });
+  const start = await searchReplay({ ...game, sets, known: [false, true], budgetScale: 0.1 }, { opening: 1 });
   const { built } = start.more ? await start.more(() => true) : start;
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 };
