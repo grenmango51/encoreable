@@ -293,7 +293,7 @@ function poweredChoice({ built }, slot, dex) {
   return used && dex.moves.get(used.split(' ')[1]);
 }
 
-function* alternateBases(set, allow = () => true) {
+export function* alternateBases(set, allow = () => true) {
   const { zOptions = [], copiedBases = [], standIns } = set.boxes || {};
   const powered = zOptions.filter(o => toID(o.item) === toID(set.item)).map(o => o.move);
   // Several slots can offer the same powered move. Put each first

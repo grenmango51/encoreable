@@ -940,7 +940,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const held = all.filter(x => !x.broke), sum = held.reduce((n, { hit }) => n + hit.amount, 0), fits = Math.min(1, (initial - 1) / sum);
       for (const { hit, row, broke } of initial ? all : []) {
         if (broke) row.takes = [sum + hit.amount < initial ? hit.amount * initial / (sum + hit.amount) / hit.max : Math.max(0, initial - sum * fits) / hit.max, Infinity];
-        else row.takes[1] = fits < 1 ? hit.amount * fits / hit.max : (hit.amount + initial - 1 - sum) / hit.max;
+        else if (!hit.spent) row.takes[1] = fits < 1 ? hit.amount * fits / hit.max : (hit.amount + initial - 1 - sum) / hit.max;
       }
     }
     // A move that only reaches a target with more HP than its user's (Endeavor) says which of
@@ -1047,7 +1047,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // What a held trial was made to take is what the replay names, whatever its stats say.
     const toldAt = ({ turn, at, event }) => held && event !== 'ModifyMove' && [0, 1].map(k => named.exec(turns[turn]?.[indexOf(turn, at) + k] || '')?.[1]).find(Boolean);
     const namedOf = entry => { const stat = toldAt(entry); return stat && ((stats, top) => (stats.some(x => x.stat === stat) ? stats.findIndex(x => x.stat === stat) : stats.length === 2 ? 1 - top : top)); };
-    const ranks = [...alone.filter(settled).map(entry => rankOf(entry, namedOf(entry))).filter(rank => rank.others.length),
+    const ranks = [...alone.filter(settled).map(entry => ({ ...rankOf(entry, namedOf(entry)), decides: entry.event === 'ModifyMove' })).filter(rank => rank.others.length),
       ...added.filter(settled).map(entry => sumOf(entry, Boolean(naturals.other?.has(entry.at))))];
     const chosen = ({ turn, at }) => turn === lastTurn && lastIndex - indexOf(turn, at) >= 0 && lastIndex - indexOf(turn, at) <= 1;
     const choice = stat && alone.findLast(chosen), summed = stat && !choice && added.findLast(chosen);
@@ -1071,7 +1071,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         })) return;
       }
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
-      if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, held: trial.built.held, asked: was?.asked || entry === overtaken });
+      if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, turn, held: trial.built.held, asked: was?.asked || entry === overtaken });
       else if (entry === overtaken) was.asked = true;
     };
     // A sort before the missed move can have shown nothing. Where the
@@ -1860,8 +1860,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const [state] of part.worn) if (!state.hits.includes(part)) state.hits.push(part);
   }
   const wornOf = part => { let force = 0; for (const [state, by] of part.worn) force += by[state.worn]; return force; };
-  for (const { fast, slow, asked } of paces || []) {
-    const part = { wrong: 0, asked, between: [fast.who, slow.who], pace: [fast, slow].map(({ slot, by, value, species }) => {
+  for (const { fast, slow, asked, turn } of paces || []) {
+    const part = { wrong: 0, asked, turn, between: [fast.who, slow.who], pace: [fast, slow].map(({ slot, by, value, species }) => {
       const state = states.get(slot);
       return state ? { state, stat: 'spe', by, table: tableOf(state, 'spe', species) } : { speed: by * value };
     }) };
@@ -2837,8 +2837,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const unpaced = parts.filter(part => part.wrong && part.pace).length;
   // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
   // whose HP no numbers lead through.
-  const astray = [...new Set([...parts.filter(part => part.wrong), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : []))])]
-    .flatMap(part => (part.pace ? [{ order: part.between }] : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
+  const astray = [...new Set([...parts.filter(part => part.wrong), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),
+    // Where the best stat of one is not the one named, what else asks for its stats.
+    ...all.filter(state => torn(state)).flatMap(state => state.hits)])]
+    .flatMap(part => (part.pace ? [{ order: part.between, turn: part.turn }] : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
     .concat([...new Set([...linked.filter(chain => splits(chain)).map(chain => chain.state), ...unprinted()])].filter(state => state?.slot).map(({ slot }) => ({ whole: slot })));
   count('hit fits');
   count('hit fit annealing steps', steps);

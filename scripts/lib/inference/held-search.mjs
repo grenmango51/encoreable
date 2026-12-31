@@ -14,13 +14,13 @@
  * held and prints the replay.
  */
 import { createRequire } from 'module';
-import { identName, identSide, opensMoveAct } from '../reconstruct.mjs';
+import { identName, identSide } from '../reconstruct.mjs';
 import { replayMovePool } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 import { effectMatchesLooked } from './equipment.mjs';
 import { fitHits, readHits, rollsFor } from './hit-fit.mjs';
-import { better, canHold, heldSpread, unshownBy, withEquipment, withRolls, withoutFillers, workings } from './replay-search.mjs';
+import { alternateBases, better, canHold, heldSpread, unshownBy, withEquipment, withRolls, withoutFillers, workings } from './replay-search.mjs';
 import { explaining, partsAt, turnsAgain, weighing } from './what-if.mjs';
 
 const { Battle, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -230,28 +230,38 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     // which would change those hits or Speeds. The one that leaves the least unexplained in the
     // whole battle goes on. One that prints something as well may do so for a second wrong guess.
     const otherwise = async (trial, hits, patches, end) => {
-      const orders = patches.wrong.filter(x => x.order).map(x => x.order);
-      const together = ([a, b]) => turns.findIndex(lines => [a, b].every(who => lines.some(line => opensMoveAct(line) && line.split('|')[2].replace(/^(p[12])[a-d]/, '$1') === who)));
       const wholes = patches.wrong.filter(x => x.whole).map(({ whole: { side, i, name } }) => ({ side, name, whole: `${side}:${i}` }));
       const changing = ({ side, name }) => turns.flatMap((lines, turn) => (lines.some(line => /^\|-(?:heal|damage)\|/.test(line) && identSide(line.split('|')[2]) === side && identName(line.split('|')[2]) === name) ? [turn] : []));
-      const places = [...new Set([...patches.wrong.filter(x => x.turn >= 0).map(x => x.turn), ...orders.map(together), ...wholes.flatMap(changing)])].filter(turn => turn >= 0 && turn <= end.turn).slice(0, 4);
+      const places = [...new Set([...patches.wrong.filter(x => x.turn >= 0).map(x => x.turn), ...wholes.flatMap(changing)])].filter(turn => turn >= 0 && turn <= end.turn).slice(0, 4);
       const found = [];
       for (const turn of places) {
         const again = await turnsAgain(trial, turns, turn, turn, channel);
         if (!again) continue;
-        const wrong = [...patches.wrong.filter(x => x.turn === turn), ...orders.map(([first, second]) => ({ first, second })), ...wholes];
+        const wrong = [...patches.wrong.flatMap(({ order, ...x }) => (x.turn !== turn ? [] : order ? [{ first: order[0], second: order[1] }] : [x])), ...wholes];
         found.push(...weighing(again, freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, again.asked, [], false), wrong));
       }
       // What it is guessed to have can tie its IVs: a move by its type, an ability by the event it comes from.
       const about = new Set(patches.wrong.flatMap(({ turn, index, whole }) => (whole ? [whole] : hits.hits.filter(hit => hit.key === `${turn}|${index}`)
         .flatMap(hit => [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot]))).filter(slot => slot && !slot.pinned));
-      for (const slot of training.evs ? about : []) {
-        const { side, i, s, abilities } = slot, set = trial.sets[s][i], moves = withoutFillers(set), free = set => STAT_IDS.reduce((n, stat) => n + training.ivsOf(set, stat, true).length, 0);
-        const own = training.settled(set), bare = { ivs: undefined, hpType: undefined }, looser = patch => free({ ...own, ...patch, hpType: undefined }) > free(own);
-        const offer = (field, patch, helps) => found.push({ changes: [{ side, i, field, value: patch[field], patch }], helps, parts: false });
-        if (moves && looser({ moves })) offer('moves', { ...bare, moves }, 3);
-        for (const ability of abilities) if (ability !== set.ability && looser({ ability })) offer('ability', { ...bare, ability }, 2);
+      for (const slot of about) {
+        const { side, i, s, abilities } = slot, set = trial.sets[s][i], own = training.settled?.(set) ?? set;
+        const offer = (field, patch, helps, parts = false) => found.push({ changes: [{ side, i, field, value: patch[field], patch }], helps, parts });
+        if (training.evs) {
+          const moves = withoutFillers(set), free = set => STAT_IDS.reduce((n, stat) => n + training.ivsOf(set, stat, true).length, 0);
+          const bare = { ivs: undefined, hpType: undefined }, looser = patch => free({ ...own, ...patch, hpType: undefined }) > free(own);
+          if (moves && looser({ moves })) offer('moves', { ...bare, moves }, 3);
+          for (const ability of abilities) if (ability !== set.ability && looser({ ability })) offer('ability', { ...bare, ability }, 2);
+        }
         for (const patch of typed(slot, trial, end)) offer(patch.moves ? 'moves' : 'hpType', patch, 1);
+        // Another of its moves can print the same (a Z-Move of that type), and one that goes by the
+        // higher of two stats (Tera Blast) can have gone by the other one.
+        for (const patch of alternateBases(set)) offer('moves', patch, 1, true);
+        for (const { first, others: [other, ...rest] } of hits.ranks.filter(rank => rank.decides && rank.slot === slot)) {
+          const nature = [...validator.dex.natures.all()].find(({ plus, minus }) => plus === other.stat && minus === first.stat)?.name;
+          const evs = { ...set.evs, [first.stat]: 0, [other.stat]: training.cap };
+          for (const stat of STAT_IDS) if (stat !== other.stat) evs[stat] -= Math.max(0, Math.min(evs[stat], STAT_IDS.reduce((sum, stat) => sum + evs[stat], -training.budget)));
+          if (!rest.length) offer('evs', { evs, ...(!options.sets[s][i].nature && nature && { nature }) }, 1);
+        }
       }
       let best;
       const parting = [];
