@@ -246,7 +246,9 @@ export function holdTo(battle, sofar, channel, off) {
       // Of two with the same effect on the field one can show nothing because the other came first.
       // What meets those that come in need not say its name (Toxic Spikes).
       const meets = x => (x.state?.target?.pokemon && x.effect && !lines.some(line => line.includes(x.effect.name)) ? lines.findIndex(line => line.startsWith('|-') && line.split('|')[2] === `${holderOf(x)}` && !line.includes('[from]')) : -1);
-      const own = x => { const at = first(holderOf(x), x.effect?.name), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
+      // Showdown prints bad poison as poison.
+      const nameOf = effect => (effect?.id === 'tox' ? 'psn' : effect?.name);
+      const own = x => { const at = first(holderOf(x), nameOf(x.effect)), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
       place(list, alike, x => { const at = own(x); return at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : Infinity; });
     }
   };

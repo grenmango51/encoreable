@@ -36,9 +36,14 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   const { formatid } = options;
   const plainItem = set => validator.dex.items.all().find(it => !it.isNonstandard &&
     !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
+  const crystals = new Map(), crystalsFor = (set, move) => {
+    const key = `${set.species}|${move}`;
+    if (!crystals.has(key)) crystals.set(key, zMoveOptions(formatid, set.species, null, toID(move)).map(({ item }) => item).filter(item => canHold(validator, set, validator.dex.items.get(item))));
+    return crystals.get(key);
+  };
   // What nothing shown settles among the things Showdown read before this line, each from the
-  // action that first read it. Over several turns, of those the line is not about only the
-  // equipment it asked for by its name.
+  // action that first read it. Over several turns, of those the line is not about only their
+  // abilities and the items it asked for by name.
   const freeInputs = (base, d, again, reads, held, far) => {
     const { dex } = validator, free = [], bare = [];
     for (const slot of slots) {
@@ -50,7 +55,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const offer = (field, step, value, choice, late) => {
         if (step < Infinity && !held.includes(`${pid}:${field}`)) free.push({ step, late, changes: [{ side, i, field, value, choice }] });
       };
-      const since = (field, value) => Math.min(...!value ? [] : named ? [asked.get(`#${field}:${toID(value)}`) ?? Infinity] :
+      const since = (field, value) => Math.min(...!value ? [] : named && field === 'item' ? [asked.get(`#${field}:${toID(value)}`) ?? Infinity] :
         [...asked].filter(([event]) => effectMatchesLooked(dex, field, value, new Set([event]), { direct: true })).map(([, step]) => step));
       // Its few abilities are all worth asking about: a move can read one without its handlers.
       const soonest = named ? Infinity : Math.min(...asked.values());
@@ -60,7 +65,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       }
       // Without the one it holds, or with one that does nothing in its place, or with one that does.
       if (asked.size && items.length && now.item === toID(set.item)) {
-        const own = Math.min(since('item', set.item), asked.get('#item:*') ?? Infinity), likes = new Set();
+        // Some effects only look at what it holds, and then print that.
+        const printed = set.item && d.actual.includes(`|${set.item}`) && d.actual.split('|').some(x => again.whose(x) === pid);
+        const own = Math.min(since('item', set.item), asked.get('#item:*') ?? Infinity, printed ? soonest : Infinity), likes = new Set();
         for (const item of ['', plainItem(set)]) if (item !== undefined && item !== set.item) offer('item', own, item);
         for (const item of [...items, ...dex.items.all().filter(item => item.exists && !items.includes(item.name) && canHold(validator, set, item)).map(item => item.name)]) {
           const at = item && item !== set.item ? since('item', item) : Infinity;
@@ -71,10 +78,13 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         }
       }
       if (named) continue;
+      // One that never came in as itself can be told of by a name that nobody else has.
+      const other = d.actual.split('|').findIndex(x => again.whose(x) === pid), shown = d.expected.split('|')[other];
+      if (/^p[12][a-d]?: /.test(shown) && !again.whose(shown) && !visible.some(lines => lines.some(line => line.startsWith('|switch|') && identName(line.split('|')[2]) === set.name))) offer('name', 0, identName(shown));
       // One that never showed its choice, or was made to use another move, can have made any other.
       const guessed = set.boxes?.standIns || [], own = set.moves.filter(m => !guessed.includes(m)), read = asked.get('#moveSlots');
       // The move that something kept it from is what it chose.
-      const [, stopped, barred] = /^\|cant\|([^|]*)\|[^|]*\|([^|]+)/.exec(d.expected) || [];
+      const [, stopped, barred] = /^\|cant\|([^|]*)\|[^|]*\|([^|]+)/.exec(d.expected) || /^\|-prepare\|([^|]*)\|([^|]+)\|\[premajor\]/.exec(d.expected) || [];
       if (now.isActive && barred && again.whose(stopped) === pid) offer('moves', 0, undefined, barred);
       const pool = () => [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(({ name }) => !set.moves.includes(name));
       // One that struggles has nothing it could choose: what it never showed is barred as well.
@@ -86,7 +96,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const hidden = now.isActive && (unsaid(d.turn, `${side}${'abcd'[now.position]}: ${slot.name}`) || again.overridden(side, i));
       if (hidden || read !== undefined) {
         const step = hidden ? 0 : read, chosen = name => (hidden ? name : undefined);
-        if (hidden) for (const name of set.moves) offer('moves', step, undefined, name);
+        if (hidden) for (const name of set.moves) {
+          offer('moves', step, undefined, name);
+          // A crystal opens even a move that is barred.
+          for (const item of !held.includes(`${pid}:item`) && items.length ? crystalsFor(set, name) : []) free.push({ step, late: true, changes: [{ side, i, field: 'item', value: item }, { side, i, field: 'moves', choice: name, powered: true }] });
+        }
         if (own.length && guessed.length) {
           for (const name of hidden ? own : [own[0]]) offer('moves', step, own, chosen(name));
           if (guessed.length > 1) for (const name of guessed) offer('moves', step, [...own, name], chosen(name));
@@ -137,6 +151,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   };
   // The turn on which what ends or fails to end here began.
   const begunAt = d => {
+    // One goes on with a move that it began on the last turn it chose it.
+    const locked = [d.expected, d.actual].find(line => /^\|move\|.*\[from\] ?lockedmove/.test(line));
+    if (locked) {
+      const own = locked.split('|', 4).join('|'), turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(line => line.startsWith(own) && !/\[from\]/.test(line)));
+      return turn < 0 ? undefined : turn;
+    }
     const names = [d.expected, d.actual].filter(line => /^\|-(?:weather|fieldend|sideend|end|activate)\|/.test(line)).flatMap(line => line.split('|').slice(2))
       .map(name => name.replace(/^(?:move|ability|item): /, '')).filter(name => name && !/^(?:none|\[.*|p[12][a-d]?: .*)$/.test(name));
     const starts = line => /^\|-(?:weather|fieldstart|sidestart|start|activate)\|/.test(line) && !line.includes('[upkeep]') &&
@@ -151,6 +171,27 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const turn = name && visible.slice(0, d.turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag)\|/.test(line) && line.split('|')[2] === name));
     return turn >= Math.max(0, d.turn - 3) ? turn : undefined;
   };
+  // The turn on which the one that comes back here with other HP than it had went out.
+  const leftAt = d => {
+    const [, kind, who] = d.expected.split('|');
+    if (!/^(?:switch|drag)$/.test(kind) || d.expected.split('|', 4).join() !== d.actual.split('|', 4).join()) return;
+    const name = who.replace(/^(p[12])[a-d]/, '$1'), slots = {};
+    let left;
+    for (const [turn, lines] of visible.slice(0, d.turn + 1).entries()) for (const line of turn < d.turn ? lines : lines.slice(0, d.index)) {
+      const [, kind, who] = line.split('|');
+      if (!/^(?:switch|drag)$/.test(kind)) continue;
+      const slot = who.slice(0, 3);
+      if (slots[slot] === name) left = turn;
+      slots[slot] = who.replace(/^(p[12])[a-d]/, '$1');
+    }
+    return left;
+  };
+  // The turn on which the one that has no PP left here, or should have none, first used a move.
+  const spentAt = d => {
+    const line = [d.expected, d.actual].find(line => /^\|cant\|[^|]*\|nopp\||^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(line)), name = line?.split('|')[2];
+    const turn = name ? visible.slice(0, d.turn + 1).findIndex(lines => lines.some(line => line.startsWith(`|move|${name}|`))) : -1;
+    return turn < 0 ? undefined : turn;
+  };
   const cameIn = (name, turn) => Math.max(0, turns.slice(0, turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag|replace)\|/.test(line) && line.split('|')[2].replace(/^(p[12])[a-d]/, '$1') === name)));
   // The same stats as far as another nature can have them.
   const withNature = (set, slot, nature, d) => {
@@ -163,9 +204,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   /**
    * Another trial that gets past the line this one stops at, or the furthest there is. Asks the
    * simulator which other hidden thing would have printed that line. What the change undoes before
-   * it is mended from there in turn. `kept` names the fields that brought it here, which stay.
+   * it is mended from there in turn. `kept` names the fields that brought it here, which stay, and
+   * `aside` gets a play of each other change that would do as well.
    */
-  const forward = async (base, kept = [], goal = base.score, depth = 0) => {
+  const forward = async (base, kept = [], goal = base.score, depth = 0, aside) => {
     const d = difference(base), { dex } = validator;
     let far = base;
     const passed = trial => {
@@ -185,7 +227,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       found = answer.found;
       work.probes += answer.plays;
     }
-    for (const first of new Set(d.index < 0 ? [] : [d.turn, begunAt(d), enteredAt(d)])) {
+    for (const first of new Set(d.index < 0 ? [] : [leftAt(d) ?? d.turn, spentAt(d), begunAt(d), enteredAt(d)])) {
       if (found.length || first === undefined) continue;
       const again = await turnsAgain(base, visible, first, d.turn, channel);
       if (again?.start.at !== visible.slice(first, d.turn).flat().length + d.index) continue;
@@ -197,10 +239,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const made = [], tried = found.slice(0, depth ? 3 : 6), seen = new Set(tried);
     // What a change undoes before this line is mended from there.
     const follow = async ({ trial, moved }) => depth < 2 && passed(await forward(trial, [...kept, ...moved], goal, depth + 1));
-    for (const { changes, ordered = 0, picks } of tried) {
+    const change = async ({ changes, picks }) => {
       // The next play draws the dice of this turn again. One thrown before then has to be told.
       const earlier = changes.filter(x => x.field === 'die' && x.turn < d.turn);
-      if (!earlier.length && changes.every(x => x.side === undefined || x.field === 'aim')) continue;
+      if (done() || !earlier.length && changes.every(x => x.side === undefined || x.field === 'aim')) return;
       let sets = base.sets, keep;
       for (const { side, i, field, value: other, choice } of changes) {
         if (side === undefined) continue;
@@ -210,9 +252,19 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       }
       const built = choosing(base.built, picks), { pins } = built, by = value => Object.fromEntries(earlier.map(x => [x.i, value(x)]));
       if (earlier.length && pins) built.pins = { ...pins, turns: { ...pins.turns, ...by(x => x.turn) }, subs: { ...pins.subs, ...by(x => x.to) } };
-      const trial = !done() && await play(sets, { ...base, built }, earlier.length ? 'prior' : sets === base.sets ? 'walk' : undefined, true);
+      const trial = await play(sets, { ...base, built }, earlier.length ? 'prior' : sets === base.sets ? 'walk' : undefined, true);
+      return trial && { trial, sets, keep };
+    };
+    const whose = ({ changes }) => changes.map(x => `${x.side}${x.i}${x.field}`).join();
+    for (const [k, one] of tried.entries()) {
+      const { changes, ordered = 0 } = one, { trial, sets, keep } = await change(one) || {};
       if (!trial) continue;
-      if (passed(trial)) return far;
+      if (passed(trial)) {
+        // The others that would do go aside, for where this one leads nowhere.
+        const others = new Map(tried.slice(k + 1).filter(x => whose(x) !== whose(one)).map(x => [whose(x), x]).toReversed());
+        aside?.push(...[...others.values()].map(other => async () => (await change(other))?.trial));
+        return far;
+      }
       // A guess of moves can be what makes a choice impossible with it.
       const stuck = difference(trial).refused?.map(pid => slots.find(x => `${x.side}:${x.i}` === pid)).find(x => x && sets[x.s][x.i].boxes?.standIns?.length);
       const moves = stuck && withoutFillers(sets[stuck.s][stuck.i]);
@@ -224,9 +276,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       // those that play that turn as well as what they replace.
       const { turn } = trial.score[0] < d.turn ? difference(trial) : d;
       if (turn === d.turn || seen.size >= 9 || !changes.some(x => x.field === 'item' || x.field === 'ability')) continue;
-      const key = list => list.map(x => `${x.side}${x.i}${x.field}`).join(), then = await turnsAgain(base, visible, turn, turn, channel);
+      const then = await turnsAgain(base, visible, turn, turn, channel);
       if (!then) continue;
-      const others = all.filter(x => !seen.has(x) && key(x.changes) === key(changes)).slice(0, 150).map(x => ({ ...x, then: then.play(x.changes) }))
+      const others = all.filter(x => !seen.has(x) && whose(x) === whose(one)).slice(0, 150).map(x => ({ ...x, then: then.play(x.changes) }))
         .filter(x => x.then?.at >= visible[turn].length).sort((a, b) => a.then.off - b.then.off).slice(0, 2);
       work.probes += all.length;
       for (const other of others) { seen.add(other); tried.push(other); }
@@ -236,19 +288,28 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   };
   /** Goes on from a held trial as far as items, abilities, moves, choices and dice lead. */
   const settle = async (trial, kept = [], end) => {
-    const reached = () => trial.built.report.complete || end && !beyond([end.turn, end.index], trial.score);
-    while (!reached() && !done()) {
-      let next;
-      for (const retry of [...astray(trial), null, 'full']) {
-        if (done()) break;
-        next = retry ? await play(trial.sets, trial, retry, true) : await forward(trial, kept);
-        if (next && beyond(next.score, trial.score)) break;
-        next = null;
+    const reached = () => trial.built.report.complete || end && !beyond([end.turn, end.index], trial.score), aside = [];
+    let best = trial;
+    for (let again = 0; ; again++) {
+      while (!reached() && !done()) {
+        let next;
+        for (const retry of [...astray(trial), null, 'full']) {
+          if (done()) break;
+          next = retry ? await play(trial.sets, trial, retry, true) : await forward(trial, kept, undefined, 0, aside);
+          if (next && beyond(next.score, trial.score)) break;
+          next = null;
+        }
+        if (!next) break;
+        trial = next;
       }
-      if (!next) break;
-      trial = next;
+      if (better(trial.score, best.score)) best = trial;
+      if (reached() || done() || again > 4) return best;
+      // An earlier line can have had another cause than the one taken there.
+      let other;
+      while (!other && aside.length && !done()) other = await aside.pop()();
+      if (!other) return best;
+      trial = other;
     }
-    return trial;
   };
   /**
    * The spreads behind every hit and order up to where a held trial got, and the first trials with
@@ -256,7 +317,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
    */
   const solve = async start => {
     const model = new Battle({ formatid }), counts = new Map();
-    const amiss = ({ unfit, unpaced }) => unfit + unpaced, toldBy = patches => amiss(patches) && JSON.stringify(patches.wrong.map(({ whole, ...x }) => (whole ? `${whole.side}:${whole.i}` : x)));
+    // How many are off, and of as many by how much: one change can be half of what a hit lacks.
+    const amiss = ({ unfit, unpaced }) => unfit + unpaced, farOff = patches => amiss(patches) + Math.min(patches.short, 9) / 10;
+    const toldBy = patches => amiss(patches) && JSON.stringify([Math.round(patches.short * 5), ...patches.wrong.map(({ whole, ...x }) => (whole ? `${whole.side}:${whole.i}` : x))]);
     const endOf = trial => (trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial));
     const read = (trial, end) => readHits(trial, slots, turns, channel, end, halves);
     // Showdown can ask for a nature itself: those under which that turn still prints what it did.
@@ -282,7 +345,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       for (const [near, seed] of ways) {
         const other = fitHits(model, read.hits, sets, { training, health: true, near, seed, unshown, maxima, gear, tastes, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
-        if (!patches || amiss(other) < amiss(patches)) patches = other;
+        if (!patches || farOff(other) < farOff(patches)) patches = other;
         if (!amiss(patches)) break;
       }
       return patches;
@@ -334,21 +397,22 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           }
           behind.push(['ivs', [...ways].map(([power, ivs]) => ({ patch: { ivs }, by: new Map(tuned.map(hit => [hit.key, power / now.power])) }))]);
         }
-        // The move that a crystal powered.
+        // The move that a crystal powered. The same crystal then goes to that move.
+        const goingTo = move => trial.built.inputLog.flatMap((line, k) => { const other = line.startsWith(`>${side} `) && line.replace(/move \S+ zmove/, `move ${toID(move)} zmove`); return other && other !== line ? [[k, other]] : []; });
         for (const { powered: { name, category, basePower } } of new Map(powered.map(hit => [hit.powered.name, hit])).values()) {
-          const guessed = set.boxes?.standIns || [], shown = set.moves.filter(move => !guessed.includes(move)), ways = new Map();
-          for (const { move } of zMoveOptions(formatid, set.species, name)) {
-            const base = dex.moves.get(move), power = base.zMove?.basePower;
-            if (!power || power === basePower || base.category !== category || !set.moves.includes(move) && shown.length > 3 || ways.has(power) && !set.moves.includes(move)) continue;
-            ways.set(power, [move, ...shown.filter(x => x !== move), ...guessed.filter(x => x !== move)].slice(0, 4));
+          const guessed = set.boxes?.standIns || [], shown = set.moves.filter(move => !guessed.includes(move)), ways = new Map(), others = new Map();
+          for (const { move } of zMoveOptions(formatid, set.species, name).sort((a, b) => set.moves.includes(b.move) - set.moves.includes(a.move))) {
+            const base = dex.moves.get(move), power = base.zMove?.basePower, same = base.category === category, kinds = same ? ways : others, kind = same ? power : `${base.category} ${power}`;
+            if (!power || same && power === basePower || !set.moves.includes(move) && shown.length > 3 || kinds.has(kind)) continue;
+            kinds.set(kind, [move, ...shown.filter(x => x !== move), ...guessed.filter(x => x !== move)].slice(0, 4));
           }
           behind.push(['moves', [...ways].map(([power, moves]) => ({ patch: { moves }, by: new Map(powered.filter(hit => hit.powered.name === name).map(hit => [hit.key, power / basePower])) }))]);
+          // One of the other kind goes by other stats, which takes another reading.
+          for (const moves of others.values()) offer('moves', { moves }, 3, false, goingTo(moves[0]));
         }
         for (const [field, gear] of behind) {
           const best = gear.length && fit(hits, trial.sets, [[true, 1], [false, 1]], new Map([[slot, gear]])).find(x => x.slot === slot)?.worn;
-          // The same crystal then goes to that move.
-          const said = field === 'moves' && best ? trial.built.inputLog.flatMap((line, k) => { const other = line.startsWith(`>${side} `) && line.replace(/move \S+ zmove/, `move ${toID(best.patch.moves[0])} zmove`); return other && other !== line ? [[k, other]] : []; }) : [];
-          if (best) offer(field, best.patch, 3, false, said);
+          if (best) offer(field, best.patch, 3, false, field === 'moves' ? goingTo(best.patch.moves[0]) : undefined);
         }
         for (const patch of typed(slot, trial, end)) offer(patch.moves ? 'moves' : 'hpType', patch, 1);
         // Another of its moves can print the same (a Z-Move of that type), and one that goes by the
@@ -372,7 +436,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       }
       const consider = async (trial, end) => {
         const other = await read(trial, end), patches = fit(other, trial.sets, [[true, 1]]);
-        made.push({ sets: trial.sets, patches, trial: trial.score && trial, likely: amiss(patches) });
+        made.push({ sets: trial.sets, patches, trial: trial.score && trial, likely: farOff(patches) });
         return !amiss(patches);
       };
       // Of those that do the same here the third is no likelier to go with all else than the second.
@@ -397,7 +461,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           const parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
           if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
             // It hides what comes after it, so a second change has to go with it.
-            if (helps && parting.length < 6) parting.push({ sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: amiss(patches) + 0.5 });
+            if (helps && parting.length < 6) parting.push({ sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: farOff(patches) + 0.5 });
           } else if (await consider(again, end)) return made;
         }
       }
@@ -417,14 +481,14 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           while (!now && open.length && !done()) {
             const { sets, trial, from, kept, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
             // One that mends this and undoes that can need a second change to go with it.
-            if (patches && (seen(patches) || amiss(patches) >= amiss(least.patches) && ++astray > 2)) continue;
+            if (patches && (seen(patches) || farOff(patches) > farOff(least.patches) - 0.02 && ++astray > 2)) continue;
             const first = trial || await play(sets, from, kept ? undefined : 'align', true), again = kept && first ? await settle(first, kept, end) : first;
             if (!again || kept ? !again || beyond([end.turn, end.index], again.score) : better(from.score, again.score)) continue;
             const read = await reading(again);
             if (!kept || !seen(read.patches)) now = read;
           }
           if (!now) break;
-          if (amiss(now.patches) < amiss(least.patches)) least = now;
+          if (farOff(now.patches) < farOff(least.patches)) least = now;
         }
         const { hits, patches } = least;
         trial = least.trial;
@@ -440,10 +504,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const won = played && (!real || better(played.score, real.score));
         if (won) real = played;
         if (real?.built.report.complete || done()) break;
-        // What each hit does at those spreads.
+        // What each hit does at those spreads. They can lead past a line that goes by which of two has more HP.
         const again = await play(sets, trial, 'align', true);
         if (!again || !won && round) break;
-        trial = again;
+        trial = beyond(again.score, trial.score) ? await settle(again) : again;
       }
       return real || await play(start.sets, start, 'speeds', false);
     } finally { model.destroy(); }
