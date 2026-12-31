@@ -5840,6 +5840,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return further() || done();
       } finally { model.destroy(); }
     };
+    const combinedHeal = (read, d) => read.splits.some(group => group.shortfall && group.key === `${d.turn}|${d.index}`);
     let fixedShare;
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
@@ -5864,7 +5865,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (done() || further()) return true;
         }
       }
-      const component = direct ? null : connectedHistory(await hitsOf(best, diff));
+      const details = !direct && await hitsOf(best, diff);
+      if (details && combinedHeal(details, diff)) {
+        await solveHits(best, [[true, true], [true, false]]);
+        if (further() || done()) return true;
+      }
+      const component = details ? connectedHistory(details) : null;
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
       fixedShare = component?.end.slot ? null : component?.end.shared?.dealt;
@@ -7455,7 +7461,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             else if (!read.overtaken || !paced) {
               // One whose maximum never prints a line there asks for another, whatever led to it.
               const measured = hit && more != null;
-              if (!measured && !(health && read.chains.some(({ slot, max }) => !slot.max && unshown(slot)(max)))) break;
+              if (!measured && !(health && (combinedHeal(read, d) ||
+                  read.chains.some(({ slot, max }) => !slot.max && unshown(slot)(max))))) break;
               if (measured) {
                 const bound = bounds.get(hit.key) || {}, x = share(hit);
                 // Where some of its rolls already took that much, a weaker hit can do it as
