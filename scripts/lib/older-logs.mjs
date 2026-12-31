@@ -1420,6 +1420,19 @@ function hosted(lines) {
       ranks[2].splice(begun, 2);
       ranks[0].splice(ranks[0].indexOf(`|-end|${who}|${ability}`), 1);
     }
+    // Older Update events could break a Speed tie again after
+    // hazards. Today both phases use the same SwitchIn ordering.
+    // Keep each item's messages together in the order of the hazards.
+    if (entered.size === 2 && ranks[3].length) {
+      const hazards = ranks[0].map(line => /^\|-activate\|([^|]+)\|move: ([^|]+)$/.exec(line)).filter(Boolean);
+      if (hazards.length === 2 && hazards[0][2] === hazards[1][2] && Dex.conditions.get(hazards[0][2]).onSwitchIn) {
+        const items = ranks[3], first = energy.exec(items[0])?.[1];
+        const split = energyEnd(items, 0, first);
+        if (first === hazards[1][1] && energy.exec(items[split])?.[1] === hazards[0][1]) {
+          items.push(...items.splice(0, split));
+        }
+      }
+    }
     const now = ranks.flat();
     out.splice(at, end - at, ...now);
     at += now.length;

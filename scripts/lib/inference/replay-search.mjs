@@ -5863,6 +5863,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // To keep the same damage across a boost, the attacker may
+      // need to ignore it and the target to soften both hits.
+      if (direct && diff.turn > 1) {
+        const line = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'));
+        const user = line && shownBy(line.split('|')[2]), target = shownBy(want[2]);
+        if (user && target && user !== target && !user.pinned && !target.pinned && target.abilities.length) {
+          const { dex } = validator;
+          for (const ability of user.abilities) {
+            if (!dex.abilities.get(ability).onAnyModifyBoost) continue;
+            const prev = turns.slice(0, diff.turn).findLastIndex(t => t.includes(line));
+            if (prev < 1 || !turns.slice(prev, diff.turn + 1).some(t => t.some(l => l.startsWith(`|-boost|${want[2]}|`)))) continue;
+            const move = dex.moves.get(line.split('|')[3]);
+            const changed = replace(best.sets, user, { ability });
+            for (const other of target.abilities) {
+              if (easedBy(dex, other, move) === 1) continue;
+              const again = withEquipment(withEquipment(best, [user], { ability }), [target], { ability: other });
+              if (await refitChanged(again, { steps: 4000 }, { ...best, sets: changed }) || done()) return true;
+            }
+          }
+        }
+      }
       if (direct && diff.turn > 1 && pairedEffect) {
         const { hits } = await hitsOf(best, diff);
         if (writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
@@ -5871,6 +5892,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       const details = !direct && await hitsOf(best, diff);
+      // A later HP change can distinguish the category of a powered
+      // hit. Keep the whole history for the spread fit, even if the
+      // new base would already miss the first display.
+      if (slots.some(({ s, i }) => best.sets[s][i].boxes?.zOptions?.length)) {
+        const read = details || await hitsOf(best, diff);
+        for (const { hit, slot: target, turn, index } of read.lines) {
+          if (!hit?.used?.isZ || target !== read.lines.at(-1).slot || turn === diff.turn) continue;
+          const slot = read.hits.find(h => h.turn === turn && h.index === index)?.source;
+          if (!slot || slot.pinned) continue;
+          const set = best.sets[slot.s][slot.i], base = poweredChoice(best, slot, validator.dex);
+          if (!base) continue;
+          for (const patch of alternateBases(set, m => set.moves.includes(m) && validator.dex.moves.get(m).category !== base.category)) {
+            const move = patch.moves[set.moves.indexOf(base.name)];
+            if (!move) continue;
+            const again = withEquipment(best, [slot], patch);
+            again.built.inputLog = again.built.inputLog.map(line => line.startsWith(`>${slot.side} `) ?
+              line.replace(`move ${base.id} zmove`, `move ${toID(move)} zmove`) : line);
+            if (await refitChanged(again, { steps: 6000 }) || done()) return true;
+          }
+        }
+      }
       if (details && combinedHeal(details, diff)) {
         await solveHits(best, [[true, true], [true, false]]);
         if (further() || done()) return true;
@@ -7217,14 +7259,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
-    const refitHeld = async (holders, item, { through, ...settings } = {}) => {
+    const refitHeld = (holders, item, settings) => refitChanged(withEquipment(best, holders, { item }), settings);
+    const refitChanged = async (again, { through, ...settings } = {}, start = best) => {
       const model = new Battle({ formatid });
       try {
-        const again = withEquipment(best, holders, { item });
         // A later transfer can distinguish maxima that reproduce
         // the earlier recovery under the changed item.
         const later = through > diff.index && await readThrough(again, through);
-        await refitEquipment(model, best, again, settings, later);
+        await refitEquipment(model, start, again, settings, later);
         return further();
       } finally { model.destroy(); }
     };
