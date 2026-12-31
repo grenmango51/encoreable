@@ -78,9 +78,9 @@ async function throughout(commands, teams, hold, die, sorted) {
         const engine = install(battle);
         engine.trace ??= [];
         overDice(battle, (key, throwIt) => {
-          const i = engine.draws, thrown = engine.trace.length, value = throwIt(), draws = engine.trace.slice(thrown).map(row => row.value);
+          const i = engine.draws, thrown = engine.trace.length, value = throwIt(), rows = engine.trace.slice(thrown), draws = rows.map(row => row.value);
           if (draws.some(x => !Number.isInteger(x))) return value;
-          const row = { key, i, by, value, draws, ...key.includes('|shuffle|') && among };
+          const row = { key, i, by, value, draws, rows, ...key.includes('|shuffle|') && among };
           if (row.was) ties?.push(row);
           return die(row) ?? value;
         });
@@ -111,22 +111,25 @@ const thrownIn = new WeakMap();
  * throws it: another Speed or another item can add one or leave one out, and all after it then have
  * other numbers. Of two as fast as one another the first is the one the replay shows first.
  */
-export async function sameDice({ built }, teams, turns, channel) {
-  const { inputLog, pins } = built, hold = battle => holdAgain(battle, turns, channel);
+export async function sameDice({ built }, teams, turns, channel, held) {
+  const { inputLog, pins } = built, hold = battle => holdAgain(battle, turns, channel), holding = held ? hold : battle => holdAgain(battle, turns, channel, true);
   if (!thrownIn.has(inputLog)) {
     const rows = [];
-    await throughout(inputLog, null, built.held && hold, ({ key, i, draws, from }) => { rows.push({ key, i, draws, from }); }, () => {});
+    await throughout(inputLog, null, built.held && hold, ({ key, i, draws, from, rows: [{ from: a, to: b } = {}] }) => { rows.push({ key, i, draws, from, low: b < 0 ? 0 : a, end: b < 0 ? a : b }); }, () => {});
     thrownIn.set(inputLog, rows);
   }
   // What a draw stood for: a chance that is another one now still comes out the same way.
   const chance = /\|chance\|(\d+)\|(\d+)/, bare = key => key.replace(chance, '|chance|'), known = new Map(), loose = new Map();
   for (const row of thrownIn.get(inputLog)) {
-    const draws = row.draws.map((x, k) => (pins.subs[row.i + k] ?? x) - (row.from || 0)), [, n] = chance.exec(row.key) || [], entry = { value: n ? draws[0] < n : draws, used: false };
+    // Nobody chose how hard a hit is where the battle was held to the HP it left.
+    const told = pins.subs[row.i], own = told >= row.low && told < row.end;
+    if (built.held && !own && row.end - row.low === 16) continue;
+    const draws = row.from === undefined && own ? [told] : row.draws.map(x => x - (row.from || 0)), [, n] = chance.exec(row.key) || [], entry = { value: n ? draws[0] < n : draws, used: false };
     for (const [map, key] of [[known, row.key], [loose, bare(row.key)]]) map.set(key, [...map.get(key) || [], entry]);
   }
   const next = key => [known.get(key), loose.get(bare(key))].map(list => list?.find(x => !x.used)).find(Boolean);
   const subs = {}, marks = {}, tell = (i, by, draws, wanted) => wanted.forEach((x, k) => { delete subs[i + k]; if (x !== draws[k]) { subs[i + k] = x; marks[i + k] = by; } });
-  await throughout(inputLog.filter(line => !line.startsWith('>rng ')), teams, hold, ({ key, i, by, value, draws, was, from = 0 }) => {
+  await throughout(inputLog.filter(line => !line.startsWith('>rng ')), teams, holding, ({ key, i, by, value, draws, was, from = 0 }) => {
     const entry = next(key);
     if (!entry) return;
     entry.used = true;

@@ -21,13 +21,14 @@ const alike = (a, b) => (a.order || 0) === (b.order || 0) && (a.priority || 0) =
 /**
  * Holds a battle that was played so while it is played again. `turns` has the replay's lines by
  * turn. Gives how much each hit takes and each heal gives by itself, by where the log stood.
+ * With `ties` only those as fast as one another go in the replay's order.
  */
-export function holdAgain(battle, turns, channel) {
+export function holdAgain(battle, turns, channel, ties = false) {
   return holdTo(battle, () => {
     const from = battle.log.findLastIndex(line => line.startsWith('|turn|')) + 1;
     const got = battleLines(extractChannelMessages(battle.log.slice(from).join('\n'), [channel])[channel]);
     return { want: turns[battle.turn] || [], got: battle.turn ? got : got.filter(line => !SOFT.test(line)) };
-  }, channel);
+  }, channel, undefined, ties);
 }
 
 /**
@@ -38,7 +39,7 @@ export function holdAgain(battle, turns, channel) {
  * was that the replay has act in that order (`after` has all that come before one). `covered` has the hits that a Substitute took, and
  * `sets` the HP it would have had where a move set it or where it came back in.
  */
-export function holdTo(battle, sofar, channel, off) {
+export function holdTo(battle, sofar, channel, off, ties = false) {
   const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map(), after: new Map() });
   let raised, compared;
   const sees = channel < 0 ? 'all' : `p${channel}`;
@@ -178,9 +179,10 @@ export function holdTo(battle, sofar, channel, off) {
   };
   // Of what one sort put together, who prints first in the replay goes first.
   // One that was gone (`goneAt`) before it printed anything only comes after those before that.
+  let compare;
   const place = (list, same, keyOf, goneAt = () => Infinity) => {
     for (const x of list) {
-      const group = list.flatMap((y, i) => (same(x, y) ? [i] : [])).filter(i => holderOf(list[i]));
+      const group = list.flatMap((y, i) => (same(x, y) && !(ties && compare(x, y)) ? [i] : [])).filter(i => holderOf(list[i]));
       if (group.length < 2 || group[0] !== list.indexOf(x)) continue;
       const keyed = group.map(i => { const y = list[i], key = keyOf(y); return key < Infinity ? [y, key] : [y, goneAt(y), true]; }).filter(([, key]) => key < Infinity), at = group.filter(i => keyed.some(([y]) => y === list[i]));
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
@@ -200,6 +202,7 @@ export function holdTo(battle, sofar, channel, off) {
   };
   battle.speedSort = function (list, comparator) {
     speedSort.call(this, list, ...comparator ? [comparator] : []);
+    compare = comparator || this.comparePriority;
     for (const x of list) naturals.after.delete(x);
     if (list.length < 2) return;
     // Nothing shows an action after the turn, or another effect once the next one acts.

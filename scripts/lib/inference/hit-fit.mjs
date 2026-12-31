@@ -6,7 +6,7 @@
  * decides, and what it still gets wrong bounds the next one.
  */
 import { createRequire } from 'module';
-import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
+import { battleLines, heldBefore } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, opensMoveAct, tagsOf } from '../reconstruct.mjs';
 import { bodyOf, hpAt } from '../replay-teams.mjs';
 import { holdAgain } from '../hold.mjs';
@@ -119,7 +119,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     choice === 'move' && mon?.side.id === identSide(who) && mon.name === identName(who));
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  const lethal = new Map(), announced = new WeakMap(), choices = new WeakMap();
+  const lethal = new Map(), announced = new WeakMap(), choices = new WeakMap(), entered = [], rested = new Map();
   // What each hit and heal of a held trial would have done, where the replay's HP took its place.
   let hooked = false, naturals = new Map(), portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, within = false, low = 1, printed = new Map();
   try {
@@ -131,6 +131,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (hooked) continue;
       hooked = true;
       if (trial.built.held) naturals = holdAgain(b, shown, channel);
+      const { switchIn } = b.actions;
+      b.actions.switchIn = function (mon, ...rest) {
+        const at = b.log.length, gives = switchIn.call(this, mon, ...rest), line = b.log.findIndex((line, i) => i >= at && line.startsWith('|split|'));
+        entered.push({ at, side: mon.side.id, as: (mon.illusion || mon).name, name: mon.name });
+        // What it healed on its way out shows here, or that it was enough.
+        if (rested.has(mon)) rested.set(line, rested.get(mon));
+        return gives;
+      };
       printed = printedShares(b.p1.pokemon[0]);
       const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
@@ -451,6 +459,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         mon.heal = function (amount, ...args) {
           portions.set(b.log.length, portion || { share: amount / this.maxhp, times: 1 });
+          rested.set(this, { amount, portion: portions.get(b.log.length) });
           const [source, effect] = args;
           rememberHeal(amount, false, source);
           if (effect?.heal && effect === b.activeMove) healed.get(b.log.length).fraction = effect.heal;
@@ -499,11 +508,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       }
     }
     const raw = stream.battle.log, found = [], lines = [], starts = new Map([[0, 0]]);
-    // Match the exact HP to the revealed participant, as the search
-    // does for the observed turns. Hide the public twin of each split
-    // so it cannot start a second stay. Keep the simulator's offsets.
-    const log = raw.some(line => line.startsWith('|replace|')) ?
-      unmaskIllusion(raw.map((line, i) => raw[i - 2]?.startsWith('|split|') ? '' : line)).lines : raw;
+    // One in disguise by its own name, as in the observed turns, whether or not it was found out.
+    const log = !entered.some(({ as, name }) => as !== name) ? raw : raw.map((line, i) => line.replace(/\b(p[12])([a-d]): ([^|]+)/g, (ident, side, place, as) => {
+      const is = entered.findLast(x => x.at <= i && x.side === side && x.as === as);
+      return is ? `${side}${place}: ${is.name}` : ident;
+    }));
     const shownBy = (turn, i) => battleLines(extractChannelMessages(raw.slice(starts.get(turn), i).join('\n'), [channel])[channel]).length;
     // A server says more about a battle before it starts (|rated|) than the simulator.
     const opened = log.indexOf('|start'), told = (turns[0] || []).indexOf('|start');
@@ -567,7 +576,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const latest = new Map(), byTurn = Map.groupBy(hits, hit => hit.turn);
     let previousHit;
     for (const [i, line] of lines.entries()) {
-      const last = latest.get(line.who), max = line.max || last?.max, moved = line.moved = naturals.get(line.at - 1) ?? (naturals.sets?.get(line.at - 1) ?? line.now) - last?.now;
+      const last = latest.get(line.who), max = line.max || last?.max, left = naturals.sets?.get(line.at - 1) ?? line.now;
+      const { amount: rest = 0, portion: resting } = left === max && last?.now < max && rested.get(line.at - 1) || {}, enough = rest > 0 && last.now + Math.trunc(rest) >= max;
+      const moved = line.moved = naturals.get(line.at - 1) ?? (enough ? Math.trunc(rest) : left - last?.now);
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.reversed = reversedDrains.has(line.at - 1);
       const heal = healed.get(line.at - 1);
@@ -590,13 +601,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // in the log. Fit the amount offered before Showdown capped it.
       const clipped = line.now === max && heal && line.kind === '-heal' && shown?.[1] < 1;
       // One that a held trial filled up gives as much by itself as it would have.
-      const filled = trial.built.held && heal && line.now === max && line.kind === '-heal' && naturals.has(line.at - 1);
+      const filled = enough || trial.built.held && heal && line.now === max && line.kind === '-heal' && naturals.has(line.at - 1);
       const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped && !filled ||
         line.kind === '-sethp' || line.healed?.by || line.healed?.sum || shares;
       // A recorded full heal starts a new interval. If the trial fell
       // short, keep its uncapped step for fitting a new maximum without
       // requiring the earlier displays to leave room for all of it.
-      const reset = apart || line.kind === '-heal' && line.line && FULL.test(tokenOf(line.line));
+      const reset = apart || (enough || line.kind === '-heal') && line.line && FULL.test(tokenOf(line.line));
       line.max = max;
       line.stay = reset ? { from: -Infinity, to: Infinity, rows: [], steps: [] } : last.stay;
       const stepOf = (max, by, ...rest) => raisedStep(line.healed?.raised, max, by, ...rest);
@@ -605,7 +616,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // and rounding of the simulator's move effect on each recipient.
         const fraction = heal?.fraction;
         const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
-        const portion = portions.get(line.at - 1);
+        const portion = enough ? resting : portions.get(line.at - 1);
         const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? portion?.offer : portion;
         line.stay.steps.push(stepOf(max, clipped ? heal.amount : moved, exact, fraction ? cutting('heal') : direct));
       }
@@ -1567,7 +1578,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       // A drain that filled the bar in the trial can leave room on
       // another roll of the same hit, even at the original maximum.
       const change = last && (under || survives || now && (now !== max || line.shared)) && !line.held && changeAt(line);
-      const full = now === line.max && !(change && (line.shared || line.step && room?.[1] < 1));
+      const full = now === line.max && !(change && (line.shared || line.step));
       const together = other >= 0 && states && [...states.values()].every(({ hps }) => hps[k] && hps[other]);
       const share = together && ((state, changes, die, face) => {
         met.add(pair.other);
@@ -1712,7 +1723,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   const settled = settle([...tied.keys()], none, alone);
   if (!settled) return null;
   for (const rolls of settled.values()) for (const [die, face] of rolls) faces.set(die, face);
-  const other = [...faces].filter(([die, face]) => face !== die.value);
+  // Those of a Pokemon that no rolls suit are left to be drawn.
+  const suited = under && new Set([...settled.keys()].flat());
+  const other = under ? [...struckBy].flatMap(([{ die }, who]) => (die && suited.has(who) ? [[die, faces.get(die)]] : [])) :
+    [...faces].filter(([die, face]) => face !== die.value);
   return other.length ? pinsFor(other) : null;
 }
 

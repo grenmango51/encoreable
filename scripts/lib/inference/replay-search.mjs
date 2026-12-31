@@ -927,7 +927,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     // An unseen choice keeps its number only under the layout it was found in.
     const layouts = pins?.layouts ?? base?.built.layouts;
     if (pins && (sets !== base.sets || base.built.held && !hold)) {
-      pins = await sameDice(base, packedTeams, visible, channel);
+      pins = await sameDice(base, packedTeams, visible, channel, hold);
       work.probes++;
     }
     const built = await reconstruct({
