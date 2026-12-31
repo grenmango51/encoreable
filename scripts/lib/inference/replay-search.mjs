@@ -5864,7 +5864,29 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (done() || further()) return true;
         }
       }
-      const component = direct ? null : connectedHistory(await hitsOf(best, diff));
+      const prior = direct ? null : await hitsOf(best, diff);
+      // A later HP change can distinguish the category of a powered
+      // hit. Keep the whole history for the spread fit, even if the
+      // new base would already miss the first display.
+      if (slots.some(({ s, i }) => best.sets[s][i].boxes?.zOptions?.length)) {
+        const read = prior || await hitsOf(best, diff);
+        for (const { hit, slot: target, turn, index } of read.lines) {
+          if (!hit?.used?.isZ || target !== read.lines.at(-1).slot || turn === diff.turn) continue;
+          const slot = read.hits.find(h => h.turn === turn && h.index === index)?.source;
+          if (!slot || slot.pinned) continue;
+          const set = best.sets[slot.s][slot.i], base = poweredChoice(best, slot, validator.dex);
+          if (!base) continue;
+          for (const patch of alternateBases(set, m => set.moves.includes(m) && validator.dex.moves.get(m).category !== base.category)) {
+            const move = patch.moves[set.moves.indexOf(base.name)];
+            if (!move) continue;
+            const again = withEquipment(best, [slot], patch);
+            again.built.inputLog = again.built.inputLog.map(line => line.startsWith(`>${slot.side} `) ?
+              line.replace(`move ${base.id} zmove`, `move ${toID(move)} zmove`) : line);
+            if (await refitChanged(again, { steps: 6000 }) || done()) return true;
+          }
+        }
+      }
+      const component = direct ? null : connectedHistory(prior);
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
       fixedShare = component?.end.slot ? null : component?.end.shared?.dealt;
@@ -7206,10 +7228,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // A guessed item can tie several HP changes together. Replay the
     // same choices with the new items before fitting the hits and rolls.
-    const refitHeld = async (holders, item, { through, ...settings } = {}) => {
+    const refitHeld = (holders, item, settings) => refitChanged(withEquipment(best, holders, { item }), settings);
+    const refitChanged = async (again, { through, ...settings } = {}) => {
       const model = new Battle({ formatid });
       try {
-        const again = withEquipment(best, holders, { item });
         // A later transfer can distinguish maxima that reproduce
         // the earlier recovery under the changed item.
         const later = through > diff.index && await readThrough(again, through);
