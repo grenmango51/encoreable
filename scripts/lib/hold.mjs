@@ -211,7 +211,7 @@ export function holdTo(battle, sofar, channel, off) {
         const mon = holderOf(x), [out, shows] = SHOWS.find(([choice]) => choice.test(x.choice)), slot = `|${mon.getSlot()}: `;
         // One in disguise can drop it before it acts.
         const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
-        const at = lines.findIndex(line => shows.test(line) && !line.includes('[from]') && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
+        const at = lines.findIndex(line => shows.test(line) && !/\[from\](?! ?lockedmove)/.test(line) && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
         return at < 0 ? Infinity : at;
       }, (x) => {
         const mon = holderOf(x), at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|drag|${mon}|`) || line.startsWith(`|-damage|${mon}|0`));
@@ -232,13 +232,15 @@ export function holdTo(battle, sofar, channel, off) {
         place(list, () => true, mon => first(mon, this.effect.name), () => (gives ? lines.length : Infinity));
         return;
       }
-      // Where what happens to all prints nothing of its own, what each of them has can answer it at once,
-      // but nothing that waits for the end of the turn.
-      const names = mon => [mon.getAbility?.(), mon.getItem?.()].filter(x => x?.name && (each ? x[`on${each}`] : Object.keys(x).some(key => /^on[A-Z]/.test(key) && !/Residual|Order$|Priority$/.test(key)))).map(x => x.name);
-      const own = mon => { const at = lines.findIndex(line => line.includes(`|${mon}|`) && names(mon).some(name => line.includes(name))); return at < 0 ? Infinity : at; };
+      // Where what happens to all prints nothing of its own, what each of them has can answer it at once: an event
+      // by its handler, or an effect that lets all of them start again. The sort of an entrance only settles ties.
+      if (!each && (comparator || !this.effect?.id)) return;
+      const answers = x => x?.name && (each ? x[`on${each}`] : x.onStart);
+      const names = mon => [mon.getAbility?.(), mon.getItem?.(), ...Object.keys(mon.volatiles || {}).map(id => this.dex.conditions.get(id))].filter(answers).map(x => x.name);
+      const own = mon => { const all = names(mon), at = lines.findIndex(line => line.includes(`|${mon}|`) && all.some(name => line.includes(name))); return at < 0 ? Infinity : at; };
       // Everybody is asked for an update after almost anything, so there it takes two in a row.
       const soon = each === 'Update' ? 4 : Infinity, prints = list.map(own).filter(at => at < soon);
-      if ((each || !comparator) && prints.includes(0) && (each !== 'Update' || prints.length > 1)) place(list, () => true, mon => (own(mon) < soon ? own(mon) : Infinity));
+      if (prints.includes(0) && (each !== 'Update' || prints.length > 1)) place(list, () => true, mon => (own(mon) < soon ? own(mon) : Infinity));
     }
     else if (list.some(x => x.effectHolder)) {
       // Of two with the same effect on the field one can show nothing because the other came first.
