@@ -297,8 +297,11 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (!made || so().at === at) break;
       }
     } catch (e) { if (e !== DIVERGED) return null; }
-    // Which of the new dice were thrown before the line where they part (1), or can still have added to it as a move's own (0).
-    const reaches = (at, line) => thrownAt.map(length => { const { length: lines } = told(log.slice(0, length), from); return lines <= at ? 1 : lines === at + 1 && line?.startsWith('|move|') ? 0 : -1; });
+    // Which of the new dice were thrown before the line where they part (1). Showdown adds to a move's own line for as long as that move goes on (0).
+    const reaches = at => thrownAt.map(length => {
+      const lines = told(log.slice(0, length), from);
+      return lines.length <= at ? 1 : lines.findLastIndex(line => /^\|(?:move|-anim)\|/.test(line)) === at ? 0 : -1;
+    });
     try { return { ...so(), reaches, then: then?.(battle, party) }; } finally { battle.destroy(); }
   };
   const canChoose = (battle, party, wants) => [...wants].every(([pid, id]) => {
@@ -467,7 +470,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       if (!to) break;
       if (!best || to.at > best.at) best = { ...to, changes, other: ways[k] };
       if (best.at > start.at) break;
-      const reaches = !k && !known && to.odd.length ? to.reaches(to.at, to.line) : [];
+      const reaches = !k && !known && to.odd.length ? to.reaches?.(to.at) ?? to.odd.map(() => 1) : [];
       if (!k && !known) ways.push(...[...to.odd.keys()].filter(n => reaches[n] >= 0 && worth(to.odd[n]) >= 0).sort((a, b) => reaches[b] - reaches[a] || worth(to.odd[b]) - worth(to.odd[a])).slice(0, 4)
         .flatMap(n => (to.odd[n].includes('|sample|') ? [1, 2, 3] : [1]).map(way => ({ [n]: way }))));
     }

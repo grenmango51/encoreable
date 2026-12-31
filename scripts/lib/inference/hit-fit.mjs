@@ -307,6 +307,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // Actions, and effects on the whole field, that only the Speeds of two Pokemon put in
       // order. Under Trick Room the slower one goes first.
       const { speedSort, fieldEvent } = b;
+      let pacing = false;
       b.fieldEvent = function (...args) {
         const outer = field;
         field = { event: args[0] };
@@ -314,6 +315,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       b.speedSort = function (list, ...by) {
         speedSort.call(this, list, ...by);
+        // What a Speed goes by can be sorted itself.
+        if (pacing) return;
         // Nothing shows who picked a team first.
         const ours = naturals.after ? list.some(x => naturals.after.has(x)) : !by.length && list[0]?.choice !== 'team' && (list[0]?.choice || field && !field.handlers);
         if (field && !field.handlers) field.handlers = crossed.every(Boolean) ? list.slice() : [];
@@ -322,7 +325,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           // Where they are sorted themselves it can be by a Speed they had before.
           if (!ask || mon === entry && speed !== mon.getActionSpeed()) return;
           // Two effects on one Speed are asked in an order Showdown can draw.
-          const own = withDice(this, this.prng.clone(), ask);
+          pacing = true;
+          let own;
+          try { own = withDice(this, this.prng.clone(), ask); } finally { pacing = false; }
           // Those that come in together are told apart by fractions of a Speed.
           return { mon, own, speed, who: mon.fullname, turned: Math.abs(own - speed) >= 1, stat: mon.storedStats.spe, species: mon.species.name };
         };
