@@ -2867,11 +2867,6 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
     divIdx++;
     expected = base.visLines[divIdx];
     actual = next;
-  } else if (!reordered && divRawAt <= actedAt) {
-    // Removing the old effect can change an earlier line. Our proof
-    // starts at the new effect's first action and would miss equipment
-    // Showdown checked before then that could restore that line.
-    return { ...baseInfo, contradicted: false, why: 'before-act' };
   }
   if (pastHp) {
     const ours = ourLines.some(([a, b]) => divRawAt - 1 >= a && divRawAt - 1 < b);
@@ -2960,7 +2955,10 @@ function guardedClosedCandidateRun(formatid, dex, base, candSets, channel, known
 
   // Whether the candidate's own handler printed the line that differs: a
   // run that changed other values too refutes only by such a line.
-  const reads = scopedOtherLooked(reordered || amended ? 0 : actedEventIdx, divRawAt - 1);
+  // Removing the old effect can change a line before the new one
+  // acts. Include every earlier lookup in that case, since another
+  // hidden item or ability may restore the missing effect.
+  const reads = scopedOtherLooked(reordered || divRawAt <= actedAt || amended ? 0 : actedEventIdx, divRawAt - 1);
   return { ...baseInfo, otherLooked: withChildren(reads), otherMoveInfo: withChildMoveInfo(), seenTerrains: withChildTerrains(), contradicted: true, kind: 'line', divIdx, expected, actual, ours: oursLine && childrenOurs, extraQuiet: Boolean(extraTargets) && !extraTouched };
 }
 
