@@ -2756,7 +2756,8 @@ const LATE = 16;
 const FRESH_STARTS = 3, FRESH_SEED = 100;
 // Each goes on from the furthest trial there is. The first one follows an edit through the
 // hits before it, which takes a fresh team further than common sets and other equipment do.
-const ORDERS = ['chain', 'guided', 'chain', 'repair', 'chain'];
+const HELDONLY = globalThis.process?.env?.HELDONLY;
+const ORDERS = HELDONLY ? ['held'] : ['chain', 'guided', 'chain', 'repair', 'chain'];
 const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
 // Keep failed trials within a budget of log lines and draws. Edits
@@ -2809,10 +2810,10 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let capped = false;
   // A known team anchors the first guesses. In EV doubles, even with
   // both teams hidden, try common sets before fitting linked hits.
-  const common = ORDERS.slice(1);
+  const common = HELDONLY ? ORDERS : ORDERS.slice(1);
   const commonFirst = options.known.some(Boolean) && options.observed.some(l => typeof l === 'string' && l.startsWith('|poke|')) ||
     start.training.evs && Dex.formats.get(options.formatid).gameType === 'doubles';
-  const orders = ['held', ...options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS];
+  const orders = HELDONLY ? ORDERS : ['held', ...options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS];
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.
   let firstSeed = options.sampleSeed ?? 1;
@@ -2820,7 +2821,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let searchedOnce = false;
   const advance = async function* (orders, openingTrials = 0, restart = null) {
     for (const order of orders) {
-      if (best && (options.maxTrials != null && order !== 'guided' || Date.now() >= (options.deadline ?? Infinity))) break;
+      if (best && (options.maxTrials != null && order !== 'guided' && !HELDONLY || Date.now() >= (options.deadline ?? Infinity))) break;
       if (best) {
         const starts = { guided: 'the sets it stopped at', repair: 'paired changes to the longest matching replay',
           chain: 'edits that follow each other through the earlier hits' };
@@ -2885,7 +2886,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
       turn = best.resume.score[0];
       options.onProgress?.(`Searching on from turn ${turn} with ${WIDER} times the teams.`);
       searchedOnce = true;
-      yield* advance(pass === 1 ? orders : orders.slice(1));
+      yield* advance(pass === 1 || HELDONLY ? orders : orders.slice(1));
     }
   };
   // Each step is one order. Go on to the end, or until what is best says to stop.
@@ -2896,7 +2897,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
     return outcome();
   };
   if (opening || pause) {
-    await run(advance(pause ? orders.slice(0, 1) : ['guided'], opening));
+    await run(advance(pause ? orders.slice(0, 1) : [HELDONLY ? 'held' : 'guided'], opening));
     if (best.built.report.complete) return outcome();
     const rest = whole(pause ? orders.slice(1) : orders);
     return { ...outcome(), more: until => run(rest, until) };
