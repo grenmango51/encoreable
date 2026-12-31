@@ -25,7 +25,7 @@ export default async ({ played, searchReplay }) => {
     ['Wide Lens', 240, 'Modest', 31, '40774,6441,35114,6447'],
     ['Scope Lens', 252, 'Modest', 31, '40774,6441,35114,6447'],
   ];
-  const items = ['', ...new Set(alternatives.map(a => a[0]))];
+  const items = ['', ...new Set(alternatives.map(a => a[0])), 'Adamant Crystal'];
   const result = await inferEVs({ ...game, known: [true, false] }, playback, {
     fielded: [],
     candidatesFor: (s, i, field) => s && !i && field === 'item' ? items.slice() : [game.sets[s][i][field] || ''],
