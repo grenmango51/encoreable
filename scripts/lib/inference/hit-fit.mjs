@@ -335,8 +335,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             previous = action;
           };
         }
-        // Two that both have yet to act are put in order again, a tie by another draw: only the last of those shows.
-        if (ours && list[0]?.choice) for (const entry of sorted) if (entry.turn === this.turn && entry.acts.every(action => list.includes(action))) entry.redone = true;
+        // Two that both have yet to act are put in order again, a tie by another draw: only the last of those shows,
+        // which more than their Speed can decide by then (Prankster on a Mega Evolution).
+        if ((ours || naturals.after) && list[0]?.choice) for (const entry of sorted) if (entry.turn === this.turn && entry.acts.every(action => list.includes(action))) entry.redone = true;
         for (let i = 1; ours && i < list.length; i++) {
           // Of a held order only what the replay shows says anything. The next can be sorted once
           // more after the first has acted, which that one still came before as it was.
@@ -1129,7 +1130,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
-    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed, most } of lines) {
+    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed, most, shared, part } of lines) {
       if (!max) continue;
       let chain = open.get(who);
       if (chain?.max !== max) {
@@ -1144,9 +1145,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // Compare a recovery with the amount offered before Showdown
       // capped it. A different maximum can leave room for all of it.
       const by = last ? moved : 0, some = by > 0 && now === max && healed ? healed.amount : Math.abs(by);
+      // A share of what a held hit was made to take is none of any roll: go by the hit it would have been.
+      const own = trial.built.held && shared && part ? [part(shared.hit.amount)].flat().map(Math.abs) : [some];
       const hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
       chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, last: held === 'both' && now === 1, most,
-        ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
+        ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && own.some(x => hit.exact.amounts(1).flat().includes(x)) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
     // A recovery between appearances can connect two runs of
@@ -2418,6 +2421,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     part.more = from > most;
     if (part.more) part.wrong = Math.log(from / most);
     else if (to < least) part.wrong = Math.log(least / Math.max(to, 1e-3));
+    // Showdown cuts to whole numbers on the way, so just outside its own rolls say whether one fits.
+    if (part.wrong && part.wrong < 0.03 && rollsOf(part)) part.wrong = 0;
     if (floor > 0 && force < Math.log(floor)) part.wrong = Math.max(part.wrong, Math.log(floor) - force);
     if (ceiling < Infinity && force > Math.log(ceiling)) part.wrong = Math.max(part.wrong, force - Math.log(ceiling));
     if (!part.wrong && part.hit.apart?.some(by => Math.abs(force - by) < 0.001)) part.wrong = 0.001;
