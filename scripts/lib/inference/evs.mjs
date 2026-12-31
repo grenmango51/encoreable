@@ -3564,7 +3564,14 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           item: equipmentDamage(answer, knowledge, equipment, 'item'),
           ability: equipmentDamage(answer, knowledge, equipment, 'ability'),
         };
-        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered,
+        // A second defensive link can force the origin join to forget
+        // earlier IV evidence. Reserve the optional spread reading for
+        // transfers with no existing joint table.
+        const linkedOrigins = new Set();
+        for (const [{ id, kn }, classes] of patterns) {
+          if (classes.transfer && (kn.axes?.length || kn.link)) linkedOrigins.add(id);
+        }
+        const extra = await evEvidence({ inputLog: built.inputLog, observed, channel, knowledge, hidden, beforeTurn, covered, linkedOrigins,
           holdDamage: damage && ((battle, dep, table, ...args) => damage[table.slot.kind].record(battle, dep, table, ...args)),
           natures: dex.natures.all().map(n => n.name) });
         const excludeAbilities = (id, refused) => {

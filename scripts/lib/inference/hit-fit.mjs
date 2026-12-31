@@ -741,7 +741,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           takes: exact ? line.shown : own ? [is[0] - 1e-6, is[1] + 1e-6] : [was[0] - is[1] - 1e-6, is[1] === 0 ? Infinity : was[1] - is[0] + 1e-6] });
         continue;
       }
-      found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, computed: hit.computed, target: owners.get(hit.target), max: hit.max,
+      found.push({ key: `${turn}|${index}`, turn, index, at: hit.at, computed: hit.computed,
+        source: owners.get(hit.source), target: owners.get(hit.target), max: hit.max,
         // The trial needed a survival effect. In the replay the
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
@@ -1413,7 +1414,9 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
             if (die && !free(state, die, face)) continue;
             const changes = state.changes + (die ? more(state, die, face) : 0);
             const [least, most] = die ? (ranges[face] ??= range(face, hp)) : range(face, hp);
-            if (!now && hp + least <= 0) {
+            // A proposed spread can reproduce a recorded knockout
+            // even when the trial left the target alive.
+            if ((!now || room?.[1] === 0) && hp + least <= 0) {
               if (together) share(state, changes, die, face);
               else add(0, changes, state, die, face);
             }
