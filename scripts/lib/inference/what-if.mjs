@@ -212,7 +212,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const play = (changes, at = 0, other = {}, ask, past = false, then) => {
     const { used, places, commands: done } = steps[at], battle = reopen(steps[at]);
     const left = new Map([...thrown].map(([key, values]) => [key, values.slice(used.get(key) || 0)]));
-    const odd = [];
+    const odd = [], { log } = battle, thrownAt = [];
     // What stops a move throws the same die whichever move it is.
     const sameStop = key => {
       const parts = key.split('|'), [move, , effect] = parts.slice(-3), rest = parts => String(parts.with(-3, ''));
@@ -220,7 +220,9 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     };
     overDice(battle, (key, throwIt, outcomes) => {
       const values = left.get(key)?.length ? left.get(key) : sameStop(key);
-      return values?.length ? values.shift() : outcomes[outcomes.length > 1 && other[odd.push(key) - 1] || 0] ?? outcomes[0];
+      if (values?.length) return values.shift();
+      thrownAt.push(log.length);
+      return outcomes[outcomes.length > 1 && other[odd.push(key) - 1] || 0] ?? outcomes[0];
     });
     // Its place in the party changes with every switch.
     const party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, places[k]]));
@@ -295,7 +297,9 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (!made || so().at === at) break;
       }
     } catch (e) { if (e !== DIVERGED) return null; }
-    try { return { ...so(), then: then?.(battle, party) }; } finally { battle.destroy(); }
+    // Which of the new dice were thrown before the line where they part (1), or can still have added to it as a move's own (0).
+    const reaches = (at, line) => thrownAt.map(length => { const { length: lines } = told(log.slice(0, length), from); return lines <= at ? 1 : lines === at + 1 && line?.startsWith('|move|') ? 0 : -1; });
+    try { return { ...so(), reaches, then: then?.(battle, party) }; } finally { battle.destroy(); }
   };
   const canChoose = (battle, party, wants) => [...wants].every(([pid, id]) => {
     const [mon] = [...party].find(([, other]) => other === pid);
@@ -463,7 +467,8 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       if (!to) break;
       if (!best || to.at > best.at) best = { ...to, changes, other: ways[k] };
       if (best.at > start.at) break;
-      if (!k && !known) ways.push(...[...to.odd.keys()].filter(n => worth(to.odd[n]) >= 0).sort((a, b) => worth(to.odd[b]) - worth(to.odd[a])).slice(0, 4)
+      const reaches = !k && !known && to.odd.length ? to.reaches(to.at, to.line) : [];
+      if (!k && !known) ways.push(...[...to.odd.keys()].filter(n => reaches[n] >= 0 && worth(to.odd[n]) >= 0).sort((a, b) => reaches[b] - reaches[a] || worth(to.odd[b]) - worth(to.odd[a])).slice(0, 4)
         .flatMap(n => (to.odd[n].includes('|sample|') ? [1, 2, 3] : [1]).map(way => ({ [n]: way }))));
     }
     return best;
