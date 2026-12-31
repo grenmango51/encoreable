@@ -416,8 +416,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const { getNature } = mon;
         mon.getNature = function () { if (slot) tasted.set(`${slot.side}${slot.i}|${b.turn}`, { slot, turn: b.turn }); return getNature.call(this); };
         let { hp } = mon;
-        // What a move's power takes from the IVs alone (Hidden Power through Gen 5).
-        let { hpPower } = mon;
+        // What a move's power takes from the IVs alone (Hidden Power through Gen 5), or from the happiness.
+        let { hpPower, happiness } = mon;
+        Object.defineProperty(mon, 'happiness', { configurable: true, enumerable: true, set(value) { happiness = value; }, get() { if (current) current.fond = mon; return happiness; } });
         Object.defineProperty(mon, 'hpPower', { configurable: true, enumerable: true, set(value) { hpPower = value; }, get() { if (current) current.tuned = mon; return hpPower; } });
         Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); if (current) (current.hps ??= new Set()).add(mon); return hp; } });
         // The whole of a heal, before it is cut at the maximum.
@@ -856,7 +857,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
         ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used), held: trial.built.held } }),
-        asks: trial.built.held && asksOf(hit), minds: trial.built.held && [...hit.hps || []].map(mon => owners.get(mon)).filter(Boolean), tuned: hit.tuned === hit.source, powered: hit.used?.isZ && hit.used, raises, against, top: spans ? Math.max(...spans) : hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
+        asks: trial.built.held && asksOf(hit), minds: trial.built.held && [...hit.hps || []].map(mon => owners.get(mon)).filter(Boolean), tuned: hit.tuned === hit.source, fond: hit.fond === hit.source && hit.used, powered: hit.used?.isZ && hit.used, raises, against, top: spans ? Math.max(...spans) : hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: spans ? Math.min(...spans) / Math.max(...spans) : hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1, flex,
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.

@@ -416,6 +416,15 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         // What only shows in how hard some hits were goes to the fit, with how much harder it makes them.
         const mine = hits.hits.filter(hit => hit.source === slot), tuned = mine.filter(hit => hit.tuned), powered = mine.filter(hit => hit.powered), behind = [];
         if (training.evs && tuned.length) behind.push(['ivs', powers(tuned, own)]);
+        const fond = mine.filter(hit => hit.fond);
+        if (fond.length) {
+          const powerOf = ({ fond }, happiness) => fond.basePowerCallback?.({ happiness }) || 1, ways = new Map();
+          for (let happiness = 255; happiness >= 0; happiness--) {
+            const by = fond.map(hit => powerOf(hit, happiness) / powerOf(hit, own.happiness ?? 255));
+            if (by.some(times => times !== 1) && !ways.has(by.join())) ways.set(by.join(), { patch: { happiness }, by: new Map(fond.map((hit, k) => [hit.key, by[k]])) });
+          }
+          behind.push(['happiness', [...ways.values()]]);
+        }
         // The move that a crystal powered. The same crystal then goes to that move.
         const goingTo = move => trial.built.inputLog.flatMap((line, k) => { const other = line.startsWith(`>${side} `) && line.replace(/move \S+ zmove/, `move ${toID(move)} zmove`); return other && other !== line ? [[k, other]] : []; });
         for (const { powered: { name, category, basePower } } of new Map(powered.map(hit => [hit.powered.name, hit])).values()) {

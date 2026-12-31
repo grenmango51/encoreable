@@ -346,7 +346,7 @@ export function weighing(again, inputs, wrong) {
   // A play that begins later sorts less.
   const baseOf = step => bases.get(step) || bases.set(step, again.play([], step, {}, undefined, true)).get(step);
   const weigh = ({ changes, step }) => {
-    if (changes.some(x => !x.choice && !['item', 'ability', 'happiness'].includes(x.field))) return;
+    if (changes.some(x => !x.choice && !['item', 'ability'].includes(x.field))) return;
     const to = again.play(changes, step, {}, undefined, true);
     if (to?.refused && changes.length === 1) refused.set(who(changes[0]), [...refused.get(who(changes[0])) || [], changes[0]]);
     const base = baseOf(step);
