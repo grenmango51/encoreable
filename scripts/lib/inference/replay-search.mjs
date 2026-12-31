@@ -4883,6 +4883,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         count('turns asked again', answer.plays);
       }
       const made = [], tried = found.slice(0, depth ? 3 : 6), seen = new Set(tried);
+      // What a change undoes before this line is mended from there.
+      const follow = async ({ trial, keep, moved }) => {
+        const step = readable(trial) ? { trial } : await placed({ trial, moved }) || actorsOf(difference(trial)).length && { trial };
+        if (!step && !further() && await tryOrder(trial, false)) return true;
+        const mended = step && !further() ? await solveHits(step.trial, undefined, keep) : trial;
+        // Those hits can have needed what gave way.
+        if (!further() && !depth && readable(mended)) await solveHolding(mended, undefined, moved);
+        return further() || depth < 2 && await explain(mended, [...held, ...moved], depth + 1);
+      };
       for (const { changes, ordered = 0 } of tried) {
         if (changes.every(x => x.side === undefined || x.field === 'aim')) continue;
         let sets = base.sets, keep;
@@ -4905,6 +4914,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (bare && better(bare.score, next.score)) next = bare;
         if (further()) return true;
         made.push({ trial, keep, ordered, moved: changes.filter(x => x.side).map(({ side, i, field }) => `${side}:${i}:${field}`) });
+        // One nature that does it is as good as another.
+        if (keep && await follow(made.pop())) return true;
         // It can have had a part in an earlier turn. Of the others that would do here, take
         // those that play that turn as well as what they replace.
         const { turn } = trial.score[0] < d.turn ? difference(trial) : d;
@@ -4912,17 +4923,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const key = list => list.map(x => `${x.side}${x.i}${x.field}`).join(), then = await turnsAgain(base, turn, turn, channel, visible[turn]);
         if (!then) continue;
         const others = all.filter(x => !seen.has(x) && key(x.changes) === key(changes)).slice(0, 150).map(x => ({ ...x, then: then.play(x.changes) }))
-          .filter(x => x.then?.at >= visible[turn].length).sort((a, b) => b.then.hp - a.then.hp).slice(0, 2);
+          .filter(x => x.then?.at >= visible[turn].length).sort((a, b) => b.then.hp - a.then.hp || a.then.off - b.then.off).slice(0, 2);
         work.probes += all.length;
         for (const other of others) { seen.add(other); tried.push(other); }
       }
-      for (const { trial, keep, moved } of made.sort((a, b) => b.ordered - a.ordered || (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) {
-        const step = readable(trial) ? { trial } : await placed({ trial, moved }) || actorsOf(difference(trial)).length && { trial };
-        const mended = step && !further() ? await solveHits(step.trial, undefined, keep) : trial;
-        // Those hits can have needed what gave way.
-        if (!further() && !depth && readable(mended)) await solveHolding(mended, undefined, moved);
-        if (further() || depth < 2 && await explain(mended, [...held, ...moved], depth + 1)) return true;
-      }
+      for (const step of made.sort((a, b) => b.ordered - a.ordered || (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) if (await follow(step)) return true;
       return false;
     };
     // The turn on which what ends or fails to end here began.
@@ -5000,7 +5005,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (own.length < 4) for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
             const { name, priority, category, target } = dex.moves.get(id), kind = `${priority} ${category === 'Status'} ${target}`;
             if (set.moves.includes(name)) continue;
-            offer('moves', step, [...own, ...guessed.slice(0, 3 - own.length), name], chosen(name), hidden && kinds.has(kind));
+            offer('moves', step, [...own, ...hidden ? guessed.slice(0, 3 - own.length) : [], name], chosen(name), hidden && kinds.has(kind));
             kinds.add(kind);
           }
           if (read !== undefined) for (const name of set.moves.slice(1)) offer('moves', step, [name, ...set.moves.filter(m => m !== name)]);

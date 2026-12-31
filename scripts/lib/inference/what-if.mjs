@@ -19,7 +19,9 @@ import { installClosedLookups, rosterIndexOf } from './equipment.mjs';
 const { Battle, BattleStream, Dex } = createRequire(import.meta.url)('pokemon-showdown');
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
-/** How far these lines follow the replay's: up to a line that differs in more than HP. */
+const shareLeft = line => { const [, hp, most] = /(\d+)\/(\d+)/.exec(line) || []; return most ? hp / most : 0; };
+
+/** How far these lines follow the replay's: up to a line that differs in more than HP. `off` is how much the first of those does. */
 export function follows(lines, wanted) {
   let hp = -1, at = 0;
   for (; at < wanted.length && at < lines.length; at++) {
@@ -27,7 +29,7 @@ export function follows(lines, wanted) {
     if (!sameButHp(wanted[at], lines[at])) break;
     if (hp < 0) hp = at;
   }
-  return { at, hp: hp < 0 ? at : hp, line: lines[at] };
+  return { at, hp: hp < 0 ? at : hp, off: hp < 0 ? 0 : Math.abs(shareLeft(lines[hp]) - shareLeft(wanted[hp])), line: lines[at] };
 }
 
 // Every die goes by the turn and by what throws it. A change can add or drop one, so a play with
@@ -263,14 +265,15 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
   return { start, steps: steps.length, wanted, asked, dice, whose, play, now, overridden };
 }
 
-// Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon
-// could have held the furthest will do, and none where that explains it as well.
+// Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon could
+// have held none will do as well, and before it the two that leave the hits closest to the replay's.
 function distinct(found) {
   const alike = new Map();
-  return found.sort((a, b) => Number(a.barred || false) - Number(b.barred || false) || (b.ordered || 0) - (a.ordered || 0) || b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
-    const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), most = item ? 1 : 3, times = alike.get(key) || 0;
-    alike.set(key, item && !item.value ? most : times + 1);
-    return times < most || item && !item.value;
+  return found.sort((a, b) => Number(a.barred || false) - Number(b.barred || false) || (b.ordered || 0) - (a.ordered || 0) || b.at - a.at ||
+    b.hp - a.hp || a.off - b.off || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
+    const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), times = alike.get(key) || 0;
+    alike.set(key, item && !item.value ? 9 : times + 1);
+    return times < (item ? 2 : 3) || item && !item.value;
   });
 }
 
@@ -380,7 +383,8 @@ export function explaining(again, inputs, { reach, most = 400, share = 200, deep
     () => { for (const x of silent.values()) for (const next of inputs(x.more)) if (isLess(next)) together(x, next); },
     () => {
       for (const { by, base } of [...refused.values()].slice(0, wide)) {
-        const freed = less.filter(next => { const to = attempt([...base, by, ...next.changes], 0, [], {}); return to && !to.refused; });
+        const own = inputs([{ pid: who(by), event: '#item:*', step: 0 }]).filter(isLess);
+        const freed = [...own, ...less.filter(x => !own.some(y => same(x.changes, y.changes)))].filter(next => { const to = attempt([...base, by, ...next.changes], 0, [], {}); return to && !to.refused; });
         for (const next of freed.slice(0, 2)) for (const choice of soon) if (choice.changes[0].choice && who(choice.changes[0]) === who(by)) front.unshift(together({ changes: [...base, ...next.changes], step: 0 }, choice));
         front = front.filter(Boolean);
       }
