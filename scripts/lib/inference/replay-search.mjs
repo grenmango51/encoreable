@@ -8140,8 +8140,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (slot && !slot.pinned && slot.items.includes(named) && best.sets[slot.s][slot.i].item !== named &&
             await fitItem(slot, named)) break experiments;
       }
-      // A duration item may have given way to a damage item.
-      // Keep that duration while revisiting the attacks it changed.
+      // A duration item may have given way to one that changed damage
+      // or recovery. Refit both the holder’s attacks and its own HP.
       if (training.evs && /^\|-(?:weather\|none|fieldend|sideend)\b/.test(diff.actual)) {
         for (const by of slots) {
           const set = best.sets[by.s][by.i];
@@ -8154,10 +8154,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (further()) break experiments;
             if (!Number.isFinite(trial.score[2])) continue;
             const read = await hitsOf(trial, difference(trial)), last = read.lines.at(-1);
-            if (last?.hit?.reads[0]?.slot !== by) continue;
+            if (last?.slot !== by && last?.hit?.reads[0]?.slot !== by) continue;
             // An ally can reduce only the later hit. Try the restored
             // item with each ally ability that changes this hit.
-            if (validator.format.gameType === 'doubles' && last.slot) {
+            if (validator.format.gameType === 'doubles' && last.hit && last.slot) {
               const allies = slots.filter(slot => !slot.pinned && slot.s === last.slot.s && slot !== last.slot)
                 .map(slot => ({ slot, field: 'ability', names: slot.abilities.filter(a => a !== trial.sets[slot.s][slot.i].ability) }))
                 .filter(({ names }) => names.length);
