@@ -35,4 +35,19 @@ export default ({ played }) => {
   old.splice(at - 2, 0, ...old.splice(at, 3));
   assert.deepEqual(inTodaysLines(old), now);
   assert.deepEqual(inTodaysLines(now), now);
+
+  // Before 7bb2fd186 both items could wait for the same Update.
+  // Today the partner uses its item before the entrant starts its own.
+  const together = played('gen9doublesou', [
+    [gas, mon('Iron Bundle', 'Quark Drive', 'Booster Energy'),
+      { ...mon('Roaring Moon', 'Protosynthesis', 'Booster Energy'), evs: { spe: 252 } }],
+    [mon('Slowpoke', 'Own Tempo'), mon('Lapras', 'Water Absorb')],
+  ], ['team 123', 'team 12'], [['switch 3, move 1', 'move 1, move 1']], 0);
+  const recent = lines(together), first = recent.indexOf('|-enditem|p1b: Iron Bundle|Booster Energy');
+  assert(first > 0 && recent[first + 3] === '|-enditem|p1a: Roaring Moon|Booster Energy');
+  const former = recent.slice();
+  former.splice(first, 0, ...former.splice(first + 3, 3));
+  assert.deepEqual(inTodaysLines(former), recent);
+  assert.deepEqual(inTodaysLines(recent), recent);
+  assert.deepEqual(inTodaysLines(together.observed), together.observed);
 };
