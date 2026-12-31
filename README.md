@@ -7,7 +7,18 @@ get the **real Showdown battle interface** at that exact position, and play it f
 moves for **both** sides, with the dice under your control. Where the replay hides the opponent's
 build, Encoreable works out what the replay allows, and the simulator proves it.
 
-Chess players have had this for decades. Pokémon players rewatch a video.
+[Open Encoreable](https://encoreable.hoaianh517.workers.dev/) and try the example or paste a replay link.
+Inference runs in the browser. Closing the tab stops work in progress.
+
+Open the branch tree and download an analysis to move between browsers or between the
+extension and website. **Import file** opens a separate copy with branches, teams and undo history.
+Exporting from the library returns the original file. Download from the tree for the latest edits.
+Backups can contain private links and teams. **Export summary** contains only counts by format.
+[Privacy](https://encoreable.hoaianh517.workers.dev/privacy)
+
+Build the static site with `npm run website` and serve `website/dist/` over HTTPS.
+The build fetches a pinned Showdown client and checks the downloaded data against
+`website/client-data.json`. Review any changed data before updating those hashes.
 
 Built for **Champions VGC 2026 Reg M-D**, including best-of-three sets. Replay analysis also
 supports these standard Showdown formats.

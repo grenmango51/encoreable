@@ -6,7 +6,7 @@
 import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 import * as store from './store.js';
 
-async function send(request) {
+function send(request) {
   if (location.protocol === 'chrome-extension:') return chrome.runtime.sendMessage(request);
   sessionStorage.setItem('encoreable-open', JSON.stringify(request));
   location.assign('/battle.html');
