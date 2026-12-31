@@ -80,7 +80,7 @@ function download(name, text) {
 
 async function render() {
   const list = await store.list();
-  const turns = new Map([...rows.children].map(row => [row.dataset.id, row.querySelector('input').value]));
+  const turns = new Map([...rows.children].map(row => [row.dataset.id, row.querySelector('input')?.value]));
   rows.replaceChildren();
   empty.hidden = list.length > 0;
   for (const r of list) {
@@ -146,7 +146,7 @@ async function render() {
       actions.querySelector('.primary').disabled = true;
     }
     tr.append(
-      cell(r.analysis ? 'Analysis' : r.name, 'name'),
+      cell(r.analysis ? r.branchName || 'Analysis' : r.name, 'name'),
       players,
       cell(r.turns == null ? '-' : String(r.turns), 'num'),
       cell(kind),

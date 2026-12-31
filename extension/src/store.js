@@ -45,7 +45,8 @@ export function describe(text) {
   const data = JSON.parse(text);
   if (data.encoreableAnalysis != null) {
     const game = readAnalysis(data);
-    return { players: data.players.map(String), analysis: true, turns: game.lines.find(l => l.id === game.active).state.last };
+    const active = game.lines.find(l => l.id === game.active);
+    return { players: data.players.map(String), analysis: true, branchName: active.name, turns: active.state.last };
   }
   checkLog(data.inputLog);
   const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
