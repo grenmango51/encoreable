@@ -314,7 +314,7 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1, scre
       // A hit hidden behind the substitute still spends a party member.
       use.able.shift();
       use.times = 1;
-    } else if (enters || kind === '-damage' || kind === '-heal') {
+    } else if (enters || kind === '-damage' || kind === '-heal' || kind === '-sethp') {
       const token = enters ? hp : what, [has, max] = token.split(' ')[0].split('/').map(Number), share = max ? 100 * has / max : 0;
       // A knockout, even one cut to leave 1 HP, only bounds the hit from below.
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
