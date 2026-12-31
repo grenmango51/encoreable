@@ -6,8 +6,9 @@
  * change worth asking about, and see how far the replay's lines go then. Showdown
  * answers, so no effect needs a rule here for how it works.
  *
- * The earlier turns are not played again and the change may disturb them: an answer
- * only orders the trials to come. It never rules anything out.
+ * Which changes are worth asking about, Showdown says as well: those of what it read
+ * before that line. The earlier turns are not played again and the change may disturb
+ * them, so an answer only orders the trials to come. It never rules anything out.
  */
 import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
@@ -15,7 +16,7 @@ import { SOFT_PRETURN, sameButHp } from '../reconstruct.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { installClosedLookups, rosterIndexOf } from './equipment.mjs';
 
-const { Battle, BattleStream } = createRequire(import.meta.url)('pokemon-showdown');
+const { Battle, BattleStream, Dex } = createRequire(import.meta.url)('pokemon-showdown');
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
 /** How far these lines follow the replay's: up to a line that differs in more than HP. */
@@ -29,93 +30,238 @@ export function follows(lines, wanted) {
   return { at, hp: hp < 0 ? at : hp, line: lines[at] };
 }
 
-// Every die goes by what throws it. A change can add or drop one, so a play with a change
-// finds its dice by that and not by their number.
+// Every die goes by the turn and by what throws it. A change can add or drop one, so a play with
+// a change finds its dice by that and not by their number. `die` gets the outcomes to choose from
+// where none was thrown before: the likely one, and what else it could have been.
 function overDice(battle, die) {
   const { random, randomChance, sample } = battle, { prng } = battle, { shuffle } = prng;
-  const by = (...what) => [...what, battle.activeMove?.id, battle.activePokemon?.fullname, battle.effect?.id].join('|');
-  battle.random = (m, n) => die(by('random', m, n), () => random.call(battle, m, n), high => (high ? (n ?? m) - 1 : n === undefined ? 0 : m));
-  battle.randomChance = (n, d) => die(by('chance', n, d), () => randomChance.call(battle, n, d), high => high);
-  battle.sample = items => items[die(by('sample', items.length), () => items.indexOf(sample.call(battle, items)), high => (high ? items.length - 1 : 0))];
+  const by = (...what) => [battle.turn, ...what, battle.activeMove?.id, battle.activePokemon?.fullname, battle.effect?.id].join('|');
+  battle.random = (m, n) => {
+    const [low, end] = n === undefined ? [0, m] : [m, n];
+    return die(by('random', m, n), () => random.call(battle, m, n), m === undefined ? [0.5, 0] : [(low + end) >> 1, low]);
+  };
+  battle.randomChance = (n, d) => die(by('chance', n, d), () => randomChance.call(battle, n, d), n * 2 >= d ? [true, false] : [false, true]);
+  battle.sample = items => items[die(by('sample', items.length), () => items.indexOf(sample.call(battle, items)), [0, items.length - 1])];
   prng.shuffle = (list, start = 0, end = list.length) => {
-    const was = list.slice(start, end);
-    const order = die(by('shuffle', was.length), () => { shuffle.call(prng, list, start, end); return list.slice(start, end).map(x => was.indexOf(x)); },
-      high => was.map((_, i) => (high ? was.length - 1 - i : i)));
+    const was = list.slice(start, end), same = was.map((_, i) => i);
+    const order = die(by('shuffle', was.length), () => { shuffle.call(prng, list, start, end); return list.slice(start, end).map(x => was.indexOf(x)); }, [same, same.toReversed()]);
     order.forEach((from, i) => { list[start + i] = was[from]; });
   };
 }
 
-/** The turn a trial stopped on, ready to be played again, or null where it cannot be. */
-export async function turnAgain(trial, turn, channel) {
+const swapped = (battle, mon, field, value) => {
+  const id = battle.toID(value);
+  if (field === 'item') Object.assign(mon, { item: id, itemState: battle.initEffectState({ id, target: mon }) });
+  else if (field === 'ability') Object.assign(mon, { ability: id, baseAbility: id, abilityState: battle.initEffectState({ id, target: mon }) });
+  else if (field === 'moves') {
+    // Showdown builds the slots itself. Those it had keep what they have used.
+    const { baseMoveSlots } = new mon.constructor({ ...mon.set, moves: value }, mon.side);
+    const slots = baseMoveSlots.map(slot => mon.baseMoveSlots.find(old => old.id === slot.id) || slot);
+    if (!mon.transformed) mon.moveSlots = slots.slice();
+    mon.baseMoveSlots = slots;
+  } else if (field === 'pace') {
+    // Ahead of everyone or behind them, among those of its priority.
+    mon.getActionSpeed = () => (value === 'first' ? 1e5 : -1);
+    mon.updateSpeed();
+  } else {
+    mon.set = { ...mon.set, [field]: value };
+    if (field === 'happiness') mon.happiness = value;
+  }
+};
+
+// What Showdown reads of each Pokemon's hidden set goes to `ask`: the events it looks for among its
+// ability and its item, those it asks for by name, and its moves, nature and happiness.
+function overReads(battle, places, ask) {
+  const lookups = installClosedLookups(battle, ask);
+  for (const mon of places.keys()) {
+    const pid = places.get(mon), { getNature } = mon;
+    lookups.hookMon(mon, pid);
+    for (const field of ['moveSlots', 'happiness']) {
+      let value = mon[field];
+      Object.defineProperty(mon, field, { configurable: true, enumerable: true, set(v) { value = v; },
+        get() { if (field === 'happiness' || battle.event?.id) ask(pid, `#${field}`); return value; } });
+    }
+    mon.getNature = function () { ask(pid, '#nature'); return getNature.call(this); };
+  }
+}
+
+const DIVERGED = Symbol('diverged');
+
+/**
+ * The turns `first` to `last` of a trial, ready to be played again, or null where they cannot be.
+ * `asked` holds what Showdown read of each Pokemon's hidden set up to the line `at` where they part
+ * from the lines `wanted`: `{ pid, event, step }`, the step being the action during which it did.
+ */
+export async function turnsAgain(trial, first, last, channel, wanted) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const told = (log, from) => battleLines(extractChannelMessages(log.slice(from).join('\n'), [channel])[channel])
-    .filter(line => turn || !SOFT_PRETURN.has(line.split('|')[1]));
-  const thrown = new Map(), asked = [], commands = [];
-  let saved, from = 0, places, lines;
+    .filter(line => first || !SOFT_PRETURN.has(line.split('|')[1]));
+  const thrown = new Map(), asked = [], commands = [], steps = [];
+  const rosterOf = battle => new Map(battle.sides.flatMap(side => side.pokemon.map(mon => [mon, `${side.id}:${rosterIndexOf(mon)}`])));
+  let from = 0, quiet = false, parted = false;
+  // The state before each action, so that a change can start where it first matters.
+  const step = battle => {
+    const engine = battle.__rng;
+    quiet = true;
+    delete battle.__rng;
+    try {
+      const { id, customRules } = battle.format;
+      steps.push({ places: [...rosterOf(battle).values()], used: new Map([...thrown].map(([key, values]) => [key, values.length])), commands: commands.length,
+        state: JSON.parse(JSON.stringify({ ...battle.toJSON(), ...(customRules && { formatid: `${id}@@@${customRules.join()}` }) })) });
+    } finally { battle.__rng = engine; quiet = false; }
+  };
+  const start = { at: 0, line: undefined };
+  // Past the line where they part nothing says what to change.
+  const watch = battle => {
+    if (!parted) Object.assign(start, follows(told(battle.log, from), wanted));
+    parted ||= start.line !== undefined;
+  };
   try {
     for (const command of trial.built.inputLog) {
       const b = stream.battle;
-      if (saved && !b.ended && b.turn === turn && /^>p[12] /.test(command)) commands.push(command);
+      if (steps.length && !b.ended && b.turn <= last && /^>p[12] /.test(command)) commands.push(command);
       await stream.write(command);
       const { battle } = stream;
       if (!battle?.p2?.team) continue;
-      if (saved && (battle.turn > turn || battle.ended)) break;
-      if (saved || battle.turn !== turn || turn === 0 && battle.requestState !== 'teampreview') continue;
-      from = turn ? battle.log.lastIndexOf(`|turn|${turn}`) + 1 : 0;
-      places = new Map(battle.sides.flatMap(side => side.pokemon.map((mon, i) => [`${side.id}:${rosterIndexOf(mon)}`, i])));
-      const engine = battle.__rng;
-      delete battle.__rng;
-      try {
-        const { id, customRules } = battle.format;
-        saved = JSON.stringify({ ...battle.toJSON(), ...(customRules && { formatid: `${id}@@@${customRules.join()}` }) });
-      } finally { battle.__rng = engine; }
+      if (steps.length) watch(battle);
+      if (steps.length && (parted || battle.turn > last || battle.ended)) break;
+      if (steps.length || battle.turn !== first || first === 0 && battle.requestState !== 'teampreview') continue;
+      from = first ? battle.log.lastIndexOf(`|turn|${first}`) + 1 : 0;
+      step(battle);
       overDice(battle, (key, throwIt) => {
         const value = throwIt();
         if (!thrown.has(key)) thrown.set(key, []);
         thrown.get(key).push(value);
         return value;
       });
-      const lookups = installClosedLookups(battle, (pid, event) => asked.push({ pid, event, at: battle.log.length }));
-      for (const side of battle.sides) for (const mon of side.pokemon) lookups.hookMon(mon, `${side.id}:${rosterIndexOf(mon)}`);
+      overReads(battle, rosterOf(battle), (pid, event) => { if (!quiet && !parted) asked.push({ pid, event, step: steps.length - 1 }); });
+      const { runAction } = battle;
+      battle.runAction = function (action) {
+        watch(this);
+        if (!parted) {
+          this.queue.list.unshift(action);
+          step(this);
+          this.queue.list.shift();
+        }
+        return runAction.call(this, action);
+      };
     }
-    if (!saved) return null;
-    lines = told(stream.battle.log, from);
-    // Where in the turn's own lines a question was asked.
-    const seen = new Map();
-    for (const ask of asked) {
-      if (!seen.has(ask.at)) seen.set(ask.at, told(stream.battle.log.slice(0, ask.at), from).length);
-      ask.line = seen.get(ask.at);
-    }
+    if (!steps.length || !parted) return null;
   } finally { stream.destroy(); await drain; }
-  const state = JSON.parse(saved);
-  /** The lines of the turn with these changes, each `{ side, i, field, value }`. A die that only a change throws comes out low, or high. */
-  const play = (changes, high = false) => {
-    const battle = Battle.fromJSON(structuredClone(state));
+  /**
+   * How far the lines go with these changes, each `{ side, i, field, value }`, from this step on. One
+   * of its moves can come with the `choice` its user then made. Of the dice that only a change
+   * throws, those numbered in `other` come out another way than they likely would.
+   */
+  const play = (changes, at = 0, other = [], ask) => {
+    const { state, used, places, commands: done } = steps[at];
+    const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
+      pokemon: side.pokemon.map(mon => ({ ...mon, set: { ...mon.set, moves: mon.set.moves.slice() } })) })) });
     printAsBefore(battle);
     battle.restart(() => {});
-    const left = new Map([...thrown].map(([key, values]) => [key, values.slice()]));
-    let odd = 0;
-    overDice(battle, (key, throwIt, other) => {
+    const left = new Map([...thrown].map(([key, values]) => [key, values.slice(used.get(key) || 0)]));
+    const odd = [];
+    overDice(battle, (key, throwIt, outcomes) => {
       const values = left.get(key);
-      if (values?.length) return values.shift();
-      odd++;
-      return other(high);
+      return values?.length ? values.shift() : outcomes[Number(other.includes(odd.push(key) - 1))];
     });
+    // Its place in the party changes with every switch.
+    const party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, places[k]]));
+    if (ask) overReads(battle, party, ask);
+    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), odd });
+    battle.runAction = function (action) {
+      if (so().line !== undefined) throw DIVERGED;
+      return runAction.call(this, action);
+    };
     try {
-      for (const { side, i, field, value } of changes) {
-        const mon = battle[side].pokemon[places.get(`${side}:${i}`)], id = battle.toID(value);
-        if (field === 'item') Object.assign(mon, { item: id, itemState: battle.initEffectState({ id, target: mon }) });
-        else if (field === 'ability') Object.assign(mon, { ability: id, baseAbility: id, abilityState: battle.initEffectState({ id, target: mon }) });
+      const chosen = new Map();
+      for (const { side, i, field, value, choice } of changes) {
+        const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
+        if (value !== undefined) swapped(battle, mon, field, value);
+        if (choice) chosen.set(`${side}:${mon.position}`, battle.toID(choice));
       }
-      for (const command of commands) {
-        const [, side, choice] = /^>(p[12]) (.*)$/.exec(command);
-        if (battle.ended || battle.turn > turn || !battle.choose(side, choice)) break;
+      if (at) battle.turnLoop();
+      else for (const [k, request] of battle.getRequests(battle.requestState).entries()) battle.sides[k].activeRequest = request;
+      for (const command of commands.slice(done)) {
+        const [, side, text] = /^>(p[12]) (.*)$/.exec(command), parts = text.split(', ');
+        if (battle.ended || battle.turn > last) break;
+        const k = battle.turn === last && battle.requestState === 'move' ? parts.findIndex((_, k) => chosen.has(`${side}:${k}`)) : -1;
+        // Showdown says which target such a move takes.
+        const tries = k < 0 ? [text] : ['', ' 1', ' 2', ' -1', ' -2'].map(aim => parts.with(k, `move ${chosen.get(`${side}:${k}`)}${aim}`).join(', '));
+        if (!tries.some(choice => battle.choose(side, choice))) break;
       }
-      return { lines: told(battle.log, from), odd };
-    } catch { return null; } finally { battle.destroy(); }
+    } catch (e) { if (e !== DIVERGED) return null; }
+    try { return so(); } finally { battle.destroy(); }
   };
-  /** What this Pokemon holds as the turn begins, which can be other than its set says. */
-  const now = (side, i) => state.sides.find(x => x.id === side)?.pokemon[places.get(`${side}:${i}`)];
-  return { lines, asked, play, now };
+  /** What this Pokemon was as the first of these turns began, which can be other than its set says. */
+  const now = (side, i) => steps[0].state.sides.flatMap(side => side.pokemon)[steps[0].places.indexOf(`${side}:${i}`)];
+  /** Whether something that began on these turns puts another move in the place of the one it chose. */
+  const overridden = (side, i) => {
+    const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
+    return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
+  };
+  return { start, asked, play, now, overridden };
+}
+
+/**
+ * The changes that take the turns past the line they stopped on, the furthest first. `inputs` says
+ * what may change by what was read: lists of `{ side, i, field, value }` to change together, each
+ * with the step it matters from. Where none does, one that puts something else on that line may
+ * have uncovered another, so go on from there. With `masked`, one that only threw dice of its own
+ * may have been hidden by another: look for that among what was read because of it.
+ */
+export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, masked = true } = {}) {
+  const { start } = again, found = [], met = new Set([start.line]);
+  let plays = 0, front = [{ changes: [], step: Infinity }];
+  const ask = (changes, step) => {
+    let answer = null, odd = [];
+    // A die nobody threw before can also fall another way.
+    for (let flip = -1; flip < Math.min(odd.length, 5) && plays < most; flip++) {
+      plays++;
+      const to = again.play(changes, step, flip < 0 ? [] : [flip]);
+      if (!to) break;
+      if (!answer || to.at > answer.at) answer = { changes, ...to };
+      if (flip < 0) ({ odd } = to);
+      if (answer.at > start.at) break;
+    }
+    if (answer?.at > start.at) { found.push(answer); return; }
+    if (answer?.at !== start.at) return;
+    const turned = answer.line !== start.line, kind = turned ? answer.line : masked && odd.length && `${changes.map(c => `${c.side}${c.i}${c.field}`)} ${odd}`;
+    if (!kind || met.has(kind)) return;
+    met.add(kind);
+    return { changes, step, turned };
+  };
+  const reads = (changes, step) => {
+    const list = [];
+    again.play(changes, step, [], (pid, event) => list.push({ pid, event, step }));
+    return list;
+  };
+  for (let depth = 0; depth < deep && front.length && !found.length; depth++) {
+    const on = [];
+    for (const { changes, step: from, turned } of front) {
+      let asked = depth ? reads(changes, from) : again.asked;
+      if (depth && !turned) {
+        const before = new Map();
+        for (const { pid, event } of reads([], from)) before.set(pid + event, (before.get(pid + event) || 0) + 1);
+        asked = asked.filter(({ pid, event }) => {
+          const left = before.get(pid + event) || 0;
+          before.set(pid + event, left - 1);
+          return left <= 0;
+        });
+      }
+      for (const { step, changes: more } of inputs(asked, depth)) {
+        if (more.some(x => changes.some(y => x.side === y.side && x.i === y.i && x.field === y.field))) continue;
+        on.push(ask([...changes, ...more], Math.min(step, from)));
+      }
+    }
+    front = on.filter(Boolean).sort((a, b) => b.turned - a.turned).slice(0, wide);
+  }
+  // Many can say the same (every nature that dislikes a taste): a few of each kind will do.
+  const alike = new Map();
+  return { plays, found: found.sort((a, b) => b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes, at, hp }) => {
+    const key = [at, hp, ...changes.map(c => `${c.side}${c.i}${c.field}`)].join();
+    alike.set(key, (alike.get(key) || 0) + 1);
+    return alike.get(key) <= 3;
+  }) };
 }

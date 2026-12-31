@@ -21,6 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
+import { explaining, turnsAgain } from './what-if.mjs';
 import { coveredHistory, fitHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -127,7 +128,7 @@ function searchContext(observed, unmasked) {
     // Of one and the same switch, only one of the two was announced (a Natural Cure).
     return [expected, actual].every(line => String(line).startsWith('|switch|')) && expected.slice(0, 11) !== actual.slice(0, 11) ? { ...d, expected, actual } : d;
   };
-  return { turns, difference };
+  return { turns, visible, difference };
 }
 
 // Whose ability a Pokemon has at this line, or at the end of these lines: one that
@@ -269,7 +270,7 @@ function withBoxes(set, patch) {
       // replacement takes the status of the move it displaced.
       if (set.moves.includes(m)) return set.boxes.standIns?.includes(m);
       const gone = set.moves.filter(old => !patch.moves.includes(old));
-      return patch.moves.length < set.moves.length || set.boxes.standIns?.includes(gone.length === 1 ? gone[0] : set.moves[j]);
+      return patch.moves.length < set.moves.length || !gone.length || set.boxes.standIns?.includes(gone.length === 1 ? gone[0] : set.moves[j]);
     }) } : set.boxes;
     Object.defineProperty(next, 'boxes', { value: boxes });
   }
@@ -2895,7 +2896,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   return run(whole());
 }
 
-async function searchOrder(options, { teams, slots, training, valid, misses, shares, maxed, turns, difference, retries, trialPlan }, order, resume, propose) {
+async function searchOrder(options, { teams, slots, training, valid, misses, shares, maxed, turns, visible, difference, retries, trialPlan }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const guided = order === 'guided';
@@ -4849,6 +4850,116 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       return chase(held.sort((a, b) => better(a.trial.score, b.trial.score) ? -1 : 1));
+    };
+    // Where another line than the replay's came, ask the simulator which other hidden thing would
+    // have printed the right one, by playing that turn again with each. What the change undoes
+    // before it is mended from there: the hits, an order, or the next line it leaves wrong.
+    const explain = async (base = best, held = [], depth = 0) => {
+      const d = difference(base), { dex } = validator;
+      if (d.index < 0 || base.built.report.complete || Number.isFinite(base.score[2]) || done()) return false;
+      let found = [];
+      for (const first of [d.turn, begunAt(d)]) {
+        if (found.length || first === undefined) break;
+        const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted);
+        if (again?.start.at !== wanted.length - visible[d.turn].length + d.index) continue;
+        const answer = explaining(again, (asked, depth) => freeInputs(base, d, again, asked, held, first < d.turn, depth), { masked: !actorsOf(d).length });
+        found = answer.found;
+        work.probes += answer.plays;
+        count('turns asked again', answer.plays);
+      }
+      const made = [];
+      for (const { changes } of found.slice(0, depth ? 4 : 10)) {
+        let sets = base.sets, keep;
+        for (const { side, i, field, value } of changes) {
+          const slot = slots.find(x => x.side === side && x.i === i);
+          if (value !== undefined && field !== 'pace') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : { [field]: value });
+          if (field === 'nature') keep = slot;
+        }
+        const trial = !done() && await test(sets, base, ...sets === base.sets ? ['walk'] : []);
+        if (!trial) continue;
+        if (better(trial.score, next.score)) next = trial;
+        if (further()) return true;
+        made.push({ trial, keep, moved: changes.map(({ side, i, field }) => `${side}:${i}:${field}`) });
+      }
+      for (const { trial, keep, moved } of made.sort((a, b) => (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) {
+        const step = readable(trial) ? { trial } : await placed({ trial, moved }) || actorsOf(difference(trial)).length && { trial };
+        const mended = step && !further() ? await solveHits(step.trial, undefined, keep) : trial;
+        if (further() || depth < 2 && await explain(mended, [...held, ...moved], depth + 1)) return true;
+      }
+      return false;
+    };
+    // The turn on which what ends or fails to end here began.
+    const begunAt = d => {
+      const names = [d.expected, d.actual].filter(line => /^\|-(?:weather|fieldend|sideend|end|activate)\|/.test(line)).flatMap(line => line.split('|').slice(2))
+        .map(name => name.replace(/^(?:move|ability|item): /, '')).filter(name => name && !/^(?:none|\[.*|p[12][a-d]?: .*)$/.test(name));
+      const starts = line => /^\|-(?:weather|fieldstart|sidestart|start|activate)\|/.test(line) && !line.includes('[upkeep]') &&
+        (names.length ? names.some(name => line.includes(name)) : line.startsWith('|-weather|') && !line.includes('|none'));
+      if (!names.length && ![d.expected, d.actual].some(line => String(line).startsWith('|-weather|'))) return;
+      const turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(starts));
+      return turn < 0 ? undefined : turn;
+    };
+    // The same stats as far as another nature can have them.
+    const withNature = (set, slot, nature, d) => {
+      const model = new Battle({ formatid });
+      try {
+        const speed = model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
+        return heldSpread(model, set, 'spe', speed, [nature], training, unread(slot, d)) || { nature };
+      } finally { model.destroy(); }
+    };
+    // What nothing shown settles among the things Showdown read before this line, each from the
+    // action that first read it. Over several turns only the equipment it asked for by its name.
+    const freeInputs = (base, d, again, reads, held, named, depth) => {
+      const { dex } = validator, free = [], bare = [];
+      for (const slot of slots) {
+        const { s, i, side, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
+        if (slot.pinned || !now) continue;
+        const asked = new Map();
+        for (const { pid: who, event, step } of reads) if (who === pid && !(asked.get(event) <= step)) asked.set(event, step);
+        const offer = (field, step, value, choice) => {
+          if (step < Infinity && !held.includes(`${pid}:${field}`)) free.push({ step, changes: [{ side, i, field, value, choice }] });
+        };
+        const since = (field, value) => Math.min(...!value ? [] : named ? [asked.get(`#${field}:${toID(value)}`) ?? Infinity] :
+          [...asked].filter(([event]) => effectMatchesLooked(dex, field, value, new Set([event]), { direct: true })).map(([, step]) => step));
+        if (asked.size && now.ability === toID(set.ability)) for (const ability of abilities) {
+          if (toID(ability) !== toID(set.ability)) offer('ability', Math.min(since('ability', set.ability), since('ability', ability)), ability);
+        }
+        // Without the one it holds, or with one that does nothing in its place, or with one that does.
+        if (asked.size && items.length && now.item === toID(set.item)) {
+          const own = since('item', set.item);
+          if (set.item) for (const item of ['', plainItem(set)]) if (item !== undefined && item !== set.item) offer('item', own, item);
+          for (const item of [...items, ...dex.items.all().filter(item => item.exists && !items.includes(item.name) && canHold(validator, set, item)).map(item => item.name)]) {
+            const at = item && item !== set.item ? since('item', item) : Infinity;
+            offer('item', at < Infinity ? Math.min(at, own) : at, item);
+          }
+        }
+        if (named) continue;
+        // One that never showed its choice, or was made to use another move, can have made any other.
+        const guessed = set.boxes?.standIns || [], own = set.moves.filter(m => !guessed.includes(m)), read = asked.get('#moveSlots');
+        const hidden = now.isActive && (unsaid(d.turn, `${side}${'abcd'[now.position]}: ${slot.name}`) || again.overridden(side, i));
+        if (hidden || read !== undefined) {
+          const step = hidden ? 0 : read, chosen = name => (hidden ? name : undefined);
+          if (hidden) for (const name of set.moves) offer('moves', step, undefined, name);
+          if (own.length && guessed.length) {
+            for (const name of hidden ? own : [own[0]]) offer('moves', step, own, chosen(name));
+            bare.push({ step, changes: [{ side, i, field: 'moves', value: own, choice: chosen(own[0]) }] });
+          }
+          if (own.length < 4) for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
+            const { name } = dex.moves.get(id);
+            if (!set.moves.includes(name)) offer('moves', step, [...own, ...guessed.slice(0, 3 - own.length), name], chosen(name));
+          }
+          if (read !== undefined) for (const name of set.moves.slice(1)) offer('moves', step, [name, ...set.moves.filter(m => m !== name)]);
+        }
+        // Who was faster only matters once something else is right.
+        if (depth && now.isActive) for (const value of ['first', 'last']) offer('pace', 0, value);
+        if (!options.sets[s][i].nature) {
+          const { plus, minus } = dex.natures.get(set.nature), near = n => (n.plus === plus) * 2 + (n.minus === minus);
+          for (const nature of dex.natures.all().filter(n => n.name !== set.nature).sort((a, b) => near(b) - near(a))) offer('nature', asked.get('#nature') ?? Infinity, nature.name);
+        }
+        offer('happiness', asked.get('#happiness') ?? Infinity, 255 - (set.happiness ?? 255));
+      }
+      // The guesses of several can stand in the way together.
+      if (bare.length > 1 && !held.some(x => x.endsWith(':moves'))) free.push({ step: Math.min(...bare.map(x => x.step)), changes: bare.flatMap(x => x.changes) });
+      return free;
     };
     // Guesses on the bench can supply a move when the replay found none.
     // Ask the callback about one move at a time, then replay the whole team.
@@ -8321,6 +8432,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (shown === identName(got[off]) && await tryChange(slot, { name: identName(want[off]) })) break experiments;
         }
       }
+      if (await explain()) break experiments;
       if (await tryFailedMove() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // An earlier refusal can fit by Speed alone. A later one that
       // announces its move can need the original Speed back and a
