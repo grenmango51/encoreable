@@ -353,6 +353,28 @@ function passedTest(name, fn, test) {
   const type = TRY_TYPE.exec(String(fn))?.[4];
   return type && !test.types.has(type);
 }
+// Two damage calculations may share a move. Allow only a modifier
+// whose guard reads fields and whose result is a number, possibly
+// selected from a constant array by the effect's own counter. No
+// assignment to the move, to a holder or to an effect can pass.
+function isolatedModifier(src) {
+  const m = /^on\w+\(\w+(?:,\s*\w+)*\)\s*\{([\s\S]*)\}$/.exec(src);
+  if (!m) return false;
+  const remainder = m[1]
+    .replace(/this\.debug\(["'][\w ]+["']\);/g, '')
+    .replace(/this\.debug\(`[\w :]*\$\{\w+\[\w+\]\}\/\d+`\);/g, '')
+    .replace(/const \w+ = \[(?:\d+,\s*)+\d+\];/g, '')
+    .replace(/const \w+ = this\.effectState\.(\w+) > \d+ \? \d+ : this\.effectState\.\1;/g, '')
+    .replace(/return this\.chainModify\((?:[\d.]+|\[(?:\d+|\w+\[\w+\]),\s*\d+\])\);/g, '')
+    .replace(/\w+\.getMoveHitData\(\w+\)\.typeMod/g, '')
+    .replace(/\w+\.volatiles\[["']\w+["']\]/g, '')
+    .replace(/\w+\??\.(?:type|category|hp|maxhp|hasSheerForce|hasSheerForceBoost)\b/g, '')
+    .replace(/this\.field\.isWeather\(["']\w+["']\)/g, '')
+    .replace(/\bmove &&/g, '')
+    .replace(/(?:\bif\b|\breturn;|===|!==|<=|>=|["']\w+["'])/g, '');
+  return /^[\s(){}\d.<>!&|*/]+$/.test(remainder);
+}
+
 function getFnMeta(fn) {
   let meta = FN_META.get(fn);
   if (meta) return meta;
@@ -8698,7 +8720,8 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         .some(id => prepares(slot, id)));
       if (preparedBy) {
         hit.supported = false;
-        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start && prepLooked.hits === 1) {
+        if (natureHits && (!natureFocus || S.id === natureFocus || T.id === natureFocus) && !blockedBySub && prepLooked?.start &&
+            (prepLooked.hits === 1 || ev && T.kn.known && move.spreadHit)) {
           hit.preparation = prepLooked;
           return hit;
         }
@@ -10175,17 +10198,51 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     return seen.lines;
   }
 
+  // Showdown computes all the raw amounts before applying any of
+  // them. A roll or a hidden stat on a different target must have
+  // no way to change the state this target reads. Check every
+  // listener and also require the simulator state to be unchanged.
+  function batchDamage(original, source, target, move) {
+    const readOnly = fn => {
+      if (typeof fn !== 'function') return true;
+      const meta = getFnMeta(fn);
+      return meta.pureRatio || (meta.isolatedModifier ??= isolatedModifier(String(fn)));
+    };
+    const find = battle.findEventHandlers;
+    const undo = override(battle, 'findEventHandlers', function (...args) {
+      const handlers = find.apply(this, args);
+      if (handlers.some(h => !readOnly(h.callback))) throw UNRESOLVED_DRY;
+      return handlers;
+    });
+    const single = battle.singleEvent;
+    const stop = override(battle, 'singleEvent', function (...args) {
+      if (!readOnly(args[7] ?? args[1]?.['on' + args[0]])) throw UNRESOLVED_DRY;
+      return single.apply(this, args);
+    });
+    try {
+      const before = snapshot(battle).taken;
+      const raw = original.getDamage.call(actions, source, target, move);
+      before.length = battle.log.length;
+      if (snapshotDiff(before, snapshot(battle).taken)) throw UNRESOLVED_DRY;
+      return raw;
+    } finally { stop(); undo(); }
+  }
+
   // Replay the move up to spreadDamage. A previous HP change in this move
-  // would need its own candidate state, so this path reads the first target
-  // of the first batch. In particular it cannot borrow a previous hit's
-  // damage, or the absence of a secondary effect, from the scaffold.
+  // would need its own candidate state. Read only the first batch.
+  // For simultaneous hits on known recipients, rewind under each
+  // assignment separately for each target. Require the same ordered
+  // targets, no Damage listeners and no drain between the HP changes.
   function preparedReplay(original, ctx, readBranch, afterMiss) {
     const prep = original.preparation;
-    if (!prep?.start || prep.hits !== 1 || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
+    const batch = ev && original.stored && original.fixedCrit && prefix.verifiedAll && prep?.batch;
+    if (!prep?.start || (!batch && prep.hits !== 1) || prep.spreads !== 1 || ctx.startAt > prefix.cutoffAt) return null;
     const source = original.source;
     const target = original.target;
     const end = {}, miss = {};
     const realLines = shownLines(battle.log.slice(prep.logAt, ctx.startAt));
+    if (batch && (original.move.smartTarget || original.move.multihit || original.move.drain ||
+        realLines.some(l => l.startsWith('|-miss|')))) return null;
     const expectedDice = prep.dice().filter(d => d.i < ctx.drawAt);
     // Locate the first damage die by its recorded index, even if a
     // preparation draw and a damage draw happen to have the same size.
@@ -10220,6 +10277,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const random = battle.prng.random;
       undo.push(override(battle.prng, 'random', function (from, to) {
         if (!rolling) return random.call(this, from, to);
+        if (batch && reading === 'preparation') throw UNRESOLVED_DRY;
         const die = expectedDice[draw++];
         if (!die || die.from !== (from ?? -1) || die.to !== (to ?? -1)) throw UNRESOLVED_DRY;
         return die.value;
@@ -10252,6 +10310,19 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // An assignment may introduce the only chance before getDamage.
       // Keep the original damage dice in place across both trials.
       let chances = 0, afterChance, shift = 0;
+      if (batch) {
+        // A non-smart target missed here would print a miss. The
+        // observed batch has none. Accept only the simulator's direct
+        // accuracy questions, never an intervening callback's draw.
+        const chance = battle.prng.randomChance;
+        const accurate = function (n, d) {
+          if (!rolling || reading !== 'preparation') return chance.call(this, n, d);
+          if (!battle.activeMove || battle.activeMove.smartTarget ||
+              !readBy(accurate, actions.hitStepAccuracy, 3)) throw UNRESOLVED_DRY;
+          return true;
+        };
+        undo.push(override(battle.prng, 'randomChance', accurate));
+      }
       const missed = () => draw === afterChance &&
         battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'));
       if (test) {
@@ -10344,10 +10415,17 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           undo.push(() => Object.defineProperty(p, key, { ...desc, value }));
         }
       }
+      let index = 0;
       const getDamage = actions.getDamage;
       undo.push(override(actions, 'getDamage', function (s, t, move, suppress) {
         if (!rolling) return getDamage.call(this, s, t, move, suppress);
-        if (branch || s !== source || t !== target || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        const sample = batch ? batch[index++] : original;
+        if (!sample || s !== source || t !== sample.target || move.id !== original.clone.id) throw UNRESOLVED_DRY;
+        if (batch) {
+          if (move.smartTarget || !move.spreadHit || move.multihit || move.noFaint || move.drain ||
+              move.damageCallback || move.basePowerCallback || s.terastallized === 'Stellar') throw UNRESOLVED_DRY;
+          if (index === 1) draw = expectedDice.findIndex(d => d.i === sample.draws[0].i);
+        } else if (branch) throw UNRESOLVED_DRY;
         reading = null;
         const clone = cloneMove(move);
         const items = snapItems([s, t]);
@@ -10368,30 +10446,35 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         // rows. A lone constant false listener has no code to run
         // and cannot turn a non-critical result into a critical one.
         if (original.fixedCrit) {
-          if (suppress || move.willCrit !== undefined || expectedDice[draw]?.i !== original.draws[0].i) throw UNRESOLVED_DRY;
+          if (suppress || move.willCrit !== undefined || expectedDice[draw]?.i !== sample.draws[0].i) throw UNRESOLVED_DRY;
           const handlers = battle.findEventHandlers(t, 'CriticalHit', null);
           if (handlers.length) {
-            if (original.crit || handlers.length !== 1 || handlers[0].callback !== false) throw UNRESOLVED_DRY;
+            if (sample.crit || handlers.length !== 1 || handlers[0].callback !== false) throw UNRESOLVED_DRY;
             count('EV non-critical preparations under a constant listener');
           }
-          move.willCrit = original.crit;
+          move.willCrit = sample.crit;
           draw++;
         }
-        const raw = original.getDamage.call(this, s, t, move, suppress);
+        const raw = batch ? batchDamage(original, s, t, move) : original.getDamage.call(this, s, t, move, suppress);
         const crit = !!t.getMoveHitData(move).crit;
         const draws = expectedDice.slice(from, draw);
-        if (typeof raw !== 'number' || crit !== original.crit
+        if (typeof raw !== 'number' || crit !== sample.crit
           || draws.filter(d => d.chance).length > 1
           || draws.some(d => d.chance ? d.chanceNum !== 1 : d.from !== ROLLS || d.to !== -1)) throw UNRESOLVED_DRY;
-        branch = { clone, items, hpBefore, raw, crit, draws, move };
+        if (batch) delete move.willCrit;
+        if (t === target) branch = { clone, items, hpBefore, raw, crit, draws, move };
         return raw;
       }));
       const spreadDamage = battle.spreadDamage;
       undo.push(override(battle, 'spreadDamage', function (amounts, targets, s, effect, ...rest) {
         if (!rolling) return spreadDamage.call(this, amounts, targets, s, effect, ...rest);
-        if (!branch || s !== source || targets?.filter(Boolean).length !== 1 || !targets.includes(target)
+        const present = targets?.filter(Boolean);
+        if (!branch || s !== source || present?.length !== (batch ? batch.length : 1) || !present.includes(target)
           || amounts[targets.indexOf(target)] !== branch.raw || draw !== expectedDice.length
           || (!assign.length && !sameLines(shownLines(battle.log.slice(prep.logAt)), realLines))) throw UNRESOLVED_DRY;
+        if (batch && (index !== batch.length || target.hp !== ctx.before || effect.onDamage !== undefined ||
+            batch.some((h, i) => present[i] !== h.target ||
+              battle.findEventHandlers(h.target, 'Damage', source).length))) throw UNRESOLVED_DRY;
         rolling = false;
         const handlers = battle.findEventHandlers(target, 'Damage', source);
         const hasEvent = !!handlers.length || effect.onDamage !== undefined;
@@ -10451,7 +10534,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }, prep.pokemon);
     return (assign, read, assignments, start = null, verifyTarget = null) => {
-      const test = training || original.stored ? {} : null;
+      const test = !batch && (training || original.stored) ? {} : null;
       const result = run(assign, read, assignments, start, test, verifyTarget);
       if (!test?.check) return result;
       // Changing equipment may make the original draw miss. Accept
@@ -10583,18 +10666,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const change = moveChange(T, hit, branch.raw, altCtx);
       return { hit, change, effectId: effect?.id || '', raw: branch.raw, crit: branch.crit, hasEvent, prepEvents };
     });
-    if (!replay) return null;
+    if (!replay && !(ev && prep?.batch)) return null;
     hiddenSafe++;
     try {
-      const mode = { source, moveStreak: prep.moveStreak ?? 5 };
-      const alternatives = memoAlts(`prepalts|${original.ord}`, prep.slots,
-        () => hiddenAlternatives(null, prep.slots, assign => {
-          replay(assign, false, 1);
-          for (const [slot, id] of assign) {
-            const start = freshVolatile(slot, id, mode);
-            if (start?.event) replay(assign, false, 1, { ...start, repeats: 0 });
-          }
-        }, mode), PREPARED_LIMIT);
       const side = ev && original.S && !!original.S.kn.known !== !!T.kn.known
         ? (T.kn.known ? 'attack' : 'defence') : null;
       const runPreparedStat = () => {
@@ -10612,6 +10686,18 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
           count('EV pooled preparation events', cost);
         }
       };
+      // A simultaneous hit needs the stored-stat path, with its own
+      // probe budget and a complete union across hidden assignments.
+      if (!replay) return runPreparedStat();
+      const mode = { source, moveStreak: prep.moveStreak ?? 5 };
+      const alternatives = memoAlts(`prepalts|${original.ord}`, prep.slots,
+        () => hiddenAlternatives(null, prep.slots, assign => {
+          replay(assign, false, 1);
+          for (const [slot, id] of assign) {
+            const start = freshVolatile(slot, id, mode);
+            if (start?.event) replay(assign, false, 1, { ...start, repeats: 0 });
+          }
+        }, mode), PREPARED_LIMIT);
       // An unresolved critical ratio can stop the first pass. The
       // stored-stat reader can fix the observed outcome and replay
       // preparation again from scratch under every relevant assignment.
@@ -13563,7 +13649,9 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const equipment = !attack || groups.size === 1 ? [items, ability].filter(Boolean) : [];
       return { ...band('down', hit.what), natureAxis: { dep, attack, support, equipment } };
     };
-    return storedAlternatives({ ...hit, stored: true }, false, { spaceOf, damage, damageStarts: () => starts }, hit.preparation, ctx);
+    return storedAlternatives({ ...hit, stored: true }, false, {
+      repeatHit: !!hit.preparation.batch, spaceOf, damage, damageStarts: () => starts,
+    }, hit.preparation, ctx);
   }
 
   // Only the active slots were replayed. A query of an unshown
@@ -14447,6 +14535,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     }
     if (!state.dry && !state.ended && targetArray) {
       if (prepLooked) prepLooked.spreads++;
+      // Capture the complete list before the first HP change removes
+      // its pending hit. Require known, exact, surviving targets with
+      // the usual observed crit and one identified damage roll each.
+      if (ev && prefix.verifiedAll && prepLooked?.spreads === 1 && effect?.spreadHit && prepLooked.hits > 1) {
+        const batch = targetArray.filter(Boolean).map(t => pendingHits.get(t));
+        if (batch.length === prepLooked.hits && batch.every(h =>
+          h?.T?.kn.known && h.T.exact && h.move === effect && h.source === source && !h.cutoff &&
+          !h.suppress && h.draws.length === 2 && h.draws[0].chance && h.draws[0].chanceNum === 1 &&
+          h.draws[1].i === h.rollAt && h.real > 0 && h.real < h.target.hp)) prepLooked.batch = batch;
+      }
       for (const [i, t] of targetArray.entries()) {
         if (!t || !byPokemon.has(t)) continue;
         // Liquid Ooze deals what the heal it replaced would have given.
