@@ -2068,6 +2068,9 @@ function fixedDamage(line, hits) {
     hits.some(h => h.turn === line.turn && h.index === line.index && h.exact && !h.given);
 }
 
+// A delayed hit can follow another attack on the same target in singles too.
+const pairedHits = end => end?.hit && end.last?.hit && end.turn === end.last.turn && end.hit.source !== end.last.hit.source;
+
 // The component of the last HP display. A known participant has no
 // editable slot, but its HP still constrains the rolls of the others.
 function connectedHistory(read, diff) {
@@ -2087,9 +2090,9 @@ function connectedHistory(read, diff) {
     ['switch', 'drag'].includes(end.kind) && end.by > 0 ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
-  // Two hits on the same target can share their damage stats but
-  // only one reads Speed for power. Keep both in the same fit.
-  const mixed = read.lines.some(l => l.who === end.who && l.hit?.pace) &&
+  // Keep the same maximum and defences across hits from different
+  // attackers, or when only one hit reads Speed for power.
+  const mixed = pairedHits(end) || read.lines.some(l => l.who === end.who && l.hit?.pace) &&
     read.lines.some(l => l.who === end.who && l.hit && !l.hit.pace);
   // An unchanged display can require a different earlier roll,
   // even before a switch or a transfer.
@@ -8232,6 +8235,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const lines = turns[diff.turn];
         const at = tagsOf(diff.expected).from ? lines.slice(0, diff.index).findLastIndex(line =>
           line.startsWith(`|-damage|${want[2]}|`) && !tagsOf(line).from) : diff.index;
+        // Either display can disagree. Fit the rolls and maximum
+        // through the second hit before changing either attacker.
+        if (at === diff.index && want[1] === '-damage') {
+          const other = lines.findLastIndex((line, i) => i !== at && line.startsWith(`|-damage|${want[2]}|`) && !tagsOf(line).from);
+          if (other >= 0) {
+            const read = other > at ? await readThrough(best, other) : await hitsOf(best, diff);
+            const end = read?.lines.at(-1);
+            if (pairedHits(end) && end.last.index === Math.min(at, other) && await tryHistory(read)) break experiments;
+          }
+        }
         const previous = lines[at - 1]?.split('|');
         const move = previous?.[1] === 'move' && validator.dex.moves.get(previous[3]);
         if (move?.damage || move?.damageCallback ||
