@@ -120,7 +120,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const lethal = new Map(), announced = new WeakMap(), choices = new WeakMap();
   // What each hit and heal of a held trial would have done, where the replay's HP took its place.
-  let hooked = false, naturals = new Map(), portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
+  let hooked = false, naturals = new Map(), portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, within = false, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -134,22 +134,35 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
       b.randomizer = function (amount) {
-        const at = this.log.length, raw = cut, rolled = randomizer.call(this, amount);
+        const at = this.log.length, raw = cut;
+        within = true;
+        const rolled = randomizer.call(this, amount);
+        within = false;
         if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at });
         if (current?.own && Math.floor(raw) + 2 === amount) Object.assign(current, { raw, steps: [] });
         return rolled;
       };
       // What the stats made of a hit, before it was cut to a whole number, and each
       // time it was changed and cut again after that.
-      const { trunc, modify } = b, { modifyDamage } = b.actions;
+      const { trunc, modify, chainModify } = b, { modifyDamage } = b.actions;
       b.trunc = (amount, ...bits) => {
         if (!bits.length) cut = amount;
         if (!bits.length && current && !current.steps) current.cuts.push(amount);
-        return trunc(amount, ...bits);
+        const made = trunc(amount, ...bits), { steps, rolled } = current || {};
+        // A share of the last whole number, cut again (a type that resists it).
+        const had = steps && !bits.length && !within ? steps.at(-1)?.made ?? rolled : 0;
+        if (had && amount !== had) steps.push({ value: had, made, apply: x => trunc(x * amount / had), rolled: rolled !== undefined });
+        return made;
       };
       let offered;
+      b.chainModify = function (...by) {
+        within = true;
+        try { return chainModify.apply(this, by); } finally { within = false; }
+      };
       b.modify = function (value, ...by) {
+        within = true;
         const made = modify.call(this, value, ...by);
+        within = false;
         const apply = x => modify.call({ trunc }, x, ...by);
         // A callback can modify its target's maximum just before it
         // asks for a heal. Keep Showdown's rounding for other maxima.
@@ -232,11 +245,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           };
         }
         try {
-          const amount = getDamage.call(this, source, target, ...rest);
+          const taken = getDamage.call(this, source, target, ...rest), amount = mine.behind && naturals.covered?.get(b.log.length) || taken;
           // A damage callback can return a fraction. Match the integer
           // Showdown passes to the Damage event, even without a draw.
           if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount: b.clampIntRange(amount, 1), waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
-          return amount;
+          return taken;
         } finally {
           current = outer;
           if (damageCallback) move.damageCallback = damageCallback;
@@ -298,14 +311,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (!ask) return;
           // Two effects on one Speed are asked in an order Showdown can draw.
           const own = withDice(this, this.prng.clone(), ask);
-          return { mon, own, speed, turned: own !== speed, stat: mon.storedStats.spe, species: mon.species.name };
+          return { mon, own, speed, who: mon.fullname, turned: own !== speed, stat: mon.storedStats.spe, species: mon.species.name };
         };
         const pairOf = (first, second) => {
           if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) return;
           const [one, other] = [first, second].map(paceOf);
           if (!one || !other || one.mon === other.mon || one.turned !== other.turned) return;
-          return { turn: this.turn, at: this.log.length, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species }) =>
-            ({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) };
+          return { turn: this.turn, at: this.log.length, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species, who }) =>
+            ({ who, slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) };
         };
         if (each && !each.record && list.length > 1 && speeds.has(list[0])) {
           let previous;
@@ -877,7 +890,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         }, amounts: (times, stats, rest = 1) => [[Math.floor(amountAt(stats?.[0] ?? raises?.value) * rest + 1e-6)]] } }) });
     }
     // A Substitute shows no amount, only whether the hit was at least what it had left.
-    const sustained = new Map();
+    const sustained = new Map(), under = [];
     for (const hit of hits) {
       if (!hit.behind || !starts.has(hit.turn)) continue;
       const who = `${hit.target.side.id} ${hit.target.name}`;
@@ -892,6 +905,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
         coverHP: hit.asked?.has(hit.target) && hit.asked.has(hit.source) && owners.get(hit.source) });
+      under.push({ hit, row: found.at(-1), broke: shown[1] === 'end' });
       if (hit.maker && !hit.pace && shown[1] !== played[1]) {
         const earlier = sustained.get(hit.maker)?.findLast(x => x.pace);
         if (earlier) found.at(-1).coverSpeed = earlier.pace;
@@ -918,6 +932,15 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const scale = (total - hit.amount + hit.behind - 1) / total;
           for (const { row, amount } of group) row.takes[1] = amount * scale / row.max;
         }
+      }
+    }
+    // A held trial goes on with the next hit whatever the last one did. What the Substitute held
+    // and what broke it add up, so all of them share what is over or missing.
+    for (const [{ initial }, all] of Map.groupBy(trial.built.held ? under : [], ({ hit }) => hit.maker || {})) {
+      const held = all.filter(x => !x.broke), sum = held.reduce((n, { hit }) => n + hit.amount, 0), fits = Math.min(1, (initial - 1) / sum);
+      for (const { hit, row, broke } of initial ? all : []) {
+        if (broke) row.takes = [sum + hit.amount < initial ? hit.amount * initial / (sum + hit.amount) / hit.max : Math.max(0, initial - sum * fits) / hit.max, Infinity];
+        else row.takes[1] = fits < 1 ? hit.amount * fits / hit.max : (hit.amount + initial - 1 - sum) / hit.max;
       }
     }
     // A move that only reaches a target with more HP than its user's (Endeavor) says which of
@@ -961,7 +984,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return { slot: holders.get(x.who), shown: [low, high >= 1 ? Infinity : high], max: x.max, body: bodyAt(holders.get(x.who), x.max) };
       }), { key }));
       // What each had before says how much that was.
-      if (left && pair.every((x, i) => Math.min(x.max, left[i]) === x.now)) pair.forEach((x, i) => { x.meets = { key, first: !i, both, other: pair[1 - i] }; });
+      if (left && pair.every((x, i) => Math.min(x.max, left[i]) === Math.min(x.max, naturals.sets?.get(x.at - 1) ?? x.now))) pair.forEach((x, i) => { x.meets = { key, first: !i, both, other: pair[1 - i] }; });
     }
     for (const line of lines) {
       const slot = holders.get(line.who);
@@ -1190,7 +1213,8 @@ function raisedStep(raised, max, by, exact, near) {
 // What makes one whole number of another: the least fraction that does, cut down, of
 // the number itself or of 2 more.
 function becomes(from, to) {
-  if (from === to) return x => x;
+  // Of nothing left Showdown still makes 1 at the end, whatever it was.
+  if (from === to || !from) return x => x;
   if (from + 2 === to) return x => x + 2;
   for (let q = 1; q <= 4096; q++) {
     for (const more of [0, 2]) {
@@ -1812,6 +1836,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
   }
   followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ key }) => paired.has(key))));
+  // One that a move left with the HP of another goes on from what that one had.
+  const from = new Set(followed.flatMap(({ items }) => items.flatMap(({ copied, ofRest }) => [copied, ofRest?.key].filter(Boolean))));
+  followed.push(...chains.filter(chain => !followed.includes(chain) && chain.items.some(({ place }) => from.has(place))));
   // Nor does it take a hit to see that a maximum never prints a line (1 HP left by Sturdy).
   if (health) for (const chain of chains) if (!chain.slot.max && (followed.includes(chain) || unshown?.(chain.slot)(chain.max))) stateOf(chain.slot);
   // An ability can change the hits of others alone (Friend Guard).
@@ -1830,7 +1857,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   }
   const wornOf = part => { let force = 0; for (const [state, by] of part.worn) force += by[state.worn]; return force; };
   for (const { fast, slow, asked } of paces || []) {
-    const part = { wrong: 0, asked, between: [fast.slot, slow.slot], pace: [fast, slow].map(({ slot, by, value, species }) => {
+    const part = { wrong: 0, asked, between: [fast.who, slow.who], pace: [fast, slow].map(({ slot, by, value, species }) => {
       const state = states.get(slot);
       return state ? { state, stat: 'spe', by, table: tableOf(state, 'spe', species) } : { speed: by * value };
     }) };
@@ -2002,7 +2029,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const known = new Map(parts.filter(part => part.hit?.exact?.amounts).map(part => [part.hit.key, part]));
   for (const { slot, max, body, items } of followed) {
     const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
-    if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => paired.has(line.key))) continue;
+    if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => paired.has(line.key) || from.has(line.place))) continue;
     const state = !slot.max && states.get(slot) || null, chain = { slot, state, lines, told, inputs: keyInputs(told), wholes: new Map(), split: [],
       whole: state ? () => Math.round(Math.exp(tableOf(state, 'hp', body)(state.evs, state.nature))) : () => max };
     linked.push(chain);

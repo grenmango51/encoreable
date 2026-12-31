@@ -2548,7 +2548,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   // another is no legal set, so the lowest one to ask for is not always zero.
   const allowed = new Map();
   const ivsOf = (set, stat, all = false) => {
-    const key = JSON.stringify([set.species, set.ability, set.moves, stat, { ...set.ivs, [stat]: undefined }]);
+    const key = JSON.stringify([set.species, set.ability, set.moves, set.hpType, stat, { ...set.ivs, [stat]: undefined }]);
     if (!allowed.has(key)) {
       const legal = legalIvs(current, set, stat, training.ivCap);
       // Through Gen 5 the second bit of each IV makes the power of a Hidden Power, so prefer it at full power.
@@ -2562,7 +2562,7 @@ function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked
   const given = new Map();
   training.settled = (set) => {
     if (!training.evs) return set;
-    const key = JSON.stringify([set.species, set.ability, set.moves, set.ivs]);
+    const key = JSON.stringify([set.species, set.ability, set.moves, set.hpType, set.ivs]);
     if (!given.has(key)) given.set(key, ivsLeftOpen(current, set, training.ivCap));
     return given.get(key) ? { ...set, ivs: { ...given.get(key) } } : set;
   };
@@ -3285,8 +3285,30 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     }
     return free;
   };
+  // Every other variant of a move this slot could have. The set's IVs, and the type
+  // the validator noted in it, belong to the one it has now.
+  // Editing an earlier move can shift this one, or remove a
+  // guessed one altogether. A copied move has no slot to find.
+  const variantsOf = (slot, set) => slot.variants.map(v => {
+    if (v.j < 0) return v;
+    const id = validator.dex.moves.get(v.name).id;
+    const j = set.moves.findIndex(m => validator.dex.moves.get(m).id === id);
+    return j < 0 ? null : { ...v, j };
+  }).filter(Boolean);
+  const typed = (slot, { sets } = best, d = difference(best)) => {
+    const set = sets[slot.s][slot.i], packed = pack(sets[slot.s], slot.s);
+    const others = variantsOf(slot, set).filter(({ j, name, type }) => (j < 0 ? type !== set.hpType : name !== set.moves[j]));
+    if (!others.length) return [];
+    // The validator filled in the IVs a set left open.
+    const ivs = set.ivs || packed && Teams.unpack(packed)[slot.i]?.ivs;
+    const model = new Battle({ formatid });
+    try {
+      return others.map(({ j, name, type }) => (j < 0 ? { hpType: type, ivs: undefined } : { moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
+        ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, d)) }));
+    } finally { model.destroy(); }
+  };
   if (holding) {
-    const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread,
+    const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed,
       play: (sets, from, retry, hold) => test(sets, from, retry, undefined, hold),
       astray: trial => { const d = difference(trial); return [...unshown(trial) ? ['walk'] : [], ...otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ? ['redraw'] : []]; } });
     best = await solve(await settle(best));
@@ -4831,28 +4853,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             }).slice(0, 12);
         }
         return false;
-      } finally { model.destroy(); }
-    };
-    // Every other variant of a move this slot could have. The set's IVs, and the type
-    // the validator noted in it, belong to the one it has now.
-    // Editing an earlier move can shift this one, or remove a
-    // guessed one altogether. A copied move has no slot to find.
-    const variantsOf = (slot, set) => slot.variants.map(v => {
-      if (v.j < 0) return v;
-      const id = validator.dex.moves.get(v.name).id;
-      const j = set.moves.findIndex(m => validator.dex.moves.get(m).id === id);
-      return j < 0 ? null : { ...v, j };
-    }).filter(Boolean);
-    const typed = (slot, { sets } = best) => {
-      const set = sets[slot.s][slot.i], packed = pack(sets[slot.s], slot.s);
-      const others = variantsOf(slot, set).filter(({ j, name, type }) => (j < 0 ? type !== set.hpType : name !== set.moves[j]));
-      if (!others.length) return [];
-      // The validator filled in the IVs a set left open.
-      const ivs = set.ivs || packed && Teams.unpack(packed)[slot.i]?.ivs;
-      const model = new Battle({ formatid });
-      try {
-        return others.map(({ j, name, type }) => (j < 0 ? { hpType: type, ivs: undefined } : { moves: set.moves.with(j, name), ivs: undefined, hpType: undefined,
-          ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, diff)) }));
       } finally { model.destroy(); }
     };
     // A move can go by what no log shows of its user: the first move it knows

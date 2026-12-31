@@ -34,10 +34,11 @@ export function holdAgain(battle, turns, channel) {
  * that a hit or a heal would have left is from what the replay shows goes to `off`, as a share.
  * `other` of what it gives says where an effect was made to choose the other of two stats, `at`
  * has the same amounts by the line of the replay, and `gaps` how much faster the first of two
- * was that the replay has act in that order.
+ * was that the replay has act in that order. `covered` has the hits that a Substitute took, `sets` the HP that a move would have
+ * left there.
  */
 export function holdTo(battle, sofar, channel, off) {
-  const naturals = Object.assign(new Map(), { other: new Set(), at: new Map(), gaps: new Map() });
+  const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map() });
   let raised, compared;
   const sees = channel < 0 ? 'all' : `p${channel}`;
   let length = -1, last, here = 0;
@@ -108,10 +109,12 @@ export function holdTo(battle, sofar, channel, off) {
       return /(?:protosynthesis|quarkdrive|\|)(atk|def|spa|spd|spe)(?:\||$)/.exec(line)?.[1] || own;
     };
     mon.sethp = function (to) {
-      return sethp.call(this, this.hp && nearest(this, next('-sethp', 2), to) || to);
+      const hp = this.hp && nearest(this, next('-sethp', 2), to);
+      if (hp) naturals.sets.set(battle.log.length, to);
+      return sethp.call(this, hp || to);
     };
   }
-  const { runEvent, speedSort, boost } = battle, { switchIn } = battle.actions;
+  const { runEvent, speedSort, boost } = battle, { switchIn, getDamage } = battle.actions;
   // What an effect raises after it compared stats (Download) goes by the spreads of those it read.
   battle.boost = function (boosts, target = this.event?.target, ...rest) {
     const [[stat, by], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead()[0]?.split('|') || [];
@@ -131,10 +134,15 @@ export function holdTo(battle, sofar, channel, off) {
       raised = value === was ? null : { mon: target, at: this.log.length, value: was };
     }
     const gives = runEvent.call(this, event, target, source, effect, value, ...rest);
-    if (event !== 'SubDamage') return gives;
-    // A Substitute shows whether it held.
-    const [line = ''] = ahead(), { hp } = target.volatiles.substitute;
-    return line.startsWith(`|-end|${target}|Substitute`) ? Math.max(gives, hp) : line.startsWith(`|-activate|${target}|`) ? Math.min(gives, hp - 1) : gives;
+    return gives;
+  };
+  // A Substitute shows whether it held.
+  battle.actions.getDamage = function (source, target, ...rest) {
+    const amount = getDamage.call(this, source, target, ...rest), { hp } = target?.volatiles.substitute || {};
+    if (!hp || typeof amount !== 'number' || battle.event?.id !== 'TryPrimaryHit') return amount;
+    naturals.covered.set(battle.log.length, amount);
+    const line = ahead()[0] || '', about = kind => line.startsWith(`|-${kind}|${target}|`) && /\|(?:move: )?Substitute(?:\||$)/.test(line);
+    return about('end') ? Math.max(amount, hp) : about('activate') ? Math.min(amount, hp - 1) : amount;
   };
   // What it healed on its way out shows as it comes back.
   battle.actions.switchIn = function (mon, ...rest) {
