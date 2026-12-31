@@ -305,7 +305,13 @@ export function weighing(again, inputs, wrong) {
     const does = `${parts} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`, key = `${at} ${does}`;
     if (!found.has(key)) found.set(key, { changes, helps, parts, said: to.said, picks: to.picks, strays: to.strays, does: changes.map(x => `${who(x)}${x.field}`) + does });
   };
-  inputs(again.asked).forEach(weigh);
+  const singles = inputs(again.asked);
+  singles.forEach(weigh);
+  // Two that stand together can each do nothing without the other (Plus and Minus).
+  const abilities = singles.filter(({ changes: [x, y] }) => !y && x.field === 'ability');
+  if (![...found.values()].some(x => x.helps)) for (const [k, one] of abilities.entries()) for (const other of abilities.slice(k + 1)) {
+    if (who(one.changes[0]) !== who(other.changes[0])) weigh({ changes: [...one.changes, ...other.changes], step: Math.min(one.step, other.step) });
+  }
   // What its user holds can be why a choice was refused.
   for (const [pid, choices] of refused) {
     const bare = inputs([{ pid, event: '#item:*', step: 0 }]).find(({ changes: [x] }) => x.field === 'item' && !x.value);

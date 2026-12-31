@@ -401,6 +401,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         };
         speeds.set(mon, () => getStat.call(mon, 'spe', false, false));
         let { hp } = mon;
+        // What a move's power takes from the IVs alone (Hidden Power through Gen 5).
+        let { hpPower } = mon;
+        Object.defineProperty(mon, 'hpPower', { configurable: true, enumerable: true, set(value) { hpPower = value; }, get() { if (current) current.tuned = mon; return hpPower; } });
         Object.defineProperty(mon, 'hp', { configurable: true, enumerable: true, set(value) { hp = value; }, get() { asked?.add(mon); return hp; } });
         // The whole of a heal, before it is cut at the maximum.
         const { heal, damage } = mon;
@@ -804,7 +807,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
         ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used) } }),
-        asks: trial.built.held && asksOf(hit), raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
+        asks: trial.built.held && asksOf(hit), tuned: hit.tuned === hit.source, raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
@@ -2893,7 +2896,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   count('hit fit HP path queries', paths);
   count('hit fit HP chains scanned', scans);
   return Object.assign(all.filter(({ own, first, evs, nature, worn }) => worn || nature !== own || STAT_IDS.some(s => evs[s] !== first[s]))
-    .map(({ slot, set, legal, own, least, evs, nature, worn, gear }) => ({ slot, patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
+    .map(({ slot, set, legal, own, least, evs, nature, worn, gear }) => ({ slot, worn: gear[worn], patch: { nature: nature === own ? set.nature : nature.name, ...(worn && (gear[worn].patch || { item: gear[worn].item })),
       evs: Object.fromEntries(STAT_IDS.map(s => [s, Math.max(0, evs[s])])),
       ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) } })),
   // The fewest that any seed leaves, and whether this one was done almost as it began.

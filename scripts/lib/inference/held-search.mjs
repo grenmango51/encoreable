@@ -229,13 +229,13 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const endOf = trial => (trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial));
     const read = (trial, end) => readHits(trial, slots, turns, channel, end, halves);
     // The least change first, then spreads from anywhere.
-    const fit = (read, sets, ways = [[true, 1], [false, 1], [false, 98], [false, 195]]) => {
+    const fit = (read, sets, ways = [[true, 1], [false, 1], [false, 98], [false, 195]], gear) => {
       const unshown = slot => { const set = sets[slot.s][slot.i]; return counts.get(set) || counts.set(set, unshownBy(formatid, set, shares, slot, turns)).get(set); };
       // A maximum the replay prints is known.
       const maxima = new Map(slots.filter(slot => slot.max && fullHp(sets[slot.s][slot.i]) === slot.max).map(slot => [slot, sets[slot.s][slot.i].evs.hp]));
       let patches;
       for (const [near, seed] of ways) {
-        const other = fitHits(model, read.hits, sets, { training, health: true, refitPower: true, near, seed, unshown, maxima, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        const other = fitHits(model, read.hits, sets, { training, health: true, refitPower: true, near, seed, unshown, maxima, gear, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
         if (!patches || amiss(other) < amiss(patches)) patches = other;
         if (!amiss(patches)) break;
@@ -276,6 +276,18 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           const bare = { ivs: undefined, hpType: undefined }, looser = patch => free({ ...own, ...patch, hpType: undefined }) > free(own);
           if (moves && looser({ moves })) offer('moves', { ...bare, moves }, 3);
           for (const ability of abilities) if (ability !== set.ability && looser({ ability })) offer('ability', { ...bare, ability }, 2);
+        }
+        // The IVs behind a power, each as they are or the other way round where the type goes by neither.
+        const tuned = hits.hits.filter(hit => hit.tuned && hit.source === slot), powerOf = ivs => validator.dex.getHiddenPower(ivs);
+        if (training.evs && tuned.length) {
+          const ivs = Object.fromEntries(STAT_IDS.map(stat => [stat, own.ivs?.[stat] ?? training.ivCap])), now = powerOf(ivs), ways = new Map();
+          for (let mask = 1; mask < 64; mask++) {
+            const other = Object.fromEntries(STAT_IDS.map((stat, k) => [stat, mask >> k & 1 ? ivs[stat] ^ 2 : ivs[stat]])), { type, power } = powerOf(other);
+            if (type === now.type && power !== now.power && !ways.has(power)) ways.set(power, other);
+          }
+          const gear = [...ways].map(([power, ivs]) => ({ patch: { ivs }, by: new Map(tuned.map(hit => [hit.key, power / now.power])) }));
+          const best = fit(hits, trial.sets, [[true, 1], [false, 1]], new Map([[slot, gear]])).find(x => x.slot === slot)?.worn;
+          if (best) offer('ivs', best.patch, 3);
         }
         for (const patch of typed(slot, trial, end)) offer(patch.moves ? 'moves' : 'hpType', patch, 1);
         // Another of its moves can print the same (a Z-Move of that type), and one that goes by the
