@@ -214,7 +214,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     };
     overDice(battle, (key, throwIt, outcomes) => {
       const values = left.get(key)?.length ? left.get(key) : sameStop(key);
-      return values?.length ? values.shift() : outcomes[outcomes.length > 1 && other[odd.push(key) - 1] || 0];
+      return values?.length ? values.shift() : outcomes[outcomes.length > 1 && other[odd.push(key) - 1] || 0] ?? outcomes[0];
     });
     // Its place in the party changes with every switch.
     const party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, places[k]]));
@@ -468,8 +468,8 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     if (to?.at !== start.at && !(lasts && to?.at >= 0)) return;
     if (to.line === start.line) {
       const alone = changes.length === 1, more = alone || changes.some(x => x.choice) ? fresh(reads, step) : [];
-      const key = [...new Set(more.map(({ pid, event }) => pid + event)), ...to.odd].sort().join();
-      if (key && (alone || changes.some(x => x.choice)) && !silent.has(key)) silent.set(key, { changes, step, more, odd: to.odd });
+      const did = [...new Set(more.map(({ pid, event }) => pid + event)), ...to.odd].sort().join(), key = `${who(changes[0])} ${did}`;
+      if (did && (alone || changes.some(x => x.choice)) && !silent.has(key)) silent.set(key, { changes, step, more, odd: to.odd });
       return;
     }
     if (seen.has(to.line)) return;
@@ -558,6 +558,12 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       for (const x of [...silent.values()].sort((a, b) => Math.sign(b.odd.length) - Math.sign(a.odd.length)).slice(0, 2 * wide)) for (const next of inputs(x.more)) if (!next.late) together(x, next);
     },
     () => { for (const [k, a] of less.entries()) for (const b of less.slice(0, k)) together(a, b); },
+    // Each of two can leave an effect the other's moves to choose from. Those that leave the fewest go first.
+    () => {
+      const left = ({ odd }) => Math.min(...odd.map(key => Number(/\|sample\|(\d+)\|./.exec(key)?.[1] ?? Infinity)));
+      const pools = [...silent.values()].filter(({ changes: [x, y], ...one }) => !y && x.field === 'moves' && !x.choice && left(one) < Infinity).sort((a, b) => left(a) - left(b));
+      for (const [k, a] of pools.entries()) for (const b of pools.slice(0, k)) if (who(a.changes[0]) !== who(b.changes[0])) together(a, b);
+    },
     rest,
   ]) {
     if (found.length) break;
@@ -567,7 +573,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   limit = Infinity;
   // The order has to come out with it as well: as it is, or else with another choice of somebody.
   const all = [...found.length ? found : near.slice(0, 2), ...sooner];
-  if (!actor || onlyOrder) return { plays, found: distinct(found.length || !onlyOrder ? all : []), all };
+  // Those that nobody asked about, as they would most likely do the same here as another did.
+  const unasked = found.length ? singles.filter(x => x.late) : [];
+  if (!actor || onlyOrder) return { plays, found: distinct(found.length || !onlyOrder ? all : []), all, unasked };
   const ordered = (changes, other) => { plays++; return again.play(changes, 0, other)?.at > start.at; };
   for (const cause of found.slice(0, 40)) cause.ordered = Number(ordered(cause.changes, cause.other));
   const causes = distinct(all), [top] = causes;
@@ -576,5 +584,5 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     causes[0] = { ...top, ordered: 1, changes: [...top.changes, ...changes] };
     break;
   }
-  return { plays, found: causes, all };
+  return { plays, found: causes, all, unasked };
 }

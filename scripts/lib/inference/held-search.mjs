@@ -25,6 +25,7 @@ import { explaining, offering, partsAt, turnsAgain, weighing } from './what-if.m
 
 const { Battle, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
+const traitsOf = ({ type, flags }) => [type, ...Object.keys(flags)];
 const beyond = (one, other) => one[0] > other[0] || one[0] === other[0] && one[1] > other[1];
 
 /**
@@ -116,12 +117,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           kinds.add(kind);
         }
         if (read !== undefined) for (const name of set.moves.slice(1)) offer('moves', step, [name, ...set.moves.filter(m => m !== name)]);
-        // Something can go by the move in the first slot (Conversion by its type).
-        const types = new Set(set.moves.slice(0, 1).map(m => dex.moves.get(m).type));
-        if (read !== undefined && !hidden && own.length < 4) for (const { name, type } of pool()) {
-          if (types.has(type)) continue;
-          offer('moves', step, [name, ...own]);
-          types.add(type);
+        // Something can go by the move in the first slot (Conversion by its type), or by what moves it finds (Assist by a flag).
+        const traits = new Set(set.moves.slice(0, 1).flatMap(m => traitsOf(dex.moves.get(m))));
+        if (read !== undefined && !hidden && own.length < 4) for (const move of pool()) {
+          if (traitsOf(move).every(trait => traits.has(trait))) continue;
+          offer('moves', step, [move.name, ...own]);
+          for (const trait of traitsOf(move)) traits.add(trait);
         }
       }
       if (!options.sets[s][i].nature) {
@@ -228,7 +229,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       return trial && beyond(trial.score, goal);
     };
     if (base.built.report.complete || done()) return far;
-    let found = [], all = [];
+    let found = [], all = [], unasked = [], here;
     // Showdown refused a choice: ask which change has it offered.
     if (d.index < 0) for (const first of d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets)]) : []) {
       if (found.length || first === undefined) continue;
@@ -246,7 +247,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const again = await turnsAgain(base, visible, first, d.turn, channel);
       if (again?.start.at !== visible.slice(first, d.turn).flat().length + d.index) continue;
       const answer = explaining(again, asked => freeInputs(base, d, again, asked, kept, first < d.turn));
-      ({ found, all = [] } = answer);
+      ({ found, all = [], unasked = [] } = answer);
+      here = again;
       work.probes += answer.plays;
       count('turns asked again', answer.plays);
     }
@@ -289,12 +291,13 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       // It can have had a part in an earlier turn. Of the others that would do here, take
       // those that play that turn as well as what they replace.
       const { turn } = trial.score[0] < d.turn ? difference(trial) : d;
-      if (turn === d.turn || seen.size >= 9 || !changes.some(x => x.field === 'item' || x.field === 'ability')) continue;
+      if (turn === d.turn || seen.size >= 9 || !changes.some(x => x.field === 'item' || x.field === 'ability' || x.field === 'moves' && x.value)) continue;
       const then = await turnsAgain(base, visible, turn, turn, channel);
       if (!then) continue;
-      const others = all.filter(x => !seen.has(x) && whose(x) === whose(one)).slice(0, 150).map(x => ({ ...x, then: then.play(x.changes) }))
-        .filter(x => x.then?.at >= visible[turn].length).sort((a, b) => a.then.off - b.then.off).slice(0, 2);
-      work.probes += all.length;
+      // What was chosen here says nothing about that turn.
+      const others = [...all, ...unasked].filter(x => !seen.has(x) && whose(x) === whose(one)).slice(0, 150).map(x => ({ ...x, then: then.play(x.changes.map(({ choice, ...x }) => x)) }))
+        .filter(x => x.then?.at >= visible[turn].length && (x.at !== undefined || here.play(x.changes)?.at > here.start.at)).sort((a, b) => a.then.off - b.then.off).slice(0, 2);
+      work.probes += all.length + unasked.length;
       for (const other of others) { seen.add(other); tried.push(other); }
     }
     for (const step of made.sort((a, b) => b.ordered - a.ordered || (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) if (await follow(step)) return far;

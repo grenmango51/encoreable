@@ -3153,7 +3153,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // It can also put a Pokemon that never showed its choice out of place on a
     // turn the team before it got right: walk the choices of that turn. A spot
     // where that did not help four times is left alone.
-    if (base?.score && !retry && better(base.score, drawn.score) && unshown(drawn)) {
+    if (base?.score && !retry && !hold && better(base.score, drawn.score) && unshown(drawn)) {
       const { turn, index } = drawn.built.report.diffs[0], spot = `${turn}|${index}`;
       const failed = unhelped.get(spot) || 0;
       const again = failed < 4 && await test(sets, drawn, 'walk', undefined, hold);
@@ -3311,7 +3311,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   if (holding) {
     const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp,
       play: (sets, from, retry, hold) => test(sets, from, retry, undefined, hold),
-      astray: trial => { const d = difference(trial); return [...unshown(trial) ? ['walk'] : [], ...otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ? ['redraw'] : []]; } });
+      astray: trial => { const d = difference(trial); return otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ? ['redraw'] : []; } });
     best = await solve(await settle(best));
   }
   search: while (!holding && !best.built.report.complete && !done()) {
