@@ -127,7 +127,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     try {
       const { id, customRules } = battle.format;
       steps.push({ places: [...rosterOf(battle).values()], used: new Map([...thrown].map(([key, values]) => [key, values.length])), commands: commands.length,
-        state: JSON.parse(JSON.stringify({ ...battle.toJSON(), ...(customRules && { formatid: `${id}@@@${customRules.join()}` }) })) });
+        // Showdown writes the move behind a waiting switch down by a name that it does not read back.
+        state: JSON.parse(JSON.stringify({ ...battle.toJSON(), ...(customRules && { formatid: `${id}@@@${customRules.join()}` }) }).replaceAll('"[DataMove:', '"[Move:')) });
     } finally { battle.__rng = engine; quiet = false; }
   };
   // Past the line where they part nothing says what to change.
