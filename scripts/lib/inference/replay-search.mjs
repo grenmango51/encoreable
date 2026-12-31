@@ -4862,7 +4862,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (found.length || first === undefined) break;
         const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted);
         if (again?.start.at !== wanted.length - visible[d.turn].length + d.index) continue;
-        const answer = explaining(again, (asked, alone) => freeInputs(base, d, again, asked, held, first < d.turn, alone), { masked: !actorsOf(d).length });
+        const answer = explaining(again, (asked, alone) => freeInputs(base, d, again, asked, held, first < d.turn, alone), { masked: !actorsOf(d).length || d.expected.startsWith('|cant|'), alone: !actorsOf(d).length });
         found = answer.found;
         work.probes += answer.plays;
         count('turns asked again', answer.plays);

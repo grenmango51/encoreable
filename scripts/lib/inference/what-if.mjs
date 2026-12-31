@@ -60,8 +60,9 @@ const swapped = (battle, mon, field, value) => {
     if (!mon.transformed) mon.moveSlots = slots.slice();
     mon.baseMoveSlots = slots;
   } else if (field === 'pace') {
-    // Ahead of everyone or behind them, among those of its priority.
-    mon.getActionSpeed = () => (value === 'first' ? 1e5 : -1);
+    // Ahead of everyone or behind them, among those of its priority, or this many times as fast.
+    const { getActionSpeed } = mon;
+    mon.getActionSpeed = () => (value === 'first' ? 1e5 : value === 'last' ? -1 : Math.round(getActionSpeed.call(mon) * value));
     mon.updateSpeed();
   } else {
     mon.set = { ...mon.set, [field]: value };
@@ -154,7 +155,7 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
    * of its moves can come with the `choice` its user then made. Of the dice that only a change
    * throws, those numbered in `other` come out another way than they likely would.
    */
-  const play = (changes, at = 0, other = [], ask) => {
+  const play = (changes, at = 0, other = [], ask, paced = false) => {
     const { state, used, places, commands: done } = steps[at];
     const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
       pokemon: side.pokemon.map(mon => ({ ...mon, set: { ...mon.set, moves: mon.set.moves.slice() } })) })) });
@@ -177,8 +178,10 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
     try {
       const chosen = new Map();
       for (const { side, i, field, value, choice } of changes) {
-        const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
+        const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`), speed = mon.getActionSpeed();
         if (value !== undefined) swapped(battle, mon, field, value);
+        // Its Speed can still be what it was, with other points or another nature.
+        if (paced && field !== 'pace' && mon.getActionSpeed() !== speed) swapped(battle, mon, 'pace', speed / mon.getActionSpeed());
         if (choice) chosen.set(`${side}:${mon.position}`, battle.toID(choice));
       }
       if (at) battle.turnLoop();
@@ -220,18 +223,44 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
  *  - a choice can be refused for what its user holds or is, or for what a foe is;
  *  - two that each do the same hide one another: take away both.
  */
-export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, masked = true } = {}) {
-  const { start } = again, found = [], refused = [], met = new Set([start.line]);
+export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, masked = true, alone = true } = {}) {
+  const { start } = again, found = [], refused = [], met = new Set([start.line]), silent = new Map(), usual = new Map();
   let plays = 0;
   const names = ({ value, choice }) => [value, choice].filter(name => typeof name === 'string' && name);
   const clash = (a, b) => a.some(x => b.some(y => x.side === y.side && x.i === y.i && x.field === y.field));
+  // What a play with these changes reads that the turn as it was did not, or not as often.
+  const readsUsually = step => {
+    if (!usual.has(step)) {
+      const times = new Map();
+      again.play([], step, [], (pid, event) => times.set(pid + event, (times.get(pid + event) || 0) + 1));
+      usual.set(step, times);
+    }
+    return usual.get(step);
+  };
+  const fresh = (reads, step) => {
+    const seen = new Map();
+    return reads.filter(({ pid, event }) => {
+      seen.set(pid + event, (seen.get(pid + event) || 0) + 1);
+      return seen.get(pid + event) > (readsUsually(step).get(pid + event) || 0);
+    });
+  };
   const ask = (changes, step) => {
+    const reads = [], read = (pid, event) => reads.push({ pid, event, step });
     let answer = null, odd = [];
     // A die nobody threw before can also fall another way. Those of a choice that was never
     // shown would come after it.
     for (let flip = -1; flip < (changes.some(x => x.choice) ? 0 : Math.min(odd.length, 4)) && plays < most; flip++) {
+      const other = flip < 0 ? [] : [flip];
       plays++;
-      const to = again.play(changes, step, flip < 0 ? [] : [flip]);
+      reads.length = 0;
+      let to = again.play(changes, step, other, read);
+      // What it gave its holder besides was right: how fast it was.
+      if (to && to.at < start.at && to.at >= 0 && changes.some(x => x.field === 'item' || x.field === 'ability')) {
+        plays++;
+        reads.length = 0;
+        const kept = again.play(changes, step, other, read, true);
+        if (kept?.at > to.at) to = kept;
+      }
       if (!to) break;
       if (!answer || to.at > answer.at) answer = { changes, ...to };
       if (flip < 0) ({ odd } = to);
@@ -240,35 +269,25 @@ export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, mask
     if (answer?.at > start.at) { found.push(answer); return; }
     if (answer?.refused && !changes.some(x => refused.some(({ changes: [y] }) => x.side === y.side && x.i === y.i))) refused.push({ changes, step });
     if (answer?.at !== start.at) return;
-    const turned = answer.line !== start.line, kind = turned ? answer.line : odd.length && `${changes.map(c => `${c.side}${c.i}${c.field}`)} ${odd}`;
-    // One that gives itself away there explains nothing.
-    if (!kind || met.has(kind) || turned && changes.some(change => names(change).some(name => answer.line?.includes(name)))) return;
-    met.add(kind);
-    return { changes, step, turned, odd };
-  };
-  const reads = (changes, step, other = []) => {
-    const list = [];
-    again.play(changes, step, other, (pid, event) => list.push({ pid, event, step }));
-    return list;
-  };
-  const singles = inputs(again.asked, true), made = singles.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
-  let front = made.filter(x => x.turned);
-  for (let depth = 1; depth < deep && !found.length; depth++) {
-    front = front.slice(0, wide).flatMap(({ changes, step }) => inputs(reads(changes, step)).filter(next => !clash(next.changes, changes))
-      .map(next => ask([...changes, ...next.changes], Math.min(step, next.step))).filter(x => x?.turned));
-  }
-  if (masked && !found.length) for (const { changes, step, odd } of made.filter(x => !x.turned).slice(0, 2 * wide)) {
-    const before = new Map(), fresh = [];
-    for (const { pid, event } of reads([], step)) before.set(pid + event, (before.get(pid + event) || 0) + 1);
-    for (const other of [[], ...odd.slice(0, 4).map((_, k) => [k])]) {
-      const seen = new Map();
-      for (const read of reads(changes, step, other)) {
-        const key = read.pid + read.event, times = (seen.get(key) || 0) + 1;
-        seen.set(key, times);
-        if (times > (before.get(key) || 0)) fresh.push(read);
-      }
+    if (answer.line === start.line) {
+      // Something else may have stopped it, and Showdown then asked for that on its account.
+      const more = masked && changes.length === 1 ? fresh(reads, step) : [], kind = [...new Set(more.map(({ pid, event }) => pid + event)), ...odd].sort().join();
+      if (kind && !silent.has(kind)) silent.set(kind, { changes, step, more });
+      return;
     }
-    for (const next of inputs(fresh, true)) if (!clash(next.changes, changes)) ask([...changes, ...next.changes], Math.min(step, next.step));
+    // One that gives itself away there explains nothing.
+    if (met.has(answer.line) || changes.some(change => names(change).some(name => answer.line?.includes(name)))) return;
+    met.add(answer.line);
+    return { changes, step, reads };
+  };
+  const singles = inputs(again.asked, true);
+  let front = singles.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
+  for (let depth = 1; depth < deep && !found.length; depth++) {
+    front = front.slice(0, wide).flatMap(({ changes, step, reads }) => inputs(reads).filter(next => !clash(next.changes, changes))
+      .map(next => ask([...changes, ...next.changes], Math.min(step, next.step))).filter(Boolean));
+  }
+  if (!found.length) for (const { changes, step, more } of [...silent.values()].slice(0, 2 * wide)) {
+    for (const next of inputs(more, alone)) if (!clash(next.changes, changes)) ask([...changes, ...next.changes], Math.min(step, next.step));
   }
   const less = singles.filter(({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value);
   if (!found.length) for (const { changes: [{ side, i }] } of refused) {
