@@ -93,7 +93,7 @@ const DIVERGED = Symbol('diverged');
  * `asked` holds what Showdown read of each Pokemon's hidden set up to the line `at` where they part
  * from the lines `wanted`: `{ pid, event, step }`, the step being the action during which it did.
  */
-export async function turnsAgain(trial, first, last, channel, wanted) {
+export async function turnsAgain(trial, first, last, channel, wanted, whose) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const told = (log, from) => battleLines(extractChannelMessages(log.slice(from).join('\n'), [channel])[channel])
@@ -153,8 +153,12 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
   /**
    * How far the lines go with these changes, each `{ side, i, field, value }`, from this step on. One
    * of its moves can come with the `choice` its user then made. Of the dice that only a change
-   * throws, those numbered in `other` come out another way than they likely would.
+   * throws, those numbered in `other` come out another way than they likely would. The one named
+   * by the field `next` acts next where the lines parted, whatever its Speed or its move. The one
+   * named by `due` does where Speeds alone can bring that about.
    */
+  const acted = new Set(wanted.slice(wanted.findLastIndex((line, k) => k < start.at && line.startsWith('|turn|')) + 1, start.at)
+    .filter(line => /^\|(?:move|cant)\|/.test(line)).map(line => line.split('|')[2]).map(whose));
   const play = (changes, at = 0, other = [], ask, paced = false) => {
     const { state, used, places, commands: done } = steps[at];
     const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
@@ -169,21 +173,46 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
     });
     // Its place in the party changes with every switch.
     const party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, places[k]]));
-    if (ask) overReads(battle, party, ask);
+    let begun = false;
+    if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
     const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), odd });
+    const ahead = changes.find(x => x.field === 'next'), due = changes.find(x => x.field === 'due');
+    // Speeds that give the order shown, as far as Speed decides it.
+    if (due) {
+      const { queue } = battle, { sort } = queue, pid = `${due.side}:${due.i}`;
+      queue.sort = function () {
+        const acts = this.list.filter(x => x.choice === 'move'), mine = acts.find(x => party.get(x.pokemon) === pid);
+        if (mine && battle.turn === last) {
+          const level = acts.filter(x => x !== mine && x.priority === mine.priority && (x.fractionalPriority || 0) === (mine.fractionalPriority || 0));
+          const before = level.filter(x => acted.has(party.get(x.pokemon)));
+          mine.speed = before.length ? Math.min(...before.map(x => x.speed)) - 0.5 : 1e5;
+          for (const x of level) if (!before.includes(x) && x.speed >= mine.speed) x.speed = mine.speed - 1 / (2 + x.speed);
+        }
+        return sort.call(this);
+      };
+    }
     battle.runAction = function (action) {
-      if (so().line !== undefined) throw DIVERGED;
-      return runAction.call(this, action);
+      const { at, line } = so(), { list } = this.queue;
+      if (line !== undefined) throw DIVERGED;
+      const mine = ahead && at === start.at && party.get(action.pokemon) !== `${ahead.side}:${ahead.i}` ?
+        list.findIndex(x => (x.choice === 'move' || x.choice === 'switch') && party.get(x.pokemon) === `${ahead.side}:${ahead.i}`) : -1;
+      if (mine < 0) return runAction.call(this, action);
+      const [now] = list.splice(mine, 1);
+      list.unshift(action);
+      return runAction.call(this, now);
     };
     try {
-      const chosen = new Map();
+      const chosen = new Map(), aimed = new Map();
       for (const { side, i, field, value, choice } of changes) {
+        if (field === 'next' || field === 'due') continue;
         const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`), speed = mon.getActionSpeed();
-        if (value !== undefined) swapped(battle, mon, field, value);
+        if (value !== undefined && field !== 'aim') swapped(battle, mon, field, value);
         // Its Speed can still be what it was, with other points or another nature.
         if (paced && field !== 'pace' && mon.getActionSpeed() !== speed) swapped(battle, mon, 'pace', speed / mon.getActionSpeed());
         if (choice) chosen.set(`${side}:${mon.position}`, battle.toID(choice));
+        if (field === 'aim') aimed.set(`${side}:${mon.position}`, value);
       }
+      begun = at > 0;
       if (at) battle.turnLoop();
       // What they could choose can change as well: ask again as Showdown does when a turn ends.
       else if (chosen.size || changes.some(x => x.field === 'item' || x.field === 'ability')) for (const mon of battle.getAllActive()) {
@@ -192,12 +221,15 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
         for (const { id } of mon.moveSlots) battle.singleEvent('DisableMove', battle.dex.getActiveMove(id), null, mon);
       }
       if (!at) for (const [k, request] of battle.getRequests(battle.requestState).entries()) battle.sides[k].activeRequest = request;
+      begun = true;
       for (const command of commands.slice(done)) {
         const [, side, text] = /^>(p[12]) (.*)$/.exec(command), parts = text.split(', ');
         if (battle.ended || battle.turn > last) break;
-        const k = battle.turn === last && battle.requestState === 'move' ? parts.findIndex((_, k) => chosen.has(`${side}:${k}`)) : -1;
+        const deciding = battle.turn === last && battle.requestState === 'move';
+        if (deciding) for (const [k, part] of parts.entries()) if (aimed.has(`${side}:${k}`)) parts[k] = `${part.replace(/ [+-]?[12]$/, '')} ${aimed.get(`${side}:${k}`)}`;
+        const k = deciding ? parts.findIndex((_, k) => chosen.has(`${side}:${k}`)) : -1;
         // Showdown says which target such a move takes.
-        const tries = k < 0 ? [text] : ['', ' 1', ' 2', ' -1', ' -2'].map(aim => parts.with(k, `move ${chosen.get(`${side}:${k}`)}${aim}`).join(', '));
+        const tries = k < 0 ? [parts.join(', ')] : ['', ' 1', ' 2', ' -1', ' -2'].map(aim => parts.with(k, `move ${chosen.get(`${side}:${k}`)}${aim}`).join(', '));
         if (!tries.some(choice => battle.choose(side, choice))) return { at: -1, odd, refused: k >= 0 };
       }
     } catch (e) { if (e !== DIVERGED) return null; }
@@ -210,7 +242,19 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
     const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
-  return { start, asked, play, now, overridden };
+  return { start, steps: steps.length, wanted, asked, play, now, overridden };
+}
+
+// Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon
+// could have held the furthest will do, and none where that explains it as well.
+function distinct(found) {
+  const alike = new Map();
+  return found.sort((a, b) => (b.ordered || 0) - (a.ordered || 0) || b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
+    const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), times = alike.get(key) || 0;
+    if (item && !item.value ? times < 4 : times >= (item ? 1 : 3)) alike.set(key, item && !item.value ? 4 : times);
+    else alike.set(key, times + 1);
+    return item && !item.value ? times < 4 : times < (item ? 1 : 3);
+  });
 }
 
 /**
@@ -223,8 +267,9 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
  *  - a choice can be refused for what its user holds or is, or for what a foe is;
  *  - two that each do the same hide one another: take away both.
  */
-export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, masked = true, alone = true } = {}) {
-  const { start } = again, found = [], refused = [], met = new Set([start.line]), silent = new Map(), usual = new Map();
+export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, next: actor } = {}) {
+  const { start, wanted } = again, stops = id => id !== '' && wanted[start.at] === `|cant|${wanted[start.at].split('|')[2]}|${id}`, found = [], refused = new Map(), met = new Set([start.line]), silent = new Map(), nexts = new Map(), usual = new Map();
+  let first = actor ? [{ ...actor, field: 'next' }] : [];
   let plays = 0;
   const names = ({ value, choice }) => [value, choice].filter(name => typeof name === 'string' && name);
   const clash = (a, b) => a.some(x => b.some(y => x.side === y.side && x.i === y.i && x.field === y.field));
@@ -232,7 +277,7 @@ export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, mask
   const readsUsually = step => {
     if (!usual.has(step)) {
       const times = new Map();
-      again.play([], step, [], (pid, event) => times.set(pid + event, (times.get(pid + event) || 0) + 1));
+      again.play(first, step, [], (pid, event) => times.set(pid + event, (times.get(pid + event) || 0) + 1));
       usual.set(step, times);
     }
     return usual.get(step);
@@ -246,33 +291,45 @@ export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, mask
   };
   const ask = (changes, step) => {
     const reads = [], read = (pid, event) => reads.push({ pid, event, step });
-    let answer = null, odd = [];
-    // A die nobody threw before can also fall another way. Those of a choice that was never
-    // shown would come after it.
-    for (let flip = -1; flip < (changes.some(x => x.choice) ? 0 : Math.min(odd.length, 4)) && plays < most; flip++) {
-      const other = flip < 0 ? [] : [flip];
+    const choosers = changes.filter(x => x.choice).map(({ side, i }) => `${side}: ${again.now(side, i).set.name}`);
+    let answer = null, odd = [], flips = [];
+    // A die nobody threw before can also fall another way. Those its user throws for a choice that
+    // was never shown would come after it, but for the one that stops it.
+    for (let flip = -1; flip < flips.length && plays < most; flip++) {
+      const other = flip < 0 ? [] : [flips[flip]];
       plays++;
       reads.length = 0;
-      let to = again.play(changes, step, other, read);
+      let to = again.play([...first, ...changes], step, other, read);
       // What it gave its holder besides was right: how fast it was.
       if (to && to.at < start.at && to.at >= 0 && changes.some(x => x.field === 'item' || x.field === 'ability')) {
         plays++;
         reads.length = 0;
-        const kept = again.play(changes, step, other, read, true);
+        const kept = again.play([...first, ...changes], step, other, read, true);
         if (kept?.at > to.at) to = kept;
       }
       if (!to) break;
-      if (!answer || to.at > answer.at) answer = { changes, ...to };
-      if (flip < 0) ({ odd } = to);
+      if (!answer || to.at > answer.at) answer = { changes, other, ...to };
+      if (flip < 0) {
+        ({ odd } = to);
+        const worth = key => { const [effect, who] = key.split('|').reverse(); return stops(effect) ? 2 : choosers.includes(who) ? -1 : Number(who !== ''); };
+        flips = [...odd.keys()].filter(k => worth(odd[k]) >= 0).sort((a, b) => worth(odd[b]) - worth(odd[a])).slice(0, 4);
+      }
       if (answer.at > start.at) break;
     }
     if (answer?.at > start.at) { found.push(answer); return; }
-    if (answer?.refused && !changes.some(x => refused.some(({ changes: [y] }) => x.side === y.side && x.i === y.i))) refused.push({ changes, step });
+    if (answer?.refused) {
+      const by = changes.find(x => x.choice), base = changes.filter(x => x !== by), key = JSON.stringify([base, by.side, by.i]);
+      if (!refused.has(key)) refused.set(key, { by, base, step });
+    }
     if (answer?.at !== start.at) return;
     if (answer.line === start.line) {
       // Something else may have stopped it, and Showdown then asked for that on its account.
-      const more = masked && changes.length === 1 ? fresh(reads, step) : [], kind = [...new Set(more.map(({ pid, event }) => pid + event)), ...odd].sort().join();
-      if (kind && !silent.has(kind)) silent.set(kind, { changes, step, more });
+      const more = changes.length === 1 ? fresh(reads, step) : [], kind = [...new Set(more.map(({ pid, event }) => pid + event))].sort().join();
+      if (changes.length === 1 && (more.length || odd.length)) {
+        if (!nexts.has(kind)) nexts.set(kind, inputs(more).filter(next => !next.late));
+        const next = nexts.get(kind), key = [...next.map(x => x.changes.map(c => c.side + c.i + c.field + c.value)), ...odd].join();
+        if ((next.length || odd.length) && !silent.has(key)) silent.set(key, { changes, step, next, odd });
+      }
       return;
     }
     // One that gives itself away there explains nothing.
@@ -280,31 +337,47 @@ export function explaining(again, inputs, { most = 600, deep = 3, wide = 6, mask
     met.add(answer.line);
     return { changes, step, reads };
   };
-  const singles = inputs(again.asked, true);
-  let front = singles.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
+  // Where only the order is wrong, no other line needs a reason. Then either Speeds alone can give it,
+  // or somebody chose another move than the trial has it choose, or has another priority with it.
+  if (first.length && again.play(first, again.steps - 1)?.at > start.at) {
+    first = [{ ...actor, field: 'due' }];
+    plays += 2;
+    const speeds = again.play(first)?.at > start.at;
+    if (!speeds) for (const { changes, late } of inputs(again.asked.filter(({ event }) => /Priority/.test(event)))) if (!late) ask(changes, 0);
+    return { plays, speeds, found: distinct(found) };
+  }
+  // A move that failed can have been aimed at anyone.
+  const aims = actor && /^\|move\|[^|]*\|[^|]*\|\|/.test(wanted[start.at]) ? [1, 2, -1, -2].map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value }] })) : [];
+  const singles = [...aims, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
+  let front = soon.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
   for (let depth = 1; depth < deep && !found.length; depth++) {
-    front = front.slice(0, wide).flatMap(({ changes, step, reads }) => inputs(reads).filter(next => !clash(next.changes, changes))
+    front = front.slice(0, wide).flatMap(({ changes, step, reads }) => inputs(reads).filter(next => !next.late && !clash(next.changes, changes))
       .map(next => ask([...changes, ...next.changes], Math.min(step, next.step))).filter(Boolean));
   }
-  if (!found.length) for (const { changes, step, more } of [...silent.values()].slice(0, 2 * wide)) {
-    for (const next of inputs(more, alone)) if (!clash(next.changes, changes)) ask([...changes, ...next.changes], Math.min(step, next.step));
-  }
   const less = singles.filter(({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value);
-  if (!found.length) for (const { changes: [{ side, i }] } of refused) {
-    const choices = singles.filter(({ changes: [x] }) => x.choice && x.side === side && x.i === i);
-    const freed = less.filter(next => { const to = again.play([...choices[0].changes, ...next.changes]); plays++; return to && !to.refused; });
-    for (const next of freed.slice(0, 2)) for (const { changes } of choices) ask([...next.changes, ...changes], 0);
+  if (!found.length) for (const { by, base } of [...refused.values()].slice(0, wide)) {
+    const choices = soon.filter(({ changes: [x] }) => x.choice && x.side === by.side && x.i === by.i);
+    const freed = less.filter(next => { plays++; const to = again.play([...first, ...base, by, ...next.changes]); return to && !to.refused; });
+    for (const next of freed.slice(0, 2)) for (const { changes } of choices) ask([...base, ...next.changes, ...changes], 0);
   }
-  if (masked && !found.length) {
+  if (!found.length) for (const { changes, step, next: nexts } of [...silent.values()].sort((a, b) => Math.sign(b.odd.length) - Math.sign(a.odd.length)).slice(0, 2 * wide)) {
+    for (const next of nexts) if (!clash(next.changes, changes)) ask([...changes, ...next.changes], Math.min(step, next.step));
+  }
+  if (!found.length) for (const { changes, step, late } of singles) if (late) ask(changes, step);
+  if (!found.length) {
     for (const [k, a] of less.entries()) for (const b of less.slice(0, k)) if (!clash(a.changes, b.changes)) ask([...a.changes, ...b.changes], Math.min(a.step, b.step));
   }
-  // Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon
-  // could have held the furthest will do, and none where that explains it as well.
-  const alike = new Map(), kept = found.sort((a, b) => b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
-    const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), times = alike.get(key) || 0;
-    if (item && !item.value ? times < 4 : times >= (item ? 1 : 3)) alike.set(key, item && !item.value ? 4 : times);
-    else alike.set(key, times + 1);
-    return item && !item.value ? times < 4 : times < (item ? 1 : 3);
-  });
-  return { plays, found: kept };
+  // The order has to come out with it as well: as it is, or with other Speeds, or else with
+  // another choice of somebody.
+  const due = actor && { ...actor, field: 'due' }, passes = (changes, step, other) => { plays++; return again.play(changes, step, other)?.at > start.at; };
+  const ordered = (changes, other) => (passes(changes, 0, other) ? 2 : Number(passes([due, ...changes], 0, other)));
+  if (due) for (const cause of found.slice(0, 40)) cause.ordered = ordered(cause.changes, cause.other);
+  const causes = distinct(found);
+  if (due && causes.length && !causes[0].ordered) for (const { changes, late } of inputs(again.asked.filter(({ event }) => /Priority/.test(event)))) {
+    const all = [...causes[0].changes, ...changes];
+    if (late || clash(changes, causes[0].changes) || !ordered(all, causes[0].other)) continue;
+    causes.unshift({ ...causes[0], changes: all });
+    break;
+  }
+  return { plays, found: causes };
 }
