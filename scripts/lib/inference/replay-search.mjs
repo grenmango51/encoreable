@@ -3684,24 +3684,29 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // met may need an item for it.
     const crossed = new Set();
     let exposed;
-    // One that was shown to have its Speed for its best stat (Quark Drive) keeps the others below it.
-    const swiftest = new Set(turns.flat().map(line => /^\|-start\|(p[12])[a-d]: ([^|]*)\|(?:protosynthesis|quarkdrive)spe/.exec(line)?.slice(1).join(': ')));
-    // Without a boost since it came in, only a Speed that the others can stay below under some nature goes with that.
-    const unaided = new Set(), boosted = new Set(), changesForm = new Set();
+    // When Speed was announced as the best stat, prefer it above
+    // every stat still unchanged at that point, unless Speed changed too.
+    const rivals = ['atk', 'def', 'spa', 'spd'], swiftest = new Map(), boosted = new Map(), changesForm = new Set();
     for (const line of turns.flat()) {
       const [, kind, who = '', what = ''] = line.split('|'), id = `${identSide(who)}: ${identName(who)}`;
       if (kind === 'detailschange' || kind === '-formechange') changesForm.add(id);
       else if (kind === 'switch' || kind === 'drag') boosted.delete(id);
-      else if (/^-(?:boost|unboost|setboost|swapboost|copyboost|invertboost)$/.test(kind)) boosted.add(id);
-      else if (kind === '-start' && /^(?:protosynthesis|quarkdrive)spe/.test(what) && !boosted.has(id)) unaided.add(id);
+      else if (/^-(?:boost|unboost|setboost)$/.test(kind)) {
+        if (!boosted.has(id)) boosted.set(id, new Set());
+        boosted.get(id).add(what);
+      } else if (/^-(?:swapboost|copyboost|invertboost)$/.test(kind)) boosted.set(id, new Set(STAT_IDS));
+      else if (kind === '-start' && /^(?:protosynthesis|quarkdrive)spe/.test(what)) {
+        const changed = boosted.get(id), prior = swiftest.get(id);
+        swiftest.set(id, rivals.filter(s => prior?.includes(s) || !changed?.has('spe') && !changed?.has(s)));
+      }
     }
-    const staysBest = (model, slot, set, nature, value) => !unaided.has(`${slot.side}: ${slot.name}`) || ['atk', 'def', 'spa', 'spd'].every(s =>
+    const staysBest = (model, slot, set, nature, value) => (swiftest.get(`${slot.side}: ${slot.name}`) || []).every(s =>
       model.statModify(model.dex.species.get(set.species).baseStats, { ...set, nature, evs: { ...set.evs, [s]: 0 }, ivs: { [s]: training.evs ? training.ivsOf(set, s)[0] : set.ivs?.[s] ?? training.ivCap } }, s) < value);
     const belowSpeed = (model, slot, set, patch) => {
       if (!swiftest.has(`${slot.side}: ${slot.name}`)) return patch;
       const next = { ...set, ...patch, evs: { ...set.evs, ...patch.evs }, ivs: { ...set.ivs, ...patch.ivs } }, { baseStats } = model.dex.species.get(set.species);
       const value = s => model.statModify(baseStats, { ...next, ivs: { [s]: next.ivs[s] ?? training.ivCap } }, s);
-      for (const s of ['atk', 'def', 'spa', 'spd']) {
+      for (const s of rivals) {
         while (value(s) >= value('spe') && next.evs[s] > 0) next.evs[s] = Math.max(0, next.evs[s] - (training.evs ? 4 : 1));
         if (value(s) >= value('spe') && training.evs) next.ivs[s] = training.ivsOf(set, s)[0];
       }
@@ -5840,6 +5845,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return further() || done();
       } finally { model.destroy(); }
     };
+    const combinedHeal = (read, d) => read.splits.some(group => group.shortfall && group.key === `${d.turn}|${d.index}`);
     let fixedShare;
     const tryShared = async () => {
       if (done() || !Number.isFinite(best.score[2]) || !['-heal', '-damage', '-sethp'].includes(want[1])) return false;
@@ -5864,12 +5870,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (done() || further()) return true;
         }
       }
-      const prior = direct ? null : await hitsOf(best, diff);
+      const details = !direct && await hitsOf(best, diff);
       // A later HP change can distinguish the category of a powered
       // hit. Keep the whole history for the spread fit, even if the
       // new base would already miss the first display.
       if (slots.some(({ s, i }) => best.sets[s][i].boxes?.zOptions?.length)) {
-        const read = prior || await hitsOf(best, diff);
+        const read = details || await hitsOf(best, diff);
         for (const { hit, slot: target, turn, index } of read.lines) {
           if (!hit?.used?.isZ || target !== read.lines.at(-1).slot || turn === diff.turn) continue;
           const slot = read.hits.find(h => h.turn === turn && h.index === index)?.source;
@@ -5886,7 +5892,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      const component = direct ? null : connectedHistory(prior);
+      if (details && combinedHeal(details, diff)) {
+        await solveHits(best, [[true, true], [true, false]]);
+        if (further() || done()) return true;
+      }
+      const component = details ? connectedHistory(details) : null;
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
       fixedShare = component?.end.slot ? null : component?.end.shared?.dealt;
@@ -7477,7 +7487,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             else if (!read.overtaken || !paced) {
               // One whose maximum never prints a line there asks for another, whatever led to it.
               const measured = hit && more != null;
-              if (!measured && !(health && read.chains.some(({ slot, max }) => !slot.max && unshown(slot)(max)))) break;
+              if (!measured && !(health && (combinedHeal(read, d) ||
+                  read.chains.some(({ slot, max }) => !slot.max && unshown(slot)(max))))) break;
               if (measured) {
                 const bound = bounds.get(hit.key) || {}, x = share(hit);
                 // Where some of its rolls already took that much, a weaker hit can do it as

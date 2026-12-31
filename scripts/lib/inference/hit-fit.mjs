@@ -325,10 +325,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if (by === 'heal' && portion && offered && offered.event === this.event && target === this.event.target &&
               offered.at === this.log.length && offered.made === amount) portion.offer = offered.apply;
           offered = null;
-          // Some give back a share of all that a move dealt, here with a single hit (Shell Bell).
+          // Some give back a share of all that a move dealt, including hits on multiple targets.
           const { totalDamage } = this.activeMove || {}, dealt = totalDamage > 0 && amount > 0 ? hits.filter(x => x.used === this.activeMove && !x.behind) : [];
-          if (portion && by === 'heal' && dealt.length === 1 && dealt[0].source === target && Object.values(this.effect || {}).some(fn => typeof fn === 'function' && /\.totalDamage\b/.test(String(fn)))) {
-            portion.dealt = [1, totalDamage / amount];
+          if (portion && by === 'heal' && dealt.length && dealt[0].source === target && Object.values(this.effect || {}).some(fn => typeof fn === 'function' && /\.totalDamage\b/.test(String(fn)))) {
+            if (dealt.length === 1) portion.dealt = [1, totalDamage / amount];
+            else portion.sum = { dealt, totalDamage, share: amount / totalDamage };
           }
           try { return inner.call(this, amount, target, ...args); } finally { portion = outer; }
         };
@@ -364,7 +365,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const by = !current && read?.move === b.activeMove && read?.value === (boost?.value ?? amount) ? read : null;
           // A TryHeal callback can turn a transfer into damage. Its
           // source still supplies the amount, even on a knockout.
-          if (!reversed || by || source?.side) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt,
+          if (!reversed || by || source?.side) healed.set(b.log.length, { amount, by, raised: boost, dealt: portion?.dealt, sum: portion?.sum,
             reversed, source: source?.side && `${source.side.id} ${source.name}` });
           raised = null;
         };
@@ -515,7 +516,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // in the log. Fit the amount offered before Showdown capped it.
       const clipped = line.now === max && heal && line.kind === '-heal' && shown?.[1] < 1;
       const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped ||
-        line.kind === '-sethp' || line.healed?.by || shares;
+        line.kind === '-sethp' || line.healed?.by || line.healed?.sum || shares;
       // A recorded full heal starts a new interval. If the trial fell
       // short, keep its uncapped step for fitting a new maximum without
       // requiring the earlier displays to leave room for all of it.
@@ -942,6 +943,35 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const { who, max } = line.cover.maker, slot = holders.get(who);
         line.remainder.maker = { who, max, slot, body: bodyAt(slot, max) };
       }
+    }
+    // A single recovery paid for by several hits depends on every
+    // target's maximum. A knockout contributes only the HP it had left.
+    for (const line of lines) {
+      const sum = line.healed?.sum;
+      if (!sum || !line.shown || line.shown[1] === 1) continue;
+      const losses = lines.filter(x => x.hit && sum.dealt.includes(x.hit));
+      if (losses.length !== sum.dealt.length || losses.reduce((n, x) => n - x.by, 0) !== sum.totalDamage) continue;
+      const group = [line, ...losses];
+      if (!group.every(x => x.slot && x.last?.shown && x.shown && x.last.max === x.max)) continue;
+      const changes = group.map((x, i) => {
+        const cache = new Map(), between = changeRange(!i);
+        return max => {
+          if (!cache.has(max)) {
+            const before = wholes(x.last, max), after = x.shown[1] ? wholes(x, max) : [0, 0];
+            cache.set(max, before && after && between(before, after));
+          }
+          return cache.get(max);
+        };
+      });
+      const step = raisedStep(line.healed.raised, sum.totalDamage, line.healed.amount, sum);
+      const shortfall = maxima => {
+        const ranges = changes.map((read, i) => read(maxima[i]));
+        if (!ranges.every(Boolean)) return 1;
+        const [[low, high], ...lost] = ranges;
+        const gain = k => step(lost.reduce((n, loss) => n + loss[k], 0));
+        return Math.max(0, gain(0) - high, low - gain(1)) / maxima[0];
+      };
+      splits.push(Object.assign(group, { shortfall, key: `${line.turn}|${line.index}` }));
     }
     // Over several Pokemon an effect adds them up (Download), which says nothing of one alone.
     const alone = [...compared.values()].filter(({ read }) => read[0].slot && read.every(x => x.slot === read[0].slot));
@@ -1726,12 +1756,14 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const meeting = new Map();
   if (health) for (const split of shared) {
     const ends = split.map(side => ({ state: side.slot.max ? null : stateOf(side.slot), stat: 'hp', sign: 1, value: Math.log(side.max) }));
-    const part = { split: split.map((side, k) => [side, ends[k].state]), wrong: 0, ends: ends.filter(end => end.state) };
+    const part = { wrong: 0, ends: ends.filter(end => end.state) };
+    if (split.shortfall) part.shortfall = () => split.shortfall(split.map((side, k) => ends[k].state ? maxOf(ends[k].state, side) : side.max));
+    else part.split = split.map((side, k) => [side, ends[k].state]);
     for (const end of part.ends) end.table = tableOf(end.state, 'hp', split[ends.indexOf(end)].body);
     if (!part.ends.length) continue;
     parts.push(part);
-    meeting.set(split.key, part);
-    for (const { state } of part.ends) state.hits.push(part);
+    if (part.split) meeting.set(split.key, part);
+    for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
   }
   // Only who took part in a hit moves for the others, and the two that acted in the wrong order.
   for (const { asked, fast, slow } of paces || []) if (asked) [fast, slow].forEach(({ slot }) => stateOf(slot));
@@ -2253,8 +2285,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       part.wrong = other > first || part.before && other === first ? Math.max(Math.log(other / first), 1e-3) : 0;
       return part.wrong && part.wrong + 0.03;
     }
-    if (part.split) {
-      part.wrong = together(part.split.map(([side, state]) => [state ? maxOf(state, side) : side.max, side])) ? 0 : 1;
+    if (part.split || part.shortfall) {
+      part.wrong = part.shortfall ? part.shortfall() : together(part.split.map(([side, state]) => [state ? maxOf(state, side) : side.max, side])) ? 0 : 1;
       return part.wrong && part.wrong + 0.03;
     }
     let force = wornOf(part);
