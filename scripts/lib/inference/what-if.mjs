@@ -92,8 +92,9 @@ const DIVERGED = Symbol('diverged');
  * The turns `first` to `last` of a trial, ready to be played again, or null where they cannot be.
  * `asked` holds what Showdown read of each Pokemon's hidden set up to the line `at` where they part
  * from the lines `wanted`: `{ pid, event, step }`, the step being the action during which it did.
+ * The lines `after` them show moves that have to be open to their users then.
  */
-export async function turnsAgain(trial, first, last, channel, wanted) {
+export async function turnsAgain(trial, first, last, channel, wanted, after = []) {
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const told = (log, from) => battleLines(extractChannelMessages(log.slice(from).join('\n'), [channel])[channel])
@@ -103,6 +104,7 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
   // Whom a name in the lines stands for.
   const names = new Map(), whose = ident => names.get(ident?.replace(/^(p[12])[a-d]?: /, '$1: '));
   let from = 0, quiet = false, parted = false;
+  const start = { at: 0, line: undefined };
   // The state before each action, so that a change can start where it first matters.
   const step = battle => {
     const engine = battle.__rng;
@@ -110,11 +112,10 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
     delete battle.__rng;
     try {
       const { id, customRules } = battle.format;
-      steps.push({ places: [...rosterOf(battle).values()], used: new Map([...thrown].map(([key, values]) => [key, values.length])), commands: commands.length,
+      steps.push({ at: start.at, places: [...rosterOf(battle).values()], used: new Map([...thrown].map(([key, values]) => [key, values.length])), commands: commands.length,
         state: JSON.parse(JSON.stringify({ ...battle.toJSON(), ...(customRules && { formatid: `${id}@@@${customRules.join()}` }) })) });
     } finally { battle.__rng = engine; quiet = false; }
   };
-  const start = { at: 0, line: undefined };
   // Past the line where they part nothing says what to change.
   const watch = battle => {
     if (!parted) Object.assign(start, follows(told(battle.log, from), wanted));
@@ -164,6 +165,8 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
    * named by `due` does where Speeds alone can bring that about: `reach` says for each how many
    * times as slow and as fast it can be.
    */
+  const open = [...Map.groupBy(after.slice(0, after.findIndex(line => /^\|(?:switch|drag|cant)\|/.test(line)) >>> 0).filter(line => line.startsWith('|move|') && !line.includes('[from]')), line => line.split('|')[2])]
+    .map(([ident, [line]]) => [whose(ident), Dex.toID(line.split('|')[3])]);
   const acted = new Set(wanted.slice(wanted.findLastIndex((line, k) => k < start.at && line.startsWith('|turn|')) + 1, start.at)
     .filter(line => /^\|(?:move|cant)\|/.test(line)).map(line => whose(line.split('|')[2])));
   const play = (changes, at = 0, other = {}, ask, paced = false) => {
@@ -182,7 +185,8 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
     const party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, places[k]]));
     let begun = false;
     if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
-    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), odd });
+    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), odd, barred: battle.turn > last && barred(party) });
+    const barred = party => open.some(([pid, move]) => [...party].find(([, id]) => id === pid)?.[0].moveSlots.some(slot => slot.id === move && slot.disabled));
     const ahead = changes.find(x => x.field === 'next'), due = changes.find(x => x.field === 'due');
     // Speeds that give the order shown, as far as Speed decides it and those can have them.
     if (due) {
@@ -256,21 +260,23 @@ export async function turnsAgain(trial, first, last, channel, wanted) {
     const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
-  return { start, steps: steps.length, wanted, asked, dice, whose, play, now, overridden };
+  /** The first action that could still have printed the line they parted on. */
+  const closing = steps.findLastIndex(x => x.at < start.at || x === steps[0]);
+  return { start, steps: steps.length, closing, wanted, asked, dice, whose, play, now, overridden };
 }
 
 // Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon
 // could have held the furthest will do, and none where that explains it as well.
 function distinct(found) {
   const alike = new Map();
-  return found.sort((a, b) => (b.ordered || 0) - (a.ordered || 0) || b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
+  return found.sort((a, b) => Number(a.barred || false) - Number(b.barred || false) || (b.ordered || 0) - (a.ordered || 0) || b.at - a.at || b.hp - a.hp || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
     const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), most = item ? 1 : 3, times = alike.get(key) || 0;
     alike.set(key, item && !item.value ? most : times + 1);
     return times < most || item && !item.value;
   });
 }
 
-const who = x => `${x.side}:${x.i}`, clash = (a, b) => a.some(x => b.some(y => who(x) === who(y) && x.field === y.field));
+const who = x => `${x.side}:${x.i}`, same = (a, b) => a.length === b.length && a.every((x, k) => who(x) === who(b[k]) && x.field === b[k].field && String(x.value) === String(b[k].value) && x.choice === b[k].choice), clash = (a, b) => a.some(x => b.some(y => who(x) === who(y) && x.field === y.field));
 
 /**
  * The changes that take the turns past the line they stopped on, the best first. `inputs` says
@@ -335,10 +341,11 @@ export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 
       if (key && changes.length === 1 && !silent.has(key)) silent.set(key, { changes, step, more, odd: to.odd });
       return;
     }
-    if (met.has(to.line)) return;
+    // The trial already had a die fall every way that shows.
+    if (met.has(to.line) || changes[0].field === 'die' && changes.length === 1) return;
     met.add(to.line);
     // One that gives itself away there explains nothing, unless somebody else was first with the like.
-    if (!changes.some(({ field, value, choice }) => field !== 'die' && [value, choice].some(name => name && typeof name === 'string' && to.line?.includes(name)))) return { changes, step, reads };
+    if (!changes.some(({ field, value, choice }) => field !== 'die' && [value, choice].some(name => name && typeof name === 'string' && to.line?.includes(name)))) return { changes, step, reads, about: (to.line?.match(/p[12][a-d]?: [^|]+/g) || []).map(again.whose) };
     if (kindOf(to.line) === kindOf(line) && changes.every(x => x.field === 'item')) near.push(to);
   };
   const together = (a, b) => (clash(a.changes, b.changes) ? undefined : ask([...a.changes, ...b.changes], Math.min(a.step, b.step)));
@@ -354,14 +361,19 @@ export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 
   }
   // A move that failed can have been aimed at anyone.
   const aims = actor && /^\|move\|[^|]*\|[^|]*\|\|/.test(line) ? [1, 2, -1, -2].map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value }] })) : [];
-  const dice = again.dice.filter(die => die.step === again.steps - 1 && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||')))
+  const dice = again.dice.filter(die => die.step >= again.closing && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||')))
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
   const singles = [...aims, ...dice, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
   const less = singles.filter(({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value);
   let front = soon.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
+  if (!found.length) for (const a of dice) for (const b of less) together(a, b);
   for (let depth = 1; depth < deep && !found.length; depth++) {
-    front = front.slice(0, wide).flatMap(x => [...inputs(x.reads).filter(next => !next.late), ...less].map(next => together(x, next)).filter(Boolean));
+    front = front.slice(0, wide).flatMap(x => {
+      const next = [...inputs(x.reads).filter(next => !next.late), ...less];
+      // What was asked before of the ones that line is about counts again as well.
+      return [...next, ...soon.filter(({ changes }) => x.about.includes(who(changes[0])) && !next.some(n => same(n.changes, changes)))].map(next => together(x, next)).filter(Boolean);
+    });
   }
   if (!found.length) for (const { by, base } of [...refused.values()].slice(0, wide)) {
     const freed = less.filter(next => { const to = attempt([...base, by, ...next.changes], 0, [], {}); return to && !to.refused; });
@@ -370,8 +382,8 @@ export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 
   if (!found.length) for (const x of [...silent.values()].sort((a, b) => Math.sign(b.odd.length) - Math.sign(a.odd.length)).slice(0, 2 * wide)) {
     for (const next of inputs(x.more)) if (!next.late) together(x, next);
   }
+  if (!found.length) for (const [k, a] of less.entries()) for (const b of less.slice(0, k)) together(a, b);
   if (!found.length) for (const { changes, step, late } of singles) if (late) ask(changes, step);
-  if (!found.length) for (const [k, a] of less.entries()) for (const b of [...dice, ...less.slice(0, k)]) together(a, b);
   // The order has to come out with it as well: as it is, or with other Speeds, or else with
   // another choice of somebody.
   const all = found.length ? found : near.slice(0, 2);
@@ -381,7 +393,7 @@ export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 
   const causes = distinct(all), [top] = causes;
   if (top && !top.ordered && found.length) for (const { changes } of ordering()) {
     if (clash(changes, top.changes) || !ordered([...top.changes, ...changes], top.other)) continue;
-    causes.unshift({ ...top, ordered: 1, changes: [...top.changes, ...changes] });
+    causes[0] = { ...top, ordered: 1, changes: [...top.changes, ...changes] };
     break;
   }
   return { plays, found: causes, all };

@@ -1391,6 +1391,10 @@ function* neighbours(set, stat, dex, fixedNature, training) {
 
 // Moving investment and nature together reaches stat values that neither
 // edit can reach alone. Let the simulator decide the order or hit.
+// How an effect works, whatever type, stat or amount it does that for. One of each will do at first.
+const workings = effect => Object.entries(effect).filter(([, fn]) => typeof fn === 'function')
+  .map(([name, fn]) => name + String(fn).replace(/(["'`]).*?\1|\d+/g, '')).sort().join();
+
 function extremes(slot, set, stat, dex, fixedNature, training) {
   if (!slot || slot.pinned) return [];
   const current = dex.natures.get(set.nature);
@@ -4869,9 +4873,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         return spans.get(pid);
       };
       let found = [], all = [];
-      for (const first of [d.turn, begunAt(d)]) {
-        if (found.length || first === undefined) break;
-        const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted);
+      for (const first of new Set([d.turn, begunAt(d), enteredAt(d)])) {
+        if (found.length || first === undefined) continue;
+        const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted, visible[d.turn + 1]);
         if (again?.start.at !== wanted.length - visible[d.turn].length + d.index) continue;
         const answer = explaining(again, asked => freeInputs(base, d, again, asked, held, first < d.turn), { reach });
         ({ found, all = [] } = answer);
@@ -4893,6 +4897,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = !done() && await test(sets, base, ...sets === base.sets ? ['walk'] : []);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
+        if (further()) return true;
+        // A guess of moves can be what makes a choice impossible with it.
+        const stuck = difference(trial).refused?.map(pid => slots.find(x => `${x.side}:${x.i}` === pid)).find(x => x && sets[x.s][x.i].boxes?.standIns?.length);
+        const moves = stuck && withoutFillers(sets[stuck.s][stuck.i]);
+        const bare = moves && !done() && await test(replace(sets, stuck, { moves }), base);
+        if (bare && better(bare.score, next.score)) next = bare;
         if (further()) return true;
         made.push({ trial, keep, ordered, moved: changes.filter(x => x.side).map(({ side, i, field }) => `${side}:${i}:${field}`) });
         // It can have had a part in an earlier turn. Of the others that would do here, take
@@ -4925,6 +4935,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(starts));
       return turn < 0 ? undefined : turn;
     };
+    // The turn on which the one this line is about came in, if that is not long ago.
+    const enteredAt = d => {
+      const name = d.expected.split('|').find(x => /^p[12][a-d]: /.test(x));
+      const turn = name && visible.slice(0, d.turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag)\|/.test(line) && line.split('|')[2] === name));
+      return turn >= Math.max(0, d.turn - 3) ? turn : undefined;
+    };
     // The same stats as far as another nature can have them.
     const withNature = (set, slot, nature, d) => {
       const model = new Battle({ formatid });
@@ -4934,11 +4950,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } finally { model.destroy(); }
     };
     // What nothing shown settles among the things Showdown read before this line, each from the
-    // action that first read it. Over several turns only the equipment it asked for by its name.
-    const freeInputs = (base, d, again, reads, held, named) => {
+    // action that first read it. Over several turns, of those the line is not about only the
+    // equipment it asked for by its name.
+    const freeInputs = (base, d, again, reads, held, far) => {
       const { dex } = validator, free = [], bare = [];
       for (const slot of slots) {
         const { s, i, side, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
+        const named = far && ![d.expected, d.actual].some(line => line.split('|').some(x => again.whose(x) === pid));
         if (slot.pinned || !now) continue;
         const asked = new Map();
         for (const { pid: who, event, step } of reads) if (who === pid && !(asked.get(event) <= step)) asked.set(event, step);
@@ -4947,16 +4965,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         };
         const since = (field, value) => Math.min(...!value ? [] : named ? [asked.get(`#${field}:${toID(value)}`) ?? Infinity] :
           [...asked].filter(([event]) => effectMatchesLooked(dex, field, value, new Set([event]), { direct: true })).map(([, step]) => step));
+        // Its few abilities are all worth asking about: a move can read one without its handlers.
+        const soonest = named ? Infinity : Math.min(...asked.values());
         if (asked.size && now.ability === toID(set.ability)) for (const ability of abilities) {
-          if (toID(ability) !== toID(set.ability)) offer('ability', Math.min(since('ability', set.ability), since('ability', ability)), ability);
+          const at = Math.min(since('ability', set.ability), since('ability', ability));
+          if (toID(ability) !== toID(set.ability)) offer('ability', at < Infinity ? at : soonest, ability);
         }
         // Without the one it holds, or with one that does nothing in its place, or with one that does.
         if (asked.size && items.length && now.item === toID(set.item)) {
-          const own = since('item', set.item);
-          if (set.item) for (const item of ['', plainItem(set)]) if (item !== undefined && item !== set.item) offer('item', own, item);
+          const own = Math.min(since('item', set.item), asked.get('#item:*') ?? Infinity), likes = new Set();
+          for (const item of ['', plainItem(set)]) if (item !== undefined && item !== set.item) offer('item', own, item);
           for (const item of [...items, ...dex.items.all().filter(item => item.exists && !items.includes(item.name) && canHold(validator, set, item)).map(item => item.name)]) {
             const at = item && item !== set.item ? since('item', item) : Infinity;
-            offer('item', at < Infinity ? Math.min(at, own) : at, item);
+            if (at === Infinity) continue;
+            const kind = workings(dex.items.get(item));
+            offer('item', Math.min(at, own), item, undefined, likes.has(kind));
+            likes.add(kind);
           }
         }
         if (named) continue;
@@ -4968,6 +4992,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (hidden) for (const name of set.moves) offer('moves', step, undefined, name);
           if (own.length && guessed.length) {
             for (const name of hidden ? own : [own[0]]) offer('moves', step, own, chosen(name));
+            if (guessed.length > 1) for (const name of guessed) offer('moves', step, [...own, name], chosen(name));
             bare.push({ step, changes: [{ side, i, field: 'moves', value: own, choice: chosen(own[0]) }] });
           }
           // One of each priority, kind and aim comes first. Most others would do the same.
