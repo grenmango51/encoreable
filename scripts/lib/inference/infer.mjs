@@ -4259,6 +4259,35 @@ function groupedItems(dex, items, separate) {
   return groups;
 }
 
+// Two equipment classes may leave exactly the same spread tables. Check
+// the individual natures too: equal unions can hide different restrictions.
+// sameNatureKnowledge declines keyed pair ties it cannot compare.
+function sameClassKnowledge(a, b) {
+  if (a === b) return true;
+  const same = (x, y) => x.nature === y.nature && x.budgeted === y.budgeted && sameNatureKnowledge(x, y);
+  if (a.natures?.size !== b.natures?.size || !same(a, b)) return false;
+  if (a.natures) {
+    const others = b.natures.entries();
+    for (const [name, sub] of a.natures) {
+      const [other, there] = others.next().value;
+      if (name !== other || !same(sub, there)) return false;
+    }
+  }
+  return true;
+}
+
+// For one group and one bound only. A class changes by replacing its
+// knowledge, never by editing a shared table. A split can therefore keep
+// the original on one side and intersect the other independently.
+function byClassKnowledge(read) {
+  const results = new Map();
+  return kn => {
+    if (!results.has(kn)) results.set(kn, read(kn));
+    else count('closed item group class reads shared');
+    return results.get(kn);
+  };
+}
+
 // How many whole teams a one-sided game's opening tries, and the events the
 // equipment climb may then take before the rest of that search.
 const OPENING_TRIALS = 48;
@@ -5625,6 +5654,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             focusId: null, hidden: scout, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline, eventDeadline: until, ...QUICK_READ,
           });
         }
+        // Keep the item lists, abilities and orders of each class separate.
+        for (const { s, i } of open) {
+          const seen = [];
+          for (const c of equipClasses.get(`p${s + 1}:${i}`) || []) {
+            const prior = seen.find(kn => sameClassKnowledge(kn, c.knowledge));
+            if (prior) c.knowledge = prior;
+            else seen.push(c.knowledge);
+          }
+        }
         const full = refBase.wantTurns.length - 1;
         const scoutCost = readingEvents() - groupStart;
         const unfinished = open.map(({ s, i }) => {
@@ -5643,7 +5681,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
         const finish = ({ s, i, pid, abilities }, natures = false) => {
           const cutoff = spreadsLeft(prunedBaseKn.get(pid)) / (channel ? 2 : 1);
           const classes = equipClasses.get(pid) || [];
-          const broad = classes.filter(c => spreadsLeft(c.knowledge) >= cutoff);
+          const volume = byClassKnowledge(kn => spreadsLeft(kn));
+          const broad = classes.filter(c => volume(c.knowledge) >= cutoff);
           const items = new Set(broad.flatMap(c => c.items));
           if (!items.size || items.size > (natures ? MAX_EQUIP_CLASSES : 2)) return;
           if (natures && broad.length === classes.length) return;
@@ -5734,6 +5773,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             // class can already keep this group's bound, since the read
             // left all its abilities open. Leave the other items alone.
             const covered = new Set(pool || [item]), classes = equipClasses.get(pid) || [];
+            const narrow = byClassKnowledge(kn => clampTo(read.focusKn, kn));
             for (const c of classes) {
               const items = c.items.filter(name => covered.has(name));
               if (!items.length) continue;
@@ -5741,7 +5781,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
                 classes.push({ ...c, items: c.items.filter(name => !covered.has(name)) });
                 c.items = items;
               }
-              c.knowledge = clampTo(read.focusKn, c.knowledge);
+              c.knowledge = narrow(c.knowledge);
             }
             if (!union) union = cloneOneKn(read.focusKn);
             else uniteKnowledge(union, read.focusKn);
@@ -5776,7 +5816,8 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             continue;
           }
           prunedBaseKn.set(pid, bound);
-          for (const c of equipClasses.get(pid) || []) c.knowledge = clampTo(c.knowledge, bound);
+          const narrow = byClassKnowledge(kn => clampTo(kn, bound));
+          for (const c of equipClasses.get(pid) || []) c.knowledge = narrow(c.knowledge);
           count('closed grouped item reads narrowed');
           if (next.left * 2 >= remaining && next.union) {
             delete next.widest;
