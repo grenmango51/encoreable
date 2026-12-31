@@ -6638,11 +6638,16 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         const run = actions[step];
         actions[step] = function (targets, source, move) {
           const prep = prepLooked;
-          // The Stat Point reader already replays preparation on one
-          // target for each equipment class. Replacing that reading
-          // can spend the class budget before later classes are read.
-          if (!prep?.start || prep.frozen || state.dry || (!ev && !move.spreadHit) || move.smartTarget ||
+          if (!prep?.start || prep.frozen || state.dry || move.smartTarget ||
               !byPokemon.get(source)?.kn.known) return run.apply(this, arguments);
+          // Keep the ordinary preparation replay for a single impact
+          // when every assignment fits its search. It also reads Damage
+          // over the possible HP starts. Stat Point classes already have
+          // their own preparation budget for a single target.
+          if (!move.spreadHit && (!ev || !move.multihit &&
+              prep.slots.reduce((n, slot) => n * slot.ids.length, 1) <= PREPARED_ASSIGNMENTS)) {
+            return run.apply(this, arguments);
+          }
           const names = prep.names;
           prep.names = new Map();
           const find = battle.findEventHandlers;
@@ -10460,7 +10465,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
     };
   }
 
-  const PREPARED_LIMIT = 8;
+  const PREPARED_LIMIT = 8, PREPARED_ASSIGNMENTS = 32;
   function preparedDamage(assignments, run) {
     // A prepared assignment can introduce a chance absent from
     // the replay's dice. Ask the simulator about both outcomes of
@@ -10610,7 +10615,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       // An unresolved critical ratio can stop the first pass. The
       // stored-stat reader can fix the observed outcome and replay
       // preparation again from scratch under every relevant assignment.
-      if (alternatives === false || alternatives?.length > 32) return side === 'attack' ? runPreparedStat() : null;
+      if (alternatives === false || alternatives?.length > PREPARED_ASSIGNMENTS) return side === 'attack' ? runPreparedStat() : null;
       if (alternatives?.length > PREPARED_LIMIT) return runPreparedStat();
       const assignments = alternatives || [[]];
       const runs = [];
