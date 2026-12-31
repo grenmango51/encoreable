@@ -12,22 +12,13 @@ import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpreads } from './usage.mjs';
-import {
-  STAT_IDS, defaultSpread, fullEvs,
-  } from './knowledge.mjs';
+import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
 import { healthDisplays } from './evs.mjs';
-
 import { printAsBefore } from '../historical-printing.mjs';
-
 import { count } from './census.mjs';
-
 import { heldSearch } from './held-search.mjs';
 
-import { fittingRolls, readHits } from './hit-fit.mjs';
-
-const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
-
-const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
+const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
 export const better = (x, y) => {
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] > y[i];
@@ -35,13 +26,6 @@ export const better = (x, y) => {
 };
 
 const sameMove = (want, got) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]);
-// A changed Speed tie can shift a draw even when the same actor
-// still moves first. A different actor needs another order instead.
-export function redrawAfterSpeed({ expected, actual }) {
-  const lines = [expected, actual];
-  return sameMove(...lines.map(line => String(line).split('|'))) ||
-    !lines.every(line => opensMoveAct(line) || String(line).startsWith('|switch|'));
-}
 const failedOnlyIn = (got, want) => sameMove(want, got) && got.includes('[still]') && !want.includes('[still]');
 
 function score(built, channel) {
@@ -236,75 +220,6 @@ function invest(evs, stat, value, budget, first, preserve) {
 
 export function withRolls(pins, rolls) {
   return { ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } };
-}
-
-// Use the ordinals of the edited battle, where the order draws may
-// have changed. Keep all the choices and unrelated rolls it matched.
-export function fittedPins({ pins, dice }, { lines }) {
-  const rolls = pins && fittingRolls(lines, dice);
-  return rolls && withRolls(pins, rolls);
-}
-
-// An edit can add a die early or take one away: a tie between two Pokemon that
-// have yet to appear is enough. Every die after it then has another number.
-// Move them all by the first difference, or say there is none.
-function shiftedPins(prior, current) {
-  if (!prior.dice?.length || !current.dice?.length || !prior.pins || !current.pins) return null;
-  const starts = dice => {
-    const byTurn = new Map();
-    for (const { i, mark } of dice) if (!byTurn.has(mark)) byTurn.set(mark, i);
-    return byTurn;
-  };
-  const old = starts(prior.dice);
-  const moved = [...starts(current.dice)].find(([t, i]) => t >= 1 && old.has(t) && old.get(t) !== i);
-  if (!moved) return null;
-  const [turn, at] = moved, shift = at - old.get(turn);
-  const turns = {}, subs = {};
-  for (const [i, face] of Object.entries(current.pins.subs)) if (Number(i) < at) {
-    turns[i] = current.pins.turns[i];
-    subs[i] = face;
-  }
-  for (const { i, mark, from, value } of prior.dice) if (mark >= turn && from >= 0 && Number.isInteger(value)) {
-    turns[i + shift] = mark;
-    subs[i + shift] = value;
-  }
-  return { ...prior.pins, turns, subs };
-}
-
-// Two equally fast Pokemon throw for the order of every sort they meet in, so their
-// dice move in every turn, and in the middle of it. In the first turn after `from` that
-// has other dice than before, hand each the face that `prior` drew for it, past the
-// orders only one of the two threw for. Every die after them moves as far as the last.
-function followedPins(prior, current, from) {
-  if (!prior.dice?.length || !current.dice?.length || !prior.pins || !current.pins) return null;
-  const byTurn = ({ dice }) => Map.groupBy(dice, d => d.mark);
-  const before = byTurn(prior), after = byTurn(current), stop = current.report.diffs?.[0]?.turn;
-  const alike = (a, b) => a.from === b.from && a.to === b.to && a.chance === b.chance;
-  const orders = d => d.from >= 0 && d.to > 0;
-  for (let turn = Math.max(1, from + 1); turn <= stop; turn++) {
-    const old = before.get(turn), now = after.get(turn);
-    if (!old || !now) continue;
-    const given = [];
-    let k = 0, j = 0, moved = false;
-    while (k < old.length && j < now.length) {
-      if (alike(old[k], now[j])) given.push([now[j++], old[k++].value]);
-      else if (orders(old[k]) === orders(now[j])) break;
-      else {
-        moved = true;
-        if (orders(now[j])) given.push([now[j], now[j++].value]);
-        else k++;
-      }
-    }
-    if (!moved) continue;
-    const end = dice => dice.at(-1).i + 1, shift = (now[j]?.i ?? end(now)) - (old[k]?.i ?? end(old));
-    const turns = {}, subs = {};
-    const pin = (i, mark, value) => { if (Number.isInteger(value)) { turns[i] = mark; subs[i] = value; } };
-    for (const [i, face] of Object.entries(current.pins.subs)) if (Number(i) < now[0].i) pin(i, current.pins.turns[i], face);
-    for (const [d, value] of given) if (d.from >= 0) pin(d.i, turn, value);
-    for (const d of prior.dice) if (d.from >= 0 && d.i >= (old[k]?.i ?? end(old))) pin(d.i + shift, d.mark, d.value);
-    return { turn, pins: { ...prior.pins, turns, subs } };
-  }
-  return null;
 }
 
 // The highest IV it can have there: the type of a Hidden Power can rule out 31.
@@ -1014,20 +929,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
-  const tried = new Set(), halves = {}, readings = new WeakMap();
-  // Several fits start at the very same trial, with the same dice
-  // and first difference. A later drain or recoil can teach us how a
-  // share is rounded. Re-read the trial if either answer has changed.
-  const hitsOf = async (trial, diff) => {
-    let saved = readings.get(trial);
-    if (!saved || saved.gain !== halves[1] || saved.loss !== halves[-1]) {
-      const read = await readHits(trial, slots, turns, channel, diff, halves);
-      readings.set(trial, saved = { read, gain: halves[1], loss: halves[-1] });
-    } else count('hit readings reused');
-    // Keep each fit's scratch tables off the saved observations.
-    const { read } = saved;
-    return { ...read, hits: read.hits.map(hit => hit.exact ? { ...hit, exact: { ...hit.exact } } : hit) };
-  };
+  const tried = new Set(), halves = {};
   const work = searchWork();
   const maxTrials = ((options.maxTrials ?? options.openingTrials) ||
     Math.min(MOST_TRIALS, 140 + turns.length * TRIALS_PER_TURN)) * budgetScale;
@@ -1090,53 +992,8 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
   };
-  // Whose moves one has as a turn begins: those of the Pokemon it transformed into, or its own.
-  const copiedBy = (slot, turn) => {
-    const is = (who, x) => identSide(who) === x.side && identName(who) === x.name;
-    const [, kind, , into] = (turns.slice(0, turn).flat().findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2], slot)) || '').split('|');
-    return kind === '-transform' && slots.find(x => is(into, x)) || slot;
-  };
-  // The guessed moves that can get a choice refused: those beside the move it showed (Last
-  // Resort), unless its item holds it to another one, and that same move guessed for a foe
-  // that knows Imprison, or for the one that foe turned into.
-  const refusedFor = trial => {
-    const { turn, actual, refused = [] } = difference(trial), [, kind, who, effect, stopped] = String(actual).split('|');
-    // One left with nothing but Struggle was refused it as well, and so was one whose choice
-    // came to nothing in battle.
-    const struggled = (kind === '-activate' && effect === 'move: Struggle' || kind === 'cant' && effect.startsWith('move: ') && stopped) && slots.find(x => x.side === identSide(who) && x.name === identName(who));
-    return (struggled ? [struggled] : slots.filter(x => refused.includes(`${x.side}:${x.i}`))).flatMap(slot => {
-      const set = trial.sets[slot.s][slot.i];
-      // Even a refused move had to be selectable before the turn began.
-      const shown = (turns[turn] || []).flatMap(line => {
-        const [, kind, who, move, tried] = line.split('|');
-        if (identSide(who) !== slot.side || identName(who) !== slot.name) return [];
-        if (kind === 'move') return [move];
-        return kind === 'cant' && tried && move.startsWith('move: ') ? [tried] : [];
-      });
-      // Try removing the foe's matching guess before stripping the
-      // user's alternatives. A later knockout can hide one of those.
-      const edits = [];
-      for (const x of slots) {
-        if (x.side === slot.side || !trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove)) continue;
-        const owner = copiedBy(x, turn);
-        if (!owner || owner === slot || owner.pinned) continue;
-        const set = trial.sets[owner.s][owner.i], guessed = set.boxes?.standIns || [];
-        const moves = set.moves.filter(m => !guessed.includes(m) || !shown.includes(m));
-        if (moves.length && moves.length < set.moves.length) edits.push({ slot: owner, patch: { moves } });
-      }
-      // Dropping the user's other moves can turn a refused choice
-      // into Struggle and leave only a priority move for a later turn.
-      // First try keeping those moves without the item that disables one.
-      const item = validator.dex.items.get(set.item);
-      const moves = !slot.pinned && !item.isChoice && withoutFillers(set);
-      if (moves && slot.items.length && item.onDisableMove) edits.push({ slot, patch: { item: '' } });
-      if (moves) edits.push({ slot, patch: { moves } });
-      return edits;
-    });
-  };
-  const unhelped = new Map();
   // A trial can be held to the replay in what only the spreads decide (`hold.mjs`). Such a one never is the answer.
-  const test = async (sets, base, retry, prior = base, hold = false) => {
+  const test = async (sets, base, retry, hold = false) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
@@ -1200,61 +1057,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
       for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     }
     learnShares(shares, built.log, validator.dex);
-    const rank = score(built, channel);
-    const trial = { sets, built, score: rank, sampleSeed };
-    // An edit can move the dice after it. Durations drawn before then come out
-    // another length, which says nothing about the edit: draw them again. The
-    // search does so itself for a team that gets further than the best one.
-    let drawn = trial;
-    const shifted = base?.score && !retry && rank[0] < base.score[0] && shiftedPins(base.built, built);
-    if (shifted) {
-      const again = await test(sets, { built: { ...base.built, pins: shifted } }, 'align', undefined, hold);
-      if (better(again.score, rank)) drawn = again;
-    }
-    let latest = drawn;
-    for (let from = 0, left = 12; left && (retry === 'speeds' || drawn !== trial) && drawn.score[0] !== null && drawn.score[0] < prior?.score?.[0]; left--) {
-      const followed = followedPins(prior.built, latest.built, from);
-      if (!followed) break;
-      from = followed.turn;
-      latest = await test(sets, { built: { ...prior.built, pins: followed.pins } }, 'align', undefined, hold);
-      if (better(latest.score, drawn.score)) drawn = latest;
-    }
-    // A changed tie can move an earlier damage draw. A recovery
-    // several turns later can be the first line to distinguish it.
-    if (retry === 'speeds' && drawn.score[0] < prior?.score?.[0] && Number.isFinite(drawn.score[2]) && drawn.built.pins) {
-      const read = await hitsOf(drawn, difference(drawn));
-      const pins = fittedPins(drawn.built, read);
-      if (pins) {
-        const again = await test(sets, { built: { ...drawn.built, pins } }, 'rolls', undefined, hold);
-        if (better(again.score, drawn.score)) drawn = again;
-      }
-    }
-    // It can also put a Pokemon that never showed its choice out of place on a
-    // turn the team before it got right: walk the choices of that turn. A spot
-    // where that did not help four times is left alone.
-    if (base?.score && !retry && !hold && better(base.score, drawn.score) && unshown(drawn)) {
-      const { turn, index } = drawn.built.report.diffs[0], spot = `${turn}|${index}`;
-      const failed = unhelped.get(spot) || 0;
-      const again = failed < 4 && await test(sets, drawn, 'walk', undefined, hold);
-      if (again && better(again.score, drawn.score)) drawn = Object.assign(again, { unwalked: drawn });
-      else unhelped.set(spot, failed + 1);
-    }
-    const unlucky = (d = difference(drawn)) => otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ||
-      retry === 'speeds' && redrawAfterSpeed(d);
-    while (base && (!retry || retry === 'speeds') && !better(drawn.score, best.score) && !Number.isFinite(drawn.score[2]) &&
-      !drawn.built.report.complete && unlucky()) {
-      const redrawn = await test(sets, drawn, 'redraw', undefined, hold);
-      if (!better(redrawn.score, drawn.score)) break;
-      drawn = redrawn;
-    }
-    // A choice Showdown refused for a guess says nothing about what was asked here: ask it
-    // again without that guess.
-    for (const { slot, patch } of base && !drawn.built.report.complete ? refusedFor(drawn) : []) {
-      const bare = await test(replace(drawn.sets, slot, patch), drawn, undefined, undefined, hold);
-      if (bare && better(bare.score, drawn.score)) return bare;
-    }
-    if (drawn !== trial) return drawn;
-    return trial;
+    return { sets, built, score: score(built, channel), sampleSeed };
   };
   const fullHps = new Map();
   const fullHp = ({ species, level, evs, ivs }) => {
@@ -1313,7 +1116,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     }
     return next;
   };
-  let best = resume || await test(teams, undefined, undefined, undefined, true);
+  let best = resume || await test(teams, undefined, undefined, true);
   // A new reading of a late disguise can leave the entire opening
   // intact. Replay the earlier guesses once under the new identities,
   // keeping this reading's moves, revealed equipment and pinned sets.
@@ -1377,7 +1180,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     } finally { model.destroy(); }
   };
   const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp,
-    play: (sets, from, retry, hold) => test(sets, from, retry, undefined, hold),
+    play: test,
     astray: trial => { const d = difference(trial); return otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ? ['redraw'] : []; } });
   best = await solve(await settle(best));
   const unknownSpreads = sets => sets.map((team, s) => team.map((set, i) => withBoxes(set, {

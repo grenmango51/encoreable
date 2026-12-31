@@ -1,13 +1,9 @@
-import assert from 'node:assert/strict';
-import { redrawAfterSpeed } from '../inference/replay-search.mjs';
-
-export default ({ played }) => {
-  const mon = (spe, moves) => ({ species: 'Blissey', ability: 'Natural Cure', moves, evs: { hp: 252, spe } });
-  const actions = spe => played('gen3ou', [[mon(4, ['Defense Curl'])], [mon(spe, ['Toxic'])]],
-    ['move 1', 'move 1'], [], 0).observed.filter(line => line.startsWith('|move|'));
-  // With the same seed, breaking the tie keeps the order but changes a miss.
-  const [expected] = actions(8), [actual] = actions(4), [slower] = actions(0);
-  assert.equal(expected, actual + '|[miss]');
-  assert(!redrawAfterSpeed({ expected, actual: slower }));
-  assert(redrawAfterSpeed({ expected, actual }));
-};
+// A tie takes a die that a clear order does not. Where the guess has the one and the replay the
+// other, the same two still act in the same order, but every die after it has another number.
+const blissey = (spe, moves) => ({ species: 'Blissey', ability: 'Natural Cure', moves, evs: { hp: 252, spe } });
+const battle = (real, guess) => ({
+  formatid: 'gen3ou', teams: [[blissey(4, ['Defense Curl'])], [blissey(real, ['Toxic'])]],
+  lead: ['move 1', 'move 1'], choices: Array(4).fill(['move 1', 'move 1']),
+  guess: ([, [user]]) => { user.evs = { ...user.evs, spe: guess }; }, maxTrials: 10,
+});
+export const battles = [battle(8, 4), battle(4, 8), battle(8, 0)];

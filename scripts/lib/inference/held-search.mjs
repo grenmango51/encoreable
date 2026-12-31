@@ -251,8 +251,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     };
     if (base.built.report.complete || done()) return far;
     let found = [], all = [], unasked = [], here;
-    // Showdown refused a choice: ask which change has it offered.
-    if (d.index < 0) for (const first of d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets)]) : []) {
+    // Showdown refused a choice, or what was chosen in its place then played: ask which change has it offered.
+    for (const first of d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets)]) : []) {
       if (found.length || first === undefined) continue;
       const again = await turnsAgain(base, visible, first, d.turn, channel);
       if (!again) continue;
