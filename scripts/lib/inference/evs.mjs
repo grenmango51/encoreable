@@ -3565,7 +3565,7 @@ export async function inferEVs(options, playback, { candidatesFor, fielded, refu
           ability: equipmentDamage(answer, knowledge, equipment, 'ability'),
         };
         // A second defensive link can force the origin join to forget
-        // earlier IV evidence. Reserve the optional spread reading for
+        // earlier IV evidence. Reserve the additional damage reading for
         // transfers with no existing joint table.
         const linkedOrigins = new Set();
         for (const [{ id, kn }, classes] of patterns) {
