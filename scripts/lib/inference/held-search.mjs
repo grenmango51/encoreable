@@ -32,7 +32,7 @@ const beyond = (one, other) => one[0] > other[0] || one[0] === other[0] && one[1
  * held or not, and `astray(trial)` names the retries that a trial's own line asks for. The rest is
  * what the search knows of the replay: see `searchOrder`.
  */
-export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, play, astray }) {
+export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp, play, astray }) {
   const { formatid } = options;
   const plainItem = set => validator.dex.items.all().find(it => !it.isNonstandard &&
     !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
@@ -215,9 +215,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     // The least change first, then spreads from anywhere.
     const fit = (read, sets, ways = [[true, 1], [false, 1], [false, 98], [false, 195]]) => {
       const unshown = slot => { const set = sets[slot.s][slot.i]; return counts.get(set) || counts.set(set, unshownBy(formatid, set, shares, slot, turns)).get(set); };
+      // A maximum the replay prints is known.
+      const maxima = new Map(slots.filter(slot => slot.max && fullHp(sets[slot.s][slot.i]) === slot.max).map(slot => [slot, sets[slot.s][slot.i].evs.hp]));
       let patches;
       for (const [near, seed] of ways) {
-        const other = fitHits(model, read.hits, sets, { training, health: true, refitPower: true, near, seed, unshown, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        const other = fitHits(model, read.hits, sets, { training, health: true, refitPower: true, near, seed, unshown, maxima, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
         if (!patches || amiss(other) < amiss(patches)) patches = other;
         if (!amiss(patches)) break;
@@ -240,14 +242,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const wrong = [...patches.wrong.filter(x => x.turn === turn), ...orders.map(([first, second]) => ({ first, second })), ...wholes];
         found.push(...weighing(again, freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, again.asked, [], false), wrong));
       }
-      // A move of several types ties the IVs to the one it has here, also one that is only guessed.
+      // What it is guessed to have can tie its IVs: a move by its type, an ability by the event it comes from.
       const about = new Set(patches.wrong.flatMap(({ turn, index, whole }) => (whole ? [whole] : hits.hits.filter(hit => hit.key === `${turn}|${index}`)
         .flatMap(hit => [hit.target, hit.raises?.slot, hit.against?.slot, hit.given?.slot]))).filter(slot => slot && !slot.pinned));
-      for (const slot of about) {
-        const { side, i, s } = slot, set = trial.sets[s][i], moves = withoutFillers(set), patch = { moves, ivs: undefined, hpType: undefined };
-        const free = set => STAT_IDS.reduce((n, stat) => n + training.ivsOf(set, stat, true).length, 0);
-        const loose = training.evs && moves && free({ ...training.settled(set), moves, hpType: undefined }) > free(training.settled(set)) ? [patch] : [];
-        for (const patch of [...loose, ...typed(slot, trial, end)]) found.push({ changes: [{ side, i, field: patch.moves ? 'moves' : 'hpType', value: patch.moves || patch.hpType, patch }], helps: patch === loose[0] ? Infinity : 1, parts: null });
+      for (const slot of training.evs ? about : []) {
+        const { side, i, s, abilities } = slot, set = trial.sets[s][i], moves = withoutFillers(set), free = set => STAT_IDS.reduce((n, stat) => n + training.ivsOf(set, stat, true).length, 0);
+        const own = training.settled(set), bare = { ivs: undefined, hpType: undefined }, looser = patch => free({ ...own, ...patch, hpType: undefined }) > free(own);
+        const offer = (field, patch, helps) => found.push({ changes: [{ side, i, field, value: patch[field], patch }], helps, parts: false });
+        if (moves && looser({ moves })) offer('moves', { ...bare, moves }, 3);
+        for (const ability of abilities) if (ability !== set.ability && looser({ ability })) offer('ability', { ...bare, ability }, 2);
+        for (const patch of typed(slot, trial, end)) offer(patch.moves ? 'moves' : 'hpType', patch, 1);
       }
       let best;
       const parting = [];

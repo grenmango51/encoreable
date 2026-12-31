@@ -253,12 +253,15 @@ export function partsAt(log, turns, channel, last) {
   }
 }
 
+// What an item is asked for: as much more of a move's power as of its damage is cut to other numbers.
+const asksOf = item => Object.entries(Dex.items.get(item)).filter(([, value]) => typeof value === 'function').map(([name]) => name).join();
+
 /**
  * What each single change would make of the hits, the heals and the Speeds of these turns. One
  * that `parts` prints something else as well. `wrong` has what no spread explains: `{ index, more }` a hit or
  * a heal by its line, `{ first, second }` two that act in that order, `{ whole }` one whose HP
- * does not add up. Those that help one of
- * them come first, and of all that do the same only the first is given.
+ * does not add up. Those that help one of them come first, and of all that do the same only the
+ * first is given.
  */
 export function weighing(again, inputs, wrong) {
   const base = again.play([]), found = new Map();
@@ -272,7 +275,8 @@ export function weighing(again, inputs, wrong) {
     if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) continue;
     const helps = wrong.some(({ index, more, first, second, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) : first ? gaps.some(([key, by]) => by > 0.004 && key.endsWith(`|${first}|${second}`)) :
       times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
-    const key = `${parts} ${changes.map(c => `${c.side}${c.i}${c.field}`)} ${times.map(([, by]) => by.toFixed(2))} ${gaps.map(([, by]) => by.toFixed(2))}`;
+    const at = changes.map(({ side, i, field, value }) => `${side}${i}${field} ${field === 'item' ? asksOf(value) : ''}`);
+    const key = `${parts} ${at} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`;
     if (!found.has(key)) found.set(key, { changes, helps, parts });
   }
   return [...found.values()].sort((a, b) => b.helps - a.helps);

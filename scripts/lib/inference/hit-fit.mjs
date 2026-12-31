@@ -533,7 +533,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const latest = new Map(), byTurn = Map.groupBy(hits, hit => hit.turn);
     let previousHit;
     for (const [i, line] of lines.entries()) {
-      const last = latest.get(line.who), max = line.max || last?.max, moved = line.moved = naturals.get(line.at - 1) ?? line.now - last?.now;
+      const last = latest.get(line.who), max = line.max || last?.max, moved = line.moved = naturals.get(line.at - 1) ?? (naturals.sets?.get(line.at - 1) ?? line.now) - last?.now;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.reversed = reversedDrains.has(line.at - 1);
       const heal = healed.get(line.at - 1);
@@ -591,7 +591,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // A look ahead to another recipient must keep the original
         // roll too. Older hits can need a different amount when
         // fitting the eventual break.
-        const current = line === lines.at(-1) || line.turn === lastTurn && line.index === firstIndex;
+        const current = trial.built.held || line === lines.at(-1) || line.turn === lastTurn && line.index === firstIndex;
         if (current && broken.amount < broken.behind) {
           line.shared = { hit: broken, part: Math.abs(line.by) / broken.amount, sign: Math.sign(line.by) };
         }
@@ -1071,7 +1071,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         })) return;
       }
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
-      if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, asked: was?.asked || entry === overtaken });
+      if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, held: trial.built.held, asked: was?.asked || entry === overtaken });
       else if (entry === overtaken) was.asked = true;
     };
     // A sort before the missed move can have shown nothing. Where the
@@ -1096,15 +1096,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
     for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed } of lines) {
-      const slot = holders.get(who);
-      if (!slot || !max) continue;
+      if (!max) continue;
       let chain = open.get(who);
       if (chain?.max !== max) {
-        const body = bodyAt(slot, max), set = sets.get(slot);
+        // One whose set is known has this maximum and no other, and its lines bind the rolls as much.
+        const slot = holders.get(who) || { max }, body = bodyAt(holders.get(who), max), set = sets.get(slot);
         chain = { slot, max, body, items: [] };
         open.set(who, chain);
-        if (body && hpAt(stream.battle, stream.battle.dex.species.get(body), set, set.evs.hp) === max) chains.push(chain);
+        if (!set) chains.push(chain);
+        else if (body && hpAt(stream.battle, stream.battle.dex.species.get(body), set, set.evs.hp) === max) chains.push(chain);
       }
+      const { slot } = chain;
       // Compare a recovery with the amount offered before Showdown
       // capped it. A different maximum can leave room for all of it.
       const by = last ? moved : 0, some = by > 0 && now === max && healed ? healed.amount : Math.abs(by);
@@ -1787,7 +1789,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     state.tables.set(key, read);
     return read;
   };
-  const parts = [];
+  const parts = [], between = [];
   for (const hit of hits) {
     const part = { hit, wrong: 0, ends: [], base: Math.log(hit.top / hit.max) };
     for (const [slot, stat, species, value, sign] of [
@@ -1798,7 +1800,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const state = stateOf(slot);
       if (state) part.ends.push({ state, stat, sign, value: Math.log(value), table: tableOf(state, stat, species) });
     }
-    if (!part.ends.length) continue;
+    // Two whose sets are known leave nothing to fit there, but the HP goes on from what is left.
+    if (!part.ends.length) { if (hit.exact?.amounts) between.push(Object.assign(part, { worn: [] })); continue; }
     parts.push(part);
     for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
   }
@@ -1821,7 +1824,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
   }
   // Only who took part in a hit moves for the others, and the two that acted in the wrong order.
-  for (const { asked, fast, slow } of paces || []) if (asked) [fast, slow].forEach(({ slot }) => stateOf(slot));
+  // A held trial says of none that it is the wrong one, and there one can have to wait for another.
+  for (const { asked, held, fast, slow } of paces || []) if (asked || held) [fast, slow].forEach(({ slot }) => stateOf(slot));
   // Lines in a row say something of a maximum even where no hit goes by a stat, and so does
   // a single one that takes a share of what is left: half of 273 is never printed as 50%.
   // So do shares of that maximum alone, in a row (Spikes, then Leftovers).
@@ -2026,7 +2030,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   // One hit leaves the HP that the next one starts from. Each can fit by itself where no HP goes
   // through them all: follow every whole number there from line to line.
-  const known = new Map(parts.filter(part => part.hit?.exact?.amounts).map(part => [part.hit.key, part]));
+  const known = new Map([...between, ...parts.filter(part => part.hit?.exact?.amounts)].map(part => [part.hit.key, part]));
   for (const { slot, max, body, items } of followed) {
     const lines = items.map(({ key, ...item }) => ({ ...item, key, part: key && known.get(key) })), told = lines.filter(line => line.part);
     if (!says(lines.map(line => ({ ...line, key: line.part }))) && !lines.some(line => paired.has(line.key) || from.has(line.place))) continue;
@@ -2177,10 +2181,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       next.goes = Boolean(hps && next.length);
       if (!next.length) {
         run.count++;
-        run.split.push(...[run.before, part].filter(Boolean));
+        run.split.push(...[run.before, part].filter(part => part?.ends.length));
         for (let hp = span[0]; hp <= span[1]; hp++) next.push(hp);
       }
-      if (part) run.before = part;
+      if (part?.ends.length) run.before = part;
       run.hps = next;
       if (run.reached) run.reached[i] = next;
     };

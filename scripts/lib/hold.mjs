@@ -34,8 +34,8 @@ export function holdAgain(battle, turns, channel) {
  * that a hit or a heal would have left is from what the replay shows goes to `off`, as a share.
  * `other` of what it gives says where an effect was made to choose the other of two stats, `at`
  * has the same amounts by the line of the replay, and `gaps` how much faster the first of two
- * was that the replay has act in that order. `covered` has the hits that a Substitute took, `sets` the HP that a move would have
- * left there.
+ * was that the replay has act in that order. `covered` has the hits that a Substitute took, and
+ * `sets` the HP it would have had where a move set it or where it came back in.
  */
 export function holdTo(battle, sofar, channel, off) {
   const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map() });
@@ -133,8 +133,7 @@ export function holdTo(battle, sofar, channel, off) {
       else if (own > 0 && hp <= target.maxhp / 50 && value < target.hp && effect?.effectType === 'Move' && lines[0].includes(`|${target}|`)) value = target.hp;
       raised = value === was ? null : { mon: target, at: this.log.length, value: was };
     }
-    const gives = runEvent.call(this, event, target, source, effect, value, ...rest);
-    return gives;
+    return runEvent.call(this, event, target, source, effect, value, ...rest);
   };
   // A Substitute shows whether it held.
   battle.actions.getDamage = function (source, target, ...rest) {
@@ -149,7 +148,13 @@ export function holdTo(battle, sofar, channel, off) {
     const [line = ''] = ahead(), [, kind, , , text] = line.split('|');
     if (/^(?:switch|drag)$/.test(kind) && mon.hp && text) {
       const hp = nearest(mon, `|${text}`, mon.hp);
-      if (hp && Math.abs(hp - mon.hp) <= mon.maxhp / 50) mon.hp = hp;
+      if (hp && Math.abs(hp - mon.hp) <= mon.maxhp / 50) {
+        const own = mon.hp, from = battle.log.length;
+        mon.hp = hp;
+        const gives = switchIn.call(this, mon, ...rest), at = battle.log.findIndex((line, i) => i > from && line.startsWith(`|${kind}|`));
+        if (at > 0) naturals.sets.set(at - 1, own);
+        return gives;
+      }
     }
     return switchIn.call(this, mon, ...rest);
   };

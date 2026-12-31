@@ -3308,7 +3308,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     } finally { model.destroy(); }
   };
   if (holding) {
-    const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed,
+    const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp,
       play: (sets, from, retry, hold) => test(sets, from, retry, undefined, hold),
       astray: trial => { const d = difference(trial); return [...unshown(trial) ? ['walk'] : [], ...otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ? ['redraw'] : []]; } });
     best = await solve(await settle(best));
