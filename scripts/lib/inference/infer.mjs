@@ -537,17 +537,17 @@ export async function searchReadings(options, propose = null, { priorityPools = 
   const multiple = sets.some(team => team.filter(set => toID(set.ability) === 'illusion').length > 1);
   const byMoves = multiple || open.some(stay => stay.proved);
   const reading = forced => byMoves || forced.length ? linesForForced(sets, known, lines, formatid, forced) : null;
-  if (!open.length) return searchReplay(multiple ? { ...options, unmasked: reading([]) } : options, propose, { priorityPools });
+  if (!open.length && !multiple) return searchReplay(options, propose, { priorityPools });
   const readings = [];
   const tried = new Set();
-  const read = async (forced, from) => {
+  const read = async (forced, from, base = sets) => {
     tried.add(String(forced));
     if (forced.length) onProgress(`Reading the switch-ins at lines ${forced.join(', ')} as the Illusion user.`);
     // What happened to one that only the Illusion user explains tells of that one's stats, read or not.
-    const unmasked = reading(forced);
+    const unmasked = base === sets ? reading(forced) : linesForForced(base, known, lines, formatid, forced);
     let teams;
     try {
-      teams = setsForForced(sets, known, lines, formatid, forced, pin?.id, channel);
+      teams = setsForForced(base, known, lines, formatid, forced, pin?.id, channel);
     } catch (e) {
       // The moves it showed can make a set no Illusion user could have.
       if (!forced.length || !(e.noStart || e.conflict)) throw e;
@@ -557,7 +557,22 @@ export async function searchReadings(options, propose = null, { priorityPools = 
     if (from) doubts.previous = from.trial;
     const trial = await searchReplay({ ...options, forced, unmasked, sets: teams, doubts },
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
-    if (trial) readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });
+    if (!trial) return;
+    readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });
+    // The same disguised move can fit two users but the damage only
+    // one. Drop a guessed copy so playback can try the other actor.
+    if (!multiple || base !== sets || forced.length || priorityPools || pin || trial.built.report.complete || Date.now() >= deadline) return;
+    const { turn, index, expected } = trial.built.report.diffs[0];
+    if (!turn || !expected?.startsWith('|-damage|')) return;
+    const attack = log => splitTurns(battleLines(log))[turn]?.slice(0, index).findLast(l => l.startsWith('|move|'))?.split('|');
+    const [, , who, move] = attack(unmasked) || [];
+    if (!who || who === attack(lines)?.[2]) return;
+    const s = Number(who[1]) - 1, team = sets[s];
+    const user = team.find(m => (m.name || m.species) === identName(who));
+    if (known[s] || !user?.boxes?.assumedMoves?.includes(move) || user.moves.length < 2 ||
+        !team.some(m => m !== user && toID(m.ability) === 'illusion' && m.moves?.includes(move))) return;
+    const other = cloneSetWithBoxes(user, { moves: user.moves.filter(m => m !== move) });
+    await read([], null, sets.with(s, team.with(team.indexOf(user), other)));
   };
   const reach = ({ trial: { built: { report } } }) => report.complete ? [Infinity] : [report.diffs[0].turn, report.diffs[0].index];
   const further = (a, b) => {

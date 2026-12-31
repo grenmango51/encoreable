@@ -2812,7 +2812,7 @@ function readTraining(context) {
       if (rec.kn.known || !rec.flat.spe.some((v, i) => v !== previous[i])) return null;
       const before = evSummary(rec.kn);
       project(rec, 'spe', spaces.get(rec), rec.flat.spe);
-      return cut(rec, before);
+      return cut(rec, before, context.summaries);
     },
   });
   return {
@@ -3071,7 +3071,7 @@ function readTraining(context) {
         if (!space.allowed) continue;
         const before = projectEquipment(rec, space, axis, refused.get(rec.id));
         if (!before) continue;
-        events.push({ turn: battle.turn, what: `${rec.name}'s hits with one held item`, cuts: [cut(rec, before)] });
+        events.push({ turn: battle.turn, what: `${rec.name}'s hits with one held item`, cuts: [cut(rec, before, context.summaries)] });
       }
       links?.finish(context);
       // The one-link representation avoids splitting nature profiles by
@@ -3111,6 +3111,8 @@ function readTraining(context) {
           shown: `HP and ${names.join(' and ')} across observed hits`, cuts: [change],
         });
       }
+      const losses = () => [...refused.values(), ...refusedAbilities.values()].reduce((n, ids) => n + ids.size, 0);
+      const lostBefore = losses();
       equipmentLinks(heldStats, refused, events, battle.turn, context.summaries, 'item');
       // A later hit can settle a stat the first ability check left
       // open. Ask for the same starting ability at every surviving
@@ -3133,6 +3135,10 @@ function readTraining(context) {
       if (context.originalAbilities && abilityStats.size) {
         equipmentLinks(abilityStats, refusedAbilities, events, battle.turn, context.summaries, 'ability');
       }
+      // A holder's hits and orders can each fit an item or ability
+      // but require incompatible investments. Recheck the other
+      // actors' Speed bounds without the newly excluded choices.
+      if (losses() > lostBefore) speed.apply(rules, refused, null, refusedAbilities);
       if (typing) applyTypes(typing, events, context.summaries);
     },
     result: () => ({ checks, events, refused, refusedAbilities, hiddenTaint: tainted(),

@@ -48,12 +48,23 @@ export default async ({ played, searchReplay }) => {
     assert(replay.report.complete, JSON.stringify(replay.report.diffs[0]));
   } finally { model.destroy(); }
 
-  // With different maxima the earlier hit or the later recovery
-  // needs a change as well. Fit both from the same wrong guesses.
-  for (const [user, target] of [[224, 252], [228, 224]]) {
+  // The earlier hit or later recovery can force the far end of
+  // the recipient's range, or point back to the original donor.
+  const check = async (user, target, guesses) => {
     const { game, before } = await example(user, target);
+    if (guesses) {
+      for (const [side, [hp, iv]] of guesses.entries()) {
+        before[side][0].evs.hp = hp;
+        before[side][0].ivs.hp = iv;
+      }
+    }
     for (const set of before.flat()) set.level = 100;
     const { built } = await searchReplay({ ...game, sets: before, known: [false, false], maxTrials: 36 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
-  }
+  };
+  await check(224, 252);
+  await check(228, 224);
+  await check(228, 232, [[80, 21], [40, 17]]);
+  await check(224, 240, [[136, 12], [68, 14]]);
+  await check(220, 228, [[64, 3], [32, 11]]);
 };
