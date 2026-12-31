@@ -1650,8 +1650,9 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         }
       }
       if (!next.size) { under?.conflict?.(line); return; }
-      if (next.size > most) return null;
-      states = next;
+      if (next.size > most && !under?.held) return null;
+      // Too many to follow: go on from those with the fewest changes.
+      states = next.size > most ? new Map([...next].sort(([, a], [, b]) => a.changes - b.changes).slice(0, most)) : next;
     }
     const rolls = new Map();
     let at = states && fewest(states);
@@ -2380,10 +2381,19 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     histories.add({ chains: all, pairs: [...joined.flatMap(group => group.pairs), ...parts], links: [...joined.flatMap(group => group.links), ...link] });
   };
   for (const { parts, chains } of ties) if (chains[0] !== chains[1]) join(chains, [parts], []);
+  const lends = new Map();
   for (const chain of linked) for (const { part } of chain.lines) {
     const other = part?.hit.flex && part.hit.exact.alone && linked.find(lentBy(part));
-    if (other && other !== chain) join([other, chain], [], [part]);
+    if (!other || other === chain) continue;
+    join([other, chain], [], [part]);
+    let lend = lends.get(other)?.at(-1);
+    if (!lend || lend.chains.length > 3 && !lend.chains.includes(chain)) lends.set(other, [...lends.get(other) || [], lend = { chains: [other], pairs: [], links: [] }]);
+    if (!lend.chains.includes(chain)) lend.chains.push(chain);
+    lend.links.push(part);
   }
+  // Each target of one power that goes by HP can ask for another HP of its user, so follow
+  // the user with all of them, also where a drain ties them to more than can be followed.
+  for (const lend of [...lends.values()].flat()) if (![...histories].some(({ chains }) => lend.chains.every(chain => chains.includes(chain)))) histories.add(lend);
   const eachAt = part => {
     const own = windowOf(part), sets = memoOf(own.exact, 'each', own);
     if (!sets.has(own.key)) sets.set(own.key, byRoll(own));
