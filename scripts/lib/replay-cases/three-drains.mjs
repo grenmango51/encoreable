@@ -38,6 +38,9 @@ export default async ({ played, searchReplay }) => {
     // remaining HP of the second donor, then of the third.
     [1, 12, 252, 152, 4], [1, 65, 252, 152, 4], [1, 44, 252, 152, 4],
     [1, 576, 236, 168, 4, true], [1, 590, 180, 208, 3, true],
+    // Both attackers hit Golduck, but other targets lose HP in
+    // between. Fitting just those two hits can spoil the other rolls.
+    [0, 123, 176, 156, 3], [1, 551, 208, 60, 3],
   ]) {
     const game = play(channel, seed, hp, donor, recover);
     for (const set of game.sets.flat()) set.level = 100;
