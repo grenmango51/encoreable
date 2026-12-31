@@ -15,13 +15,13 @@
  */
 import { createRequire } from 'module';
 import { identName, identSide } from '../reconstruct.mjs';
-import { replayMovePool, zMoveOptions } from '../replay-teams.mjs';
+import { legalSet, replayMovePool, zMoveOptions } from '../replay-teams.mjs';
 import { count } from './census.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 import { effectMatchesLooked } from './equipment.mjs';
 import { fitHits, readHits, rollsFor } from './hit-fit.mjs';
 import { alternateBases, better, canHold, heldSpread, unshownBy, withEquipment, withRolls, withoutFillers, workings } from './replay-search.mjs';
-import { explaining, partsAt, turnsAgain, weighing } from './what-if.mjs';
+import { explaining, offering, partsAt, turnsAgain, weighing } from './what-if.mjs';
 
 const { Battle, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -73,6 +73,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       if (named) continue;
       // One that never showed its choice, or was made to use another move, can have made any other.
       const guessed = set.boxes?.standIns || [], own = set.moves.filter(m => !guessed.includes(m)), read = asked.get('#moveSlots');
+      // The move that something kept it from is what it chose.
+      const [, stopped, barred] = /^\|cant\|([^|]*)\|[^|]*\|([^|]+)/.exec(d.expected) || [];
+      if (now.isActive && barred && again.whose(stopped) === pid) offer('moves', 0, undefined, barred);
+      const pool = () => [...replayMovePool(dex, formatid, dex.species.get(set.species).id)].map(id => dex.moves.get(id)).filter(({ name }) => !set.moves.includes(name));
+      // One that struggles has nothing it could choose: what it never showed is barred as well.
+      if (now.isActive && /^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(d.expected) && again.whose(d.expected.split('|')[2]) === pid) {
+        const kinds = new Map();
+        for (const { name, category } of [...set.moves.map(m => dex.moves.get(m)), ...pool()]) if (!own.includes(name) && !kinds.has(category === 'Status') && legalSet(validator, { ...set, moves: [...own, name] })) kinds.set(category === 'Status', name);
+        for (const moves of [...own.length ? [own] : [], ...own.length < 4 ? [...kinds.values()].map(name => [...own, name]) : []]) offer('moves', 0, moves, 'struggle');
+      }
       const hidden = now.isActive && (unsaid(d.turn, `${side}${'abcd'[now.position]}: ${slot.name}`) || again.overridden(side, i));
       if (hidden || read !== undefined) {
         const step = hidden ? 0 : read, chosen = name => (hidden ? name : undefined);
@@ -84,13 +94,19 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         }
         // One of each priority, kind and aim comes first. Most others would do the same.
         const kinds = new Set();
-        if (own.length < 4) for (const id of replayMovePool(dex, formatid, dex.species.get(set.species).id)) {
-          const { name, priority, category, target } = dex.moves.get(id), kind = `${priority} ${category === 'Status'} ${target}`;
-          if (set.moves.includes(name)) continue;
+        if (own.length < 4) for (const { name, priority, category, target } of pool()) {
+          const kind = `${priority} ${category === 'Status'} ${target}`;
           offer('moves', step, [...own, ...hidden ? guessed.slice(0, 3 - own.length) : [], name], chosen(name), hidden && kinds.has(kind));
           kinds.add(kind);
         }
         if (read !== undefined) for (const name of set.moves.slice(1)) offer('moves', step, [name, ...set.moves.filter(m => m !== name)]);
+        // Something can go by the move in the first slot (Conversion by its type).
+        const types = new Set(set.moves.slice(0, 1).map(m => dex.moves.get(m).type));
+        if (read !== undefined && !hidden && own.length < 4) for (const { name, type } of pool()) {
+          if (types.has(type)) continue;
+          offer('moves', step, [name, ...own]);
+          types.add(type);
+        }
       }
       if (!options.sets[s][i].nature) {
         const { plus, minus } = dex.natures.get(set.nature), near = n => (n.plus === plus) * 2 + (n.minus === minus);
@@ -117,7 +133,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       said[turn] = Object.fromEntries(['p1', 'p2'].map(side => [side, Object.assign([], said[turn]?.[side], sides[side])]));
       if (variants?.[turn]) variants[turn] = 0;
     }
-    return Object.keys(picks).length ? { ...built, said, pins: variants && { ...built.pins, variants } } : built;
+    return Object.keys(picks).length ? { ...built, said, pins: variants && { ...built.pins, variants } } : { ...built };
   };
   // The turn on which what ends or fails to end here began.
   const begunAt = d => {
@@ -131,7 +147,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   };
   // The turn on which the one this line is about came in, if that is not long ago.
   const enteredAt = d => {
-    const name = d.expected?.split('|').find(x => /^p[12][a-d]: /.test(x));
+    const name = `${d.expected}|${d.actual}`.split('|').find(x => /^p[12][a-d]: /.test(x));
     const turn = name && visible.slice(0, d.turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag)\|/.test(line) && line.split('|')[2] === name));
     return turn >= Math.max(0, d.turn - 3) ? turn : undefined;
   };
@@ -156,9 +172,20 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       if (trial && better(trial.score, far.score)) far = trial;
       return trial && beyond(trial.score, goal);
     };
-    if (d.index < 0 || base.built.report.complete || done()) return far;
+    if (base.built.report.complete || done()) return far;
     let found = [], all = [];
-    for (const first of new Set([d.turn, begunAt(d), enteredAt(d)])) {
+    // Showdown refused a choice: ask which change has it offered.
+    if (d.index < 0) {
+      const again = d.refused?.length && await turnsAgain(base, visible, d.turn, d.turn, channel);
+      if (!again) return far;
+      const lines = visible[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||
+        lines.find(line => line.startsWith(`|switch|${pid.slice(0, 2)}`)) || '');
+      const wants = new Map(shown.map((line, k) => { const [, kind, , what, move] = line.split('|'); return [d.refused[k], kind === 'move' ? toID(what) : kind === 'cant' ? toID(move) : '']; }));
+      const answer = offering(again, asked => freeInputs(base, { ...d, expected: shown[0], actual: '' }, again, asked, kept), wants);
+      found = answer.found;
+      work.probes += answer.plays;
+    }
+    for (const first of new Set(d.index < 0 ? [] : [d.turn, begunAt(d), enteredAt(d)])) {
       if (found.length || first === undefined) continue;
       const again = await turnsAgain(base, visible, first, d.turn, channel);
       if (again?.start.at !== visible.slice(first, d.turn).flat().length + d.index) continue;
@@ -171,7 +198,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     // What a change undoes before this line is mended from there.
     const follow = async ({ trial, moved }) => depth < 2 && passed(await forward(trial, [...kept, ...moved], goal, depth + 1));
     for (const { changes, ordered = 0, picks } of tried) {
-      if (changes.every(x => x.side === undefined || x.field === 'aim')) continue;
+      // The next play draws the dice of this turn again. One thrown before then has to be told.
+      const earlier = changes.filter(x => x.field === 'die' && x.turn < d.turn);
+      if (!earlier.length && changes.every(x => x.side === undefined || x.field === 'aim')) continue;
       let sets = base.sets, keep;
       for (const { side, i, field, value: other, choice } of changes) {
         if (side === undefined) continue;
@@ -179,7 +208,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         if (value !== undefined && field !== 'aim') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : { [field]: value });
         if (field === 'nature') keep = slot;
       }
-      const trial = !done() && await play(sets, { ...base, built: choosing(base.built, picks) }, sets === base.sets ? 'walk' : undefined, true);
+      const built = choosing(base.built, picks), { pins } = built, by = value => Object.fromEntries(earlier.map(x => [x.i, value(x)]));
+      if (earlier.length && pins) built.pins = { ...pins, turns: { ...pins.turns, ...by(x => x.turn) }, subs: { ...pins.subs, ...by(x => x.to) } };
+      const trial = !done() && await play(sets, { ...base, built }, earlier.length ? 'prior' : sets === base.sets ? 'walk' : undefined, true);
       if (!trial) continue;
       if (passed(trial)) return far;
       // A guess of moves can be what makes a choice impossible with it.

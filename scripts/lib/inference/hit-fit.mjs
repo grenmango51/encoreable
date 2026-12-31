@@ -809,7 +809,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // The trial needed a survival effect. In the replay the
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
-        ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used) } }),
+        ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used), held: trial.built.held } }),
         asks: trial.built.held && asksOf(hit), minds: trial.built.held && [...hit.hps || []].map(mon => owners.get(mon)).filter(Boolean), tuned: hit.tuned === hit.source, powered: hit.used?.isZ && hit.used, raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
@@ -1907,7 +1907,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   // shift the draws that follow, so prefer a fit without a new draw.
   for (const { choice, raises, against } of hits) {
     if (!choice || !raises || !against || raises.slot === against.slot) continue;
-    const { level, move, reads } = choice, original = model.dex.moves.get(move.id);
+    const { level, move, reads, held } = choice, original = model.dex.moves.get(move.id);
     const ends = [];
     const mon = slot => {
       const stats = new Map();
@@ -1930,7 +1930,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       } catch { return false; }
       return !tied && used.category === move.category;
     };
-    if (!ends.length || !matches()) continue;
+    if (!ends.length || !held && !matches()) continue;
     const part = { ends, matches, wrong: 0 };
     parts.push(part);
     for (const state of new Set(ends.map(end => end.state))) state.hits.push(part);
@@ -2883,12 +2883,15 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     else if (found) put(kept);
   }
   const unpaced = parts.filter(part => part.wrong && part.pace).length + stuck.length;
+  // A category that comes out wrong at stats that fit the hits: any of those that go by them can be behind it.
+  const besides = part => hits.filter(hit => [hit.raises, hit.against].some(x => x && part.ends.some(({ state, stat }) => state.slot === x.slot && stat === x.stat)))
+    .flatMap(({ turn, index }) => [true, false].map(more => ({ turn, index, more })));
   // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
   // whose HP no numbers lead through.
   const astray = [...new Set([...parts.filter(part => part.wrong), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),
     // Where the best stat of one is not the one named, what else asks for its stats.
     ...all.filter(state => torn(state)).flatMap(state => state.hits)])]
-    .flatMap(part => (part.pace ? [{ order: part.between, turn: part.turn }] : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
+    .flatMap(part => (part.pace ? [{ order: part.between, turn: part.turn }] : part.matches ? besides(part) : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
     .concat(stuck, [...new Set([...linked.filter(chain => splits(chain)).map(chain => chain.state), ...unprinted()])].filter(state => state?.slot).map(({ slot }) => ({ whole: slot })));
   count('hit fits');
   count('hit fit annealing steps', steps);

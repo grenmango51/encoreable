@@ -115,15 +115,31 @@ export function holdTo(battle, sofar, channel, off) {
       return sethp.call(this, hp || to);
     };
   }
-  const { runEvent, eachEvent, speedSort, boost } = battle, { switchIn, getDamage } = battle.actions;
+  const { runEvent, singleEvent, eachEvent, speedSort, boost } = battle, { switchIn, getDamage } = battle.actions;
   // What an effect raises after it compared stats (Download) goes by the spreads of those it read.
   battle.boost = function (boosts, target = this.event?.target, ...rest) {
-    const [[stat, by], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead()[0]?.split('|') || [];
+    const [[stat, by], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead().slice(0, 2).find(line => /^\|-(?:un)?boost\|/.test(line))?.split('|') || [];
     if (compared === this.log.length && !more.length && kind === (by > 0 ? '-boost' : '-unboost') && who === `${target}` && other !== stat && Number(times) === Math.abs(by)) {
       naturals.other.add(this.log.length);
       boosts = { [other]: by };
     }
     return boost.call(this, boosts, target, ...rest);
+  };
+  // A move that compares the stats of both to choose what it goes by shows which that was. Its own
+  // handler makes the same of it when one of those stats is far larger.
+  battle.singleEvent = function (event, effect, state, user, target, move, ...rest) {
+    const ask = () => singleEvent.call(this, event, effect, state, user, target, move, ...rest);
+    if (event !== 'ModifyMove' || !target || !move?.flags) return ask();
+    const was = { ...move, flags: { ...move.flags } }, gave = ask(), [, shows] = /\|\[anim\] [^|]* (Physical|Special)(?:\||$)/.exec(ahead()[0]) || [];
+    if (!shows || shows === move.category) return gave;
+    const { getStat } = user;
+    for (const more of ['atk', 'spa']) {
+      Object.assign(move, was, { flags: { ...was.flags } });
+      user.getStat = function (stat, ...how) { return getStat.call(this, stat, ...how) * (stat === more ? 1000 : 1); };
+      try { ask(); } finally { user.getStat = getStat; }
+      if (shows === move.category) break;
+    }
+    return gave;
   };
   battle.runEvent = function (event, target, source, effect, value, ...rest) {
     // Something can keep it up at 1 HP only where a hit is as much as it has left.
@@ -202,15 +218,23 @@ export function holdTo(battle, sofar, channel, off) {
       });
       return;
     }
-    // What starts on the whole field names whose it is behind that.
-    const about = (line, mon) => line.includes(`|${mon}`) || !/^\|[^|]*\|p[12][a-d]?: /.test(line) && line.includes(`|[of] ${mon}`);
+    // What starts on the whole field names whose it is behind that, and so does what one gives to somebody else.
+    const outside = line => { const who = /^\|[^|]*\|(p[12][a-d]?: [^|]*)/.exec(line)?.[1]; return !who || !list.some(x => `${holderOf(x)}` === who); };
+    const about = (line, mon) => line.includes(`|${mon}`) || outside(line) && line.includes(`|[of] ${mon}`);
     const first = (mon, name) => { const at = name ? lines.findIndex(line => about(line, mon) && line.includes(name)) : -1; return at < 0 ? Infinity : at; };
     if (comparator || list.every(x => x.getAbility)) {
-      if (list.some(mon => first(mon, this.effect?.name) < Infinity)) { place(list, () => true, mon => first(mon, this.effect.name)); return; }
+      if (list.some(mon => first(mon, this.effect?.name) < Infinity)) {
+        // Where one gives to somebody else nobody was asked before.
+        const gives = !comparator && !each && lines.some(line => line.includes(this.effect.name) && /^\|[^|]*\|p[12][a-d]?: /.test(line) && outside(line));
+        place(list, () => true, mon => first(mon, this.effect.name), () => (gives ? lines.length : Infinity));
+        return;
+      }
       // Where what happens to all prints nothing of its own, what each of them has can answer it at once.
       const names = mon => [mon.getAbility?.().name, mon.getItem?.().name].filter(Boolean);
       const own = mon => { const at = lines.findIndex(line => line.includes(`|${mon}|`) && names(mon).some(name => line.includes(name))); return at < 0 ? Infinity : at; };
-      if ((each ? each !== 'Update' : !comparator) && list.some(mon => own(mon) === 0)) place(list, () => true, own);
+      // Everybody is asked for an update after almost anything, so there it takes two in a row.
+      const soon = each === 'Update' ? 4 : Infinity, prints = list.map(own).filter(at => at < soon);
+      if ((each || !comparator) && prints.includes(0) && (each !== 'Update' || prints.length > 1)) place(list, () => true, mon => (own(mon) < soon ? own(mon) : Infinity));
     }
     else if (list.some(x => x.effectHolder)) {
       // Of two with the same effect on the field one can show nothing because the other came first.

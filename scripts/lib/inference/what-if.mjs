@@ -143,11 +143,11 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       for (const [mon, pid] of rosterOf(battle)) names.set(mon.fullname, pid);
       step(battle);
       overDice(battle, (key, throwIt, outcomes) => {
-        const value = throwIt();
+        const draws = battle.__rng?.draws, value = throwIt(), i = battle.__rng?.draws === draws + 1 ? draws : undefined;
         // Those after the lines parted say nothing about how the right ones went on.
         if (parted) return value;
         if (!thrown.has(key)) thrown.set(key, []);
-        dice.push({ turn: battle.turn, key, nth: thrown.get(key).length, value, outcomes, step: steps.length - 1 });
+        dice.push({ turn: battle.turn, i, key, nth: thrown.get(key).length, value, outcomes, step: steps.length - 1 });
         thrown.get(key).push(value);
         return value;
       });
@@ -176,12 +176,23 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     .map(([ident, [line]]) => [whose(ident), Dex.toID(line.split('|')[3])]);
   const acted = new Set(wanted.slice(wanted.findLastIndex((line, k) => k < start.at && line.startsWith('|turn|')) + 1, start.at)
     .filter(line => /^\|(?:move|cant)\|/.test(line)).map(line => whose(line.split('|')[2])));
-  const play = (changes, at = 0, other = {}, ask, past = false) => {
-    const { state, used, places, commands: done } = steps[at];
+  const reopen = ({ state }) => {
     const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
       pokemon: side.pokemon.map(mon => ({ ...mon, set: { ...mon.set, moves: mon.set.moves.slice() } })) })) });
     printAsBefore(battle);
     battle.restart(() => {});
+    return battle;
+  };
+  // What they could choose can change as well: ask again as Showdown does when a turn ends.
+  const askChoices = battle => {
+    for (const mon of battle.getAllActive()) {
+      for (const slot of mon.moveSlots) Object.assign(slot, { disabled: false, disabledSource: '' });
+      battle.runEvent('DisableMove', mon);
+      for (const { id } of mon.moveSlots) battle.singleEvent('DisableMove', battle.dex.getActiveMove(id), null, mon);
+    }
+  };
+  const play = (changes, at = 0, other = {}, ask, past = false) => {
+    const { used, places, commands: done } = steps[at], battle = reopen(steps[at]);
     const left = new Map([...thrown].map(([key, values]) => [key, values.slice(used.get(key) || 0)]));
     const odd = [];
     overDice(battle, (key, throwIt, outcomes) => {
@@ -224,16 +235,11 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         }
         if (field === 'aim') aimed.set(`${side}:${mon.position}`, value);
       }
-      begun = at > 0;
-      if (at) battle.turnLoop();
-      // What they could choose can change as well: ask again as Showdown does when a turn ends.
-      else if (chosen.size || changes.some(x => x.field === 'item' || x.field === 'ability')) for (const mon of battle.getAllActive()) {
-        for (const slot of mon.moveSlots) Object.assign(slot, { disabled: false, disabledSource: '' });
-        battle.runEvent('DisableMove', mon);
-        for (const { id } of mon.moveSlots) battle.singleEvent('DisableMove', battle.dex.getActiveMove(id), null, mon);
-      }
-      if (!at) for (const [k, request] of battle.getRequests(battle.requestState).entries()) battle.sides[k].activeRequest = request;
+      // What bars a choice is asked for before the first action.
       begun = true;
+      if (at) battle.turnLoop();
+      else if (chosen.size || changes.some(x => x.field === 'item' || x.field === 'ability')) askChoices(battle);
+      if (!at) for (const [k, request] of battle.getRequests(battle.requestState).entries()) battle.sides[k].activeRequest = request;
       for (const [n, command] of commands.entries()) {
         if (n < done) continue;
         const [, side, text] = /^>(p[12]) (.*)$/.exec(command), parts = text.split(', ');
@@ -251,6 +257,21 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     } catch (e) { if (e !== DIVERGED) return null; }
     try { return so(); } finally { battle.destroy(); }
   };
+  /** Whether each of `wants` could choose so with these changes as the turns begin: a move by its id, or to leave with none. */
+  const offers = (changes, wants, ask) => {
+    const battle = reopen(steps[0]), party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, steps[0].places[k]]));
+    const find = pid => [...party].find(([, other]) => other === pid)[0];
+    try {
+      for (const { side, i, field, value } of changes) if (value !== undefined) swapped(battle, find(`${side}:${i}`), field, value);
+      if (ask) overReads(battle, party, ask);
+      askChoices(battle);
+      return [...wants].every(([pid, id]) => {
+        const mon = find(pid);
+        if (!id) { mon.trapped = false; battle.runEvent('TrapPokemon', mon); return !mon.trapped; }
+        return mon.getMoveRequestData().moves.some(move => move.id === id && !move.disabled) && !mon.moveSlots.some(slot => slot.id === id && slot.disabled);
+      });
+    } catch { return false; } finally { battle.destroy(); }
+  };
   /** What this Pokemon was as the first of these turns began, which can be other than its set says. */
   const now = (side, i) => steps[0].state.sides.flatMap(side => side.pokemon)[steps[0].places.indexOf(`${side}:${i}`)];
   /** Whether something that began on these turns puts another move in the place of the one it chose. */
@@ -258,7 +279,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
-  return { start, steps: steps.length, wanted, asked, dice, whose, play, now, overridden };
+  return { start, steps: steps.length, wanted, asked, dice, whose, play, offers, now, overridden };
 }
 
 /** Where the lines of a battle part from the replay's, which come by turn, in more than HP. */
@@ -334,6 +355,21 @@ function distinct(found) {
 
 const who = x => `${x.side}:${x.i}`, same = (a, b) => a.length === b.length && a.every((x, k) => who(x) === who(b[k]) && x.field === b[k].field && String(x.value) === String(b[k].value) && x.choice === b[k].choice), clash = (a, b) => a.some(x => b.some(y => who(x) === who(y) && x.field === y.field));
 
+/** The changes with which Showdown offers the choices it refused, one alone or two together. */
+export function offering(again, inputs, wants) {
+  const reads = [], asks = changes => again.offers(changes, wants);
+  if (again.offers([], wants, (pid, event) => reads.push({ pid, event, step: 0 }))) return { found: [], plays: 1 };
+  const singles = inputs(reads.concat([...wants.keys()].map(pid => ({ pid, event: '#item:*', step: 0 })))), soon = singles.filter(x => !x.late);
+  let plays = 1 + singles.length;
+  const found = singles.filter(x => asks(x.changes));
+  if (!found.length) for (const [k, a] of soon.slice(0, 40).entries()) for (const b of soon.slice(0, k)) {
+    if (clash(a.changes, b.changes) || found.length > 9) continue;
+    plays++;
+    if (asks([...a.changes, ...b.changes])) found.push({ step: 0, changes: [...a.changes, ...b.changes] });
+  }
+  return { plays, found: found.map(({ changes }) => ({ changes: changes.map(({ choice, ...x }) => x) })) };
+}
+
 /**
  * The changes that take the turns past the line they stopped on, the best first. `inputs` says
  * what may change by what was read: lists of `{ side, i, field, value }` to change together, each
@@ -383,9 +419,14 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     if (to?.at > start.at) { found.push(to); return; }
     if (to?.refused) {
       const by = changes.find(x => x.choice), base = changes.filter(x => x !== by), key = JSON.stringify([base, who(by)]);
-      if (!refused.has(key)) refused.set(key, { by, base });
+      if (!refused.has(key)) refused.set(key, { bys: [], base, reads: [] });
+      const { bys, reads: asks } = refused.get(key);
+      bys.push(by);
+      asks.push(...reads.filter(x => x.pid === who(by)));
     }
-    if (to?.at !== start.at) return;
+    // How long something lasts can show at any line on the way.
+    const lasts = changes[0].field === 'die' && changes[0].turn !== undefined;
+    if (to?.at !== start.at && !(lasts && to?.at >= 0)) return;
     if (to.line === start.line) {
       const more = changes.length === 1 ? fresh(reads, step) : [];
       const key = [...new Set(more.map(({ pid, event }) => pid + event)), ...to.odd].sort().join();
@@ -393,7 +434,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       return;
     }
     // The trial already had a die fall every way that shows.
-    if (met.has(to.line) || changes[0].field === 'die' && changes.length === 1) return;
+    if (met.has(to.line) || changes[0].field === 'die' && !lasts && changes.length === 1) return;
     met.add(to.line);
     // One that gives itself away there explains nothing, unless somebody else was first with the like.
     if (!changes.some(({ field, value, choice }) => field !== 'die' && [value, choice].some(name => name && typeof name === 'string' && to.line?.includes(name)))) return { changes, step, reads, about: (to.line?.match(/p[12][a-d]?: [^|]+/g) || []).map(again.whose) };
@@ -414,9 +455,28 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const dice = again.dice.filter(die => die.turn === again.dice.at(-1).turn && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
-  const singles = [...aims, ...dice, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
+  // How long something lasts was drawn when it began.
+  const lasting = again.dice.filter(die => die.turn < again.dice.at(-1).turn && die.i !== undefined && typeof die.value === 'number').flatMap(({ turn, i, key, nth, value, step }) => {
+    const [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
+    return to - from > 1 && to - from <= 8 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value).map(face => ({ step, changes: [{ field: 'die', value: key, nth, to: face, i, turn }] })) : [];
+  }).slice(-24);
+  const singles = [...aims, ...dice, ...lasting, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
   const isLess = ({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value, less = singles.filter(isLess);
   let front = soon.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
+  // A choice can be refused for what its user holds, and with one choice free another can show that it was not.
+  const freed = new Set(), unlock = () => {
+    for (const [key, { bys: [by, ...bys], base, reads }] of [...refused].filter(([key]) => !freed.has(key)).slice(0, wide)) {
+      freed.add(key);
+      const own = inputs([{ pid: who(by), event: '#item:*', step: 0 }]).filter(isLess);
+      // Or for what it does not hold: one with nothing left to choose struggles.
+      const lacks = inputs(reads).filter(({ changes: [x, y], late }) => !late && !y && x.field === 'item' && x.value && who(x) === who(by));
+      const frees = (next, by) => { const to = attempt([...base, by, ...next.changes], 0, [], {}); return to && !to.refused; };
+      const free = [...[...own, ...less.filter(x => !own.some(y => same(x.changes, y.changes)))].filter(next => frees(next, by)),
+        ...lacks.filter(next => [by, ...bys].slice(0, wide).some(by => frees(next, by)))];
+      for (const next of free.slice(0, 2)) for (const choice of soon) if (choice.changes[0].choice && who(choice.changes[0]) === who(by)) front.unshift(together({ changes: [...base, ...next.changes], step: 0 }, choice));
+      front = front.filter(Boolean);
+    }
+  };
   // Each way that more than one can be wrong gets its share of plays.
   for (const pair of [
     // What it holds can keep Showdown from asking for what it should hold.
@@ -430,20 +490,13 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     },
     () => { for (const a of dice) for (const b of less) together(a, b); },
     () => { for (const x of silent.values()) for (const next of inputs(x.more)) if (isLess(next)) together(x, next); },
-    () => {
-      for (const { by, base } of [...refused.values()].slice(0, wide)) {
-        const own = inputs([{ pid: who(by), event: '#item:*', step: 0 }]).filter(isLess);
-        const freed = [...own, ...less.filter(x => !own.some(y => same(x.changes, y.changes)))].filter(next => { const to = attempt([...base, by, ...next.changes], 0, [], {}); return to && !to.refused; });
-        for (const next of freed.slice(0, 2)) for (const choice of soon) if (choice.changes[0].choice && who(choice.changes[0]) === who(by)) front.unshift(together({ changes: [...base, ...next.changes], step: 0 }, choice));
-        front = front.filter(Boolean);
-      }
-    },
+    unlock,
     () => {
       for (let depth = 1; depth < deep && !found.length; depth++) front = front.slice(0, wide).flatMap(x => {
         const next = [...inputs(x.reads).filter(next => !next.late), ...less];
         // What was asked before of the ones that line is about counts again as well.
         return [...next, ...soon.filter(({ changes }) => x.about.includes(who(changes[0])) && !next.some(n => same(n.changes, changes)))].map(next => together(x, next)).filter(Boolean);
-      });
+      }), !found.length && unlock();
     },
     () => {
       for (const x of [...silent.values()].sort((a, b) => Math.sign(b.odd.length) - Math.sign(a.odd.length)).slice(0, 2 * wide)) for (const next of inputs(x.more)) if (!next.late) together(x, next);
