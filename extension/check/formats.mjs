@@ -51,6 +51,7 @@ async function editor(page, n) {
     assert(await page.evaluate(`document.querySelectorAll('.enc-ev:not([hidden]) input[type=range]').length === 6 &&
       document.querySelectorAll('.enc-ev input[name^=iv-]').length === 6 &&
       !!document.querySelector('.enc-ev select[name=nature]')`), 'native EV and IV form');
+    assert(await click(page, ".enc-text-dialog [data-view=sets]"), "team export tab");
     return { text: true, exports: await page.evaluate(`[...document.querySelectorAll('.enc-team-panes textarea')].map(a => a.value)`) };
   }
   const exports = [];
