@@ -7280,41 +7280,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!paceItems.has(slot)) paceItems.set(slot, new Set());
       paceItems.get(slot).add(item);
     };
-    const tryCoverItem = async (model, read, start, reach) => {
-      const last = read.lines.at(-1), giver = last?.remainder?.maker;
-      if (!giver?.slot || last.remainder.earlier.length) return;
-      const worn = read.lines.filter(line => line.who === last.who)
-        .flatMap(line => line.remainder?.earlier || []).find(hit => hit.source !== last.cover.source);
-      // A healing item can explain the first drain only because the
-      // earlier hit took too much. Try strengthening the maker's defence
-      // instead, keeping one maximum for both Substitutes.
-      const defence = worn?.reads[1];
-      if (defence && defence.slot === giver.slot && !giver.slot.pinned && giver.slot.items.length &&
-          last.slot && guessedHeal(last.slot, start.sets)) {
-        const { slot, stat } = defence;
-        const key = 'onModify' + validator.dex.stats.shortNames[stat];
-        const bare = replace(start.sets, last.slot, { item: '' });
-        for (const item of validator.dex.items.all()) {
-          if (!item[key] || !canHold(validator, bare[slot.s][slot.i], item)) continue;
-          const again = withEquipment(withEquipment(start, [last.slot], { item: '' }), [slot], { item: item.name });
-          const { other, changed, sets } = await fitEquipment(model, { ...start, sets: bare }, again, { health: false });
-          const evs = invest(sets[slot.s][slot.i].evs, stat, training.cap, training.budget, undefined, 'hp');
-          const bulky = replace(sets, slot, { evs });
-          const cover = { lines: coveredHistory(other.lines, last.who), jointRolls: true };
-          for (const patch of [{}, ...nearbyHp(formatid, bulky[slot.s][slot.i], training, 10)]) {
-            const trial = await testFit(model, cover, { ...start, sets: changed }, replace(bulky, slot, patch));
-            if (trial && reach(trial) && !readable(trial)) return true;
-            if (done()) return true;
-          }
-          if (further()) return true;
-        }
-      }
-    };
     const solveHistory = async (model, read, start, reach) => {
       if (!start.built.pins) return;
       if (moreDonors) read = await readThrough(start, through) || read;
       const history = linkedHistory(read, moreDonors, diff);
       if (!history) return;
+      const { end, lines, partner } = history, { slot } = end, holder = partner?.slot;
+      // The first drain can fit with a healing item only because
+      // an earlier hit took too much. Try an item on the defence
+      // Showdown read there, then fit both histories as usual.
+      const last = end.cover || end.shared?.hit;
+      const earlier = start === best && !moreDonors && last && guessedHeal(slot, start.sets) &&
+        holder !== slot && holder?.items?.length && !holder.pinned &&
+        lines.find(l => l.hit && l.hit.source !== last.source && l.hit.reads[1]?.slot === holder);
+      if (earlier) {
+        const key = 'onModify' + validator.dex.stats.shortNames[earlier.hit.reads[1].stat];
+        const bare = replace(start.sets, slot, { item: '' });
+        for (const item of validator.dex.items.all()) {
+          if (!item[key] || !canHold(validator, bare[holder.s][holder.i], item)) continue;
+          const patch = { item: item.name };
+          const again = withEquipment(withEquipment(start, [slot], { item: '' }), [holder], patch);
+          const other = await readHits(again, slots, turns, channel, difference(start));
+          const sets = replace(bare, holder, patch);
+          if (await solveHistory(model, other, { ...start, sets }, reach) || done()) return true;
+        }
+      }
       const choices = historyChoices(model, read, start, history, {
         training, formatid, bodyIn, fixed: slot => options.sets[slot.s][slot.i].nature, free: slot => unread(slot, diff),
       });
@@ -7323,7 +7313,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       });
       // A healing item may have fitted an earlier drain only because
       // both maxima were wrong. Refit the entire chain without it.
-      const { end, lines } = history, { slot } = end;
       if (advanced || done() || moreDonors || !end.step || !guessedHeal(slot, start.sets) ||
           !lines.some(line => line.slot === slot && line.ofRest && line.kind === '-heal')) return advanced;
       // Changing both maxima can also require different damage stats.
@@ -7382,8 +7371,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (trial === best && !retriedRolls && Number.isFinite(trial.score[2])) {
               const first = await hitsOf(trial, difference(trial));
               retriedRolls = true;
-              if (await tryCoverItem(model, first, trial, reach) || await trySpeedAbility(model, first, trial) ||
-                  await solveHistory(model, first, trial, reach) || done()) return top;
+              if (await trySpeedAbility(model, first, trial) || await solveHistory(model, first, trial, reach) || done()) return top;
             }
             const rolled = await otherRolls(trial, reach), { d, read } = rolled;
             trial = rolled.trial;
