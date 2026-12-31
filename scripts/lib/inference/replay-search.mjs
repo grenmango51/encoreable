@@ -5384,11 +5384,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // The items Showdown asked about by their names (Heavy-Duty Boots) for the last thing that
     // happened to this Pokemon.
+    const namedItems = (set, events) => [...events || []].filter(event => /^#item:\w/.test(event))
+      .map(event => validator.dex.items.get(event.slice(6))).filter(item => item.exists && canHold(validator, set, item))
+      .map(item => item.name);
     const askedByName = async (trial, slot) => {
       const { equipment } = await inspectStats(trial), set = trial.sets[slot.s][slot.i];
       const [, events] = [...equipment.get(`${slot.side}:${slot.i}`) || []].reduce((a, b) => (b[0] > a[0] ? b : a), [-1, []]);
-      return [...events].filter(event => /^#item:\w/.test(event)).map(event => validator.dex.items.get(event.slice(6)))
-        .filter(item => item.exists && item.name !== set.item && canHold(validator, set, item)).map(item => item.name);
+      return namedItems(set, events).filter(item => item !== set.item);
     };
     // An item one Pokemon needs can bring back what the one it had kept away before: what an
     // item did that another was only guessed to hold (Rocky Helmet). Without that one as well,
@@ -5902,6 +5904,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (direct && diff.turn > 1) {
         const line = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'));
         const user = line && shownBy(line.split('|')[2]), target = shownBy(want[2]);
+        // Ignoring the attacker's boosts can expose an earlier
+        // hazard. Refit with items checked on the way in.
+        if (line && target && !target.pinned) {
+          const set = best.sets[target.s][target.i];
+          for (const ability of target.abilities) {
+            if (ability === set.ability || !validator.dex.abilities.get(ability).onAnyModifyBoost) continue;
+            const boost = `|-boost|${line.split('|')[2]}|`;
+            if (!turns.slice(0, diff.turn + 1).some(t => t.some(l => l.startsWith(boost)))) continue;
+            const items = target.items.length ? namedItems(set, await questionsOf(best, target)) : [];
+            for (const item of new Set([...items, set.item])) {
+              if (await refitChanged(withEquipment(best, [target], { ability, item }), { steps: 6000 }) || done()) return true;
+            }
+          }
+        }
         if (user && target && user !== target && !user.pinned && !target.pinned && target.abilities.length) {
           const { dex } = validator;
           for (const ability of user.abilities) {
@@ -6710,8 +6726,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const asked = [...reads.equipment.get(`${slot.side}:${slot.i}`) || []].sort((a, b) => b[0] - a[0])[0]?.[1];
       const set = best.sets[slot.s][slot.i], held = set.item;
       const items = asked ? slot.items.filter(item => effectMatchesLooked(validator.dex, 'item', item, asked)) : [];
-      const named = [...asked || []].filter(event => event.startsWith('#item:')).map(event => validator.dex.items.get(event.slice(6)))
-        .filter(item => item.exists && canHold(validator, set, item)).map(item => item.name);
+      const named = namedItems(set, asked);
       for (const item of new Set([...named, ...items, ...slot.extraItems(asked && new Map([[0, asked]]))].slice(0, 10))) {
         const trial = item !== held && !done() && await test(replace(best.sets, slot, { item }), best);
         if (!trial) continue;
@@ -7370,9 +7385,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const partOf = (read, slot) => read.hits.filter(hit => hit.at !== undefined &&
       (hit.source === slot || hit.raises?.slot === slot || (hit.computed || hit).target === slot));
     const hitQuestions = new WeakMap();
-    const offerItems = async (gear, start, slot, own) => {
+    const questionsOf = async (start, slot) => {
       if (!hitQuestions.has(start)) hitQuestions.set(start, await itemQuestions(start, difference(start).turn));
-      const asked = hitQuestions.get(start).get(`${slot.side}:${slot.i}`);
+      return hitQuestions.get(start).get(`${slot.side}:${slot.i}`);
+    };
+    const offerItems = async (gear, start, slot, own) => {
+      const asked = await questionsOf(start, slot);
       // One that does nothing can be what a hit asks for as well.
       const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
       offer(gear, slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
