@@ -8951,12 +8951,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       if (heals && await tryEnds()) break experiments;
+      // Try the neighbouring spreads before replaying a list of items
+      // when the simulator found none that moved this hit the right way.
+      const statsFirst = hitItems.size && [...hitItems.values()].every(list => !list.length);
+      if (statsFirst && await tryStats()) break experiments;
       for (let i = 0; i < 16; i++) {
         for (const [slot, list] of extras) {
           if (list[i] && await tryChange(slot, { item: list[i] })) break experiments;
         }
       }
-      if (await tryStats()) break experiments;
+      if (!statsFirst && await tryStats()) break experiments;
       for (const slot of relevant) {
         for (const item of slot.items) {
           for (const spread of slot.guesses.slice(0, 3)) if (await tryChange(slot, { item, ...spread })) break experiments;
