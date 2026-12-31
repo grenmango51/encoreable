@@ -162,11 +162,21 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (this.event?.id === 'TryHeal' && made !== value) raised = { value, made, apply };
         return made;
       };
+      const { runEvent, eachEvent } = b;
+      // The simulator sorts Pokémon themselves for eachEvent. Keep
+      // the order of those whose callbacks both wrote to the log.
+      let each;
+      b.eachEvent = function (event, ...args) {
+        const outer = each;
+        each = { event };
+        try { return eachEvent.call(this, event, ...args); } finally { each = outer; }
+      };
       // Some moves put another number in the place of a stat, the same whatever that one is (Beat Up).
-      const { runEvent } = b;
       b.runEvent = function (event, target, source, effect, value, ...rest) {
+        const at = this.log.length;
         const mine = current && /^Modify(?:Atk|Def|SpA|SpD)$/.test(event) && current, spare = mine && spareMove(effect);
         const got = runEvent.call(this, event, target, source, effect, value, ...rest), own = mine && got !== value && mine.reads[mine.side];
+        if (each?.event === event && this.log.length > at) each.record?.(target, at);
         // A damage handler can scale an already rounded share.
         // Keep its measured factor for the next maximum instead
         // of guessing the fraction from the final whole loss.
@@ -293,6 +303,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return { turn: this.turn, at: this.log.length, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species }) =>
             ({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) };
         };
+        if (each && !each.record && list.length > 1 && speeds.has(list[0])) {
+          let previous;
+          each.record = (mon, at) => {
+            if (!list.includes(mon)) return;
+            const action = { effectHolder: mon, speed: mon.speed };
+            announced.set(action, [at, this.log.length]);
+            const found = previous && pairOf(previous, action);
+            if (found) sorted.push(Object.assign(found, { acts: [previous, action] }));
+            previous = action;
+          };
+        }
         // Two that both have yet to act are put in order again, a tie by another draw: only the last of those shows.
         if (ours && list[0]?.choice) for (const entry of sorted) if (entry.turn === this.turn && entry.acts.every(action => list.includes(action))) entry.redone = true;
         for (let i = 1; ours && i < list.length; i++) {
