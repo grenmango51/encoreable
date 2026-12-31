@@ -4857,21 +4857,33 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const explain = async (base = best, held = [], depth = 0) => {
       const d = difference(base), { dex } = validator;
       if (d.index < 0 || base.built.report.complete || Number.isFinite(base.score[2]) || done()) return false;
-      const [, kind, who] = d.expected.split('|'), due = /^(?:move|switch|cant)$/.test(kind) ? shownBy(who) : undefined;
-      let found = [];
+      // How many times as slow and as fast it can be with other points in Speed or another nature.
+      const spans = new Map(), reach = pid => {
+        const slot = slots.find(x => `${x.side}:${x.i}` === pid);
+        if (!slot || slot.pinned) return [1, 1];
+        if (!spans.has(pid)) {
+          const set = base.sets[slot.s][slot.i], model = new Battle({ formatid });
+          const speed = patch => model.statModify(dex.species.get(set.species).baseStats, { ...set, ivs: { spe: training.ivCap, ...set.ivs }, ...patch }, 'spe');
+          try { spans.set(pid, extremes(slot, set, 'spe', dex, options.sets[slot.s][slot.i].nature, training).map(patch => speed(patch) / speed({}))); } finally { model.destroy(); }
+        }
+        return spans.get(pid);
+      };
+      let found = [], all = [];
       for (const first of [d.turn, begunAt(d)]) {
         if (found.length || first === undefined) break;
-        const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted, who => { const x = shownBy(who); return x && `${x.side}:${x.i}`; });
+        const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted);
         if (again?.start.at !== wanted.length - visible[d.turn].length + d.index) continue;
-        const answer = explaining(again, asked => freeInputs(base, d, again, asked, held, first < d.turn), { next: due });
-        found = answer.found;
+        const answer = explaining(again, asked => freeInputs(base, d, again, asked, held, first < d.turn), { reach });
+        ({ found, all = [] } = answer);
         work.probes += answer.plays;
         count('turns asked again', answer.plays);
       }
-      const made = [];
-      for (const { changes } of found.slice(0, depth ? 3 : 6)) {
+      const made = [], tried = found.slice(0, depth ? 3 : 6), seen = new Set(tried);
+      for (const { changes, ordered = 0 } of tried) {
+        if (changes.every(x => x.side === undefined || x.field === 'aim')) continue;
         let sets = base.sets, keep;
         for (const { side, i, field, value: other, choice } of changes) {
+          if (side === undefined) continue;
           const slot = slots.find(x => x.side === side && x.i === i), { moves, boxes } = sets[slot.s][i];
           // Of its guesses only the one chosen stays, or the next trial could choose another again.
           const value = choice && other === undefined && boxes?.standIns?.length ? moves.filter(m => m === choice || !boxes.standIns.includes(m)) : other;
@@ -4882,9 +4894,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
         if (further()) return true;
-        made.push({ trial, keep, moved: changes.map(({ side, i, field }) => `${side}:${i}:${field}`) });
+        made.push({ trial, keep, ordered, moved: changes.filter(x => x.side).map(({ side, i, field }) => `${side}:${i}:${field}`) });
+        // It can have had a part in an earlier turn. Of the others that would do here, take
+        // those that play that turn as well as what they replace.
+        const { turn } = trial.score[0] < d.turn ? difference(trial) : d;
+        if (turn === d.turn || seen.size >= 9 || !changes.some(x => x.field === 'item' || x.field === 'ability')) continue;
+        const key = list => list.map(x => `${x.side}${x.i}${x.field}`).join(), then = await turnsAgain(base, turn, turn, channel, visible[turn]);
+        if (!then) continue;
+        const others = all.filter(x => !seen.has(x) && key(x.changes) === key(changes)).slice(0, 150).map(x => ({ ...x, then: then.play(x.changes) }))
+          .filter(x => x.then?.at >= visible[turn].length).sort((a, b) => b.then.hp - a.then.hp).slice(0, 2);
+        work.probes += all.length;
+        for (const other of others) { seen.add(other); tried.push(other); }
       }
-      for (const { trial, keep, moved } of made.sort((a, b) => (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) {
+      for (const { trial, keep, moved } of made.sort((a, b) => b.ordered - a.ordered || (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) {
         const step = readable(trial) ? { trial } : await placed({ trial, moved }) || actorsOf(difference(trial)).length && { trial };
         const mended = step && !further() ? await solveHits(step.trial, undefined, keep) : trial;
         // Those hits can have needed what gave way.
