@@ -2810,7 +2810,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   const common = ORDERS.slice(1);
   const commonFirst = options.known.some(Boolean) && options.observed.some(l => typeof l === 'string' && l.startsWith('|poke|')) ||
     start.training.evs && Dex.formats.get(options.formatid).gameType === 'doubles';
-  const orders = options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS;
+  const orders = ['held', ...options.maxTrials != null ? ['guided'] : commonFirst ? common : ORDERS];
   let scale = options.budgetScale ?? 1;
   // The first dice of this start.
   let firstSeed = options.sampleSeed ?? 1;
@@ -2818,7 +2818,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   let searchedOnce = false;
   const advance = async function* (orders, openingTrials = 0, restart = null) {
     for (const order of orders) {
-      if (best && (options.maxTrials != null || Date.now() >= (options.deadline ?? Infinity))) break;
+      if (best && (options.maxTrials != null && order !== 'guided' || Date.now() >= (options.deadline ?? Infinity))) break;
       if (best) {
         const starts = { guided: 'the sets it stopped at', repair: 'paired changes to the longest matching replay',
           chain: 'edits that follow each other through the earlier hits' };
@@ -2904,7 +2904,9 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
 async function searchOrder(options, { teams, slots, training, valid, misses, shares, maxed, turns, visible, difference, retries, trialPlan }, order, resume, propose) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
-  const guided = order === 'guided';
+  const guided = order === 'guided', holding = order === 'held';
+  // A held trial takes HP and the order by Speed from the replay (`hold.mjs`). It never is the answer.
+  let hold = holding;
   const validator = TeamValidator.get(formatid);
   const clause = validator.ruleTable.has('itemclause') && validator.dex.formats.get('itemclause').onValidateTeam;
   const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
@@ -3045,13 +3047,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A full retry can have found that an earlier entrance was a
     // disguise. Keep that reading with the dice while editing the team.
     const forced = retry === 'full' ? options.forced : base?.built.forced ?? options.forced;
-    const key = [...forced || [], ...packedTeams].join('\n');
+    const key = [hold, ...forced || [], ...packedTeams].join('\n');
     if (!retry && tried.has(key)) return;
     tried.add(key);
     // Across search orders the same teams can start from different dice
     // or choices. Only reuse a short, unsuccessful trial with the exact
     // same input. It can guide a second edit, never become the witness.
-    const remember = base && !retry && options.maxTrials == null;
+    const remember = base && !retry && options.maxTrials == null && !hold;
     if (remember) {
       base.pinsKey ??= JSON.stringify([sampleSeed, base.built.pins]);
       const old = misses.get(key);
@@ -3074,11 +3076,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // readings by rebuild count, so leave those alone.
     const short = retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity &&
       (retry ? retries.failed : retries.edits);
-    const input = short && JSON.stringify([packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
+    const input = short && JSON.stringify([hold, packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
     const previous = direct ?? (short && short.get(input));
     const check = short && previous && globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES;
     const built = previous && !check ? previous : await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced,
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced, hold,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
         maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
@@ -3100,7 +3102,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       snapshotHint,
     });
     if (built !== previous && built.pins) built.pins = { ...built.pins, layouts: built.layouts };
-    if (!direct) cache?.set(base, built);
+    built.held = hold;
+    if (!direct && !hold) cache?.set(base, built);
     if (previous) {
       if (check) verifyTrial(previous, built, 'repeated trial');
       if (short) count(retry ? 'repeated retries reused' : 'repeated edits reused');
@@ -3261,6 +3264,31 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   // Whether what stopped a trial says which way its stats have to go.
   const readable = trial => Number.isFinite(trial.score[2]) || !trial.built.report.complete &&
     (Boolean(missedHit(trial, difference(trial), turns, slots)) || weighsHP(validator.dex, difference(trial), turns));
+  // Every hit and order up to where a held trial got, fitted together. What it settled by then
+  // says what is behind each of them, so the first trial that is not held starts from here.
+  const spreadsOf = async trial => {
+    const model = new Battle({ formatid }), counts = new Map();
+    const unshown = slot => counts.get(slot) || counts.set(slot, unshownBy(formatid, trial.sets[slot.s][slot.i], shares, slot, turns)).get(slot);
+    hold = false;
+    try {
+      const end = trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial);
+      const read = await readHits(trial, slots, turns, channel, end, halves);
+      const amiss = ({ unfit, unpaced }) => unfit + unpaced;
+      let patches;
+      // The least change first, then with other maxima, then spreads from anywhere.
+      for (const [health, near, seed] of [[false, true, 1], [true, true, 1], [true, false, 1], [true, false, 98], [true, false, 195]]) {
+        const other = fitHits(model, read.hits, trial.sets, { training, health, near, seed, unshown, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+          ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
+        if (!patches || amiss(other) < amiss(patches)) patches = other;
+        if (!amiss(patches)) break;
+      }
+      const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
+      count('held trials solved');
+      const { pins, dice } = trial.built, rolls = pins && rollsFor(model, read, dice, sets, trial.sets, training);
+      const from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
+      return await test(sets, from, 'speeds') || test(trial.sets, trial, 'speeds');
+    } finally { model.destroy(); }
+  };
   search: while (!best.built.report.complete && !done()) {
     // Other dice took the same teams further. What was tried from the earlier line
     // says nothing about this one.
@@ -4907,37 +4935,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const explain = async (base = best, held = [], depth = 0) => {
       const d = difference(base), { dex } = validator;
       if (d.index < 0 || base.built.report.complete || Number.isFinite(base.score[2]) || done()) return false;
-      // How many times as slow and as fast it can be with other points in Speed or another nature.
-      const spans = new Map(), reach = pid => {
-        const slot = slots.find(x => `${x.side}:${x.i}` === pid);
-        if (!slot || slot.pinned) return [1, 1];
-        if (!spans.has(pid)) {
-          const set = base.sets[slot.s][slot.i], model = new Battle({ formatid });
-          const speed = patch => model.statModify(dex.species.get(set.species).baseStats, { ...set, ivs: { spe: training.ivCap, ...set.ivs }, ...patch }, 'spe');
-          try { spans.set(pid, extremes(slot, set, 'spe', dex, options.sets[slot.s][slot.i].nature, training).map(patch => speed(patch) / speed({}))); } finally { model.destroy(); }
-        }
-        return spans.get(pid);
-      };
       let found = [], all = [];
       for (const first of new Set([d.turn, begunAt(d), enteredAt(d)])) {
         if (found.length || first === undefined) continue;
-        const wanted = visible.slice(first, d.turn + 1).flat(), again = await turnsAgain(base, first, d.turn, channel, wanted, visible[d.turn + 1]);
-        if (again?.start.at !== wanted.length - visible[d.turn].length + d.index) continue;
-        const answer = explaining(again, asked => freeInputs(base, d, again, asked, held, first < d.turn), { reach });
+        const again = await turnsAgain(base, visible, first, d.turn, channel);
+        if (again?.start.at !== visible.slice(first, d.turn).flat().length + d.index) continue;
+        const answer = explaining(again, asked => freeInputs(base, d, again, asked, held, first < d.turn));
         ({ found, all = [] } = answer);
         work.probes += answer.plays;
         count('turns asked again', answer.plays);
       }
       const made = [], tried = found.slice(0, depth ? 3 : 6), seen = new Set(tried);
       // What a change undoes before this line is mended from there.
-      const follow = async ({ trial, keep, moved }) => {
-        const step = readable(trial) ? { trial } : await placed({ trial, moved }) || actorsOf(difference(trial)).length && { trial };
-        if (!step && !further() && await tryOrder(trial, false)) return true;
-        const mended = step && !further() ? await solveHits(step.trial, undefined, keep) : trial;
-        // Those hits can have needed what gave way.
-        if (!further() && !depth && readable(mended)) await solveHolding(mended, undefined, moved);
-        return further() || depth < 2 && await explain(mended, [...held, ...moved], depth + 1);
-      };
+      const follow = async ({ trial, moved }) => depth < 2 && await explain(trial, [...held, ...moved], depth + 1);
       for (const { changes, ordered = 0 } of tried) {
         if (changes.every(x => x.side === undefined || x.field === 'aim')) continue;
         let sets = base.sets, keep;
@@ -4966,10 +4976,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // those that play that turn as well as what they replace.
         const { turn } = trial.score[0] < d.turn ? difference(trial) : d;
         if (turn === d.turn || seen.size >= 9 || !changes.some(x => x.field === 'item' || x.field === 'ability')) continue;
-        const key = list => list.map(x => `${x.side}${x.i}${x.field}`).join(), then = await turnsAgain(base, turn, turn, channel, visible[turn]);
+        const key = list => list.map(x => `${x.side}${x.i}${x.field}`).join(), then = await turnsAgain(base, visible, turn, turn, channel);
         if (!then) continue;
         const others = all.filter(x => !seen.has(x) && key(x.changes) === key(changes)).slice(0, 150).map(x => ({ ...x, then: then.play(x.changes) }))
-          .filter(x => x.then?.at >= visible[turn].length).sort((a, b) => b.then.hp - a.then.hp || a.then.off - b.then.off).slice(0, 2);
+          .filter(x => x.then?.at >= visible[turn].length).sort((a, b) => a.then.off - b.then.off).slice(0, 2);
         work.probes += all.length;
         for (const other of others) { seen.add(other); tried.push(other); }
       }
@@ -8386,6 +8396,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
     };
     experiments: {
+      if (holding) { await explain(); break experiments; }
       // A returning Pokémon can have needed its item to keep the
       // ability Showdown checked when it left several turns ago.
       const returning = ['switch', 'drag'].includes(want[1]) && want[1] === got[1] && want[2] === got[2] &&
@@ -8537,7 +8548,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (shown === identName(got[off]) && await tryChange(slot, { name: identName(want[off]) })) break experiments;
         }
       }
-      if (await explain()) break experiments;
       if (await tryFailedMove() || await tryBench() || await tryUntold() || await tryIdle() || await tryBlocked() || await trySame() || !readable(best) && await tryTurned() || await trySealed() || await tryAttacks() || await tryBystanders() || await tryForeseen() || await tryTaste()) break experiments;
       // An earlier refusal can fit by Speed alone. A later one that
       // announces its move can need the original Speed back and a
@@ -9316,6 +9326,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     if (next === best) break;
     best = next;
   }
+  if (best.built.held) best = await spreadsOf(best);
   const unknownSpreads = sets => sets.map((team, s) => team.map((set, i) => withBoxes(set, {
     nature: options.sets[s][i].nature, evs: options.sets[s][i].evs,
   })));

@@ -14,6 +14,7 @@ import { createRequire } from 'module';
 import { battleLines } from '../protocol.mjs';
 import { SOFT_PRETURN, sameButHp } from '../reconstruct.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
+import { holdAgain, holdTo } from '../hold.mjs';
 import { installClosedLookups, rosterIndexOf } from './equipment.mjs';
 
 const { Battle, BattleStream, Dex } = createRequire(import.meta.url)('pokemon-showdown');
@@ -57,11 +58,6 @@ const swapped = (battle, mon, field, value) => {
     const slots = baseMoveSlots.map(slot => mon.baseMoveSlots.find(old => old.id === slot.id) || slot);
     if (!mon.transformed) mon.moveSlots = slots.slice();
     mon.baseMoveSlots = slots;
-  } else if (field === 'pace') {
-    // Ahead of everyone or behind them, among those of its priority, or this many times as fast.
-    const { getActionSpeed } = mon;
-    mon.getActionSpeed = () => (value === 'first' ? 1e5 : value === 'last' ? -1 : Math.round(getActionSpeed.call(mon) * value));
-    mon.updateSpeed();
   } else {
     mon.set = { ...mon.set, [field]: value };
     if (field === 'happiness') mon.happiness = value;
@@ -89,10 +85,11 @@ const DIVERGED = Symbol('diverged');
 /**
  * The turns `first` to `last` of a trial, ready to be played again, or null where they cannot be.
  * `asked` holds what Showdown read of each Pokemon's hidden set up to the line `at` where they part
- * from the lines `wanted`: `{ pid, event, step }`, the step being the action during which it did.
+ * from the replay's: `{ pid, event, step }`, the step being the action during which it did.
  * The lines `after` them show moves that have to be open to their users then.
  */
-export async function turnsAgain(trial, first, last, channel, wanted, after = []) {
+export async function turnsAgain(trial, turns, first, last, channel) {
+  const wanted = turns.slice(first, last + 1).flat(), after = turns[last + 1] || [];
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const told = (log, from) => battleLines(extractChannelMessages(log.slice(from).join('\n'), [channel])[channel])
@@ -101,7 +98,7 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
   const rosterOf = battle => new Map(battle.sides.flatMap(side => side.pokemon.map(mon => [mon, `${side.id}:${rosterIndexOf(mon)}`])));
   // Whom a name in the lines stands for.
   const names = new Map(), whose = ident => names.get(ident?.replace(/^(p[12])[a-d]?: /, '$1: '));
-  let from = 0, quiet = false, parted = false;
+  let from = 0, quiet = false, parted = false, held = !trial.built.held;
   const start = { at: 0, line: undefined };
   // The state before each action, so that a change can start where it first matters.
   const step = battle => {
@@ -126,6 +123,7 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
       await stream.write(command);
       const { battle } = stream;
       if (!battle?.p2?.team) continue;
+      if (!held) { held = true; holdAgain(battle, turns, channel); }
       if (steps.length) watch(battle);
       if (steps.length && (parted || battle.turn > last || battle.ended)) break;
       if (steps.length || battle.turn !== first || first === 0 && battle.requestState !== 'teampreview') continue;
@@ -158,16 +156,14 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
   /**
    * How far the lines go with these changes, each `{ side, i, field, value }`, from this step on. One
    * of its moves can come with the `choice` its user then made. Of the dice that only a change
-   * throws, `other` says by number which come out another way than they likely would, and which way. The one named
-   * by the field `next` acts next where the lines parted, whatever its Speed or its move. The one
-   * named by `due` does where Speeds alone can bring that about: `reach` says for each how many
-   * times as slow and as fast it can be.
+   * throws, `other` says by number which come out another way than they likely would, and which way.
+   * The one named by the field `next` acts next where the lines parted, whatever its move.
    */
   const open = [...Map.groupBy(after.slice(0, after.findIndex(line => /^\|(?:switch|drag|cant)\|/.test(line)) >>> 0).filter(line => line.startsWith('|move|') && !line.includes('[from]')), line => line.split('|')[2])]
     .map(([ident, [line]]) => [whose(ident), Dex.toID(line.split('|')[3])]);
   const acted = new Set(wanted.slice(wanted.findLastIndex((line, k) => k < start.at && line.startsWith('|turn|')) + 1, start.at)
     .filter(line => /^\|(?:move|cant)\|/.test(line)).map(line => whose(line.split('|')[2])));
-  const play = (changes, at = 0, other = {}, ask, paced = false) => {
+  const play = (changes, at = 0, other = {}, ask) => {
     const { state, used, places, commands: done } = steps[at];
     const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
       pokemon: side.pokemon.map(mon => ({ ...mon, set: { ...mon.set, moves: mon.set.moves.slice() } })) })) });
@@ -182,45 +178,15 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
     // Its place in the party changes with every switch.
     const party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, places[k]]));
     let begun = false;
-    // The HP goes where the replay has it, whatever the spreads give so far. How far off they
-    // are says which of two changes fits the hits better.
-    const amiss = { hp: Infinity, off: 0 };
-    for (const mon of party.keys()) for (const [way, kind] of [['damage', '-damage'], ['heal', '-heal']]) {
-      const change = mon[way];
-      mon[way] = function (amount, ...rest) {
-        const { at: k, line } = so(), [, what, whom, shown] = line === undefined && wanted[k]?.split('|') || [];
-        if (what !== kind || whom !== `${this}` || !(amount > 0)) return change.call(this, amount, ...rest);
-        const left = shareLeft(shown), sign = way === 'heal' ? 1 : -1, gives = Math.min(Math.max(this.hp + sign * Math.trunc(amount), 0), this.maxhp) / this.maxhp;
-        const hp = left && Math.min(Math.max(Math.round(left * this.maxhp), 1), this.maxhp);
-        if (Math.abs(gives - left) > 0.01) Object.assign(amiss, { hp: Math.min(amiss.hp, k), off: amiss.off + Math.abs(gives - left) });
-        if (sign * (hp - this.hp) <= 0) this.hp = hp - sign;
-        return change.call(this, sign * (hp - this.hp), ...rest);
-      };
-    }
+    // Neither HP nor the order of two that only Speed tells apart says anything against a change:
+    // the spreads that go with it are still to come. How far the hits are off says which of two
+    // items fits them better.
+    let off = 0;
+    holdTo(battle, () => ({ want: wanted, got: told(battle.log, from) }), channel, by => { off += by; });
     if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
-    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), ...amiss, odd, barred: battle.turn > last && barred(party) });
+    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, barred: battle.turn > last && barred(party) });
     const barred = party => open.some(([pid, move]) => [...party].find(([, id]) => id === pid)?.[0].moveSlots.some(slot => slot.id === move && slot.disabled));
-    const ahead = changes.find(x => x.field === 'next'), due = changes.find(x => x.field === 'due');
-    // Speeds that give the order shown, as far as Speed decides it and those can have them.
-    if (due) {
-      const { queue } = battle, { sort } = queue;
-      queue.sort = function () {
-        const acts = this.list.filter(x => x.choice === 'move'), mine = acts.find(x => party.get(x.pokemon) === `${due.side}:${due.i}`);
-        if (mine && battle.turn === last) {
-          const level = acts.filter(x => x !== mine && x.priority === mine.priority && (x.fractionalPriority || 0) === (mine.fractionalPriority || 0));
-          const [before, after] = [true, false].map(done => level.filter(x => acted.has(party.get(x.pokemon)) === done));
-          const span = x => due.reach(party.get(x.pokemon)).map(times => x.speed * times).sort((a, b) => a - b);
-          const least = Math.max(span(mine)[0], ...after.map(x => span(x)[0])), most = Math.min(span(mine)[1], ...before.map(x => span(x)[1]));
-          if (least <= most) {
-            const at = Math.min(Math.max(mine.speed, least), most);
-            for (const x of before) x.speed = Math.max(x.speed, at) + 0.5;
-            for (const x of after) x.speed = Math.min(x.speed, at) - 0.5;
-            mine.speed = at;
-          }
-        }
-        return sort.call(this);
-      };
-    }
+    const ahead = changes.find(x => x.field === 'next');
     battle.runAction = function (action) {
       const { at, line } = so(), { list } = this.queue;
       if (line !== undefined) throw DIVERGED;
@@ -235,11 +201,9 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
       const chosen = new Map(), aimed = new Map();
       for (const { side, i, field, value, choice, nth, to } of changes) {
         if (field === 'die') left.get(value)[nth - (used.get(value) || 0)] = to;
-        if (side === undefined || field === 'next' || field === 'due') continue;
-        const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`), speed = mon.getActionSpeed();
+        if (side === undefined || field === 'next') continue;
+        const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
         if (value !== undefined && field !== 'aim') swapped(battle, mon, field, value);
-        // Its Speed can still be what it was, with other points or another nature.
-        if (paced && field !== 'pace' && mon.getActionSpeed() !== speed) swapped(battle, mon, 'pace', speed / mon.getActionSpeed());
         if (choice) chosen.set(`${side}:${mon.position}`, battle.toID(choice));
         if (field === 'aim') aimed.set(`${side}:${mon.position}`, value);
       }
@@ -281,7 +245,7 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
 function distinct(found) {
   const alike = new Map();
   return found.sort((a, b) => Number(a.barred || false) - Number(b.barred || false) || (b.ordered || 0) - (a.ordered || 0) || b.at - a.at ||
-    b.hp - a.hp || a.off - b.off || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
+    a.off - b.off || a.changes.length - b.changes.length || a.odd.length - b.odd.length).filter(({ changes }) => {
     const key = changes.map(c => `${c.side}${c.i}${c.field}`).join(), item = changes.find(c => c.field === 'item'), times = alike.get(key) || 0;
     alike.set(key, item && !item.value ? 9 : times + 1);
     return times < (item ? 2 : 3) || item && !item.value;
@@ -302,9 +266,9 @@ const who = x => `${x.side}:${x.i}`, same = (a, b) => a.length === b.length && a
  *  - two that each do the same hide one another, and what a die did can have been prevented
  *    whichever way it came out: take away both.
  */
-export function explaining(again, inputs, { reach, most = 400, share = 200, deep = 3, wide = 6 } = {}) {
+export function explaining(again, inputs, { most = 400, share = 200, deep = 3, wide = 6 } = {}) {
   const { start, wanted } = again, line = wanted[start.at], acts = /^\|(?:move|switch|cant)\|/.test(line) && again.whose(line.split('|')[2]);
-  const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) }, due = { ...actor, field: 'due', reach };
+  const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) };
   const found = [], near = [], met = new Set([start.line]), refused = new Map(), silent = new Map();
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1];
@@ -314,16 +278,11 @@ export function explaining(again, inputs, { reach, most = 400, share = 200, deep
   const attempt = (changes, step, reads = [], known) => {
     const choosers = changes.filter(x => x.choice).map(({ side, i }) => `${side}: ${again.now(side, i).set.name}`);
     const worth = key => { const [effect, by] = key.split('|').reverse(); return effect && line === `|cant|${line.split('|')[2]}|${effect}` ? 2 : choosers.includes(by) ? -1 : Number(by !== ''); };
-    const play = (other, paced) => { plays++; reads.length = 0; return again.play([...first, ...changes], step, other, (pid, event) => reads.push({ pid, event, step }), paced); };
+    const play = other => { plays++; reads.length = 0; return again.play([...first, ...changes], step, other, (pid, event) => reads.push({ pid, event, step })); };
     let best = null;
     const ways = [known || {}];
     for (let k = 0; k < ways.length && plays < limit; k++) {
-      let to = play(ways[k]);
-      // What it gave its holder besides was right: how fast it was.
-      if (to?.at >= 0 && to.at < start.at && changes.some(x => x.field === 'item' || x.field === 'ability')) {
-        const kept = play(ways[k], true);
-        if (kept?.at > to.at) to = kept;
-      }
+      const to = play(ways[k]);
       if (!to) break;
       if (!best || to.at > best.at) best = { ...to, changes, other: ways[k] };
       if (best.at > start.at) break;
@@ -362,12 +321,11 @@ export function explaining(again, inputs, { reach, most = 400, share = 200, deep
   };
   const together = (a, b) => (clash(a.changes, b.changes) ? undefined : ask([...a.changes, ...b.changes], Math.min(a.step, b.step)));
   const ordering = () => inputs(again.asked.filter(({ event }) => /Priority|ModifySpe/.test(event))).filter(x => !x.late);
-  // Where only the order is wrong, no line needs a reason. Then either Speeds alone can give it, or
-  // somebody chose another move than the trial has it choose, or acts sooner or later with it.
+  // Where only the order is wrong, no line needs a reason: somebody chose another move than the
+  // trial has it choose, or acts sooner or later with it.
   const ahead = actor && attempt([], again.steps - 1);
   if (ahead?.at > start.at) {
-    first = [due];
-    if (attempt([], 0, [], ahead.other)?.at > start.at) return { plays, found, all: found };
+    first = [];
     for (const { changes } of ordering()) ask(changes, 0);
     return { plays, found: distinct(found), all: found };
   }
@@ -418,12 +376,11 @@ export function explaining(again, inputs, { reach, most = 400, share = 200, deep
     pair();
   }
   limit = Infinity;
-  // The order has to come out with it as well: as it is, or with other Speeds, or else with
-  // another choice of somebody.
+  // The order has to come out with it as well: as it is, or else with another choice of somebody.
   const all = found.length ? found : near.slice(0, 2);
   if (!actor) return { plays, found: distinct(all), all };
-  const ordered = (changes, other) => [[], [due]].findIndex(way => { first = way; plays++; return again.play([...way, ...changes], 0, other)?.at > start.at; }) + 1;
-  for (const cause of found.slice(0, 40)) cause.ordered = [0, 2, 1][ordered(cause.changes, cause.other)];
+  const ordered = (changes, other) => { plays++; return again.play(changes, 0, other)?.at > start.at; };
+  for (const cause of found.slice(0, 40)) cause.ordered = Number(ordered(cause.changes, cause.other));
   const causes = distinct(all), [top] = causes;
   if (top && !top.ordered && found.length) for (const { changes } of ordering()) {
     if (clash(changes, top.changes) || !ordered([...top.changes, ...changes], top.other)) continue;

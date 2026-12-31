@@ -6,20 +6,46 @@
  * the replay under this does so for something no spread mends: an item, an ability, a move, a
  * choice or a die. This only asks what to look for. No battle played so is ever an answer.
  */
+import { createRequire } from 'module';
+import { battleLines } from './protocol.mjs';
+
+const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
+
 const ACT = /^\|(?:move|cant|switch)\|/;
+const SOFT = /^\|(?:tier|rated|rule|showteam|teampreview)\b/;
 const ACTIONS = /^(?:move|switch|instaswitch|megaEvo.?|terastallize|runDynamax|runSwitch)$/;
 const holderOf = x => [x, x.pokemon, x.effectHolder].find(mon => mon?.getActionSpeed);
 const alike = (a, b) => (a.order || 0) === (b.order || 0) && (a.priority || 0) === (b.priority || 0);
 
-/** `sofar()` gives the lines the replay has on this turn and those of the battle, `sees` the side whose own HP is shown exactly. */
-export function holdTo(battle, sofar, sees) {
+/**
+ * Holds a battle that was played so while it is played again. `turns` has the replay's lines by
+ * turn. Gives how much each hit takes and each heal gives by itself, by where the log stood.
+ */
+export function holdAgain(battle, turns, channel) {
+  return holdTo(battle, () => {
+    const from = battle.log.findLastIndex(line => line.startsWith('|turn|')) + 1;
+    const got = battleLines(extractChannelMessages(battle.log.slice(from).join('\n'), [channel])[channel]);
+    return { want: turns[battle.turn] || [], got: battle.turn ? got : got.filter(line => !SOFT.test(line)) };
+  }, channel);
+}
+
+/**
+ * `sofar()` gives the lines the replay has on this turn and those of the battle. How far the HP
+ * that a hit or a heal would have left is from what the replay shows goes to `off`, as a share.
+ */
+export function holdTo(battle, sofar, channel, off) {
+  const naturals = new Map();
+  let raised;
+  const sees = channel < 0 ? 'all' : `p${channel}`;
   let length = -1, last;
   // The lines still to come, or none once the two have parted.
   const ahead = () => {
     if (length === battle.log.length) return last;
     length = battle.log.length;
     const { want, got } = sofar();
-    return last = got.length <= want.length && got.every((line, i) => line === want[i]) ? want.slice(got.length) : [];
+    // Showdown still adds to the line of the last move: whom it reached, or that it failed.
+    const open = got.findLastIndex(line => line.startsWith('|move|')), bare = line => line.split('|', 4).join('|');
+    return last = got.length <= want.length && got.every((line, i) => line === want[i] || i === open && bare(line) === bare(want[i])) ? want.slice(got.length) : [];
   };
   const hpOf = (line) => line?.split('|').find(x => /^\d+(?:\/\d+)?[a-z]?(?: |$)/.test(x))?.split(' ')[0];
   const shown = (mon, hp) => {
@@ -34,30 +60,59 @@ export function holdTo(battle, sofar, sees) {
     if (text === '0') return 0;
     const [hp, most = 100] = text.replace(/[a-z]$/, '').split('/').map(Number), middle = hp / most * mon.maxhp;
     const near = Array.from({ length: Math.ceil(mon.maxhp / most) * 2 + 3 }, (_, k) => Math.floor(middle - mon.maxhp / most) - 1 + k)
-      .filter(x => x > 0 && x <= mon.maxhp && shown(mon, x) === text);
-    return near.sort((a, b) => Math.abs(a - would) - Math.abs(b - would))[0];
+      .filter(x => x > 0 && x <= mon.maxhp && shown(mon, x) === text).sort((a, b) => Math.abs(a - would) - Math.abs(b - would))[0];
+    if (near) return near;
+    // No HP out of this maximum shows as that, so another maximum has to: show it all the same.
+    const as = Math.min(Math.max(Math.round(middle), 1), mon.maxhp);
+    told.set(mon, { hp: as, text });
+    return as;
   };
+  const told = new Map();
   for (const mon of battle.sides.flatMap(side => side.pokemon)) {
-    const { damage, heal, sethp } = mon;
+    const { damage, heal, sethp, getBestStat, getHealth } = mon;
+    mon.getHealth = () => {
+      const health = getHealth(), { hp, text } = told.get(mon) || {};
+      if (hp !== mon.hp) return health;
+      const [field, own] = sees === 'all' || sees === health.side ? ['secret', health.secret] : ['shared', health.shared];
+      return { ...health, [field]: [text, ...own.split(' ').slice(1)].join(' ') };
+    };
     const next = (kind, within = 1) => ahead().slice(0, within).find(line => line.startsWith(`|${kind}|${mon}|`));
     mon.damage = function (amount, ...rest) {
       const hp = amount > 0 && this.hp ? nearest(this, next('-damage'), Math.max(this.hp - Math.trunc(amount), 0)) : undefined;
       if (hp === undefined) return damage.call(this, amount, ...rest);
+      const own = raised?.at === battle.log.length && raised.mon === this ? raised.value : amount;
+      naturals.set(battle.log.length, -Math.max(Math.trunc(own), 1));
+      off?.(Math.abs(Math.max(this.hp - Math.trunc(own), 0) - hp) / this.maxhp);
       if (hp >= this.hp) this.hp = hp + 1;
       return damage.call(this, this.hp - hp, ...rest);
     };
     mon.heal = function (amount, ...rest) {
       const hp = amount > 0 && this.hp && this.hp < this.maxhp ? nearest(this, next('-heal'), Math.min(this.hp + Math.trunc(amount), this.maxhp)) : undefined;
       if (hp === undefined) return heal.call(this, amount, ...rest);
+      naturals.set(battle.log.length, Math.trunc(amount));
+      off?.(Math.abs(Math.min(this.hp + Math.trunc(amount), this.maxhp) - hp) / this.maxhp);
       if (hp <= this.hp) this.hp = Math.max(hp - 1, 1);
       return heal.call(this, hp - this.hp, ...rest);
+    };
+    // Which of its stats is the best goes by the spread, and the line about it says so.
+    mon.getBestStat = function (...rest) {
+      const line = ahead().find(line => new RegExp(`^\\|-(?:start|boost)\\|${this.side.id}[a-d]: `).test(line) && line.split('|')[2] === `${this}`);
+      return /(?:protosynthesis|quarkdrive|\|)(atk|def|spa|spd|spe)(?:\||$)/.exec(line)?.[1] || getBestStat.call(this, ...rest);
     };
     mon.sethp = function (to) {
       return sethp.call(this, this.hp && nearest(this, next('-sethp', 2), to) || to);
     };
   }
-  const { runEvent, speedSort, runAction } = battle, { switchIn } = battle.actions;
+  const { runEvent, speedSort } = battle, { switchIn } = battle.actions;
   battle.runEvent = function (event, target, source, effect, value, ...rest) {
+    // Something can keep it up at 1 HP only where a hit is as much as it has left.
+    if (event === 'Damage' && value > 0 && target?.hp) {
+      const lines = ahead(), own = lines.slice(0, 3).findIndex(line => line.startsWith(`|-damage|${target}|`)), hp = own < 0 ? undefined : nearest(target, lines[own], Math.max(target.hp - value, 0));
+      const was = value;
+      if (hp && value >= target.hp && own === 0) value = Math.max(target.hp - hp, 1);
+      else if (own > 0 && hp <= target.maxhp / 50 && value < target.hp && effect?.effectType === 'Move' && lines[0].includes(`|${target}|`)) value = target.hp;
+      raised = value === was ? null : { mon: target, at: this.log.length, value: was };
+    }
     const gives = runEvent.call(this, event, target, source, effect, value, ...rest);
     if (event !== 'SubDamage') return gives;
     // A Substitute shows whether it held.
@@ -84,19 +139,20 @@ export function holdTo(battle, sofar, sees) {
   };
   battle.speedSort = function (list, comparator) {
     speedSort.call(this, list, ...comparator ? [comparator] : []);
-    if (list.length < 2 || list === this.queue.list) return;
-    const lines = ahead(), first = (mon, name) => { const at = name ? lines.findIndex(line => line.includes(`|${mon}`) && line.includes(name)) : -1; return at < 0 ? Infinity : at; };
+    if (list.length < 2) return;
+    const lines = ahead();
+    if (list === this.queue.list) {
+      // A switch is that of the one going out.
+      const acts = lines.filter(line => ACT.test(line) && !line.includes('[from]')).map(line => line.split('|'));
+      place(list, (a, b) => alike(a, b) && ACTIONS.test(a.choice) && ACTIONS.test(b.choice), (x) => {
+        const at = acts.findIndex(([, kind, who]) => (/switch$/.test(x.choice) ? kind === 'switch' && holderOf(x).getSlot() === who.slice(0, 3) : kind !== 'switch' && `${holderOf(x)}` === who));
+        return at < 0 ? Infinity : at;
+      });
+      return;
+    }
+    const first = (mon, name) => { const at = name ? lines.findIndex(line => line.includes(`|${mon}`) && line.includes(name)) : -1; return at < 0 ? Infinity : at; };
     if (comparator) { if (this.effect?.name) place(list, () => true, mon => first(mon, this.effect.name)); }
     else if (list.some(x => x.effectHolder)) place(list, alike, x => first(holderOf(x), x.effect.name));
   };
-  battle.runAction = function (action) {
-    const { list } = this.queue, line = ACTIONS.test(action.choice) && ahead().find(line => ACT.test(line) && !line.includes('[from]'));
-    if (!line) return runAction.call(this, action);
-    const [, kind, who] = line.split('|'), goes = x => holderOf(x) && (kind === 'switch' ? /switch$/.test(x.choice) && holderOf(x).getSlot() === who.slice(0, 3) : `${holderOf(x)}` === who);
-    const at = goes(action) ? -1 : list.findIndex(x => alike(x, action) && ACTIONS.test(x.choice) && goes(x));
-    if (at < 0) return runAction.call(this, action);
-    const [now] = list.splice(at, 1);
-    list.unshift(action);
-    return runAction.call(this, now);
-  };
+  return naturals;
 }

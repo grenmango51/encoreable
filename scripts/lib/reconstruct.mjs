@@ -3955,7 +3955,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const announced = steered && lateRolls && battle.activePerHalf === 2 ? new Map() : null;
   if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced });
   if (!from) await stream.write(header.slice(1).join('\n'));
-  if (hold) holdTo(battle, () => { const { wantHard: want, gotHard: got } = compare(at.k, battle.log.slice(at.logAt)); return { want, got }; }, [null, 'p1', 'p2'][channel] ?? (channel < 0 ? 'all' : null));
+  if (hold) holdTo(battle, () => { const { wantHard: want, gotHard: got } = compare(at.k, battle.log.slice(at.logAt)); return { want, got }; }, channel);
 
   const notes = from ? from.notes.slice() : [];
   // The turns where a choice the replay never showed was substituted.

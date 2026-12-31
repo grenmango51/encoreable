@@ -9,6 +9,7 @@ import { createRequire } from 'module';
 import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, ROLLS, heldHit, identName, identSide, opensMoveAct, tagsOf } from '../reconstruct.mjs';
 import { bodyOf, hpAt } from '../replay-teams.mjs';
+import { holdAgain } from '../hold.mjs';
 import { withDice } from '../rng-control.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 import { count } from './census.mjs';
@@ -117,7 +118,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const lethal = new Map(), announced = new WeakMap(), choices = new WeakMap();
-  let hooked = false, portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
+  // What each hit and heal of a held trial would have done, where the replay's HP took its place.
+  let hooked = false, naturals = new Map(), portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, low = 1, printed = new Map();
   try {
     for (const command of trial.built.inputLog) {
       await stream.write(command);
@@ -126,6 +128,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (b.turn > lastTurn) break;
       if (hooked) continue;
       hooked = true;
+      if (trial.built.held) naturals = holdAgain(b, turns, channel);
       printed = printedShares(b.p1.pokemon[0]);
       const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
@@ -497,7 +500,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const who = `${hit.target.side.id} ${hit.target.name}`;
       const line = damage.get(hit.turn)?.find(x => x.at >= hit.at && x.who === who);
       // Something else can have changed what the hit took: a Focus Sash, a cap.
-      if (line && line.now === Math.max(0, hit.hp - hit.amount)) line.hit ??= hit;
+      if (line && (naturals.has(line.at - 1) ? -naturals.get(line.at - 1) === hit.amount : line.now === Math.max(0, hit.hp - hit.amount))) line.hit ??= hit;
       else if (line?.held && hit.amount >= hit.hp) line.hit ??= hit;
       // A share of the HP it had is the same share of any other (Super Fang).
       if (line?.hit === hit && !line.held && hit.asked?.size === 1 && hit.asked.has(hit.target)) line.portion = shareStep(hit.hp, -hit.amount);
@@ -514,7 +517,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const latest = new Map(), byTurn = Map.groupBy(hits, hit => hit.turn);
     let previousHit;
     for (const [i, line] of lines.entries()) {
-      const last = latest.get(line.who), max = line.max || last?.max;
+      const last = latest.get(line.who), max = line.max || last?.max, moved = line.moved = naturals.get(line.at - 1) ?? line.now - last?.now;
       const shown = line.line && shareOf(tokenOf(line.line), printed);
       line.reversed = reversedDrains.has(line.at - 1);
       const heal = healed.get(line.at - 1);
@@ -552,13 +555,13 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const direct = line.kind === '-heal' && !/\[from\]/.test(log[line.at]);
         const portion = portions.get(line.at - 1);
         const exact = fraction ? { share: fraction[0] / fraction[1] } : direct ? portion?.offer : portion;
-        line.stay.steps.push(stepOf(max, clipped ? heal.amount : line.now - last.now, exact, fraction ? cutting('heal') : direct));
+        line.stay.steps.push(stepOf(max, clipped ? heal.amount : moved, exact, fraction ? cutting('heal') : direct));
       }
       line.step = line.stay.steps.length;
-      line.shift = reset ? 0 : last.shift + (line.now - last.now) / max;
+      line.shift = reset ? 0 : last.shift + moved / max;
       line.last = last;
       // A heal that reached the maximum was cut there.
-      line.by = line.healed && line.now === max ? line.healed.amount : line.now - last?.now;
+      line.by = line.healed && line.now === max ? line.healed.amount : moved;
       const cutAt = line.now === max && !line.healed;
       // A drain or a recoil is a share of the hit before it, shown out of the other
       // maximum. Off a knockout it goes by the HP that was left, and off a hit that was
@@ -606,7 +609,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (broken && last && broken.amount >= broken.behind && broken.maker?.initial >= broken.behind) {
         const { initial, max: given } = broken.maker;
         const size = shareStep(given, initial), spent = initial - broken.behind;
-        const by = line.now - last.now, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
+        const by = moved, [part, of] = (line.reversed || by > 0 ? broken.drain : broken.recoil) || [], { raised, amount } = line.healed || {};
         const earlier = hits.filter(h => h.maker === broken.maker && h.at < broken.at);
         const previous = spent && earlier.some(h => h.source === broken.source && h.amount === spent);
         // A fresh Substitute leaves its whole size for the first hit.
@@ -647,16 +650,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // That is no share of its own maximum, but one of whatever maximum the giver can have.
       if (line.gift && !apart) {
         const [mon, slot] = [...owners].find(([mon]) => `${mon.side.id} ${mon.name}` === line.gift.who) || [];
-        const by = stepOf(line.gift.max, line.now - last.now);
+        const by = stepOf(line.gift.max, moved);
         const room = !mon || slot.pinned || slot.max ? 0 : Math.ceil(0.63 * mon.level);
         line.stay.steps[line.step - 1] = () => {
-          if (!room) return line.now - last.now;
+          if (!room) return moved;
           const low = by(Math.max(1, line.gift.max - room)), high = by(line.gift.max + room);
           return line.healed?.reversed ? [-Math.abs(high), -Math.abs(low)] : [low, high];
         };
       }
       const cut = reset || line.gift;
-      line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + (line.now - last.now) / max };
+      line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + moved / max };
       if (shown) {
         line.stay.rows.push({ shown, step: line.step, held: line.held === 'both' && line.now === 1 });
         for (const { stay, shift } of [line, line.own]) {
@@ -828,11 +831,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         } } }) });
     }
     for (const entry of lines) {
-      const { turn, index, last, own, gift, who, now, max, line, healed, kind } = entry;
+      const { turn, index, last, own, gift, who, now, moved, max, line, healed, kind } = entry;
       const was = gift && behind(last.own), is = gift && behind(own);
       // Shown at full HP it can have been any more.
       if (was && is) {
-        const gained = kind === '-heal', dealt = healed?.amount || Math.abs(now - last.now), given = gift.max, full = gained && FULL.test(tokenOf(line));
+        const gained = kind === '-heal', dealt = healed?.amount || Math.abs(moved), given = gift.max, full = gained && FULL.test(tokenOf(line));
         const between = changeRange(gained), takes = between(was, is);
         // Both shares can lie within what the lines show where no whole number of HP does.
         // A delayed gift uses the giver's maximum, even though
@@ -1062,7 +1065,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
-    for (const { who, at, turn, index, now, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed } of lines) {
+    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed } of lines) {
       const slot = holders.get(who);
       if (!slot || !max) continue;
       let chain = open.get(who);
@@ -1074,7 +1077,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       }
       // Compare a recovery with the amount offered before Showdown
       // capped it. A different maximum can leave room for all of it.
-      const by = now - (last?.now ?? now), some = by > 0 && now === max && healed ? healed.amount : Math.abs(by);
+      const by = last ? moved : 0, some = by > 0 && now === max && healed ? healed.amount : Math.abs(by);
       const hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
       chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0,
         ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
