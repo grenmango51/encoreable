@@ -1316,13 +1316,16 @@ async function barredMoves(validator, trial, { s, i, items: free }, turn, moves)
   return names.map((item, k) => ({ item, moves: barred?.[k] || [] }));
 }
 
-// Why no die could have made a move miss in that turn: the abilities and items without
-// which Showdown answers with a lower accuracy, and the sets that brought them. One can
-// have come to its holder in battle (Skill Swap).
+// Which abilities or items raised accuracy or may have stopped
+// the attack before its roll. Trace each back to a possible donor.
 async function sureOf(trial, turn, who) {
   const found = new Map();
   await playedAgain(trial, turn, (b) => {
     const { runEvent } = b, sets = b.sides.flatMap(({ team }, s) => team.map((set, i) => ({ set, s, i })));
+    const remember = (mon, field) => {
+      const own = sets.filter(({ set }) => toID(set[field]) === mon[field]), its = own.filter(({ set }) => set === mon.set);
+      for (const { s, i } of its.length ? its : own) found.set(`${s}:${i}:${field}`, { s, i, field });
+    };
     let asking = false;
     b.runEvent = function (id, target, source, effect, relay, ...rest) {
       if (!asking && b.turn === turn && ['ModifyAccuracy', 'Accuracy'].includes(id) && source?.side &&
@@ -1339,13 +1342,25 @@ async function sureOf(trial, turn, who) {
           mon[field] = '';
           const without = ask();
           mon[field] = had;
-          if (!(without < now)) continue;
-          const own = sets.filter(({ set }) => toID(set[field]) === had), its = own.filter(({ set }) => set === mon.set);
-          for (const { s, i } of its.length ? its : own) found.set(`${s}:${i}:${field}`, { s, i, field });
+          if (without < now) remember(mon, field);
         }
         asking = false;
       }
-      return runEvent.call(this, id, target, source, effect, relay, ...rest);
+      const answer = runEvent.call(this, id, target, source, effect, relay, ...rest);
+      // The guess can stop the move before Showdown even asks about
+      // accuracy. Try freeing that target while changing the attacker.
+      if (id === 'TryHit' && b.turn === turn && source?.side?.id === identSide(who) &&
+          source.name === identName(who) && Array.isArray(answer)) {
+        for (const [j, result] of answer.entries()) {
+          const mon = target?.[j];
+          if (result || !mon?.set) continue;
+          for (const field of ['ability', 'item']) {
+            const handler = field === 'ability' ? mon.getAbility() : mon.getItem();
+            if (handler.onTryHit) remember(mon, field);
+          }
+        }
+      }
+      return answer;
     };
   });
   return [...found.values()];
@@ -6071,6 +6086,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return made;
     };
+    // One that does nothing stands for all that were not seen to do anything.
+    const idleItem = set => validator.dex.items.all().find(item => !item.isChoice && !item.zMove && !item.megaStone &&
+      !item.itemUser && !Object.values(item).some(x => typeof x === 'function') && canHold(validator, set, item));
     // One that missed only in the log can have been given what makes its moves sure to hit.
     const missers = async () => {
       const made = [], reached = line => line.includes('[miss]') ? [] : line.find(tag => tag.startsWith('[spread]'))?.slice(9).split(',').filter(Boolean) || [''];
@@ -6081,20 +6099,47 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const trial = !done() && await test(replace(base.sets, slot, patch), base);
         if (!trial) return;
         if (better(trial.score, next.score)) next = trial;
-        if (!further() && readable(trial)) made.push({ trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] });
+        // Giving up a Speed ability to miss can let the target
+        // act first. Fit that order with the new ability in place.
+        if (!further()) {
+          const own = { trial, moved: [`${slot.side}:${slot.i}:${Object.keys(patch)[0]}`] };
+          if (readable(trial)) made.push(own);
+          else if (actorsOf(difference(trial)).length) {
+            const step = await placed(own);
+            if (step) made.push(step);
+            if (!further() && patch.ability && slot.items.length && difference(trial).expected === diff.expected) {
+              for (const [, item] of paceChanges(slot, 1, trial.sets)) {
+                const worn = !done() && await attempt(trial, slot, { item });
+                if (!worn || further()) break;
+              }
+            }
+          }
+        }
         return trial;
       };
-      const bases = [best];
-      for (const { s, i, field } of await sureOf(best, diff.turn, want[2])) {
+      // A guessed empty slot can prevent the attack altogether.
+      // Let the move run before looking for what made it miss.
+      let start = best;
+      if (failedOnlyIn(got, want) && want[4] && /\.item\b/.test(String(validator.dex.moves.get(want[3]).onTry))) {
+        const slot = shownBy(want[4]), set = slot && !slot.pinned && slot.items.length && best.sets[slot.s][slot.i];
+        if (set && !set.item) {
+          const idle = idleItem(set);
+          const worn = idle && await attempt(best, slot, { item: idle.name });
+          if (further() || done()) return made;
+          if (worn && difference(worn).expected === diff.expected) start = worn;
+        }
+      }
+      const bases = [start];
+      for (const { s, i, field } of await sureOf(start, diff.turn, want[2])) {
         const slot = slots.find(x => x.s === s && x.i === i);
         if (!slot || slot.pinned) continue;
-        const held = best.sets[s][i][field];
+        const held = start.sets[s][i][field];
         for (const value of (field === 'ability' ? slot.abilities : slot.items.length ? ['', ...slot.items].slice(0, 6) : []).filter(x => toID(x) !== toID(held))) {
-          const trial = await attempt(best, slot, { [field]: value });
+          const trial = await attempt(start, slot, { [field]: value });
           if (further()) return made;
           if (!trial) continue;
           const d = difference(trial);
-          if (d.turn === diff.turn && d.index === diff.index && d.actual === diff.actual) bases.push(trial);
+          if (d.turn === diff.turn && d.index === diff.index && d.actual === difference(start).actual) bases.push(trial);
         }
       }
       const { dex } = validator, at = standing(diff, turns, slots), dodges = effect => effect.onModifyAccuracy;
@@ -7012,9 +7057,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (asked[1] === 'move' && failed.includes('[still]') && !asked.includes('[still]') && asked.slice(1, 4).join() === failed.slice(1, 4).join() &&
           identSide(asked[4]) === refused.side && identName(asked[4]) === refused.name && /\.item\b/.test(String(dex.moves.get(asked[3]).onTry))) {
           const others = refused.items.filter(item => item && item !== current.item && !dex.items.get(item).isChoice);
-          // One that does nothing stands for all that were not seen to do anything.
-          const idle = dex.items.all().find(item => !item.isChoice && !item.zMove && !item.megaStone && !item.itemUser && !Object.values(item).some(x => typeof x === 'function') &&
-            canHold(validator, current, item));
+          const idle = idleItem(current);
           for (const item of [...others.slice(0, 3), ...idle ? [idle.name] : []]) {
             const worn = !done() && await test(replace(best.sets, refused, { item }), best, 'refusal');
             if (worn && better(worn.score, free.score)) free = worn;
