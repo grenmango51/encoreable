@@ -108,6 +108,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     for (const other of STAT_IDS) if (other !== stat) next[other] -= Math.max(0, Math.min(next[other], STAT_IDS.reduce((sum, stat) => sum + next[stat], -training.budget)));
     return next;
   };
+  // Of its guesses only the one chosen stays, or the next trial could choose another again.
+  const justChosen = ({ moves, boxes }, choice) => (boxes?.standIns?.length ? moves.filter(m => m === choice || !boxes.standIns.includes(m)) : undefined);
   // The turn on which what ends or fails to end here began.
   const begunAt = d => {
     const names = [d.expected, d.actual].filter(line => /^\|-(?:weather|fieldend|sideend|end|activate)\|/.test(line)).flatMap(line => line.split('|').slice(2))
@@ -120,7 +122,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   };
   // The turn on which the one this line is about came in, if that is not long ago.
   const enteredAt = d => {
-    const name = d.expected.split('|').find(x => /^p[12][a-d]: /.test(x));
+    const name = d.expected?.split('|').find(x => /^p[12][a-d]: /.test(x));
     const turn = name && visible.slice(0, d.turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag)\|/.test(line) && line.split('|')[2] === name));
     return turn >= Math.max(0, d.turn - 3) ? turn : undefined;
   };
@@ -163,9 +165,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       let sets = base.sets, keep;
       for (const { side, i, field, value: other, choice } of changes) {
         if (side === undefined) continue;
-        const slot = slots.find(x => x.side === side && x.i === i), { moves, boxes } = sets[slot.s][i];
-        // Of its guesses only the one chosen stays, or the next trial could choose another again.
-        const value = choice && other === undefined && boxes?.standIns?.length ? moves.filter(m => m === choice || !boxes.standIns.includes(m)) : other;
+        const slot = slots.find(x => x.side === side && x.i === i), value = other ?? (choice && justChosen(sets[slot.s][i], choice));
         if (value !== undefined && field !== 'aim') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : { [field]: value });
         if (field === 'nature') keep = slot;
       }
@@ -243,8 +243,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       for (const turn of places) {
         const again = await turnsAgain(trial, turns, turn, turn, channel);
         if (!again) continue;
-        const wrong = [...patches.wrong.flatMap(({ order, ...x }) => (x.turn !== turn ? [] : order ? [{ first: order[0], second: order[1] }] : [x])), ...wholes];
-        found.push(...weighing(again, freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, again.asked, [], false), wrong));
+        const wrong = [...patches.wrong.flatMap(({ order, ...x }) => (x.turn !== turn ? [] : order ? [{ pair: order }] : [x])), ...wholes];
+        found.push(...weighing(again, asked => freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, asked, [], false), wrong));
       }
       // What it is guessed to have can tie its IVs: a move by its type, an ability by the event it comes from.
       const about = new Set(patches.wrong.flatMap(({ turn, index, whole }) => (whole ? [whole] : hits.hits.filter(hit => hit.key === `${turn}|${index}`)
@@ -284,12 +284,21 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         if (!best || amiss(patches) < amiss(best.patches)) best = { key, sets: trial.sets, patches, trial: trial.score && trial };
         return !amiss(patches);
       };
-      for (const { changes, helps, parts } of found.sort((a, b) => a.parts - b.parts || b.helps - a.helps).slice(0, 32)) {
+      for (const { changes, helps, parts, said = [] } of found.sort((a, b) => a.parts - b.parts || b.helps - a.helps).slice(0, 32)) {
         const key = JSON.stringify(changes);
         if (done() || barred.has(key)) continue;
-        const sets = changes.reduce((sets, { side, i, field, value, patch }) => replace(sets, slots.find(x => x.side === side && x.i === i), patch || { [field]: value }), trial.sets);
-        const { built } = changes.reduce((trial, { side, i, field, value, patch }) => withEquipment(trial, slots.filter(x => x.side === side && x.i === i), patch || { [field]: value }), trial);
-        const again = { sets, built: { ...built, held: true } }, parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
+        let { sets } = trial, again = trial;
+        for (const { side, i, field, value, choice, patch } of changes) {
+          const slot = slots.find(x => x.side === side && x.i === i), other = patch || { [field]: value ?? (choice && justChosen(sets[slot.s][i], choice)) };
+          if (!patch && other[field] === undefined) continue;
+          sets = replace(sets, slot, other);
+          again = withEquipment(again, [slot], other);
+        }
+        // A choice stays for as long as nothing plays the turn anew. A trial that is not held finds it by itself.
+        const inputLog = again.built.inputLog.slice();
+        for (const [i, command] of said) inputLog[i] = command;
+        again = { sets, built: { ...trial.built, inputLog, held: true }, ...said.length && { score: trial.score } };
+        const parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
         if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
           if (helps) parting.push({ key, sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`) });
         } else if (await consider(key, again, end)) return best;

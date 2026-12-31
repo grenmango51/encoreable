@@ -317,7 +317,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) return;
           const [one, other] = [first, second].map(paceOf);
           if (!one || !other || one.mon === other.mon || one.turned !== other.turned) return;
-          return { turn: this.turn, at: this.log.length, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species, who }) =>
+          // Of two as fast as one another Showdown can still say who comes first.
+          const firm = this.comparePriority({ ...first, speed: 1 }, { ...second, speed: 1 }) > 0;
+          return { turn: this.turn, at: this.log.length, firm, pair: (one.turned ? [other, one] : [one, other]).map(({ mon, own, stat, species, who }) =>
             ({ who, slot: mon.transformed && copied.has(mon) ? copied.get(mon) : owners.get(mon), by: own / stat, value: stat, species })) };
         };
         if (each && !each.record && list.length > 1 && speeds.has(list[0])) {
@@ -334,8 +336,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // Two that both have yet to act are put in order again, a tie by another draw: only the last of those shows.
         if (ours && list[0]?.choice) for (const entry of sorted) if (entry.turn === this.turn && entry.acts.every(action => list.includes(action))) entry.redone = true;
         for (let i = 1; ours && i < list.length; i++) {
-          const found = pairOf(list[i - 1], list[i]);
-          if (found) sorted.push(Object.assign(found, { acts: [list[i - 1], list[i]] }));
+          // Of a held order only what the replay shows says anything. The next can be sorted once
+          // more after the first has acted, which that one still came before as it was.
+          for (const first of naturals.after ? naturals.after.get(list[i]) || [] : [list[i - 1]]) {
+            const found = pairOf(first, list[i]);
+            if (found) sorted.push(Object.assign(found, { acts: [first, list[i]] }));
+          }
         }
         if (this.turn !== lastTurn || !crossed.every(Boolean) || crossed[0] === crossed[1]) return;
         const [should, did] = crossed.map(who => list.findIndex(action => acts(action, who)));
@@ -1074,7 +1080,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         })) return;
       }
       const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
-      if (!was || slow.by / fast.by > was.slow.by / was.fast.by) paces.set(key, { fast, slow, key, turn, held: trial.built.held, asked: was?.asked || entry === overtaken });
+      const tighter = was ? slow.by / fast.by - was.slow.by / was.fast.by : 1;
+      if (tighter > 0) paces.set(key, { fast, slow, key, turn, held: trial.built.held, asked: was?.asked || entry === overtaken, firm: entry.firm });
+      else if (!tighter) was.firm ||= entry.firm;
       else if (entry === overtaken) was.asked = true;
     };
     // A sort before the missed move can have shown nothing. Where the
@@ -1863,8 +1871,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const [state] of part.worn) if (!state.hits.includes(part)) state.hits.push(part);
   }
   const wornOf = part => { let force = 0; for (const [state, by] of part.worn) force += by[state.worn]; return force; };
-  for (const { fast, slow, asked, turn } of paces || []) {
-    const part = { wrong: 0, asked, turn, between: [fast.who, slow.who], pace: [fast, slow].map(({ slot, by, value, species }) => {
+  for (const { fast, slow, asked, turn, firm } of paces || []) {
+    const part = { wrong: 0, asked, turn, firm, between: [fast.who, slow.who], pace: [fast, slow].map(({ slot, by, value, species }) => {
       const state = states.get(slot);
       return state ? { state, stat: 'spe', by, table: tableOf(state, 'spe', species) } : { speed: by * value };
     }) };
@@ -2342,7 +2350,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const p0 = part.pace[0], p1 = part.pace[1];
       const fast = p0.speed ?? p0.by * Math.round(Math.exp(p0.table(p0.state.evs, p0.state.nature)));
       const slow = p1.speed ?? p1.by * Math.round(Math.exp(p1.table(p1.state.evs, p1.state.nature)));
-      part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : 0;
+      part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : part.firm && slow > fast - 1e-6 ? 1e-3 : 0;
       // Fitting every hit while keeping the very order that stopped
       // the replay still leaves it at the same line.
       return part.wrong && part.wrong + (part.asked ? 0.3 : 0.03);

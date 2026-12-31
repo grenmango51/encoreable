@@ -94,7 +94,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const told = (log, from) => battleLines(extractChannelMessages(log.slice(from).join('\n'), [channel])[channel])
     .filter(line => first || !SOFT_PRETURN.has(line.split('|')[1]));
-  const thrown = new Map(), dice = [], asked = [], commands = [], steps = [];
+  const thrown = new Map(), dice = [], asked = [], commands = [], given = [], steps = [];
   const rosterOf = battle => new Map(battle.sides.flatMap(side => side.pokemon.map(mon => [mon, `${side.id}:${rosterIndexOf(mon)}`])));
   // Whom a name in the lines stands for.
   const names = new Map(), whose = ident => names.get(ident?.replace(/^(p[12])[a-d]?: /, '$1: '));
@@ -117,9 +117,9 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     parted ||= start.line !== undefined;
   };
   try {
-    for (const command of trial.built.inputLog) {
+    for (const [i, command] of trial.built.inputLog.entries()) {
       const b = stream.battle;
-      if (steps.length && !b.ended && b.turn <= last && /^>p[12] /.test(command)) commands.push(command);
+      if (steps.length && !b.ended && b.turn <= last && /^>p[12] /.test(command)) { commands.push(command); given.push(i); }
       await stream.write(command);
       const { battle } = stream;
       if (!battle?.p2?.team) continue;
@@ -184,14 +184,15 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     let off = 0;
     const { at: amounts, gaps } = holdTo(battle, () => ({ want: wanted, got: told(battle.log, from) }), channel, by => { off += by; });
     if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
-    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, amounts, gaps, barred: battle.turn > last && barred(party) });
+    const { runAction } = battle, said = [], so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, amounts, gaps, said, barred: battle.turn > last && barred(party) });
     const barred = party => open.some(([pid, move]) => [...party].find(([, id]) => id === pid)?.[0].moveSlots.some(slot => slot.id === move && slot.disabled));
     const ahead = changes.find(x => x.field === 'next');
     battle.runAction = function (action) {
       const { at, line } = so(), { list } = this.queue;
       if (line !== undefined) throw DIVERGED;
-      const mine = ahead && at === start.at && party.get(action.pokemon) !== `${ahead.side}:${ahead.i}` ?
-        list.findIndex(x => (x.choice === 'move' || x.choice === 'switch') && party.get(x.pokemon) === `${ahead.side}:${ahead.i}`) : -1;
+      // What one that came in does is no matter of who acts next.
+      const acts = x => x.choice === 'move' || x.choice === 'switch', isNext = x => party.get(x.pokemon) === `${ahead.side}:${ahead.i}`;
+      const mine = ahead && at === start.at && acts(action) && !isNext(action) ? list.findIndex(x => acts(x) && isNext(x)) : -1;
       if (mine < 0) return runAction.call(this, action);
       const [now] = list.splice(mine, 1);
       list.unshift(action);
@@ -217,7 +218,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       }
       if (!at) for (const [k, request] of battle.getRequests(battle.requestState).entries()) battle.sides[k].activeRequest = request;
       begun = true;
-      for (const command of commands.slice(done)) {
+      for (const [n, command] of commands.entries()) {
+        if (n < done) continue;
         const [, side, text] = /^>(p[12]) (.*)$/.exec(command), parts = text.split(', ');
         if (battle.ended || battle.turn > last) break;
         const deciding = battle.turn === last && battle.requestState === 'move';
@@ -225,7 +227,9 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         const k = deciding ? parts.findIndex((_, k) => chosen.has(`${side}:${k}`)) : -1;
         // Showdown says which target such a move takes.
         const tries = k < 0 ? [parts.join(', ')] : ['', ' 1', ' 2', ' -1', ' -2'].map(aim => parts.with(k, `move ${chosen.get(`${side}:${k}`)}${aim}`).join(', '));
-        if (!tries.some(choice => battle.choose(side, choice))) return { at: -1, odd, refused: k >= 0 };
+        const taken = tries.find(choice => battle.choose(side, choice));
+        if (taken === undefined) return { at: -1, odd, refused: k >= 0 };
+        if (k >= 0) said.push([given[n], `>${side} ${taken}`]);
       }
     } catch (e) { if (e !== DIVERGED) return null; }
     try { return so(); } finally { battle.destroy(); }
@@ -257,27 +261,38 @@ export function partsAt(log, turns, channel, last) {
 const asksOf = item => Object.entries(Dex.items.get(item)).filter(([, value]) => typeof value === 'function').map(([name]) => name).join();
 
 /**
- * What each single change would make of the hits, the heals and the Speeds of these turns. One
+ * What each single change of `inputs` would make of the hits, the heals and the Speeds of these turns. One
  * that `parts` prints something else as well. `wrong` has what no spread explains: `{ index, more }` a hit or
- * a heal by its line, `{ first, second }` two that act in that order, `{ whole }` one whose HP
+ * a heal by its line, `{ pair }` two whose order is not that of their Speeds, `{ whole }` one whose HP
  * does not add up. Those that help one of them come first, and of all that do the same only the
  * first is given.
  */
 export function weighing(again, inputs, wrong) {
-  const base = again.play([]), found = new Map();
-  if (!base || base.at < 0) return [];
-  for (const { changes, step } of inputs) {
-    if (changes.some(x => x.choice || !['item', 'ability', 'happiness'].includes(x.field))) continue;
+  const found = new Map(), refused = new Map(), bases = new Map();
+  // A play that begins later sorts less.
+  const baseOf = step => bases.get(step) || bases.set(step, again.play([], step)).get(step);
+  const weigh = ({ changes, step }) => {
+    if (changes.some(x => !x.choice && !['item', 'ability', 'happiness'].includes(x.field))) return;
     const to = again.play(changes, step);
-    if (!to || to.at < 0) continue;
+    if (to?.refused && changes.length === 1) refused.set(who(changes[0]), [...refused.get(who(changes[0])) || [], changes[0]]);
+    const base = baseOf(step);
+    if (!base || base.at < 0 || !to || to.at < 0) return;
     const parts = to.at < base.at || to.line !== undefined && base.line === undefined;
-    const times = [...base.amounts].map(([at, amount]) => [at, (to.amounts.get(at) ?? amount) / amount]), gaps = [...base.gaps].map(([key, gap]) => [key, (to.gaps.get(key) ?? gap) - gap]);
-    if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) continue;
-    const helps = wrong.some(({ index, more, first, second, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) : first ? gaps.some(([key, by]) => by > 0.004 && key.endsWith(`|${first}|${second}`)) :
-      times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
+    const times = [...base.amounts].map(([at, amount]) => [at, (to.amounts.get(at) ?? amount) / amount]);
+    // Two that more than Speed tells apart now are in order at any.
+    const gaps = [...base.gaps].map(([key, gap]) => [key, !to.gaps.has(key) && (!parts || parseInt(key, 10) <= to.at) ? Infinity : (to.gaps.get(key) ?? gap) - gap]);
+    if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) return;
+    const helps = wrong.some(({ index, more, pair, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) :
+      pair ? gaps.some(([key, by]) => by > 0.004 && pair.every(name => `${key}|`.includes(`|${name}|`))) : times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
     const at = changes.map(({ side, i, field, value }) => `${side}${i}${field} ${field === 'item' ? asksOf(value) : ''}`);
     const key = `${parts} ${at} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`;
-    if (!found.has(key)) found.set(key, { changes, helps, parts });
+    if (!found.has(key)) found.set(key, { changes, helps, parts, said: to.said });
+  };
+  inputs(again.asked).forEach(weigh);
+  // What its user holds can be why a choice was refused.
+  for (const [pid, choices] of refused) {
+    const bare = inputs([{ pid, event: '#item:*', step: 0 }]).find(({ changes: [x] }) => x.field === 'item' && !x.value);
+    if (bare) for (const choice of choices) weigh({ changes: [...bare.changes, choice], step: 0 });
   }
   return [...found.values()].sort((a, b) => b.helps - a.helps);
 }
@@ -309,7 +324,7 @@ const who = x => `${x.side}:${x.i}`, same = (a, b) => a.length === b.length && a
  *    whichever way it came out: take away both.
  */
 export function explaining(again, inputs, { most = 400, share = 200, deep = 3, wide = 6 } = {}) {
-  const { start, wanted } = again, line = wanted[start.at], acts = /^\|(?:move|switch|cant)\|/.test(line) && again.whose(line.split('|')[2]);
+  const { start, wanted } = again, line = wanted[start.at] ?? '', isAct = line => /^\|(?:move|switch|cant)\|/.test(line), acts = isAct(line) && again.whose(line.split('|')[2]);
   const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) };
   const found = [], near = [], met = new Set([start.line]), refused = new Map(), silent = new Map();
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
@@ -365,7 +380,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const ordering = () => inputs(again.asked.filter(({ event }) => /Priority|ModifySpe/.test(event))).filter(x => !x.late);
   // Where only the order is wrong, no line needs a reason: somebody chose another move than the
   // trial has it choose, or acts sooner or later with it.
-  const ahead = actor && attempt([], again.steps - 1);
+  const ahead = actor && isAct(start.line) && attempt([], again.steps - 1);
   if (ahead?.at > start.at) {
     first = [];
     for (const { changes } of ordering()) ask(changes, 0);

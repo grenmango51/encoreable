@@ -11,9 +11,10 @@ import { battleLines } from './protocol.mjs';
 
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
-const ACT = /^\|(?:move|cant|switch)\|/;
+// The line that shows an action as it is taken.
+const SHOWS = [[/switch$/, /^\|switch\|/], [/^terastallize$/, /^\|-terastallize\|/], [/^megaEvo/, /^\|-(?:mega|burst)\|/], [/^runDynamax$/, /^\|-start\|[^|]*\|(?:Dyna|Giganta)max/], [/^move$/, /^\|(?:move|cant)\|/]];
 const SOFT = /^\|(?:tier|rated|rule|showteam|teampreview)\b/;
-const ACTIONS = /^(?:move|switch|instaswitch|megaEvo.?|terastallize|runDynamax|runSwitch)$/;
+const ACTIONS = /^(?:move|switch|instaswitch|megaEvo.?|terastallize|runDynamax)$/;
 const holderOf = x => [x, x.pokemon, x.effectHolder].find(mon => mon?.getActionSpeed);
 const alike = (a, b) => (a.order || 0) === (b.order || 0) && (a.priority || 0) === (b.priority || 0);
 
@@ -34,11 +35,11 @@ export function holdAgain(battle, turns, channel) {
  * that a hit or a heal would have left is from what the replay shows goes to `off`, as a share.
  * `other` of what it gives says where an effect was made to choose the other of two stats, `at`
  * has the same amounts by the line of the replay, and `gaps` how much faster the first of two
- * was that the replay has act in that order. `covered` has the hits that a Substitute took, and
+ * was that the replay has act in that order (`after` has all that come before one). `covered` has the hits that a Substitute took, and
  * `sets` the HP it would have had where a move set it or where it came back in.
  */
 export function holdTo(battle, sofar, channel, off) {
-  const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map() });
+  const naturals = Object.assign(new Map(), { other: new Set(), covered: new Map(), sets: new Map(), at: new Map(), gaps: new Map(), after: new Map() });
   let raised, compared;
   const sees = channel < 0 ? 'all' : `p${channel}`;
   let length = -1, last, here = 0;
@@ -114,7 +115,7 @@ export function holdTo(battle, sofar, channel, off) {
       return sethp.call(this, hp || to);
     };
   }
-  const { runEvent, speedSort, boost } = battle, { switchIn, getDamage } = battle.actions;
+  const { runEvent, eachEvent, speedSort, boost } = battle, { switchIn, getDamage } = battle.actions;
   // What an effect raises after it compared stats (Download) goes by the spreads of those it read.
   battle.boost = function (boosts, target = this.event?.target, ...rest) {
     const [[stat, by], ...more] = Object.entries(boosts), [, kind, who, other, times] = ahead()[0]?.split('|') || [];
@@ -160,6 +161,7 @@ export function holdTo(battle, sofar, channel, off) {
   };
   // Of what one sort put together, who prints first in the replay goes first.
   const place = (list, same, keyOf) => {
+    for (const x of list) naturals.after.delete(x);
     for (const x of list) {
       const group = list.flatMap((y, i) => (same(x, y) ? [i] : [])).filter(i => holderOf(list[i]));
       if (group.length < 2 || group[0] !== list.indexOf(x)) continue;
@@ -167,25 +169,40 @@ export function holdTo(battle, sofar, channel, off) {
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
       for (let k = 1; k < keyed.length; k++) {
         const [one, two] = [keyed[k - 1][0], keyed[k][0]];
+        naturals.after.set(two, keyed.slice(0, k).map(([x]) => x));
         naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed));
       }
     }
   };
+  let each;
+  battle.eachEvent = function (event, ...rest) {
+    const was = each;
+    each = event;
+    try { return eachEvent.call(this, event, ...rest); } finally { each = was; }
+  };
   battle.speedSort = function (list, comparator) {
     speedSort.call(this, list, ...comparator ? [comparator] : []);
     if (list.length < 2) return;
-    const lines = ahead();
+    // Nothing shows an action after the turn, or another effect once the next one acts.
+    const until = (lines, ends) => { const at = lines.findIndex(line => ends.test(line)); return at < 0 ? lines : lines.slice(0, at); };
+    const lines = until(ahead(), list === this.queue.list ? /^\|turn\|/ : /^\|(?:move|cant|switch|drag|turn|upkeep)\b/);
     if (list === this.queue.list) {
       // A switch is that of the one going out.
-      const acts = lines.filter(line => ACT.test(line) && !line.includes('[from]')).map(line => line.split('|'));
       place(list, (a, b) => alike(a, b) && ACTIONS.test(a.choice) && ACTIONS.test(b.choice), (x) => {
-        const at = acts.findIndex(([, kind, who]) => (/switch$/.test(x.choice) ? kind === 'switch' && holderOf(x).getSlot() === who.slice(0, 3) : kind !== 'switch' && `${holderOf(x)}` === who));
+        const mon = holderOf(x), [out, shows] = SHOWS.find(([choice]) => choice.test(x.choice)), whose = out.test('switch') ? `|${mon.getSlot()}: ` : `|${mon}|`;
+        const at = lines.findIndex(line => shows.test(line) && !line.includes('[from]') && line.replace(/^\|[^|]*/, '').startsWith(whose));
         return at < 0 ? Infinity : at;
       });
       return;
     }
     const first = (mon, name) => { const at = name ? lines.findIndex(line => line.includes(`|${mon}`) && line.includes(name)) : -1; return at < 0 ? Infinity : at; };
-    if (comparator) { if (this.effect?.name) place(list, () => true, mon => first(mon, this.effect.name)); }
+    if (comparator) {
+      if (list.some(mon => first(mon, this.effect?.name) < Infinity)) { place(list, () => true, mon => first(mon, this.effect.name)); return; }
+      // Where what happens to all prints nothing of its own, what each of them has can answer it at once.
+      const names = mon => [mon.getAbility?.().name, mon.getItem?.().name].filter(Boolean);
+      const own = mon => { const at = lines.findIndex(line => line.includes(`|${mon}|`) && names(mon).some(name => line.includes(name))); return at < 0 ? Infinity : at; };
+      if (each && each !== 'Update' && list.some(mon => own(mon) === 0)) place(list, () => true, own);
+    }
     else if (list.some(x => x.effectHolder)) place(list, alike, x => first(holderOf(x), x.effect.name));
   };
   return naturals;
