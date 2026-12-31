@@ -5803,6 +5803,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await changingItems(validator, best, slot, diff.turn, ['TryHeal'], (given, held) => given !== held && Number.isFinite(given));
       for (const item of items) {
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
+        // Replacing a protective item to fit the recovery can expose
+        // an earlier secondary. The holder or its ally may prevent it.
+        if (trial && better(best.score, trial.score) && !readable(trial) &&
+            shownBy(difference(trial).actual?.split('|')[2]) === slot && await trySparing(trial, [], best)) return true;
         // A healing item can affect more than one kind of recovery.
         // Refit the earlier transfer and this heal under the same item.
         if (trial && trial.score[0] < diff.turn) {
