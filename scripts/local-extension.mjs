@@ -209,6 +209,7 @@ const ENTRIES = [
  * whole, so their MIT notices travel with them.
  */
 const STATIC = [
+  ...[16,32,48,128].map(size => ({ from: path.join(EXT, 'icons', size + '.png'), to: 'icons/' + size + '.png' })),
   { from: path.join(EXT, 'manifest.json'), to: 'manifest.json' },
   { from: path.join(SRC, 'recordings.html'), to: 'recordings.html' },
   { from: path.join(SRC, 'privacy.html'), to: 'privacy.html' },

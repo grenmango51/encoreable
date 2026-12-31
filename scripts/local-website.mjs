@@ -38,7 +38,7 @@ if (!fs.existsSync(path.join(client,'js/battledata.js'))) {
 }
 fs.rmSync(out,{force:true,recursive:true});
 const copy = (from,to) => fs.cpSync(from,path.join(out,to),{recursive:true,dereference:true});
-for (const name of ['privacy.html','sim-worker.js','rng-panel.js','recordings.js','licenses']) copy('extension/dist/'+name,name);
+for (const name of ['icons','privacy.html','sim-worker.js','rng-panel.js','recordings.js','licenses']) copy('extension/dist/'+name,name);
 for (const name of ['_headers','battle.css','config.js','globals.js']) copy('website/'+name,name);
 copy(root+'/LICENSE','licenses/showdown-client.txt');
 const style = ['battle','oldclient','sim-types','utilichart','font-awesome'].map(s=>'style/'+s+'.css');
@@ -68,7 +68,7 @@ const home = fs.readFileSync('extension/src/recordings.html','utf8').replaceAll(
   .replace('Privacy</a>', 'Privacy</a> · '+source);
 fs.writeFileSync(out+'/index.html',home);
 fs.writeFileSync(out+'/battle.html',`<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta id="viewport" name="viewport" content="width=device-width, initial-scale=1"><title>Encoreable</title>
+<meta id="viewport" name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="icons/32.png"><title>Encoreable</title>
 ${[...style,'battle.css'].map(f=>'<link rel="stylesheet" href="'+f+'">').join('\n')}</head>
 <body><div id="header" class="header"><a class="home" href="/">← Encoreable</a><div class="maintabbarbottom"></div></div>
 <div class="ps-room scrollable" id="mainmenu"><div class="mainmenuwrapper"></div></div>

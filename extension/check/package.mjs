@@ -3,7 +3,7 @@
  *
  * Statically, `extension/dist/` must be a Manifest V3 extension whose every
  * referenced file is in the package; hold only code, JSON, HTML and licence
- * text (no sprites, sounds or other Nintendo assets); load no code from a
+ * text and extension icons (no sprites, sounds or other Nintendo assets); load no code from a
  * remote URL; and carry none of the Showdown client, which is AGPLv3 and comes
  * from the live page instead.
  *
@@ -36,7 +36,8 @@ function staticChecks(dist) {
   const manifest = JSON.parse(fs.readFileSync(path.join(dist, 'manifest.json'), 'utf8'));
   if (manifest.manifest_version !== 3) problems.push(`manifest_version is ${manifest.manifest_version}, not 3`);
 
-  const referenced = new Set();
+  const icons = new Set(Object.values(manifest.icons || {}));
+  const referenced = new Set([...icons, ...Object.values(manifest.action?.default_icon || {})]);
   for (const cs of manifest.content_scripts || []) for (const js of cs.js || []) referenced.add(js);
   if (manifest.background?.service_worker) referenced.add(manifest.background.service_worker);
   for (const war of manifest.web_accessible_resources || []) for (const r of war.resources || []) referenced.add(r);
@@ -52,8 +53,8 @@ function staticChecks(dist) {
   }
   for (const r of referenced) if (!files.includes(r)) problems.push(`manifest or page references ${r}, which is not in the package`);
 
-  const wrongKind = files.filter(f => !ALLOWED_EXT.has(path.extname(f)));
-  for (const f of wrongKind) problems.push(`${f}: not code, JSON, HTML or a licence - assets are not shipped`);
+  const wrongKind = files.filter(f => !ALLOWED_EXT.has(path.extname(f)) && !(icons.has(f) && /^icons\/(16|32|48|128)\.png$/.test(f)));
+  for (const f of wrongKind) problems.push(`${f}: unexpected file in extension package`);
 
   const REMOTE_CODE = /(importScripts|import\s*\(|new\s+Worker\s*\(|\.src\s*=|appendChild\([^)]*script)\s*['"`]?\s*https?:\/\//;
   const CLIENT_CODE = /GNU Affero|AGPL|\bclass BattleScene\b|\bvar BattleScene = |\bclass BattleTooltips\b|\bvar BattleTooltips = |\bclass BattleLog\b/;
@@ -78,7 +79,7 @@ export async function run({ root, dist, headful }) {
   console.log(`  permissions: ${(s.manifest.permissions || []).join(', ') || 'none'}; content scripts on ${[...new Set((s.manifest.content_scripts || []).flatMap(c => c.matches))].join(', ')}`);
   console.log(`  URL hosts named in the code (data and links, none loaded as code): ${[...s.urls.keys()].map(u => u.replace(/^https?:\/\//, '')).sort().join(', ')}`);
   for (const p of s.problems) console.log(`  [FAIL] ${p}`);
-  if (!s.problems.length) console.log('  [PASS] every referenced file is in the package; no assets, no remote code, no client code; licences shipped');
+  if (!s.problems.length) console.log('  [PASS] every referenced file is in the package; no game assets, no remote code, no client code; licences shipped');
 
   // A copy outside the checkout, so nothing can be reached through the repo.
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'encoreable-package-'));

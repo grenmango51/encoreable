@@ -1,13 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Encoreable",
-  "version": "0.2.1",
-  "version_name": "0.2.1 beta",
+  "version": "0.2.2",
+  "version_name": "0.2.2 beta",
   "description": "Open a Pokémon Showdown replay, play both sides from any turn, and compare different moves, teams and rolls.",
   "minimum_chrome_version": "111",
   "permissions": ["storage"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_title": "Encoreable recordings" },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": {
+    "default_title": "Encoreable recordings",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
   "content_scripts": [
     {
       "matches": ["https://play.pokemonshowdown.com/*", "https://replay.pokemonshowdown.com/*"],
