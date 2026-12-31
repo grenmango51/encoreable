@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { fittingRolls, readHits, rollsFor } from '../inference/hit-fit.mjs';
+import { readHits, rollsFor } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { reconstruct, ROLLS, splitTurns } from '../reconstruct.mjs';
 import { trainingFor } from '../replay-teams.mjs';
@@ -22,7 +22,8 @@ export default async ({ played }) => {
   const { lines } = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
   let reads = 0;
   const dice = built.dice.map(d => ({ ...d, get at() { reads++; return d.at; } }));
-  assert.equal(fittingRolls(lines, dice), null);
+  const still = new Battle({ formatid: game.formatid });
+  try { assert(rollsFor(still, { lines }, dice, game.sets, game.sets, trainingFor(game.formatid))); } finally { still.destroy(); }
   const expected = dice.filter(d => !d.chance && d.from === ROLLS && d.to === -1);
   assert(expected.length > 2 * turn);
   assert.deepEqual(lines.flatMap(line => line.hit ? [line.hit.die?.i] : []), expected.map(d => d.i));

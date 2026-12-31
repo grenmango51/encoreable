@@ -14,7 +14,7 @@ export default async ({ played }) => {
     ], ['team 1', 'team 1'], [['move 1', 'move 1']], 0, seed + ',2,3,4');
     assert.equal(game.observed.filter(l => l === '|-unboost|p2a: Armarouge|def|1').length, seed);
     const { report } = await reconstruct({ ...game, sampleSeed: seed === 1 ? 3 : 1,
-      packedTeams: game.sets.map(team => Teams.pack(team)), directed: 0.03, maxProbes: 96,
+      packedTeams: game.sets.map(team => Teams.pack(team)), maxProbes: 96,
       maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true, fixedReadings: true });
     assert(report.complete, JSON.stringify(report.diffs[0]));
   }

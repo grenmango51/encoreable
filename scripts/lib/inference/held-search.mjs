@@ -34,6 +34,8 @@ const beyond = (one, other) => one[0] > other[0] || one[0] === other[0] && one[1
  */
 export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp, play }) {
   const { formatid } = options;
+  // Those whose sets are known: all but the choices that nothing showed.
+  const supplied = options.sets.flatMap((team, s) => (options.known[s] ? team.map((set, i) => ({ s, i, side: `p${s + 1}`, name: set.name || set.species, moves: set.moves })) : []));
   const plainItem = set => validator.dex.items.all().find(it => !it.isNonstandard &&
     !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
   const crystals = new Map(), crystalsFor = (set, move) => {
@@ -46,6 +48,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   // abilities and the items it asked for by name.
   const freeInputs = (base, d, again, reads, held, far) => {
     const { dex } = validator, free = [], bare = [];
+    // One that flinched never showed what it chose, and neither does the log of the player who chose it.
+    const quiet = ({ side, i, name }, now) => now?.isActive && (unsaid(d.turn, `${side}${'abcd'[now.position]}: ${name}`) || again.overridden(side, i));
+    for (const { i, side, name, moves } of supplied) if (!held.includes(`${side}:${i}:moves`) && quiet({ side, i, name }, again.now(side, i))) {
+      for (const choice of moves) free.push({ step: 0, changes: [{ side, i, field: 'moves', choice }] });
+    }
     for (const slot of slots) {
       const { s, i, side, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
       const named = far && ![d.expected, d.actual].some(line => line.split('|').some(x => again.whose(x) === pid));
@@ -97,7 +104,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         for (const { name, category } of [...set.moves.map(m => dex.moves.get(m)), ...pool()]) if (!own.includes(name) && !kinds.has(category === 'Status') && legalSet(validator, { ...set, moves: [...own, name] })) kinds.set(category === 'Status', name);
         for (const moves of [...own.length ? [own] : [], ...own.length < 4 ? [...kinds.values()].map(name => [...own, name]) : []]) offer('moves', 0, moves, 'struggle');
       }
-      const hidden = now.isActive && (unsaid(d.turn, `${side}${'abcd'[now.position]}: ${slot.name}`) || again.overridden(side, i));
+      const hidden = quiet(slot, now);
       if (hidden || read !== undefined) {
         const step = hidden ? 0 : read, chosen = name => (hidden ? name : undefined);
         if (hidden) for (const name of set.moves) {
@@ -282,7 +289,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       let sets = base.sets, keep;
       for (const { side, i, field, value: other, choice, patch } of changes) {
         if (side === undefined) continue;
-        const slot = slots.find(x => x.side === side && x.i === i), value = other ?? (choice && justChosen(sets[slot.s][i], choice));
+        const slot = slots.find(x => x.side === side && x.i === i), value = other ?? (slot && choice && justChosen(sets[slot.s][i], choice));
         if (value !== undefined && field !== 'aim') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : patch || { [field]: value });
         if (field === 'nature') keep = slot;
       }
@@ -510,7 +517,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           const dice = changes.filter(x => x.field === 'die');
           for (const { side, i, field, value, choice, patch } of changes) {
             if (side === undefined) continue;
-            const slot = slots.find(x => x.side === side && x.i === i), other = patch || { [field]: value ?? (choice && justChosen(sets[slot.s][i], choice)) };
+            const slot = slots.find(x => x.side === side && x.i === i), other = patch || { [field]: value ?? (slot && choice && justChosen(sets[slot.s][i], choice)) };
             if (!patch && other[field] === undefined) continue;
             sets = replace(sets, slot, other);
             again = withEquipment(again, [slot], other);

@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { trainingFor } from '../replay-teams.mjs';
-import { fittingRolls, readHits, rollsFor } from '../inference/hit-fit.mjs';
+import { readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
-import { reconstruct, splitTurns } from '../reconstruct.mjs';
-
-const { Battle, Teams } = createRequire(import.meta.url)('pokemon-showdown');
+import { splitTurns } from '../reconstruct.mjs';
 
 export default async ({ played, parting, searchReplay }) => {
   // The first drain prints the same HP on two spreads. The second
@@ -33,67 +29,6 @@ export default async ({ played, parting, searchReplay }) => {
   assert(!a.hit.exact.amounts(ratio).flat().includes(b.healed));
   assert(a.hit.exact.amounts(ratio, [], 1, b.hit.max).flat().includes(b.healed));
 
-  const refit = async (before, after, rolledBefore = true, resize = false) => {
-    const { turn, slots, turns } = after;
-    assert.deepEqual(before.turns.slice(0, turn), turns.slice(0, turn));
-    assert.notDeepEqual(before.turns[turn], turns[turn]);
-    let packedTeams = before.game.sets.map(team => Teams.pack(team));
-    const built = await reconstruct({ ...before.game, packedTeams });
-    assert(built.report.complete);
-    const read = await readHits({ built }, slots, turns, 0, { turn, index: turns[turn].length });
-    let rolls = fittingRolls(read.lines, built.dice);
-    assert.deepEqual(fittingRolls(read.lines, built.dice), rolls);
-    if (resize) {
-      assert(!rolls);
-      const share = read.hits.find(hit => hit.turn === turn && hit.exact?.of);
-      assert(share && read.hits.some(hit => hit.key === share.exact.of && hit.exact?.amounts));
-      const { formatid, sets } = after.game, model = new Battle({ formatid });
-      for (const set of sets.flat()) set.level = 100;
-      try {
-        rolls = rollsFor(model, read, built.dice, sets, before.game.sets, trainingFor(formatid));
-      } finally { model.destroy(); }
-      packedTeams = sets.map(team => Teams.pack(team));
-    }
-    assert(rolls);
-    assert(Object.values(rolls.turns).every(t => t >= 2 && (rolledBefore ? t < turn : t === turn)));
-    const pins = { ...built.pins, turns: { ...built.pins.turns, ...rolls.turns }, subs: { ...built.pins.subs, ...rolls.subs } };
-    const again = await reconstruct({ ...after.game, packedTeams, pins,
-      fixedReadings: true, stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 0 });
-    assert(again.report.complete);
-    assert.deepEqual(again.pins.subs, pins.subs);
-  };
-  // The first drain changes the user's display before the cover
-  // breaks. No earlier hit or other HP display can supply this roll.
-  await refit(await read(148, 172, 0, '1,2,3,1', []), await read(148, 172, 0, '1,2,3,4', []), false);
-  // The same hidden roll can be visible only through recoil.
-  const recoil = (seed, turn = 2, hp = 4) => {
-    const game = played('gen3ou', [
-      [{ species: 'Skarmory', gender: 'M', ability: 'Keen Eye', nature: 'Impish', moves: ['Substitute', 'Spikes'], evs: { hp: 252, def: 252 } }],
-      [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp, atk: 252 } }],
-    ], ['move 1', 'move 2'], Array(turn - 1).fill(['move 2', 'move 1']), 0, seed);
-    return history(game, turn);
-  };
-  await refit(recoil('1,2,3,1'), recoil('1,2,3,7'), false);
-  // Both leave Slowbro at 93% when the Substitute breaks on turn
-  // four. The next recoil needs another roll from before it broke.
-  const from = recoil('1,2,3,10', 5, 100), to = recoil('1,2,3,5', 5, 100);
-  from.game.seed = to.game.seed = '1,2,3,10';
-  await refit(from, to);
-  // A roll that breaks the Substitute can show the same recoil as
-  // one that leaves it up. The new roll must reproduce both lines.
-  const survives = (seed, hp = 252) => history(played('gen3ou', [
-    [{ species: 'Umbreon', gender: 'M', ability: 'Synchronize', nature: 'Bold', moves: ['Substitute'], evs: { hp } }],
-    [{ species: 'Slowbro', gender: 'F', ability: 'Own Tempo', nature: 'Adamant', moves: ['Double-Edge', 'Growl'], evs: { hp: 4, atk: 252 } }],
-  ], ['move 1', 'move 2'], [['move 1', 'move 1']], 0, '1,2,3,' + seed), 2);
-  const intact = survives(1), broken = survives(5);
-  assert(intact.turns[2].some(l => l.includes('|Substitute|[damage]')));
-  assert(broken.turns[2].some(l => l.startsWith('|-end|') && l.endsWith('|Substitute')));
-  const loss = play => play.turns[2].find(l => l.includes('[from] Recoil'));
-  assert.equal(loss(intact), loss(broken));
-  await refit(survives(2), intact, false);
-  // At the smaller maximum every roll reaching the required recoil
-  // would break the Substitute. At the larger one the same roll fits.
-  await refit(survives(12, 64), intact, false, true);
   // The first hit leaves the same 80% in both trials. The known
   // attacker's recoil distinguishes the exact HP after the first hit.
   const strike = played('gen3ou', [
@@ -115,9 +50,4 @@ export default async ({ played, parting, searchReplay }) => {
     const { built, work } = await searchReplay({ ...game, known: [false, true] });
     assert(built.report.complete && work.rebuilds <= 3, JSON.stringify(built.report.diffs[0]));
   }
-
-  // The earlier roll was hidden behind the same displayed heal.
-  await refit(await read(148, 172, 0, '1,2,3,6'), await read(148, 172, 0, '1,2,3,3'));
-  // Neither of two earlier hits showed any HP at all.
-  await refit(await read(148, 172, 100, '1,2,3,4', [3, 3]), await read(148, 172, 100, '16,2,3,4', [3, 3]));
 };

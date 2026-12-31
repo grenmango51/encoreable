@@ -28,7 +28,7 @@ import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requi
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { played, readOff, runCases } from './replay-cases.mjs';
-import { fitHits, fittingRolls, readHits, rollsFor } from './inference/hit-fit.mjs';
+import { fitHits, readHits } from './inference/hit-fit.mjs';
 import { checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, ivsLeftOpen, legalIvs, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from './replay-teams.mjs';
 import { opensMoveAct, partyMatchesDisguises, reconstruct, splitTurns, suppliedHpProblems, verifiedReplay } from './reconstruct.mjs';
 import { truncateAtTurn } from './truncate.mjs';
@@ -1958,8 +1958,8 @@ if (mine()) {
   console.log('PASS: a Reg M-D team with an Illusion user is searched like any other.');
 }
 
-// Restoring the turn after a lead was selected from late in the preview
-// must send the search back to that lead if Showdown refuses its move.
+// A move Showdown refuses to a lead that was selected from late in the
+// preview is that lead's, by its place in the preview.
 if (mine()) {
   for (const [formatid, picks, ...turns] of [
     [bss.formatid, ['team 463', 'team 263'], ['move 1', 'move 1'], ['move 2', 'move 2']],
@@ -1986,106 +1986,9 @@ if (mine()) {
       packedTeams: [Teams.pack(checkedTeam(formatid, mistaken, 'p1')), team],
       stopAtMismatch: true, threads: 1, guessed: sides, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, maxProbes: 32,
     };
-    const saved = process.env.ENCOREABLE_VERIFY_PROBES;
-    try {
-      clearCensus();
-      process.env.ENCOREABLE_VERIFY_PROBES = '1';
-      const trial = await reconstruct({ ...options, snapshotHint: 2 });
-      assert.deepEqual(trial.report.diffs[0].refused, ['p1:3']);
-      assert(takeCensus().counts['trial continuations verified']);
-    } finally {
-      if (saved === undefined) delete process.env.ENCOREABLE_VERIFY_PROBES;
-      else process.env.ENCOREABLE_VERIFY_PROBES = saved;
-    }
+    assert.deepEqual((await reconstruct(options)).report.diffs[0].refused, ['p1:3']);
   }
-  console.log('PASS: a refused move still points to the original preview slot after restoring a selected team.');
-}
-
-// Planted battles with a wrong first guess. Two identical
-// partials must never supply a complete witness. Compare the cached
-// answer with actually replaying all of its choices in the simulator.
-// The second case continues the same team from a later turn.
-for (const [seed, cap, maxTrials] of [[1, 1, 2], [2, 8, 4]]) {
-  const formatid = bss.formatid;
-  const { source, played } = await fixture({
-    id: `planted:${formatid}:dev:${seed}`, kind: 'planted', channel: 1, format: formatid, cap,
-  });
-  const trial = {
-    formatid, battleDate: source.battleDate, channel: 1, observed: source.lines, playerNames: source.players,
-    known: [true, false], maxTrials, threads: 1, sets: [Teams.unpack(played.players[0].team),
-      setsFromLog(source.lines, 'p2', formatid, { standIn: true, channel: 1 }).sets],
-  };
-  const saved = process.env.ENCOREABLE_VERIFY_PROBES;
-  try {
-    clearCensus();
-    process.env.ENCOREABLE_VERIFY_PROBES = '1';
-    const fresh = await searchReplay(trial);
-    const { counts } = takeCensus();
-    assert(counts['identical failed trials verified']);
-    assert(counts['first trial probe snapshots']);
-    assert(counts['trial probe snapshots verified']);
-    if (seed === 2) {
-      assert(counts['trial continuations verified']);
-      assert(counts['cleared trial probe snapshots']);
-    }
-    clearCensus();
-    delete process.env.ENCOREABLE_VERIFY_PROBES;
-    const cached = await searchReplay(trial);
-    const reused = takeCensus().counts;
-    assert(reused['identical failed trials reused']);
-    if (seed === 2) {
-      assert(reused['trial continuations reused']);
-      assert(reused['trial turn plans reused']);
-    }
-    assert(!cached.built.report.complete);
-    for (const field of ['inputLog', 'pins', 'dice', 'choices', 'report']) {
-      assert.deepEqual(cached.built[field], fresh.built[field]);
-    }
-  } finally {
-    if (saved == null) delete process.env.ENCOREABLE_VERIFY_PROBES;
-    else process.env.ENCOREABLE_VERIFY_PROBES = saved;
-  }
-}
-
-// The same random target is available in both battles. A priority
-// handler, even one that does nothing here, must prevent the shortcut.
-if (mine()) {
-  for (const ability of ['Infiltrator', 'Prankster']) {
-    const formatid = 'gen9doublesou';
-    const packedTeams = [
-      [
-        { species: 'Whimsicott', ability, moves: ['Dazzling Gleam'] },
-        { species: 'Milotic', ability: 'Competitive', moves: ['Protect'] },
-      ], [
-        { species: 'Garganacl', ability: 'Purifying Salt', moves: ['Recover'] },
-        { species: 'Corviknight', ability: 'Pressure', moves: ['Roost'] },
-      ],
-    ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set =>
-      ({ ...set, nature: 'Serious', evs: { hp: 4 } })), sides[s])));
-    const battle = new Battle({ formatid, seed: '1,2,3,4',
-      p1: { name: 'A', team: packedTeams[0] }, p2: { name: 'B', team: packedTeams[1] } });
-    battle.makeChoices('team 12', 'team 12');
-    battle.makeChoices('move 1, move 1', 'move 1, move 1');
-    assert.equal(battle.turn, 2);
-    const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
-    battle.destroy();
-    const saved = process.env.ENCOREABLE_VERIFY_TARGETS;
-    try {
-      clearCensus();
-      process.env.ENCOREABLE_VERIFY_TARGETS = '1';
-      const rebuilt = await reconstruct({ formatid, observed, packedTeams, playerNames: ['A', 'B'],
-        channel: 0, threads: 1, stopAtMismatch: true, sampleSeed: 1 });
-      const { counts } = takeCensus();
-      assert(rebuilt.report.complete);
-      assert.equal(!!counts['unused priority draws verified'], ability === 'Infiltrator');
-      const fresh = await playInput(rebuilt.inputLog);
-      assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
-    } finally {
-      if (saved == null) delete process.env.ENCOREABLE_VERIFY_TARGETS;
-      else process.env.ENCOREABLE_VERIFY_TARGETS = saved;
-    }
-  }
-  console.log('PASS: random targets skip only unobserved priority draws.');
+  console.log('PASS: a refused move still points to the original preview slot of a selected team.');
 }
 
 // The first two leads must keep their original order even after
@@ -2156,44 +2059,6 @@ if (mine()) {
     assert(!replay.errors.length && verifiedReplay(observed, replay.channels[channel]).match);
   }
   console.log('PASS: a hidden team keeps the preview gender and the order of distinct lead announcements.');
-}
-
-// With one wrong attacking spread, the reader tries the other targets
-// after the right one fails. A roll after the printed target cannot
-// repair the target. Compare the entire failed search and a real success.
-if (mine()) {
-  const formatid = 'gen9doublesou';
-  const teams = [
-    [{ species: 'Scizor', ability: 'Technician', moves: ['Swords Dance'] },
-      { species: 'Landorus', ability: 'Sheer Force', moves: ['Earth Power'], gender: 'M' }],
-    [{ species: 'Sinistcha', ability: 'Hospitality', moves: ['Matcha Gotcha'], gender: 'N' },
-      { species: 'Sneasler', ability: 'Unburden', moves: ['Fake Out'] }],
-  ].map((team, s) => checkedTeam(formatid, team.map(set =>
-    ({ gender: 'F', nature: 'Serious', evs: { hp: 4 }, ...set })), sides[s]));
-  const battle = new Battle({ formatid, seed: '1,2,3,4',
-    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
-  battle.makeChoices('team 12', 'team 12');
-  battle.makeChoices('move 1, move 1 1', 'move 1, move 1 2');
-  assert.equal(battle.turn, 2);
-  const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
-  battle.destroy();
-  for (const correct of [false, true]) {
-    const trial = structuredClone(teams);
-    if (!correct) Object.assign(trial[1][1], { evs: { atk: 252 }, nature: 'Adamant' });
-    const options = { formatid, observed, packedTeams: trial.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
-      channel: 0, guessed: sides, threads: 1, sampleSeed: 1, stopAtMismatch: true, fixedReadings: true,
-      maxBacktracks: 2, maxDieBacktracks: 0, maxProbes: 160, maxVariants: 8 };
-    const expected = await reconstruct(options);
-    clearCensus();
-    const got = await reconstruct({ ...options, trialPlan: {} });
-    const { counts } = takeCensus();
-    assert.equal(got.report.complete, correct);
-    assert.deepEqual(got.report, expected.report);
-    assert.deepEqual(got.inputLog, expected.inputLog);
-    if (!correct) assert(counts['damage roll probes reused after a different target'] ||
-      counts['damage roll probes verified after a different target']);
-  }
-  console.log('PASS: a damage roll after a different target preserves the full search result.');
 }
 
 // An effect can call the Pokémon's own heal method after another
@@ -2454,24 +2319,18 @@ if (mine()) {
     maxProbes: 100, stopAtMismatch: true, fixedReadings: true };
   const full = await reconstruct(options);
   assert(full.report.complete);
-  // A failed trial with a pin on turn two retries from the snapshot.
-  // Search hints depend on replaying that trial's commands correctly.
+  // What a failed trial did is asked by playing its commands again.
   const pins = full.pins;
   const last = full.dice.filter(d => d.mark === 2).at(-1);
   pins.subs[last.i] = last.value;
   const foe = Teams.unpack(packedTeams[1]);
   Object.assign(foe[1], { evs: { spa: 252 }, nature: 'Modest' });
   packedTeams[1] = Teams.pack(checkedTeam(svDoubles, foe, 'p2'));
-  const original = await reconstruct({ ...options, pins });
-  clearCensus();
-  const resumed = await reconstruct({ ...options, pins, trialPlan: {}, snapshotHint: 2 });
-  const { counts } = takeCensus();
-  assert(counts['trial continuations reused'] || counts['trial continuations verified']);
+  const resumed = await reconstruct({ ...options, pins });
   assert.equal(resumed.report.diffs[0].turn, 2);
-  assert.deepEqual(resumed.inputLog, original.inputLog);
   const fresh = await playInput(resumed.inputLog);
   assert(!fresh.errors.length && fresh.channels[0].includes('|turn|3'));
-  console.log('PASS: a forced move keeps its target when replaying a failed doubles trial from a snapshot.');
+  console.log('PASS: a forced move keeps its target when a failed doubles trial is played again.');
 }
 
 // The validator accepts this item with the observed moves, but the
@@ -6186,37 +6045,6 @@ for (const [user, move] of [
   model.destroy();
   assert.equal(pay.unfit, 0, JSON.stringify(real.turns.slice(1)));
 }
-if (mine()) {
-  // 45 of 200 leaves a point too many for the heal after it: only 46 prints both.
-  const die = { i: 7, mark: '|turn|1', from: 16, to: -1, value: 10, at: 3 };
-  const hit = { rolledAt: 3, base: 50, rolled: 45, roll: 0.9, amount: 45, hp: 200 };
-  const start = { who: 'p1 A', now: 200, max: 200, room: [1, 1] };
-  const taken = { who: 'p1 A', now: 155, max: 200, room: [0.76, 0.78], last: start, hit };
-  const healed = { who: 'p1 A', now: 167, max: 200, room: [0.8275, 0.83], last: taken };
-  const one = fittingRolls([start, taken, healed], [die]);
-  assert.deepEqual([Math.floor(50 * (100 - one.subs[7]) / 100), one.turns], [46, { 7: '|turn|1' }]);
-  // The same where what Showdown did to the hit on its way cannot be followed.
-  const lost = { ...hit, raw: 50, steps: [{ value: 1e6, made: 1e6, apply: x => x }], reads: [] };
-  assert.equal(fittingRolls([start, { ...taken, hit: lost }, healed], [die]).subs[7], one.subs[7]);
-  // A third of the hit back as recoil: 15 leaves 85, and 86 needs at most 44 cut down
-  // or 43 rounded. A play that refuses the first, or an amount cut down, tells which.
-  const other = { who: 'p2 B', now: 100, max: 100, room: [1, 1] };
-  const recoil = { who: 'p2 B', now: 85, max: 100, room: [0.86, 0.87], last: other, shared: { hit, part: 1 / 3, sign: -1 } };
-  const back = [start, other, { ...taken, room: [0.76, 0.8] }, recoil], rolled = refused => fittingRolls(back, [die], new Set(refused)).subs[7];
-  assert.deepEqual([rolled([]), rolled(['7 11', '7 12'])], [11, 13]);
-  assert.equal(fittingRolls([start, taken], [die]), null);
-  // Half of a hit given to the one that dealt it. The one it hit needs 43 or less, and
-  // the other then needs a weaker hit of its own before that, whichever comes first.
-  const drained = { ...taken, room: [0.785, 0.8] }, early = { i: 3, mark: '|turn|1', from: 16, to: -1, value: 0, at: 1 };
-  const dealt = { rolledAt: 1, base: 30, rolled: 30, roll: 1, amount: 30, hp: 100 };
-  const hurt = { who: 'p2 B', now: 70, max: 100, room: [0.7, 0.75], last: other, hit: dealt };
-  const fed = { who: 'p2 B', now: 92, max: 100, room: [0.92, 0.93], last: hurt, shared: { hit, part: 22 / 45, sign: 1 } };
-  const both = fittingRolls([start, other, hurt, drained, fed], [early, die]);
-  assert(both.subs[7] > 12 && both.subs[3] > 0, JSON.stringify(both));
-  // It gives nothing where no roll suits both, or where a play refused them all.
-  assert.equal(fittingRolls([start, other, { ...hurt, room: [0.7, 0.7] }, drained, fed], [early, die]), null);
-  assert.deepEqual([['7 7'], ['7 7', '7 8']].map(refused => fittingRolls([start, taken, healed], [die], new Set(refused))?.subs[7]), [8, undefined]);
-}
 // The spreads and the rolls behind a battle, solved from one played with others.
 if (mine()) {
   const training = trainingFor('gen9ou'), bare = evs => ({ hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0, ...evs });
@@ -6251,23 +6079,6 @@ if (mine()) {
       }
     }
   }
-  // Rolls for other sets: weak hits, half of the HP left and heals, under another maximum. The
-  // first play with them keeps them all and gets past the line that was wrong.
-  for (const [seed, choices] of [['1,2,3,4', [1, 1, 2, 1, 1, 2, 1]], ['1,2,3,7', [1, 2, 1, 1, 2, 1, 1]]]) {
-    const play = (atk, hp, def) => duel([
-      { species: 'Pachirisu', ability: 'Volt Absorb', evs: { atk, spe: 252 }, moves: ['Quick Attack', 'Super Fang'] },
-      { species: 'Snorlax', ability: 'Thick Fat', item: 'Leftovers', evs: { hp, def }, moves: ['Curse', 'Rest'] },
-    ], choices.map(n => [`move ${n}`, 'move 1']), { seed });
-    const real = play(252, 252, 4), guess = play(248, 120, 100), { formatid, observed, turns, slots, sets } = real, model = new Battle({ formatid });
-    const rebuild = (sets, pins, maxProbes = 96) => reconstruct({ formatid, observed, channel: 0, packedTeams: sets.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
-      sampleSeed: 1, threads: 1, maxProbes, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true, pins });
-    const built = await rebuild(guess.sets), diff = built.report.diffs[0] || { turn: real.end, index: turns.at(-1).length };
-    const read = await readHits({ built }, slots, turns, 0, diff), rolls = rollsFor(model, read, built.dice, sets, guess.sets, training);
-    model.destroy();
-    const { pins } = built, other = await rebuild(sets, { ...pins, turns: { ...pins.turns, ...rolls?.turns }, subs: { ...pins.subs, ...rolls?.subs } }), [at] = other.report.diffs;
-    assert(rolls && Object.entries(rolls.subs).every(([i, face]) => other.pins.subs[i] === face), JSON.stringify([rolls, other.pins.subs]));
-    assert(!at || at.turn > diff.turn || at.turn === diff.turn && at.index > diff.index, JSON.stringify([diff, at]));
-  }
   const fit = ({ formatid, sets }, { hits, paces, ranks, chains, splits }, options) => {
     const model = new Battle({ formatid });
     try { return fitHits(model, hits, sets, { training, fixed: () => true, ranks, paces, chains, splits, ...options }); } finally { model.destroy(); }
@@ -6279,17 +6090,6 @@ if (mine()) {
       { species: 'Weezing', ability: 'Levitate', evs: { hp: 4, def: 252 }, moves: ['Pain Split', 'Will-O-Wisp', 'Smokescreen'] },
       { species: 'Snorlax', ability: 'Thick Fat', evs: { hp: 100, atk: 4 }, moves: ['Body Slam'] },
     ], [2, 3, 1, 3, 1, 3, 3].map(n => [`move ${n}`, 'move 1']), { seed: `1,2,3,${seed}`, formatid: 'gen9nationaldex' });
-    // The second line of one, its first one, and the burn after it are the first that the first rolls miss.
-    for (const seed of [1, 14, 15]) {
-      const { formatid, observed, turns, slots, sets } = play(seed);
-      const rebuild = pins => reconstruct({ formatid, observed, channel: 0, packedTeams: sets.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
-        sampleSeed: 1, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true, pins });
-      const built = await rebuild(), [diff] = built.report.diffs, { pins } = built;
-      const rolls = diff && fittingRolls((await readHits({ built }, slots, turns, 0, diff)).lines, built.dice);
-      assert(rolls, `${seed} ${JSON.stringify(diff)}`);
-      const other = await rebuild({ ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } });
-      assert(other.report.complete, `${seed} ${JSON.stringify(other.report.diffs)}`);
-    }
     const real = play(4), read = await real.read(), counts = [0, 0];
     const apart = read.chains.map(({ items, ...chain }) => ({ ...chain, items: items.map(({ meets, ...item }) => item) }));
     for (let a = 4; a <= 252; a += 16) for (let b = 4; b <= 252; b += 16) {
@@ -6321,22 +6121,6 @@ if (mine()) {
       }
     }
     assert(counts[0] < counts[1] * 0.7, counts.join());
-  }
-  // Every hit of a war with Double-Edge says something of the HP of both. Together they leave rolls that print it all.
-  for (const seed of [2, 4, 6]) {
-    const { formatid, observed, turns, slots, sets } = duel([
-      { species: 'Skarmory', ability: 'Sturdy', item: 'Leftovers', evs: { hp: 252, def: 252 }, moves: ['Double-Edge'] },
-      { species: 'Steelix', ability: 'Sturdy', item: 'Leftovers', evs: { hp: 252, def: 100 }, moves: ['Double-Edge'] },
-    ], again(['move 1', 'move 1'], 24), { seed: `1,2,3,${seed}`, formatid: 'gen3ou' });
-    const rebuild = pins => reconstruct({ formatid, observed, channel: 0, packedTeams: sets.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
-      sampleSeed: 1, threads: 1, maxProbes: 96, maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: 4, stopAtMismatch: true, fixedReadings: true, pins });
-    let built = await rebuild();
-    for (let left = 8; !built.report.complete && left; left--) {
-      const { pins } = built, rolls = fittingRolls((await readHits({ built }, slots, turns, 0, built.report.diffs[0])).lines, built.dice);
-      assert(rolls, `${seed} ${JSON.stringify(built.report.diffs[0])}`);
-      built = await rebuild({ ...pins, turns: { ...pins.turns, ...rolls.turns }, subs: { ...pins.subs, ...rolls.subs } });
-    }
-    assert(built.report.complete, `${seed} ${JSON.stringify(built.report.diffs[0])}`);
   }
   // Two Pain Splits of one Pokemon tie three maxima. They move together, so that a few steps nearly always reach them.
   {

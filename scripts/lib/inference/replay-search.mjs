@@ -825,7 +825,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), shares: new Map(), trialPlan: {} };
+  const start = { ...hypotheses(options), valid: new Map(), shares: new Map() };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const { onProgress = () => {}, sampleSeed = 1, budgetScale = 1 } = options, work = searchWork();
   let best, capped = false;
@@ -869,7 +869,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
   return first.built.report.complete ? { ...first, more: undefined } : first;
 }
 
-async function searchFrom(options, { teams, slots, training, valid, shares, turns, visible, difference, trialPlan }, resume) {
+async function searchFrom(options, { teams, slots, training, valid, shares, turns, visible, difference }, resume) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const validator = TeamValidator.get(formatid);
@@ -931,13 +931,11 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
       work.probes++;
     }
     const built = await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced, hold, said, pins, layouts,
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1, forced, hold, said, pins, layouts,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...full ? { maxProbes } : {
         maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: walk ? 96 : 4,
         stopAtMismatch: true, fixedReadings: true, settledRolls: !hold,
-        // Where no roll of a hit comes near, no die before it is why.
-        directed: 0.03,
       },
     });
     if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };

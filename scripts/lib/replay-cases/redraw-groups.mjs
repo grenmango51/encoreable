@@ -15,7 +15,7 @@ export default async ({ played }) => {
     ['move 1', 'move 1'], ...Array(4).fill(['move 2', 'move 2']), ['move 3', 'move 1'],
   ], 0);
   game.sets[0][0].moves.pop();
-  const options = { ...game, packedTeams: game.sets.map(team => Teams.pack(team)), guessed: ['p1'],
+  const options = { ...game, packedTeams: game.sets.map(team => Teams.pack(team)), guessed: ['p1', 'p2'],
     stopAtMismatch: true, maxBacktracks: 0, maxDieBacktracks: 1, maxVariants: 4, maxProbes: 96 };
   const saved = process.env.ENCOREABLE_VERIFY_PROBES;
   try {

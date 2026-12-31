@@ -1,10 +1,10 @@
 /** Small battles whose teams the search has to find again, one file per topic in replay-cases/.
  * `npm run check` runs all of them: node scripts/lib/replay-cases.mjs [<topic>...] runs them, or those named, alone.
  * A file exports `battles`, a list (or a function of the helpers that returns one) of
- *   { formatid, teams, lead, choices, channel, seed, guess, most, probes, maxTrials }
+ *   { formatid, teams, lead, choices, channel, seed, guess, most, probes, maxTrials, known }
  * and, or, a default async function of the helpers with assertions of its own. `guess(sets)` puts the
  * misleading start into the sets read off the log, which otherwise get their true ability, nature, EVs and
- * moves. `most` is how many rebuilds the search may take, and `maxTrials`
+ * moves. With `known` the search is given both teams and only the dice are open. `most` is how many rebuilds the search may take, and `maxTrials`
  * in its place how many the order that starts from common sets may take alone. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -39,7 +39,7 @@ export const readOff = game => sides.map(side => setsFromLog(game.observed, side
 // Where the guess a search starts from, played as it stands, parts from the replay: what makes the guess wrong.
 export const parting = async options => {
   const packedTeams = hypotheses(options).teams.map((team, s) => Teams.pack(checkedTeam(options.formatid, team, sides[s], { trial: true })));
-  const { report } = await reconstruct({ ...options, packedTeams, guessed: sides.filter((_, s) => !options.known[s]), trialPlan: {},
+  const { report } = await reconstruct({ ...options, packedTeams, guessed: sides.filter((_, s) => !options.known[s]),
     maxProbes: 96, maxVariants: 4, maxBacktracks: 0, maxDieBacktracks: 0, stopAtMismatch: true, fixedReadings: true });
   assert(!report.complete, 'the guess is not wrong');
   return report.diffs[0];
@@ -51,13 +51,13 @@ const helpers = { played, readOff, parting, searchReplay,
   spare: { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] },
   bench: others.map(([species, ability]) => ({ species, ability, evs: { hp: 32 }, moves: ['Protect'] })) };
 
-export async function solve({ formatid, teams, lead, choices, channel = 0, seed, guess, maxTrials, most = maxTrials, probes = Infinity }) {
-  const game = played(formatid, teams, lead, choices, channel, seed), sets = readOff(game).map((team, s) => team.map((set, i) => {
+export async function solve({ formatid, teams, lead, choices, channel = 0, seed, guess, maxTrials, most = maxTrials, probes = Infinity, known = false }) {
+  const game = played(formatid, teams, lead, choices, channel, seed), sets = known ? structuredClone(game.sets) : readOff(game).map((team, s) => team.map((set, i) => {
     const { ability, nature, evs, moves } = game.sets[s][i];
     return Object.assign(set, { ability, nature, evs, moves });
   }));
   guess?.(sets);
-  const { built, work } = await searchReplay({ ...game, sets, known: [false, false], maxTrials });
+  const { built, work } = await searchReplay({ ...game, sets, known: [known, known], maxTrials });
   assert(built.report.complete && work.rebuilds <= most && work.probes <= probes,
     `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   return work;
