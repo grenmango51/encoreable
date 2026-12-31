@@ -19,12 +19,12 @@ const { Battle, BattleStream } = require('pokemon-showdown');
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 /** A copy of a move to ask one more question with: it can use up a list of its own when it is asked (Beat Up's allies). */
-export const spareMove = move => (typeof move !== 'object' ? move : Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])));
+const spareMove = move => (typeof move !== 'object' ? move : Object.fromEntries(Object.entries(move).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v])));
 
 // A field effect can make calculateStat read another stored stat
 // instead. Follow the last read before the boost events, including
 // when the two stored values happen to be equal.
-export function readCalculation(mon, calculate, read, args) {
+function readCalculation(mon, calculate, read, args) {
   const { battle, storedStats } = mon;
   if (!Object.keys(battle.field.pseudoWeather).length) return calculate.call(mon, read.stat, ...args);
   const event = battle.event;
@@ -40,7 +40,7 @@ export function readCalculation(mon, calculate, read, args) {
 }
 
 /** Who made the Wish that healed here, where it goes by that one's maximum (not through Gen 4). */
-export function wished(line, dex) {
+function wished(line, dex) {
   const { from, wisher } = tagsOf(line), who = line.split('|')[2];
   if (!wisher || wisher === identName(who)) return;
   const { condition } = dex.moves.get(from.replace(/^move: /, ''));
@@ -680,7 +680,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const { sharesOf } = line.remainder, [one, more] = earlier, rolls = !more && one.raw && one.roll && rollsOf(one);
           const left = max => [...new Set(Array.from({ length: Math.max(1, size(max) - earlier.length) }, (_, i) => sharesOf(i + 1)).flat())];
           line.gift = { ...broken.maker, most: Math.max(...left(given)), amounts: left };
-          if (rolls) Object.assign(line.gift, { reads: one.reads, amounts: (max, whole, times, stats, rest) => rolls(times, stats, rest)
+          // What that one gave its user went by the same roll.
+          if (rolls) Object.assign(line.gift, { beside: lines.find(x => x.cover === one), reads: one.reads, amounts: (max, whole, times, stats, rest) => rolls(times, stats, rest)
             .map(x => (x < size(max) ? sharesOf(size(max) - x) : [-Infinity])) });
         }
       }
@@ -940,7 +941,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained, raises, against,
           given: { slot: holders.get(gift.who), value: given }, top: gift.most ?? dealt, low: gift.most ? 1 / gift.most : 1,
           takes: gift.reads ? [0, Infinity] : [takes[0] - 1 / max, full ? Infinity : takes[1] + 1 / max],
-          exact: { rest: Boolean(gift.most), room: whole => {
+          exact: { rest: Boolean(gift.most), ...gift.beside && { of: `${gift.beside.turn}|${gift.beside.index}` }, room: whole => {
             const [before, after] = [wholes(last, whole), wholes(entry, whole)], room = before && after && between(before, after);
             return room && [room[0], full ? Infinity : room[1]];
           }, amounts: (times, stats, rest = 1, whole, lent = given) => {
@@ -1404,13 +1405,6 @@ function withCover(lines, end = lines.at(-1), held = false) {
   return out;
 }
 
-// All the recoveries of one holder have to fit under the same two
-// maxima, including the ones before a fresh Substitute went up.
-export function coveredHistory(lines, who) {
-  for (const end of lines) if (end.who === who && end.remainder) lines = withCover(lines, end);
-  return lines;
-}
-
 /**
  * Other rolls for the hits of a trial, by the number of their die: the fewest
  * changes that leave every Pokemon with an HP that prints all its lines. The first
@@ -1431,10 +1425,13 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   // Long replays try many spreads against the same history. Look up
   // only the rolls at this hit, keeping the draw order for repeated hits.
   const draws = Map.groupBy((dice || []).filter(d => !d.chance && d.from === ROLLS && d.to === -1), d => d.at);
-  const used = new Set(), faces = new Map(), struckBy = new Map();
+  const used = new Set(), matched = new Set([undefined]), faces = new Map(), struckBy = new Map();
   for (const line of lines) {
     if (line.hit && !struckBy.has(line.hit)) struckBy.set(line.hit, line.who);
     const hit = line.intact || live && line === lines.at(-1) ? line.cover : line.hit;
+    // The history of a Substitute can have the same hit as the heal it gave.
+    if (matched.has(hit)) continue;
+    matched.add(hit);
     // A callback can have rolled the amount itself, including on an
     // unprinted hit to a Substitute. Index its simulator answers from
     // zero here and restore the original range when pinning the draw.
@@ -2380,7 +2377,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     for (const group of joined) histories.delete(group);
     histories.add({ chains: all, pairs: [...joined.flatMap(group => group.pairs), ...parts], links: [...joined.flatMap(group => group.links), ...link] });
   };
-  for (const { parts, chains } of ties) if (chains[0] !== chains[1]) join(chains, [parts], []);
+  // Two lines of one Pokemon can go by one roll too: what a drain gave, and what it gave off the rest.
+  for (const { parts, chains } of ties) join([...new Set(chains)], [parts], []);
   const lends = new Map();
   for (const chain of linked) for (const { part } of chain.lines) {
     const other = part?.hit.flex && part.hit.exact.alone && linked.find(lentBy(part));
@@ -2408,7 +2406,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   for (const { chains, pairs, links } of histories) {
     // What a drain or a recoil off a knockout goes by is the HP that the other had left.
     const rested = line => line.ofRest && !line.ofRest.left && line.with && chains.includes(line.of);
-    if (pairs.length < 2 && !links.length && !chains.some(chain => chain.lines.some(line => line.meets?.first || rested(line)))) continue;
+    if (pairs.length < 2 && !links.length && !(chains.length < 2 && pairs.length) && !chains.some(chain => chain.lines.some(line => line.meets?.first || rested(line)))) continue;
     const some = pairs[0] || [links[0], links[0]], lenders = new Map(links.map(part => [part, chains.findIndex(lentBy(part))]));
     const firsts = new Set(pairs.map(([part]) => part)), then = new Set(pairs.map(([, part]) => part)), known = new Map(), inputs = chains.flatMap(chain => chain.inputs);
     const asked = new Set(chains.flatMap(chain => chain.lines.filter(rested).map(line => line.with)));

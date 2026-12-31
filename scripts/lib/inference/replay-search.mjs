@@ -7,23 +7,23 @@
 import { createRequire } from 'module';
 import { baseFormat } from '../formats.mjs';
 import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf, verifyTrial } from '../reconstruct.mjs';
+import { HP_FIELD, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf, verifyTrial } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
-import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
+import { effectMatchesLooked } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpreads } from './usage.mjs';
 import {
   STAT_IDS, defaultSpread, fullEvs,
   } from './knowledge.mjs';
 import { healthDisplays } from './evs.mjs';
-import { withDice } from '../rng-control.mjs';
+
 import { printAsBefore } from '../historical-printing.mjs';
 
 import { count } from './census.mjs';
-import { holdAgain } from '../hold.mjs';
+
 import { heldSearch } from './held-search.mjs';
 
-import { fittingRolls, readCalculation, readHits, spareMove } from './hit-fit.mjs';
+import { fittingRolls, readHits } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -310,371 +310,9 @@ function followedPins(prior, current, from) {
 // The highest IV it can have there: the type of a Hidden Power can rule out 31.
 const topIv = (training, set, stat) => training.ivsOf(set, stat).at(-1);
 
-/** One way to get each Speed, per nature when the forme can change. */
-export function speedsOf(battle, set, fixedNature, training, changesForm = false) {
-  set = training.settled?.(set) ?? set;
-  const { baseStats } = battle.dex.species.get(set.species);
-  const natures = fixedNature ? [set.nature] : new Set([set.nature, 'Serious',
-    ...['plus', 'minus'].map(sign => battle.dex.natures.all().find(n => n[sign] === 'spe').name)]);
-  const found = new Map();
-  for (const nature of natures) {
-    for (const iv of training.evs ? new Set([set.ivs?.spe ?? training.ivCap, topIv(training, set, 'spe'), training.ivsOf(set, 'spe')[0]]) : [undefined]) {
-      for (let v = 0; v <= training.cap; v += training.evs ? 4 : 1) {
-        const evs = { ...set.evs, spe: v }, ivs = training.evs ? { ...set.ivs, spe: iv } : set.ivs;
-        const value = battle.statModify(baseStats, { ...set, nature, evs, ivs: ivs || {} }, 'spe');
-        // Equal on entry need not mean equal after a forme change.
-        const key = changesForm ? `${value}|${nature}` : value;
-        if (!found.has(key)) found.set(key, { value, v, set: { nature, evs, ivs: ivs || {} } });
-      }
-    }
-  }
-  return [...found.values()].sort((a, b) => a.value - b.value);
-}
-
-/** One Speed for each Pokemon that puts every pair in the order shown, each as
- * near what it has as the others leave it. Nothing where none does. Two shown
- * in both orders can only be equally fast, and Showdown's dice decide, but for a
- * pair marked `strict`. One of them can be told to keep the Speed it has. */
-export function orderedSpeeds(pairs, known, ties = false, held = null) {
-  const before = (fast, slow, strict) => ties && !strict ? fast >= slow : fast > slow;
-  const open = new Map([...known].map(([slot, { now, speeds }]) =>
-    [slot, speeds.map((_, i) => i).filter(i => slot !== held || speeds[i].value === now)]));
-  const settle = () => {
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const { first, second, tables, strict } of pairs) {
-        const paces = [first, second].map((slot, k) => (slot ? open.get(slot) : [0]).map(i => tables[k][i]));
-        // Opposite orders on the very same tables require equality.
-        // An intermediate Speed can be absent after a boost.
-        const equal = ties && pairs.some(p => p.first === second && p.second === first &&
-          p.tables[0] === tables[1] && p.tables[1] === tables[0]);
-        const least = Math.min(...paces[1]), most = Math.max(...paces[0]);
-        for (const [slot, k, fits] of [[first, 0, x => before(x, least, strict)], [second, 1, x => before(most, x, strict)]]) {
-          if (!slot) { if (!fits(tables[k][0])) return false; continue; }
-          const other = equal && new Set(paces[1 - k]);
-          const kept = open.get(slot).filter(i => fits(tables[k][i]) && (!other || other.has(tables[k][i])));
-          if (!kept.length) return false;
-          if (kept.length < open.get(slot).length) { open.set(slot, kept); changed = true; }
-        }
-      }
-    }
-    return true;
-  };
-  if (!settle()) return;
-  // Two in the wrong order meet halfway, again and again until all pairs fit.
-  const near = (slot, value, fits = () => true) => open.get(slot).filter(fits).reduce((a, b) => {
-    const off = i => Math.abs(known.get(slot).speeds[i].value - value);
-    return a === undefined || off(b) < off(a) ? b : a;
-  }, undefined);
-  const at = new Map([...known].map(([slot, { now }]) => [slot, near(slot, now)]));
-  const valueAt = slot => known.get(slot).speeds[at.get(slot)].value;
-  for (let round = 0, wrong = true; wrong && round < 64; round++) {
-    wrong = false;
-    for (const { first, second, tables, strict } of pairs) {
-      const [fast, slow] = [first, second].map((slot, k) => tables[k][slot ? at.get(slot) : 0]);
-      if (before(fast, slow, strict)) continue;
-      wrong = true;
-      const middle = !first ? fast - (ties && !strict ? 0 : 1) : !second ? slow : (fast + slow) / 2;
-      if (first) at.set(first, near(first, valueAt(first), i => before(tables[0][i], middle, strict)) ?? at.get(first));
-      if (second) at.set(second, near(second, valueAt(second), i => tables[1][i] <= middle) ?? at.get(second));
-    }
-  }
-  for (const slot of known.keys()) {
-    open.set(slot, [near(slot, valueAt(slot))]);
-    if (!settle()) return;
-  }
-  return new Map([...open].map(([slot, [i]]) => [slot, known.get(slot).speeds[i]]));
-}
-
 /** Ask the simulator which stats this trial used just before the difference.
  * These are search hints only. For example, an earlier change of item can
  * bring different stats into a hit. They never enter the evidence pass. */
-/**
- * How the power of a hit follows the Speed of one of its two Pokemon (Gyro Ball), by
- * the move's own formula: the times the Speed nearest to what it is that make it so
- * many times as strong.
- */
-function powerBySpeed(battle, [source, target, move], mon) {
-  if (!move?.basePowerCallback) return;
-  const { getStat } = mon, { prng } = battle;
-  const at = (times) => {
-    mon.getStat = function (stat, ...args) { return getStat.call(this, stat, ...args) * (stat === 'spe' ? times : 1); };
-    // Two effects on one Speed are asked in an order Showdown can draw.
-    try { return withDice(battle, prng.clone(), () => move.basePowerCallback.call(battle, source, target, move)); } finally { Object.assign(mon, { getStat }); }
-  };
-  const now = at(1);
-  if (!(now > 0) || at(4) === at(1 / 4)) return;
-  const curve = Array.from({ length: 141 }, (_, i) => Math.abs(i - 70) / 50 * Math.sign(i - 70)).sort((a, b) => Math.abs(a) - Math.abs(b))
-    .map(log => [Math.exp(log), at(Math.exp(log)) / now]);
-  return wanted => curve.reduce((a, b) => Math.abs(b[1] - wanted) < Math.abs(a[1] - wanted) - 1e-9 ? b : a)[0];
-}
-
-export async function statHints(trial, slots, channel, d) {
-  const want = String(d.expected || '').split('|');
-  // Two switch or residual-effect lines can show different actors. In
-  // that case keep the order reads, even though both lines contain HP.
-  const hp = Number.isFinite(trial.score[2]) && hpRank(want[HP_FIELD[want[1]]]?.split(' ')[0], false);
-  const hits = [];
-  const queries = [];
-  const questions = new Map();
-  const speedReads = new Map();
-  let unavailable;
-  let readingSpeed = false;
-  // The hit being worked out. Showdown reads the stat behind it before the one
-  // against it, whichever two stats a move uses and whoever they belong to.
-  let striking;
-  // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
-  const waiting = [];
-  const owners = new Map();
-  // A transformed Pokemon plays with the stats of the one it copied, which has
-  // no slot on a supplied team.
-  const copied = new Map();
-  let lookups;
-  const stream = new BattleStream({ keepAlive: true });
-  const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false;
-  try {
-    for (const command of trial.built.inputLog) {
-      await stream.write(command);
-      const b = stream.battle;
-      if (!lookups && b) lookups = installClosedLookups(b, (pid, event) => {
-        if (b.turn === d.turn) queries.push({ pid, event, at: b.log.length });
-        else striking?.asked.push({ pid, event });
-        if (readingSpeed && !['#grounded', '#item:*'].includes(event)) {
-          if (!speedReads.has(pid)) speedReads.set(pid, new Set());
-          speedReads.get(pid).add(event);
-        }
-        // The duration of a field or side effect can be decided on a
-        // much earlier turn by a Pokémon that has long since left.
-        if (b.turn < d.turn && event.startsWith('#item:') && event !== '#item:*') {
-          if (!questions.has(pid)) questions.set(pid, new Set());
-          questions.get(pid).add(event.slice(6));
-        }
-      });
-      if (!b?.p2?.team) continue;
-      if (b.turn > d.turn) break;
-      // A refused action can look like an order error if the simulator
-      // offered just one different move. Read the actual request.
-      if (b.turn === d.turn && want[1] === 'move' && /^p[12][a-d]: /.test(want[2]) && want[3] && !unavailable) {
-        const side = b.getSide(want[2].slice(0, 2));
-        const i = side.active.findIndex(mon => mon?.getSlot() === want[2].slice(0, 3));
-        const offered = side.activeRequest?.active?.[i]?.moves;
-        const move = b.dex.moves.get(want[3]).id;
-        if (offered && !offered.some(m => !m.disabled && m.id === move)) {
-          unavailable = slots.find(x => x.side === side.id && side.active[i].set === side.team[x.i]);
-        }
-      }
-      if (hooked) continue;
-      hooked = true;
-      const damage = b.actions.getDamage;
-      b.actions.getDamage = function (...args) {
-        const previous = striking;
-        const hit = striking = { struck: owners.get(args[1]), reads: 0, asked: [], stats: [] };
-        try {
-          // A passed volatile takes damage with the current holder's
-          // defences but may have got its HP from the one that left.
-          const effect = b.effectState;
-          if (b.turn === d.turn && effect?.target === args[1] && Number.isFinite(effect.hp)) {
-            const slot = owners.get(effect.source);
-            if (slot && !slot.pinned && !slot.max && slot !== hit.struck) hits.push({ slot, stat: 'hp', at: b.log.length });
-          }
-          const dealt = damage.apply(this, args);
-          if (b.turn < d.turn && args[2]?.flags?.futuremove && hit.stats.length) waiting.push({ ...hit, dealt, turn: b.turn });
-          const from = b.turn === d.turn && !hit.reads && typeof args[2]?.damage === 'number' && waiting.findLast(x => x.dealt === args[2].damage);
-          if (from) {
-            const at = b.log.length;
-            hits.push(...from.stats.map(read => ({ ...read, at, struck: hit.struck, computed: { turn: from.turn, at: read.at } })));
-            queries.push(...from.asked.map(ask => ({ ...ask, at })));
-          }
-          // A hit can change when a different maximum puts its
-          // attacker on the other side of a power threshold.
-          const [user, , move] = args, slot = owners.get(user);
-          if (b.turn === d.turn && slot && !slot.pinned && !slot.max && user.hp < user.maxhp &&
-              [move?.basePowerCallback, b.dex.abilities.get(user.ability).onBasePower, b.dex.items.get(user.item).onBasePower]
-                .some(fn => /\.(?:hp|maxhp)\b/.test(String(fn)))) {
-            hits.push({ slot, stat: 'hp', at: b.log.length, calculation: true });
-          }
-          if (b.turn === d.turn) for (const mon of striking.paced || []) {
-            const power = powerBySpeed(b, args, mon);
-            if (power) hits.push({ slot: owners.get(mon), by: owners.get(mon), stat: 'spe', at: b.log.length, struck: striking.struck, power });
-          }
-          return dealt;
-        } finally { striking = previous; }
-      };
-      const confused = b.actions.getConfusionDamage;
-      b.actions.getConfusionDamage = function (mon, ...args) {
-        const previous = striking;
-        striking = { struck: owners.get(mon), reads: 0, asked: [], stats: [] };
-        try { return confused.call(this, mon, ...args); } finally { striking = previous; }
-      };
-      for (const slot of slots) {
-        const mon = b.sides[slot.s].pokemon.find(p => p.set === b.sides[slot.s].team[slot.i]);
-        if (!mon) continue;
-        owners.set(mon, slot);
-        lookups.hookMon(mon, `${slot.side}:${slot.i}`);
-        const { transformInto } = mon;
-        mon.transformInto = function (other, ...args) {
-          const from = copied.get(other) || slots.find(x => other.set === b.sides[x.s].team[x.i]);
-          const done = transformInto.call(this, other, ...args);
-          if (done) copied.set(mon, from);
-          return done;
-        };
-        for (const method of ['calculateStat', 'getStat']) {
-          const base = mon[method];
-          mon[method] = function (stat, ...args) {
-            if (stat === 'spe' && striking && !mon.transformed && !slot.pinned) (striking.paced ??= new Set()).add(mon);
-            const owner = mon.transformed && stat !== 'hp' && copied.has(mon) ? copied.get(mon) : slot;
-            const calculation = method === 'calculateStat';
-            const role = calculation && striking && { struck: striking.struck, raises: !striking.reads++ };
-            if (!owner || owner.pinned) return base.call(this, stat, ...args);
-            const read = { slot: owner, by: slot, stat, at: b.log.length, calculation, plain: !calculation && !striking, ...role };
-            if (b.turn === d.turn) hits.push(read);
-            else striking?.stats.push(read);
-            const previous = readingSpeed;
-            if (stat === 'spe') readingSpeed = true;
-            try {
-              return calculation ? readCalculation(this, base, read, args) : base.call(this, stat, ...args);
-            } finally { readingSpeed = previous; }
-          };
-        }
-      }
-      // A supplied team has no slots, but which read is a hit's first counts its own.
-      for (const mon of b.getAllPokemon()) {
-        if (owners.has(mon)) continue;
-        const { calculateStat } = mon;
-        mon.calculateStat = function (...args) {
-          if (striking) striking.reads++;
-          return calculateStat.apply(this, args);
-        };
-      }
-    }
-    const log = stream.battle.log;
-    const start = log.indexOf(`|turn|${d.turn}`) + 1;
-    const end = d.index < 0 ? d.prefix ?? 0 : d.index;
-    const before = new Map();
-    const seenBefore = at => {
-      if (!before.has(at)) before.set(at, battleLines(extractChannelMessages(log.slice(start, at).join('\n'), [channel])[channel]).length);
-      return before.get(at);
-    };
-    const equipment = new Map();
-    // Showdown adds a miss to a move's line after it printed that.
-    const last = end + Number(sameMove(...[d.expected, d.actual].map(line => String(line).split('|'))));
-    for (const { pid, event, at } of queries) {
-      if (at < start || seenBefore(at) > last || event === '#grounded' || event === '#item:*') continue;
-      if (!equipment.has(pid)) equipment.set(pid, new Map());
-      const byLine = equipment.get(pid);
-      // What changes a hit at its end is asked once the log says how effective it is
-      // (Life Orb), which belongs to that hit as well.
-      for (let line = at; ; line--) {
-        if (!byLine.has(line)) byLine.set(line, new Set());
-        byLine.get(line).add(event);
-        if (!/^\|-(?:supereffective|resisted|crit)\|/.test(log[line - 1])) break;
-      }
-    }
-    // Stats that a move read for something other than a hit, such as how much it heals.
-    const amounts = hits.filter(({ plain, stat, at }) => {
-      if (!plain || stat === 'spe' || stat === 'hp' || at < start || seenBefore(at) > end) return false;
-      const next = log.findIndex((line, i) => i >= at && line.startsWith('|move|'));
-      return next < 0 || seenBefore(next) >= end;
-    });
-    const hints = [];
-    if (hp) {
-      const who = d.expected.split('|')[2];
-      const slot = slots.find(slot => !slot.pinned && !slot.max && slot.side === who.slice(0, 2) && slot.name === who.slice(5));
-      if (slot) hints.push({ slot, stat: 'hp' });
-    }
-    // The latest reading of each side of a hit on this Pokemon, or without one
-    // on the supplied team, whose hits still tell the attacker's stat.
-    const readings = struck => [...new Set([h => h.raises === false, h => h.raises, ...slots.map(slot => h => h.power && h.slot === slot)]
-      .map(wanted => hits.find(h => h.struck === struck && wanted(h) && h.at >= start && seenBefore(h.at) <= end)))].filter(Boolean);
-    for (const { slot, stat, at, calculation, power } of hits.reverse()) {
-      if (power || at < start || (hp && !calculation)) continue;
-      if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
-      hints.push({ slot, stat });
-    }
-    const received = ['-enditem', '-item'].includes(want[1]) ? [...owners].filter(([mon]) => mon.item === toID(want[3])).map(([, slot]) => slot) : [];
-    return { hints, readings, amounts, equipment, questions, speedReads, unavailable, received };
-  } finally { stream.destroy(); await drain; }
-}
-
-/**
- * How many times larger a hit gets with each of these items in the hands of one
- * of its two Pokemon, by Showdown's own damage for it, all with the same dice. An
- * item that leaves the hit as it was is left out. This plays the trial again and
- * throws that replay away, so it only says which items are worth a trial.
- */
-export async function itemWeights(trial, slot, turn, at, items, computed) {
-  // Probe equipment when Showdown calculated the hit, even if its
-  // damage appeared turns later on another recipient.
-  if (computed) ({ turn, at } = computed);
-  const all = await itemTimes(trial, slot, items, turn, log => log <= at);
-  return all.at(-1)?.weights || new Map();
-}
-
-// Plays the trial again up to a turn, with `hook` put in once the battle has its teams.
-async function playedAgain(trial, turn, hook, visible, channel) {
-  const stream = new BattleStream({ keepAlive: true });
-  const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  let hooked = false;
-  try {
-    for (const command of trial.built.inputLog) {
-      await stream.write(command);
-      const b = stream.battle;
-      if (!b?.p2?.team) continue;
-      if (b.turn > turn) break;
-      if (!hooked && trial.built.held) holdAgain(b, visible, channel);
-      if (!hooked) hook(b);
-      hooked = true;
-    }
-  } finally { stream.destroy(); await drain; }
-}
-
-// A holder can take its first hit long before it deals one. Collect
-// the simulator's equipment questions over the whole prefix in one pass.
-export async function itemQuestions(trial, turn, by) {
-  const questions = new Map();
-  await playedAgain(trial, turn, battle => {
-    const lookups = installClosedLookups(battle, (pid, event) => {
-      if (by && (battle.effect?.effectType !== by.effectType || battle.effect.id !== by.id)) return;
-      if (event === '#grounded' || event === '#item:*') return;
-      if (!questions.has(pid)) questions.set(pid, new Set());
-      questions.get(pid).add(event);
-    });
-    for (const side of battle.sides) for (const mon of side.pokemon) {
-      lookups.hookMon(mon, `${side.id}:${rosterIndexOf(mon)}`);
-    }
-  });
-  return questions;
-}
-
-// What `ask` answers while the battle's dice stay where they are: every roll is the highest and
-// nothing is a critical hit. Handlers that tie in Speed are shuffled by the generator itself.
-const STILL = { random: () => 0, randomChance: () => false, sample: list => list[0], shuffle: () => {} };
-const offDice = (b, ask) => withDice(b, STILL, ask);
-
-// What `ask` answers with each of these items in this Pokemon's hands, or with each of these
-// abilities. Nothing it does stays, and it moves no dice.
-function withEach(b, mon, names, ask, field = 'item') {
-  // A damage callback can advance a volatile even when its item
-  // does nothing. Restore the same state before each question and
-  // before letting the real hit run.
-  const saved = snapItems([...new Set([mon, ...b.getAllActive()])]);
-  const { itemState, ability, abilityState } = mon, state = `${field}State`, lines = b.log.length;
-  return offDice(b, () => names.map((name) => {
-    const id = toID(name);
-    // The old item can act through a condition it installed on entry.
-    // Leave it out of the dry swap. restoreItems puts it back for the hit.
-    if (field === 'item' && id !== mon.item && mon.volatiles[mon.item]?.sourceEffect === mon.getItem()) {
-      delete mon.volatiles[mon.item];
-    }
-    Object.assign(mon, { [field]: id, [state]: { ...mon[state], id } });
-    try { return ask(); } finally {
-      Object.assign(mon, { itemState, ability, abilityState });
-      restoreItems(saved);
-      b.log.length = lines;
-    }
-  }));
-}
 
 // Replay from the start with just this equipment changed, leaving the
 // original log and its dice available for the next trial.
@@ -691,82 +329,6 @@ export function withEquipment(trial, slots, patch) {
     return prefix + JSON.stringify({ ...player, team: Teams.pack(team) });
   });
   return { built: { inputLog }, sources: slots, patch };
-}
-
-// A new maximum can leave only one or two amounts for each earlier
-// hit. Scaling a roll by an item's effect can miss those amounts.
-// Ask again without the attackers' guessed items together.
-export function withoutAttackingItems(trial, hits, maxima) {
-  const sources = [...new Set(hits.filter(hit => maxima.has(hit.target)).map(hit => hit.raises?.slot))]
-    .filter(slot => slot && !slot.pinned && slot.items.length && trial.sets[slot.s][slot.i].item);
-  if (sources.length > 1) return withEquipment(trial, sources, { item: '' });
-}
-
-const remembersMoves = item => item.onStart && item.condition?.onTryMove;
-
-// The same for each of its hits, up to a turn or in that one alone.
-export async function itemTimes(trial, slot, items, turn, wanted) {
-  const asked = { slot, field: 'item', names: [...items] };
-  const amounts = [];
-  const [hits] = await timesOf(trial, [asked], turn, wanted, { save: amounts });
-  // A condition installed on entry can remember earlier attacks. Putting
-  // the item in the holder's hands at getDamage cannot recreate that
-  // history. Replay the same choices with it from the start, using a
-  // change only as a hint for the same hit at the same place.
-  for (const item of asked.history || []) {
-    const otherTrial = withEquipment(trial, [slot], { item });
-    const [other] = await timesOf(otherTrial, [{ slot, field: 'item', names: [] }], turn, wanted, { reuse: amounts });
-    for (const [j, hit] of hits.entries()) {
-      const next = other[j];
-      if (next?.turn !== hit.turn || next.at !== hit.at || next.target !== hit.target || next.move !== hit.move) continue;
-      if (next.held !== hit.held) hit.weights.set(item, next.held / hit.held);
-    }
-  }
-  return hits;
-}
-
-// For each of these slots, how many times larger the hits get with each of these items or
-// abilities: its own hits, and with an ability all those dealt while it was there.
-async function timesOf(trial, asked, turn, wanted, { save, reuse, visible, channel } = {}) {
-  const all = asked.map(() => []);
-  const attacked = new Map();
-  await playedAgain(trial, turn, (b) => {
-    const setOf = new Map(b.sides.flatMap(({ team }, s) => team.map((set, i) => [set, `${s}:${i}`])));
-    const holder = (save || reuse) && b.sides[asked[0].slot.s].team[asked[0].slot.i];
-    let index = 0;
-    const { getDamage } = b.actions;
-    b.actions.getDamage = function (source, target, move, ...rest) {
-      const id = toID(move);
-      const previous = attacked.get(source);
-      attacked.set(source, id);
-      for (const [k, { slot: { s, i }, field, names }] of !wanted || b.turn === turn && wanted(b.log.length) ? asked.entries() : []) {
-        const mon = (field === 'item' ? [source, target] : b.getAllActive()).find(x => x?.set === b.sides[s].team[i]);
-        if (!mon) continue;
-        if (field === 'item' && mon === source && id && previous === id && !asked[k].history) {
-          asked[k].history = names.filter(name => {
-            const item = b.dex.items.get(name);
-            return remembersMoves(item) && item.id !== mon.item;
-          });
-        }
-        const [held, ...others] = withEach(b, mon, [mon[field], ...names], () => Number(getDamage.call(this, source, target, spareMove(move), true)), field);
-        const weights = names.map((name, k) => [name, others[k] / held]).filter(([, times]) => times >= 0 && times !== 1);
-        if (held > 0) all[k].push({ turn: b.turn, at: b.log.length, target: setOf.get(target.set), move: id, held, weights: new Map(weights) });
-      }
-      // The new item alone can KO an earlier target and lose the hit
-      // we're weighing. Keep the trial's rolls and HP for this probe,
-      // even on turns before the question. A real retry still has to
-      // fit all the hits with the item and a legal spread.
-      const amount = getDamage.call(this, source, target, move, ...rest);
-      if (holder && source.set === holder && amount > 0) {
-        const key = `${b.turn}|${b.log.length}|${setOf.get(target.set)}|${id}`;
-        save?.push({ key, amount });
-        const prior = reuse?.[index++];
-        if (prior?.key === key) return prior.amount;
-      }
-      return amount;
-    };
-  }, visible, channel);
-  return all;
 }
 
 // An item this format allows on that set and that nothing known about it or its teammates rules out.
@@ -833,50 +395,6 @@ function drainedBy(before, heal, tokens, shares) {
 }
 
 const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
-
-// How many times larger a share of a hit or a heal has to be to print what was
-// shown: by as much as it is off, by all that a percentage hides on top of it,
-// and halfway.
-function widened(ratio, amount, hidden) {
-  return [ratio, ratio * (ratio > 1 ? 1 + hidden / amount : 1 - hidden / (amount + hidden)), (1 + ratio) / 2];
-}
-
-// HP that two Pokemon share out is printed for one after the other, each out of
-// its own maximum, so the two lines say how many times the one maximum is the
-// other. How many times larger each has to be if the other stays, by name, and
-// how far off the two lines are together.
-export function splitOff(trial, diff, turns, channel) {
-  const { [channel]: lines, [-1]: exact } = extractChannelMessages((trial.built.rawLog || []).join('\n'), [channel, -1]);
-  const at = lines.indexOf(diff.actual, lines.lastIndexOf(`|turn|${diff.turn}`));
-  const shares = [];
-  let off = 0;
-  for (const by of at < 0 ? [] : [-1, 0, 1]) {
-    const [want, got] = [turns[diff.turn][diff.index + by], lines[at + by]].map(line => String(line).split('|'));
-    if (want[1] !== '-sethp' || got[1] !== '-sethp' || want[2] !== got[2]) continue;
-    const [shown, played] = [want, got].map(p => parseFloat(hpToken(p)));
-    off += Math.abs(shown - played);
-    if (shown && played) {
-      shares.push({ name: want[2], by: played / shown, hidden: /\/100(?!\d)/.test(hpToken(want)) ? 1 / shown : 0, shown: hpToken(want),
-        full: [want, got].every(p => (([hp, max]) => hp === max)(hpToken(p).split('/'))) });
-    }
-  }
-  if (shares.length !== 2) return null;
-  // One that ends up at full HP does not show how much there was for it. The other one
-  // does, by what each of them had before: that of the full one is a share of its maximum.
-  const full = shares.findIndex(share => share.full), rest = shares[1 - full];
-  if (full >= 0 && rest && !rest.full) {
-    const split = line => line.startsWith(`|-sethp|${rest.name}|`);
-    let left = lines.slice(0, at + 2).filter(split).length;
-    const end = exact.findIndex(line => split(line) && !--left);
-    const before = exact.slice(0, exact[end - 1]?.startsWith('|-sethp|') ? end - 1 : end).map(line => line.split('|'));
-    const had = parseFloat(hpToken(before.findLast(p => HP_FIELD[p[1]] && identSide(p[2]) === identSide(shares[full].name) && identName(p[2]) === identName(shares[full].name))));
-    const [now, max] = hpToken(exact[end].split('|')).split('/').map(Number), [shown, of] = rest.shown.split('/').map(Number);
-    const times = [0, 0.5, 0.99].map(under => 1 + 2 * ((shown - (rest.hidden && under)) / of * max - now) / had).filter(x => x > 0);
-    if (had && times.length) return { times: new Map([[shares[full].name, times], [rest.name, times.map(x => 1 / x)]]), off };
-  }
-  const hidden = shares[0].hidden + shares[1].hidden;
-  return { times: new Map(shares.map(({ name, by }, i) => [name, widened(by / shares[1 - i].by, 1, hidden)])), off };
-}
 
 // An amount that follows from the maximum, named by its cause: one that names none
 // is that of its Pokemon's own move just before (Soft-Boiled, Substitute).
@@ -1155,24 +673,6 @@ export function typedSpread(battle, set, name, training, free, toggle = []) {
   return best?.patch;
 }
 
-const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
-
-// If the donor had itself gained HP, its maximum may have been
-// fitted to an earlier transfer. Another recipient of that transfer
-// can need a different item for both amounts to fit.
-export function otherRecipients(history, end) {
-  const others = new Map(), donors = new Set([end.gift.who]);
-  for (const line of history) {
-    if (line.who === end.gift.who && line.transfer && !line.delayed) donors.add(line.gift.who);
-  }
-  for (const line of history) {
-    const { slot } = line;
-    if (line.kind === '-heal' && slot && slot !== end.slot && slot !== end.gift.slot &&
-        donors.has(donorOf(line)?.who)) others.set(slot, line.turn);
-  }
-  return others;
-}
-
 // Showdown sometimes requires the builder to signal an intentional level
 // or spread. Try a one-point edit to an invalid guess, followed by the
 // validator probe's investment. Never change a supplied or pinned spread.
@@ -1203,26 +703,6 @@ function asLead(formatid, set, ask) {
     mon.isActive = true;
     return ask(mon);
   } finally { battle.destroy(); }
-}
-
-// A guessed item can announce itself, refuse a choice or force one. An
-// earlier hit can hide the announcement until the new spreads fit it.
-// Rotate the guesses for this search only, keeping every candidate in evidence.
-export async function retryEquipment(gear, start, first, { dex, difference, refit }) {
-  const showsItself = ({ sets, ...trial }) => {
-    if (!trial.built.report.diffs.length) return false;
-    const { actual, refused = [] } = difference(trial), says = String(actual);
-    return [...gear].some(([slot, worn]) => {
-      const set = sets[slot.s][slot.i], field = ['item', 'ability'].find(field => set[field] !== start.sets[slot.s][slot.i][field]), name = set[field];
-      const by = name && (says.includes(name) || refused.includes(`${slot.side}:${slot.i}`) || field === 'item' && dex.items.get(name).isChoice &&
-        new RegExp(`^\\|move\\|${slot.side}[a-d]: `).test(says) && identName(says.split('|')[2]) === slot.name) && worn.find(x => x.patch[field] === name);
-      if (!by) return false;
-      by.names.shift();
-      const left = worn.filter(x => x.names.length);
-      return left.length ? gear.set(slot, left) : gear.delete(slot);
-    });
-  };
-  return showsItself(first) || showsItself(await refit(first));
 }
 
 function comparesAttacks(move) {

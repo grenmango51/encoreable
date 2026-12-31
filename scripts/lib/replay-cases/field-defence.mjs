@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { statHints } from '../inference/replay-search.mjs';
 import { readHits } from '../inference/hit-fit.mjs';
 import { battleLines } from '../protocol.mjs';
 import { splitTurns } from '../reconstruct.mjs';
@@ -17,17 +16,9 @@ export default async ({ played, searchReplay }) => {
   const { hits } = await readHits({ built: game }, slots, turns, 0, { turn: 5, index });
   assert.deepEqual(hits.map(hit => hit.against.stat), ['spd', 'def', 'spd']);
 
-  const hit = hits[1], line = turns[hit.turn][hit.index];
-  const hints = await statHints({ built: game, score: [3, hit.index, -1] }, slots, 0,
-    { turn: 3, index: hit.index, expected: line, actual: line });
-  assert.equal(hints.readings(hit.target).find(read => !read.raises).stat, 'def');
-
   for (const set of game.sets.flat()) set.level = 100;
   game.sets[1][0].evs.def = 0;
-  const start = await searchReplay({ ...game, known: [true, false] }, { opening: 1 });
-  assert.equal(start.built.report.diffs[0].turn, 3);
-  let orders = 0;
-  const fixed = await start.more(() => ++orders === 2);
+  const fixed = await searchReplay({ ...game, known: [true, false], maxTrials: 12 });
   assert(fixed.built.report.complete, JSON.stringify(fixed.built.report.diffs[0]));
   assert(fixed.picks[1][0].def > 0);
 };

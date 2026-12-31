@@ -22,7 +22,7 @@ import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs'
 import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { heldSpread, itemTimes, itemWeights, learnShares, orderedSpeeds, searchReplay, speedsOf, splitOff, statHints, typedSpread, unshownBy } from './inference/replay-search.mjs';
+import { heldSpread, learnShares, searchReplay, typedSpread, unshownBy } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -1543,38 +1543,6 @@ if (mine()) {
   assert.equal(Teams.unpack(fresh.players[0].team)[0].moves.length, 2);
   assert.equal(hidden[0].moves.length, 4);
   console.log('PASS: a shorter legal move list restores a refused choice and keeps the original guesses intact.');
-}
-
-// Which items a missed hit is worth a trial with comes from Showdown's own damage.
-if (mine()) {
-  const formatid = 'gen9ou';
-  const trialOf = (...leads) => ({ built: { inputLog: [`>start ${JSON.stringify({ formatid, seed: '1,2,3,4' })}`,
-    ...leads.map(([species, ability, moves, item], s) => `>player ${sides[s]} ${JSON.stringify({ name: 'AB'[s], team: Teams.pack(checkedTeam(
-      formatid, [{ species, ability, item, moves, nature: 'Serious', evs: { hp: 252, atk: 252, spe: 4 } }], sides[s])) })}`),
-    '>p1 team 1', '>p2 team 1', '>p1 move 1', '>p2 move 1', '>p1 move 2', '>p2 move 2'] } });
-  const heatran = ['Heatran', 'Flame Body', ['Protect', 'Taunt'], ''];
-  const trial = trialOf(['Garchomp', 'Rough Skin', ['Swords Dance', 'Earthquake'], 'Leftovers'], heatran);
-  const held = await itemWeights(trial, { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Choice Specs', 'Life Orb', 'Soft Sand']);
-  assert.deepEqual([...held.keys()], ['Choice Band', 'Life Orb', 'Soft Sand']);
-  for (const [item, times] of [['Choice Band', 1.5], ['Life Orb', 1.3], ['Soft Sand', 1.2]]) {
-    assert(Math.abs(held.get(item) - times) < 0.02, `${item}: ${held.get(item)}`);
-  }
-  // The other side of the same hit, and a line the hit had not come before.
-  const taken = await itemWeights(trial, { s: 1, i: 0 }, 2, Infinity, ['Leftovers', 'Shuca Berry', 'Assault Vest']);
-  assert.deepEqual([...taken.keys()], ['Shuca Berry']);
-  assert(Math.abs(taken.get('Shuca Berry') - 0.5) < 0.01);
-  assert.equal((await itemWeights(trial, { s: 0, i: 0 }, 2, 0, ['Choice Band'])).size, 0);
-  // Beat Up uses up its list of allies when asked, and can still be asked again.
-  const beaten = await itemWeights(trialOf(['Weavile', 'Pressure', ['Swords Dance', 'Beat Up'], 'Leftovers'], heatran),
-    { s: 0, i: 0 }, 2, Infinity, ['Leftovers', 'Choice Band', 'Life Orb']);
-  assert.deepEqual([...beaten.keys()], ['Choice Band', 'Life Orb']);
-  // Asking moves no dice, also where the generator orders the abilities of two equally fast Pokemon.
-  const wary = trialOf(['Clefable', 'Unaware', ['Focus Blast'], 'Leftovers'], ['Clefable', 'Unaware', ['Focus Blast'], 'Leftovers']).built.inputLog;
-  const [p1, p2] = wary.slice(1, 3).map(line => JSON.parse(line.slice('>player p1 '.length))), game = new Battle({ formatid, seed: '1,2,3,4', p1, p2 });
-  for (const choice of ['team 1', ...Array(4).fill('move 1')]) game.makeChoices(choice, choice);
-  const blows = await itemTimes({ built: { inputLog: game.inputLog } }, { s: 0, i: 0 }, ['Life Orb'], 4);
-  assert.deepEqual(blows.map(hit => hit.at - 1), game.log.flatMap((line, at) => (line.startsWith('|move|') && !game.log[at + 1].startsWith('|-miss|') ? [at] : [])));
-  console.log('PASS: the damage Showdown deals tells which items change a missed hit, and by how much.');
 }
 
 // Download reads both defences of whoever faces it. What tells them apart can
@@ -3309,35 +3277,9 @@ if (mine()) {
   console.log('PASS: a rebuild asks for a Speed without touching the dice.');
 }
 
-// Speeds are given out together: every pair in the order shown, and two that
-// were shown in both orders equally fast.
+// A repair of one stat, or of the type of a move, pays from what no hit has shown.
 if (mine()) {
   const battle = new Battle({ formatid: 'gen3ou' }), training = { ...trainingFor('gen3ou'), ivsOf: () => [0, 31] };
-  const known = new Map(['Umbreon', 'Vaporeon', 'Snorlax'].map((species, i) => {
-    const set = { species, nature: 'Careful', level: 100, moves: [], evs: fullEvs({ spe: [100, 0, 252][i] }) };
-    const speeds = speedsOf(battle, set, null, training);
-    return [species, { now: battle.statModify(battle.dex.species.get(species).baseStats, { ...set, ivs: { spe: 31 } }, 'spe'), speeds }];
-  }));
-  const pair = (first, second) => ({ first, second, tables: [first, second].map(name => known.get(name).speeds.map(x => x.value)) });
-  const speed = (pairs, ties, held) => {
-    const found = orderedSpeeds(pairs, known, ties, held);
-    return found && Object.fromEntries([...found].map(([name, { value }]) => [name, value]));
-  };
-  const chain = speed([pair('Snorlax', 'Vaporeon'), pair('Vaporeon', 'Umbreon')]);
-  assert(chain.Snorlax > chain.Vaporeon && chain.Vaporeon > chain.Umbreon, JSON.stringify(chain));
-  const both = [pair('Umbreon', 'Vaporeon'), pair('Vaporeon', 'Umbreon')];
-  assert.equal(speed(both), undefined);
-  const tied = speed(both, true);
-  assert.equal(tied.Umbreon, tied.Vaporeon);
-  // Of three that can be equally fast, one that was shown to be slower is.
-  const strict = speed([...both, { ...pair('Umbreon', 'Snorlax'), strict: true }], true);
-  assert(strict.Umbreon === strict.Vaporeon && strict.Umbreon > strict.Snorlax, JSON.stringify(strict));
-  // One of them can keep its Speed, and the other goes all the way.
-  const { now } = known.get('Umbreon');
-  assert(known.get('Vaporeon').now <= now && speed([pair('Vaporeon', 'Umbreon')]).Umbreon < now);
-  const alone = speed([pair('Vaporeon', 'Umbreon')], false, 'Umbreon');
-  assert(alone.Umbreon === now && alone.Vaporeon > now, JSON.stringify(alone));
-
   // A bulkier Pikachu that stays as fast and as strong: only another nature
   // pays for it, with some of the values the hit allows and not with others.
   {
@@ -3369,7 +3311,7 @@ if (mine()) {
   // The slowest a Grass one allows, not the 31 IVs the validator would fill in.
   assert.equal(typedSpread(battle, { ...set, evs: fullEvs({ hp: 252, spa: 252 }), ivs: { ...set.ivs, spe: 0 } }, 'Hidden Power Grass', training).ivs.spe, 1);
   battle.destroy();
-  console.log('PASS: a repair of Speeds, of one stat or of a Hidden Power leaves the other stats alone.');
+  console.log('PASS: a repair of one stat or of a Hidden Power leaves the other stats alone.');
 }
 
 // A legal alternative to a public completion is a second witness.
@@ -4023,56 +3965,6 @@ if (mine()) {
   for (const set of [planted, changed, other.sets[0][0]]) assert(kept.contains(set.evs, set.nature, set.ivs));
   console.log('PASS: the hit after a shared HP change guides a fresh trial.');
 }
-// Pain Split leaves both with the same HP, each shown out of its own maximum, so
-// the two lines tell how many times the one maximum is the other.
-if (mine()) {
-  const formatid = 'gen9nationaldex';
-  const play = hp => {
-    const teams = [
-      [{ species: 'Muk', ability: 'Poison Touch', item: 'Black Sludge', nature: 'Careful', evs: { hp, spd: 252, spe: 4 }, moves: ['Pain Split'] }],
-      [{ species: 'Corviknight', ability: 'Pressure', item: 'Leftovers', nature: 'Impish', evs: { hp: 248, def: 252, spd: 8 }, moves: ['Iron Defense'] }],
-    ].map((team, i) => Teams.pack(checkedTeam(formatid, team, sides[i])));
-    const game = new Battle({ formatid, seed: '1,2,3,1', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
-    if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
-    game.p1.pokemon[0].sethp(20);
-    game.makeChoices('move 1', 'move 1');
-    const rawLog = game.log.slice(), max = game.p1.pokemon[0].maxhp;
-    game.destroy();
-    return { rawLog, max, shown: extractChannelMessages(rawLog.join('\n'), [0])[0] };
-  };
-  const real = play(0), trial = play(252);
-  const [turn, guess] = [real, trial].map(({ shown }) => shown.slice(shown.indexOf('|turn|1')));
-  const index = turn.findIndex(line => line.startsWith('|-sethp|'));
-  const { times, off } = splitOff({ built: trial }, { turn: 1, index, expected: turn[index], actual: guess[index] }, [[], turn], 0);
-  assert.deepEqual([...times.keys()].sort(), ['p1a: Muk', 'p2a: Corviknight']);
-  assert(off > 0 && Math.abs(times.get('p1a: Muk')[0] - real.max / trial.max) < 0.03, JSON.stringify([...times]));
-  assert(Math.abs(times.get('p2a: Corviknight')[0] - trial.max / real.max) < 0.03, JSON.stringify([...times]));
-  // One it fills up shows nothing of how much there was. The other one tells its maximum all the same.
-  const filled = (evs) => {
-    const teams = [
-      [{ species: 'Dusclops', ability: 'Pressure', item: 'Eviolite', nature: 'Bold', evs: { def: 252, ...evs }, moves: ['Pain Split'] }],
-      [{ species: 'Cetitan', ability: 'Thick Fat', item: 'Leftovers', nature: 'Adamant', evs: { hp: 252, atk: 252 }, moves: ['Curse'] }],
-    ].map((team, i) => Teams.pack(checkedTeam(formatid, team, sides[i])));
-    const game = new Battle({ formatid, seed: '1,2,3,1', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
-    if (game.requestState === 'teampreview') game.makeChoices('team 1', 'team 1');
-    const [dusclops] = game.p1.pokemon;
-    dusclops.sethp(Math.floor(dusclops.maxhp * 0.44));
-    game.add('-sethp', dusclops, dusclops.getHealth);
-    game.makeChoices('move 1', 'move 1');
-    const rawLog = game.log.slice(), max = dusclops.maxhp;
-    game.destroy();
-    const shown = extractChannelMessages(rawLog.join('\n'), [0])[0];
-    return { rawLog, max, shown, turn: shown.slice(shown.indexOf('|turn|1')) };
-  };
-  const [small, large] = [filled({}), filled({ hp: 252 })];
-  const line = small.turn.findIndex((l, i) => i && l.startsWith('|-sethp|p2a') && l !== large.turn[i]);
-  assert(line > 0 && small.turn.some(l => l.startsWith('|-sethp|p1a: Dusclops|100/100')) && large.turn.some(l => l.startsWith('|-sethp|p1a: Dusclops|100/100')));
-  const by = splitOff({ built: large }, { turn: 1, index: line, expected: small.turn[line], actual: large.turn[line] }, [[], small.turn], 0).times;
-  const far = by.get('p1a: Dusclops').map(times => Math.abs(times * large.max - small.max));
-  assert(Math.min(...far) < 6 && Math.max(...by.get('p2a: Cetitan')) > 1, JSON.stringify([...by]));
-  console.log('PASS: both lines of a shared HP change say how far off one maximum is against the other.');
-}
-
 // Two pairs of maxima can print the same shared HP and then disagree on the next
 // hit. The solver moves both maxima together, keeping the shared lines.
 if (mine()) {
@@ -6293,24 +6185,6 @@ for (const [user, move] of [
   const pay = fitHits(model, hits, [[setOf(user.evs)], [{ species: 'Garchomp', level: 100, nature: 'Serious', evs: bare({ hp: 252, spd: 4 }) }]], { training, fixed: () => true, health: true, near: true, steps: 0 });
   model.destroy();
   assert.equal(pay.unfit, 0, JSON.stringify(real.turns.slice(1)));
-}
-// What changes a hit at its end (Life Orb) is asked after the log says how effective it is.
-for (const [species, ability, effective] of [['Heatran', 'Flash Fire', true], ['Snorlax', 'Thick Fat', false]]) {
-  const formatid = 'gen9ou', teams = [
-    [{ species, ability, moves: ['Rest'] }],
-    [{ species: 'Garchomp', ability: 'Rough Skin', moves: ['Bulldoze'] }],
-  ].map((team, s) => Teams.pack(checkedTeam(formatid, team.map(set => ({ nature: 'Serious', evs: { hp: 252 }, item: '', ...set })), sides[s])));
-  const game = new Battle({ formatid, seed: '1,2,3,4', p1: { name: 'A', team: teams[0] }, p2: { name: 'B', team: teams[1] } });
-  game.makeChoices('team 1', 'team 1');
-  game.makeChoices('move 1', 'move 1');
-  const inputLog = game.inputLog.slice(), turns = splitTurns(battleLines(extractChannelMessages(game.log.join('\n'), [0])[0]));
-  game.destroy();
-  const index = turns[1].findIndex(line => line.startsWith('|-damage|')), line = turns[1][index];
-  assert.equal(turns[1][index - 1].startsWith('|-supereffective|'), effective, turns[1].join('\n'));
-  const slots = [species, 'Garchomp'].map((name, s) => ({ s, i: 0, side: sides[s], name, max: null }));
-  const { readings, equipment } = await statHints({ built: { inputLog }, score: [1, index, -1] }, slots, 0, { turn: 1, index, expected: line, actual: line }, false);
-  const read = readings(slots[0]).find(x => x.by === slots[1]);
-  assert(equipment.get('p2:0').get(read.at).has('ModifyDamage'), `${species} ${[...equipment.get('p2:0').keys()]} ${read.at}`);
 }
 if (mine()) {
   // 45 of 200 leaves a point too many for the heal after it: only 46 prints both.
