@@ -691,6 +691,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return line.healed?.reversed ? [-Math.abs(high), -Math.abs(low)] : [low, high];
         };
       }
+      // What an effect finished off had no more left than it takes. That binds the line before.
+      const gone = !line.now && last?.shown && !line.hit && !line.back && !shares && !gift && shown?.[1] === 0 && max === last.max && (naturals.get(line.at - 1) ?? -lethal.get(line.at - 1));
+      if (gone) {
+        const takes = stepOf(max, gone, portions.get(line.at - 1)), row = last.stay.rows.at(-1);
+        last.most = max => -Math.min(...[takes(max)].flat());
+        row.most = last.most;
+        for (const { stay, shift } of [last, last.own]) stay.to = Math.max(stay.from, Math.min(stay.to, (last.most(max) + 1) / max - shift));
+      }
       const cut = reset || line.gift;
       line.own = cut ? { stay: { from: -Infinity, to: Infinity }, shift: 0 } : { stay: last.own.stay, shift: last.own.shift + moved / max };
       if (shown) {
@@ -718,10 +726,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         sums.push([last[0] + low, last[1] + high]);
       }
       let [least, most] = [1, max];
-      for (const { shown: [from, to], step: at, held } of rows) {
+      for (const { shown: [from, to], step: at, held, most: left } of rows) {
         const [low, high] = [0, 1].map(k => sums[step][k] - sums[at][k]).sort((a, b) => a - b);
         least = Math.max(least, (held ? 1 : Math.ceil(from * max - 1e-6)) + low);
-        most = Math.min(most, (held ? 1 : Math.floor(to * max + 1e-6)) + high);
+        most = Math.min(most, (held ? 1 : Math.min(Math.floor(to * max + 1e-6), left?.(max) ?? Infinity)) + high);
       }
       return least <= most ? [least, most] : null;
     };
@@ -1121,7 +1129,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
-    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed } of lines) {
+    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed, most } of lines) {
       if (!max) continue;
       let chain = open.get(who);
       if (chain?.max !== max) {
@@ -1137,7 +1145,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // capped it. A different maximum can leave room for all of it.
       const by = last ? moved : 0, some = by > 0 && now === max && healed ? healed.amount : Math.abs(by);
       const hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
-      chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, last: held === 'both' && now === 1,
+      chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, last: held === 'both' && now === 1, most,
         ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && hit.exact.amounts(1).flat().includes(some) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
@@ -2191,7 +2199,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     const runs = new Map(all.map(x => [x, { at: 0, whole: x.whole(), hps: null, before: null, count: 0, split: [], reached: !free && x.ties.length ? [] : null }]));
     for (const [x, run] of runs) {
       if (!x.wholes.has(run.whole)) {
-        x.wholes.set(run.whole, x.lines.map(({ shown, share, last }) => ({ span: last ? [1, 1] : shown && [Math.max(1, Math.ceil(shown[0] * run.whole - 1e-6)), Math.floor(shown[1] * run.whole + 1e-6)],
+        x.wholes.set(run.whole, x.lines.map(({ shown, share, last, most }) => ({ span: last ? [1, 1] : shown && [Math.max(1, Math.ceil(shown[0] * run.whole - 1e-6)), Math.min(Math.floor(shown[1] * run.whole + 1e-6), most?.(run.whole) ?? Infinity)],
           by: share && [share(run.whole)].flat().sort((a, b) => a - b) })));
       }
       run.rows = x.wholes.get(run.whole);

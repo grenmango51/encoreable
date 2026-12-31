@@ -87,7 +87,8 @@ export function holdTo(battle, sofar, channel, off) {
     mon.damage = function (amount, ...rest) {
       const hp = amount > 0 && this.hp ? nearest(this, next('-damage'), Math.max(this.hp - Math.trunc(amount), 0)) : undefined;
       if (hp === undefined) return damage.call(this, amount, ...rest);
-      const own = raised?.at === battle.log.length && raised.mon === this ? raised.value : amount;
+      const own = raised?.mon === this ? raised.value : amount;
+      raised = null;
       naturals.set(battle.log.length, -Math.max(Math.trunc(own), 1));
       naturals.at.set(here, own / this.maxhp);
       off?.(Math.abs(Math.max(this.hp - Math.trunc(own), 0) - hp) / this.maxhp);
@@ -148,7 +149,7 @@ export function holdTo(battle, sofar, channel, off) {
       const was = value;
       if (hp && value >= target.hp && own === 0) value = Math.max(target.hp - hp, 1);
       else if (own > 0 && hp <= target.maxhp / 50 && value < target.hp && effect?.effectType === 'Move' && lines[0].includes(`|${target}|`)) value = target.hp;
-      raised = value === was ? null : { mon: target, at: this.log.length, value: was };
+      raised = value === was ? null : { mon: target, value: was };
     }
     return runEvent.call(this, event, target, source, effect, value, ...rest);
   };
@@ -221,7 +222,9 @@ export function holdTo(battle, sofar, channel, off) {
     // What starts on the whole field names whose it is behind that, and so does what one gives to somebody else.
     const outside = line => { const who = /^\|[^|]*\|(p[12][a-d]?: [^|]*)/.exec(line)?.[1]; return !who || !list.some(x => `${holderOf(x)}` === who); };
     const about = (line, mon) => line.includes(`|${mon}`) || outside(line) && line.includes(`|[of] ${mon}`);
-    const first = (mon, name) => { const at = name ? lines.findIndex(line => about(line, mon) && line.includes(name)) : -1; return at < 0 ? Infinity : at; };
+    // The status beside its HP is not what the line is about.
+    const says = (line, name) => line.replace(/(\|\d+(?:\/\d+)?[a-z]?) [a-z]+(?=\||$)/, '$1').includes(name);
+    const first = (mon, name) => { const at = name ? lines.findIndex(line => about(line, mon) && says(line, name)) : -1; return at < 0 ? Infinity : at; };
     if (comparator || list.every(x => x.getAbility)) {
       if (list.some(mon => first(mon, this.effect?.name) < Infinity)) {
         // Where one gives to somebody else nobody was asked before.
@@ -229,8 +232,9 @@ export function holdTo(battle, sofar, channel, off) {
         place(list, () => true, mon => first(mon, this.effect.name), () => (gives ? lines.length : Infinity));
         return;
       }
-      // Where what happens to all prints nothing of its own, what each of them has can answer it at once.
-      const names = mon => [mon.getAbility?.().name, mon.getItem?.().name].filter(Boolean);
+      // Where what happens to all prints nothing of its own, what each of them has can answer it at once,
+      // but nothing that waits for the end of the turn.
+      const names = mon => [mon.getAbility?.(), mon.getItem?.()].filter(x => x?.name && (each ? x[`on${each}`] : Object.keys(x).some(key => /^on[A-Z]/.test(key) && !/Residual|Order$|Priority$/.test(key)))).map(x => x.name);
       const own = mon => { const at = lines.findIndex(line => line.includes(`|${mon}|`) && names(mon).some(name => line.includes(name))); return at < 0 ? Infinity : at; };
       // Everybody is asked for an update after almost anything, so there it takes two in a row.
       const soon = each === 'Update' ? 4 : Infinity, prints = list.map(own).filter(at => at < soon);

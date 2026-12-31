@@ -254,6 +254,17 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (taken === undefined) return { at: -1, odd, refused: k >= 0 };
         if (k >= 0) said.push([given[n], `>${side} ${taken}`]);
       }
+      // The trial never came to say who comes in for one that leaves behind the line. The replay shows it.
+      while (!battle.ended && battle.turn <= last && battle.requestState === 'switch') {
+        const { at, line } = so();
+        if (line !== undefined && !past || !wanted[at]?.startsWith('|switch|')) break;
+        const coming = wanted.slice(at, at + 4).filter(line => line.startsWith('|switch|'));
+        const made = battle.sides.filter(side => side.activeRequest?.forceSwitch).every(side => battle.choose(side.id, side.activeRequest.forceSwitch.map((must, k) => {
+          const shown = must && coming.find(line => line.startsWith(`|switch|${side.id}${'abcd'[k]}: `)), next = shown && whose(shown.split('|')[2]);
+          return next ? `switch ${side.pokemon.findIndex(mon => party.get(mon) === next) + 1}` : 'pass';
+        }).join(', ')));
+        if (!made || so().at === at) break;
+      }
     } catch (e) { if (e !== DIVERGED) return null; }
     try { return so(); } finally { battle.destroy(); }
   };
