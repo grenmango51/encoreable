@@ -6308,7 +6308,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!set || slot.pinned || !slot.items.length || !validator.dex.items.get(set.item).isChoice) return false;
       const before = [...turns.slice(0, diff.turn).flat(), ...turns[diff.turn].slice(0, diff.index)]
         .findLast(line => /^\|(?:move|switch|drag)\|/.test(line) && line.split('|')[2] === who);
-      if (before?.split('|')[3] !== move) return false;
+      // A second move called while locked can fail in the trial.
+      // Undo the lock and repair the order its item had maintained.
+      const blocked = before?.startsWith('|move|') && failedOnlyIn(got, String(diff.expected).split('|'));
+      if (!blocked && before?.split('|')[3] !== move) return false;
       const trial = !done() && await test(replace(base.sets, slot, { item: '' }), base);
       if (!trial) return false;
       if (better(trial.score, next.score)) next = trial;
@@ -6319,7 +6322,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const other = difference(trial);
       if (other.turn === diff.turn && other.index === diff.index && other.actual !== diff.actual &&
         await tryUnlocked(trial)) return true;
-      if (arriving(other)) await placed({ trial, moved });
+      if (blocked || arriving(other)) await placed({ trial, moved });
       const fitted = !further() && readable(trial) && await solveHits(trial), step = fitted && { trial: fitted, moved };
       // With other moves to choose from it can have been the slower one.
       if (step && !further() && !readable(fitted)) await placed(step);

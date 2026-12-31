@@ -1177,7 +1177,17 @@ export function delayedOrder(header, lines) {
   const stamp = Number(header.find(l => /^\|t:\|[1-9]\d{8,}$/.test(l))?.slice(4));
   const singles = header.includes('|gametype|singles');
   const grouped = stamp * 1000 >= SLOT_ORDER;
-  if (!(stamp > 0) || grouped && (heals || !singles || stamp * 1000 >= STIRRED)) return;
+  const immediate = !heals && stamp * 1000 < Date.UTC(2025, 4, 15, 18, 39, 46);
+  if (!(stamp > 0) || grouped && (heals || !singles && !immediate || stamp * 1000 >= STIRRED)) return;
+  // Before 3db46c58e a cure or ejection could interrupt the move
+  // while a copy waited. Today both wait for AfterMove. Only trade
+  // adjacent items, each with all its own announcements.
+  function boostItem(i) {
+    const [, who, item] = usedOnBoost(lines[i]) || [];
+    if (!who || !Dex.items.get(item).onAnyAfterMove) return;
+    const use = WAITING.find(use => use.item === item);
+    if (use) return { who, item, end: from(lines, i + 1, line => use.then(line, who)) };
+  }
   function afterFaint(i, who) {
     if (lines[i] !== `|faint|${who}`) return i;
     const [, kind, holder, name, tag] = lines[i + 1]?.split('|') || [];
@@ -1203,6 +1213,14 @@ export function delayedOrder(header, lines) {
   const pairs = [];
   let hitEnd;
   for (let i = 0; i < lines.length; i++) {
+    if (immediate && lines[i].startsWith('|-enditem|')) {
+      const a = boostItem(i), b = a && boostItem(a.end);
+      if (b && a.who !== b.who && a.item !== b.item && lines.slice(0, i).findLast(l => OVER.test(l))?.startsWith('|move|')) {
+        pairs.push([i, a.end, b.end]);
+        i = b.end - 1;
+        continue;
+      }
+    }
     // Expiring a condition used to leave its faint queued until after
     // upkeep. A delayed hit now runs a residual callback (a8cdef75c),
     // and even a silent callback after a countdown can flush the queue
@@ -1219,7 +1237,7 @@ export function delayedOrder(header, lines) {
     // Terastallization waited until the first move ended. Never move
     // it past another boost, and require Showdown to print the same copy.
     if (grouped) {
-      if (stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58)) continue;
+      if (!singles || stamp * 1000 >= Date.UTC(2025, 4, 25, 19, 57, 58)) continue;
       const [, foe] = /^\|-terastallize\|(p[12]a: [^|]+)\|/.exec(lines[i]) || [];
       if (!foe) continue;
       const boost = from(lines, i + 1, l => l.startsWith(`|detailschange|${foe}|`) || l.startsWith(`|-ability|${foe}|`));
@@ -1278,14 +1296,14 @@ const HELD_BACK = [
 const [, energy, activation] = HELD_BACK.find(([rank]) => rank === 3);
 export const delayedEnergy = lines => playedBefore(lines, SWITCHES_TOGETHER) &&
   lines.some(line => energy.test(line)) && lines.some(line => HELD_BACK.some(([rank, first]) => rank === 2 && first.test(line)));
+const energyEnd = (log, at, who) => from(log, at + 1, line =>
+  [activation, HANDED_ON].some(re => re.exec(line)?.[1] === who));
 export function printEnergyLast(log, at) {
   const later = [];
   for (let i = at; i < log.length; i++) {
     const who = energy.exec(log[i])?.[1];
     if (!who) continue;
-    let end = i + 1;
-    while ([activation, HANDED_ON].some(re => re.exec(log[end])?.[1] === who)) end++;
-    later.push(...log.splice(i, end - i));
+    later.push(...log.splice(i, energyEnd(log, i, who) - i));
     i--;
   }
   log.push(...later);
@@ -1302,6 +1320,15 @@ function afterSuppression(lines) {
     if (!leaving) continue;
     const at = from(out, i + 1, l => l.startsWith('|-'));
     if (!out[at]?.startsWith('|switch|' + leaving + ': ')) continue;
+    // Before 7bb2fd186 both uses could wait for Update. A holder
+    // already on the field now goes before the new item's Start.
+    const entrant = out[at].split('|')[2];
+    if (at === i + 1 && playedBefore(lines, SWITCHES_TOGETHER) && energy.exec(out[at + 1])?.[1] === entrant) {
+      const next = energyEnd(out, at + 1, entrant), other = energy.exec(out[next])?.[1];
+      if (other && !out[i - 1]?.startsWith('|switch|' + other + '|')) {
+        out.splice(at + 1, 0, ...out.splice(next, energyEnd(out, next, other) - next));
+      }
+    }
     const holder = energy.exec(out[i + 1])?.[1];
     if (holder && playedBefore(lines, SWITCHES_TOGETHER) &&
         out[i - 1]?.startsWith('|switch|' + holder + '|') &&
