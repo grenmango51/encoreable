@@ -720,6 +720,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
     }
+    // What else than an attack and a defence a hit went by: both Speeds (Gyro Ball), or both HP (Endeavor).
+    const asksOf = ({ pace, asked, source, target }) => [...pace ? pace.values() : [], ...asked?.has(target) && asked.has(source) ? [source, target].map(mon => ({ slot: owners.get(mon), stat: 'hp' })) : []]
+      .filter(({ slot }) => slot).map(({ slot, stat }) => ({ slot, stat }));
     const intact = new Map();
     for (const line of lines) {
       const { last, turn, index, back } = line, shared = back || !line.hit && line.shared;
@@ -788,7 +791,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
         ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used) } }),
-        raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
+        asks: trial.built.held && asksOf(hit), raises, against, top: hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1,
         // A knockout only says that the hit took no less than was left. Showdown
         // cuts to whole numbers after the roll as well.
@@ -904,7 +907,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         takes: shown[1] === 'end' ? [hit.behind / hit.max, Infinity] : [0, (hit.behind - 1) / hit.max] };
       found.push({ key: `${id.turn}|${id.index}`, ...id, target: owners.get(hit.target), max: hit.max,
         raises, against, top: hit.amount / (hit.roll || 1), low: hit.roll ? low : 1,
-        coverHP: hit.asked?.has(hit.target) && hit.asked.has(hit.source) && owners.get(hit.source) });
+        asks: trial.built.held && asksOf(hit), coverHP: hit.asked?.has(hit.target) && hit.asked.has(hit.source) && owners.get(hit.source) });
       under.push({ hit, row: found.at(-1), broke: shown[1] === 'end' });
       if (hit.maker && !hit.pace && shown[1] !== played[1]) {
         const earlier = sustained.get(hit.maker)?.findLast(x => x.pace);
@@ -1927,6 +1930,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       .map(({ stat, species, by, before }) => ({ table: tableOf(state, stat, species), by: Math.log(by), before })));
     state.stats = STAT_IDS.map(stat => tableOf(state, stat, null));
     state.from = state.stats.map(table => table(state.first, state.own));
+    // A hit whose power goes by a stat was read at this one, so it only moves where nothing else will do.
+    state.firm = STAT_IDS.map(stat => (hits.some(hit => hit.asks && hit.asks.some(x => x.slot === state.slot && x.stat === stat)) ? 1 : 0.004));
   }
   // A drain or a recoil comes from the same roll as the hit before it.
   for (const part of parts) {
@@ -2382,7 +2387,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   };
   const cost = state => {
     let sum = 0.02 * state.missed() + torn(state) + 0.01 * Math.max(0, lowered(state.evs) - lowered(state.first)) + (state.worn ? 0.02 : 0);
-    for (let i = 0; i < state.stats.length; i++) sum += 0.004 * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
+    for (let i = 0; i < state.stats.length; i++) sum += state.firm[i] * Math.abs(state.stats[i](state.evs, state.nature) - state.from[i]);
     return sum;
   };
   // Only some maxima print every line, with many between them that do not: the investments

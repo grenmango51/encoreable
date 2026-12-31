@@ -102,6 +102,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     if (bare.length > 1 && !held.some(x => x.endsWith(':moves'))) free.push({ step: Math.min(...bare.map(x => x.step)), changes: bare.flatMap(x => x.changes) });
     return free;
   };
+  // The investment with this much in one stat, the others paying what the budget lacks.
+  const invested = ({ evs }, stat, to) => {
+    const next = { ...evs, [stat]: to };
+    for (const other of STAT_IDS) if (other !== stat) next[other] -= Math.max(0, Math.min(next[other], STAT_IDS.reduce((sum, stat) => sum + next[stat], -training.budget)));
+    return next;
+  };
   // The turn on which what ends or fails to end here began.
   const begunAt = d => {
     const names = [d.expected, d.actual].filter(line => /^\|-(?:weather|fieldend|sideend|end|activate)\|/.test(line)).flatMap(line => line.split('|').slice(2))
@@ -258,9 +264,17 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         for (const patch of alternateBases(set)) offer('moves', patch, 1, true);
         for (const { first, others: [other, ...rest] } of hits.ranks.filter(rank => rank.decides && rank.slot === slot)) {
           const nature = [...validator.dex.natures.all()].find(({ plus, minus }) => plus === other.stat && minus === first.stat)?.name;
-          const evs = { ...set.evs, [first.stat]: 0, [other.stat]: training.cap };
-          for (const stat of STAT_IDS) if (stat !== other.stat) evs[stat] -= Math.max(0, Math.min(evs[stat], STAT_IDS.reduce((sum, stat) => sum + evs[stat], -training.budget)));
+          const evs = invested({ ...set, evs: { ...set.evs, [first.stat]: 0 } }, other.stat, training.cap);
           if (!rest.length) offer('evs', { evs, ...(!options.sets[s][i].nature && nature && { nature }) }, 1);
+        }
+      }
+      // The power of some hits goes by Speeds, and what others take by HP: which way is for Showdown to say.
+      const asks = patches.wrong.flatMap(({ turn, index }) => hits.hits.filter(hit => hit.key === `${turn}|${index}`).flatMap(hit => hit.asks || []));
+      for (const { slot, stat } of new Map(asks.filter(({ slot }) => !slot.pinned).map(x => [`${x.slot.side}${x.slot.i}${x.stat}`, x])).values()) {
+        const { side, i, s } = slot, set = training.settled?.(trial.sets[s][i]) ?? trial.sets[s][i];
+        for (const k of [0, 1, 2, 3]) {
+          const evs = invested(set, stat, training.evs ? 84 * k : Math.round(training.cap * k / 3)), ivs = !k && training.evs && { ...set.ivs, [stat]: training.ivsOf(set, stat)[0] };
+          found.push({ changes: [{ side, i, field: 'evs', value: evs, patch: { evs, ...ivs && { ivs } } }], helps: 1, parts: false });
         }
       }
       let best;
