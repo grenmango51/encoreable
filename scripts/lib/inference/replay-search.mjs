@@ -4979,7 +4979,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const at = item && item !== set.item ? since('item', item) : Infinity;
             if (at === Infinity) continue;
             const kind = workings(dex.items.get(item));
-            offer('item', Math.min(at, own), item, undefined, likes.has(kind));
+            offer('item', Math.min(at, own), item, undefined, likes.has(kind) && !asked.has(`#item:${toID(item)}`));
             likes.add(kind);
           }
         }

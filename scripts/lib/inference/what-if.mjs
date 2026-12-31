@@ -112,7 +112,7 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
     delete battle.__rng;
     try {
       const { id, customRules } = battle.format;
-      steps.push({ at: start.at, places: [...rosterOf(battle).values()], used: new Map([...thrown].map(([key, values]) => [key, values.length])), commands: commands.length,
+      steps.push({ places: [...rosterOf(battle).values()], used: new Map([...thrown].map(([key, values]) => [key, values.length])), commands: commands.length,
         state: JSON.parse(JSON.stringify({ ...battle.toJSON(), ...(customRules && { formatid: `${id}@@@${customRules.join()}` }) })) });
     } finally { battle.__rng = engine; quiet = false; }
   };
@@ -139,7 +139,7 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
         // Those after the lines parted say nothing about how the right ones went on.
         if (parted) return value;
         if (!thrown.has(key)) thrown.set(key, []);
-        dice.push({ key, nth: thrown.get(key).length, value, outcomes, step: steps.length - 1 });
+        dice.push({ turn: battle.turn, key, nth: thrown.get(key).length, value, outcomes, step: steps.length - 1 });
         thrown.get(key).push(value);
         return value;
       });
@@ -260,9 +260,7 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
     const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
-  /** The first action that could still have printed the line they parted on. */
-  const closing = steps.findLastIndex(x => x.at < start.at || x === steps[0]);
-  return { start, steps: steps.length, closing, wanted, asked, dice, whose, play, now, overridden };
+  return { start, steps: steps.length, wanted, asked, dice, whose, play, now, overridden };
 }
 
 // Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon
@@ -290,11 +288,11 @@ const who = x => `${x.side}:${x.i}`, same = (a, b) => a.length === b.length && a
  *  - two that each do the same hide one another, and what a die did can have been prevented
  *    whichever way it came out: take away both.
  */
-export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 6 } = {}) {
+export function explaining(again, inputs, { reach, most = 400, share = 200, deep = 3, wide = 6 } = {}) {
   const { start, wanted } = again, line = wanted[start.at], acts = /^\|(?:move|switch|cant)\|/.test(line) && again.whose(line.split('|')[2]);
   const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) }, due = { ...actor, field: 'due', reach };
   const found = [], near = [], met = new Set([start.line]), refused = new Map(), silent = new Map();
-  let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0;
+  let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1];
   // The furthest that a play with these changes gets. A die nobody threw before can also fall another
   // way. Those its user throws for a choice that was never shown would come after it, but for the
@@ -305,7 +303,7 @@ export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 
     const play = (other, paced) => { plays++; reads.length = 0; return again.play([...first, ...changes], step, other, (pid, event) => reads.push({ pid, event, step }), paced); };
     let best = null;
     const ways = [known || {}];
-    for (let k = 0; k < ways.length && plays < most; k++) {
+    for (let k = 0; k < ways.length && plays < limit; k++) {
       let to = play(ways[k]);
       // What it gave its holder besides was right: how fast it was.
       if (to?.at >= 0 && to.at < start.at && changes.some(x => x.field === 'item' || x.field === 'ability')) {
@@ -327,7 +325,7 @@ export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 
     return reads.filter(({ pid, event }) => !left.get(pid + event)?.pop());
   };
   const ask = (changes, step) => {
-    if (plays >= most) return;
+    if (plays >= limit) return;
     const reads = [], to = attempt(changes, step, reads);
     if (to?.at > start.at) { found.push(to); return; }
     if (to?.refused) {
@@ -361,29 +359,50 @@ export function explaining(again, inputs, { reach, most = 600, deep = 3, wide = 
   }
   // A move that failed can have been aimed at anyone.
   const aims = actor && /^\|move\|[^|]*\|[^|]*\|\|/.test(line) ? [1, 2, -1, -2].map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value }] })) : [];
-  const dice = again.dice.filter(die => die.step >= again.closing && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||')))
+  const dice = again.dice.filter(die => die.turn === again.dice.at(-1).turn && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
   const singles = [...aims, ...dice, ...inputs(again.asked)], soon = singles.filter(x => !x.late);
-  const less = singles.filter(({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value);
+  const isLess = ({ changes: [{ field, value }] }) => field === 'ability' || field === 'item' && !value, less = singles.filter(isLess);
   let front = soon.map(({ step, changes }) => ask(changes, step)).filter(Boolean);
-  if (!found.length) for (const a of dice) for (const b of less) together(a, b);
-  for (let depth = 1; depth < deep && !found.length; depth++) {
-    front = front.slice(0, wide).flatMap(x => {
-      const next = [...inputs(x.reads).filter(next => !next.late), ...less];
-      // What was asked before of the ones that line is about counts again as well.
-      return [...next, ...soon.filter(({ changes }) => x.about.includes(who(changes[0])) && !next.some(n => same(n.changes, changes)))].map(next => together(x, next)).filter(Boolean);
-    });
+  // Each way that more than one can be wrong gets its share of plays.
+  for (const pair of [
+    // What it holds can keep Showdown from asking for what it should hold.
+    () => {
+      for (const { changes, step } of less) {
+        const reads = [];
+        plays++;
+        again.play([...first, ...changes], step, {}, (pid, event) => reads.push({ pid, event, step }));
+        for (const next of inputs(reads)) if (!next.late && clash(next.changes, changes) && !singles.some(x => same(x.changes, next.changes))) ask(next.changes, next.step);
+      }
+    },
+    () => { for (const a of dice) for (const b of less) together(a, b); },
+    () => { for (const x of silent.values()) for (const next of inputs(x.more)) if (isLess(next)) together(x, next); },
+    () => {
+      for (const { by, base } of [...refused.values()].slice(0, wide)) {
+        const freed = less.filter(next => { const to = attempt([...base, by, ...next.changes], 0, [], {}); return to && !to.refused; });
+        for (const next of freed.slice(0, 2)) for (const choice of soon) if (choice.changes[0].choice && who(choice.changes[0]) === who(by)) front.unshift(together({ changes: [...base, ...next.changes], step: 0 }, choice));
+        front = front.filter(Boolean);
+      }
+    },
+    () => {
+      for (let depth = 1; depth < deep && !found.length; depth++) front = front.slice(0, wide).flatMap(x => {
+        const next = [...inputs(x.reads).filter(next => !next.late), ...less];
+        // What was asked before of the ones that line is about counts again as well.
+        return [...next, ...soon.filter(({ changes }) => x.about.includes(who(changes[0])) && !next.some(n => same(n.changes, changes)))].map(next => together(x, next)).filter(Boolean);
+      });
+    },
+    () => {
+      for (const x of [...silent.values()].sort((a, b) => Math.sign(b.odd.length) - Math.sign(a.odd.length)).slice(0, 2 * wide)) for (const next of inputs(x.more)) if (!next.late) together(x, next);
+    },
+    () => { for (const [k, a] of less.entries()) for (const b of less.slice(0, k)) together(a, b); },
+    () => { for (const { changes, step, late } of singles) if (late) ask(changes, step); },
+  ]) {
+    if (found.length) break;
+    limit = plays + share;
+    pair();
   }
-  if (!found.length) for (const { by, base } of [...refused.values()].slice(0, wide)) {
-    const freed = less.filter(next => { const to = attempt([...base, by, ...next.changes], 0, [], {}); return to && !to.refused; });
-    for (const next of freed.slice(0, 2)) for (const choice of soon) if (choice.changes[0].choice && who(choice.changes[0]) === who(by)) together({ changes: [...base, ...next.changes], step: 0 }, choice);
-  }
-  if (!found.length) for (const x of [...silent.values()].sort((a, b) => Math.sign(b.odd.length) - Math.sign(a.odd.length)).slice(0, 2 * wide)) {
-    for (const next of inputs(x.more)) if (!next.late) together(x, next);
-  }
-  if (!found.length) for (const [k, a] of less.entries()) for (const b of less.slice(0, k)) together(a, b);
-  if (!found.length) for (const { changes, step, late } of singles) if (late) ask(changes, step);
+  limit = Infinity;
   // The order has to come out with it as well: as it is, or with other Speeds, or else with
   // another choice of somebody.
   const all = found.length ? found : near.slice(0, 2);
