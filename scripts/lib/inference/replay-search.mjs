@@ -5459,7 +5459,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         [...await askedByName(base, slot), ...activated || hurt && cause !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)];
       const spared = [];
       const abilities = slot.abilities.filter(ability => ability !== set.ability && spares(ability, ''));
-      const edits = [...items.map(item => ({ item })), ...abilities.map(ability => ({ ability }))];
+      // An item suggested by another observation may still be needed
+      // later. Try sparing the effect without replacing it first.
+      const edits = items.map(item => ({ item }));
+      const alternatives = abilities.map(ability => ({ ability }));
+      if (set.boxes?.assumedItems?.includes(set.item)) edits.unshift(...alternatives);
+      else edits.push(...alternatives);
       // The replay can show one secondary but not another on the same
       // recipient. The ability that blocks the recorded one may need to
       // go while an item keeps the other one out, or vice versa.
