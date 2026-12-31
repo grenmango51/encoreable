@@ -7661,18 +7661,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // An ability can have kept out what an item then has to (Magic Guard).
       const covered = async (slot, trial) => {
         if (!trial || done() || !slot.items.length || moved.includes(`${slot.side}:${slot.i}:item`) || !sooner(trial)) return trial;
-        // The new ability and the guessed item can both boost an earlier
-        // hit. Its spread may need refitting even with the item removed.
+        // Removing the guessed item or replacing it may restore only
+        // part of the prefix. Keep the furthest hit for the spread fit.
         const bare = trial.sets[slot.s][slot.i].item && await test(replace(trial.sets, slot, { item: '' }), trial);
         if (bare && !sooner(bare)) return bare;
+        let kept = bare && better(bare.score, trial.score) ? bare : trial;
         const asked = (await inspectStats(trial)).equipment.get(`${slot.side}:${slot.i}`) || [];
         const events = new Set([...asked].sort((a, b) => b[0] - a[0]).slice(0, 2).flatMap(([, looked]) => [...looked]));
         for (const item of [...askedItems(slot, events)].slice(0, 8)) {
           if (done()) break;
           const other = await test(replace(trial.sets, slot, { item }), trial);
           if (other && !sooner(other)) return other;
+          if (other && Number.isFinite(other.score[2]) && better(other.score, kept.score)) kept = other;
         }
-        return bare && better(bare.score, trial.score) ? bare : trial;
+        return kept;
       };
       const fit = async (slot, patch) => {
         let edited = await test(replace(start.sets, slot, patch), start);
