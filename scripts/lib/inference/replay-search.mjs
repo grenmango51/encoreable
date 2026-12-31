@@ -5854,7 +5854,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         await solveHits(best, [[true, true], [true, false]]);
         if (further() || done()) return true;
       }
-      const component = details && connectedHistory(details);
+      const component = details ? connectedHistory(details) : null;
       // When the recipient of a share has a known set, only the
       // original target can move. Otherwise fit the recipient first.
       fixedShare = component?.end.slot ? null : component?.end.shared?.dealt;
