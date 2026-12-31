@@ -29,6 +29,18 @@ export function follows(lines, wanted) {
   return { at, line: lines[at] };
 }
 
+// These lines as the replay has them: without those it does not show, and with those they leave out.
+function alongside(lines, wanted) {
+  const bare = line => line.split('|', 4).join('|'), same = (one, other) => one === other || sameButHp(one, other) || one.startsWith('|move|') && bare(one) === bare(other);
+  const out = Object.assign([], { strays: 0 });
+  for (const line of lines) {
+    const ahead = wanted.slice(out.length, out.length + 8), at = ahead.findIndex(x => same(x, line));
+    out.strays += Math.abs(at);
+    if (at >= 0) out.push(...ahead.slice(0, at), line);
+  }
+  return out;
+}
+
 // Every die goes by the turn and by what throws it. A change can add or drop one, so a play with
 // a change finds its dice by that and not by their number. `die` gets the outcomes to choose from
 // where none was thrown before: the likely one, and what else it could have been.
@@ -158,12 +170,13 @@ export async function turnsAgain(trial, turns, first, last, channel) {
    * of its moves can come with the `choice` its user then made. Of the dice that only a change
    * throws, `other` says by number which come out another way than they likely would, and which way.
    * The one named by the field `next` acts next where the lines parted, whatever its move.
+   * With `past` it goes on from there, to see what becomes of the hits behind it.
    */
   const open = [...Map.groupBy(after.slice(0, after.findIndex(line => /^\|(?:switch|drag|cant)\|/.test(line)) >>> 0).filter(line => line.startsWith('|move|') && !line.includes('[from]')), line => line.split('|')[2])]
     .map(([ident, [line]]) => [whose(ident), Dex.toID(line.split('|')[3])]);
   const acted = new Set(wanted.slice(wanted.findLastIndex((line, k) => k < start.at && line.startsWith('|turn|')) + 1, start.at)
     .filter(line => /^\|(?:move|cant)\|/.test(line)).map(line => whose(line.split('|')[2])));
-  const play = (changes, at = 0, other = {}, ask) => {
+  const play = (changes, at = 0, other = {}, ask, past = false) => {
     const { state, used, places, commands: done } = steps[at];
     const battle = Battle.fromJSON({ ...state, log: state.log.slice(), sides: state.sides.map(side => ({ ...side,
       pokemon: side.pokemon.map(mon => ({ ...mon, set: { ...mon.set, moves: mon.set.moves.slice() } })) })) });
@@ -182,14 +195,14 @@ export async function turnsAgain(trial, turns, first, last, channel) {
     // the spreads that go with it are still to come. How far the hits are off says which of two
     // items fits them better.
     let off = 0;
-    const { at: amounts, gaps } = holdTo(battle, () => ({ want: wanted, got: told(battle.log, from) }), channel, by => { off += by; });
+    const { at: amounts, gaps } = holdTo(battle, () => { const got = told(battle.log, from); return { want: wanted, got: past ? alongside(got, wanted) : got }; }, channel, by => { off += by; });
     if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
-    const { runAction } = battle, said = [], so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, amounts, gaps, said, barred: battle.turn > last && barred(party) });
+    const { runAction } = battle, said = [], picks = {}, so = () => ({ ...follows(told(battle.log, from), wanted), off, odd, amounts, gaps, said, picks, strays: past && alongside(told(battle.log, from), wanted).strays, barred: battle.turn > last && barred(party) });
     const barred = party => open.some(([pid, move]) => [...party].find(([, id]) => id === pid)?.[0].moveSlots.some(slot => slot.id === move && slot.disabled));
     const ahead = changes.find(x => x.field === 'next');
     battle.runAction = function (action) {
       const { at, line } = so(), { list } = this.queue;
-      if (line !== undefined) throw DIVERGED;
+      if (line !== undefined && !past) throw DIVERGED;
       // What one that came in does is no matter of who acts next.
       const acts = x => x.choice === 'move' || x.choice === 'switch', isNext = x => party.get(x.pokemon) === `${ahead.side}:${ahead.i}`;
       const mine = ahead && at === start.at && acts(action) && !isNext(action) ? list.findIndex(x => acts(x) && isNext(x)) : -1;
@@ -205,7 +218,10 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (side === undefined || field === 'next') continue;
         const [mon] = [...party].find(([, pid]) => pid === `${side}:${i}`);
         if (value !== undefined && field !== 'aim') swapped(battle, mon, field, value);
-        if (choice) chosen.set(`${side}:${mon.position}`, battle.toID(choice));
+        if (choice) {
+          chosen.set(`${side}:${mon.position}`, battle.toID(choice));
+          (picks[last] ??= { p1: [], p2: [] })[side][mon.position] = battle.toID(choice);
+        }
         if (field === 'aim') aimed.set(`${side}:${mon.position}`, value);
       }
       begun = at > 0;
@@ -228,6 +244,7 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         // Showdown says which target such a move takes.
         const tries = k < 0 ? [parts.join(', ')] : ['', ' 1', ' 2', ' -1', ' -2'].map(aim => parts.with(k, `move ${chosen.get(`${side}:${k}`)}${aim}`).join(', '));
         const taken = tries.find(choice => battle.choose(side, choice));
+        if (taken === undefined && past && so().line !== undefined) break;
         if (taken === undefined) return { at: -1, odd, refused: k >= 0 };
         if (k >= 0) said.push([given[n], `>${side} ${taken}`]);
       }
@@ -263,17 +280,17 @@ const asksOf = item => Object.entries(Dex.items.get(item)).filter(([, value]) =>
 /**
  * What each single change of `inputs` would make of the hits, the heals and the Speeds of these turns. One
  * that `parts` prints something else as well. `wrong` has what no spread explains: `{ index, more }` a hit or
- * a heal by its line, `{ pair }` two whose order is not that of their Speeds, `{ whole }` one whose HP
- * does not add up. Those that help one of them come first, and of all that do the same only the
- * first is given.
+ * a heal by its line, `{ pair }` two whose order `from` some line on is not that of their Speeds, `{ whole }` one whose HP
+ * does not add up. Those that help one of them come first, before all those that print the least
+ * besides. Of all that do the same (`does`) only one for each way to do it is given.
  */
 export function weighing(again, inputs, wrong) {
   const found = new Map(), refused = new Map(), bases = new Map();
   // A play that begins later sorts less.
-  const baseOf = step => bases.get(step) || bases.set(step, again.play([], step)).get(step);
+  const baseOf = step => bases.get(step) || bases.set(step, again.play([], step, {}, undefined, true)).get(step);
   const weigh = ({ changes, step }) => {
     if (changes.some(x => !x.choice && !['item', 'ability', 'happiness'].includes(x.field))) return;
-    const to = again.play(changes, step);
+    const to = again.play(changes, step, {}, undefined, true);
     if (to?.refused && changes.length === 1) refused.set(who(changes[0]), [...refused.get(who(changes[0])) || [], changes[0]]);
     const base = baseOf(step);
     if (!base || base.at < 0 || !to || to.at < 0) return;
@@ -282,11 +299,11 @@ export function weighing(again, inputs, wrong) {
     // Two that more than Speed tells apart now are in order at any.
     const gaps = [...base.gaps].map(([key, gap]) => [key, !to.gaps.has(key) && (!parts || parseInt(key, 10) <= to.at) ? Infinity : (to.gaps.get(key) ?? gap) - gap]);
     if (times.every(([, by]) => Math.abs(by - 1) < 0.004) && gaps.every(([, by]) => Math.abs(by) < 0.004)) return;
-    const helps = wrong.some(({ index, more, pair, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) :
-      pair ? gaps.some(([key, by]) => by > 0.004 && pair.every(name => `${key}|`.includes(`|${name}|`))) : times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
+    const helps = wrong.some(({ index, more, pair, from = 0, whole }) => (whole ? times.some(([at, by]) => Math.abs(by - 1) > 0.004 && again.whose(again.wanted[at].split('|')[2]) === whole) :
+      pair ? gaps.some(([key, by]) => by > 0.004 && parseInt(key, 10) >= from && pair.every(name => `${key}|`.includes(`|${name}|`))) : times.some(([at, by]) => at === index && (more ? by > 1.004 : by < 0.996))));
     const at = changes.map(({ side, i, field, value }) => `${side}${i}${field} ${field === 'item' ? asksOf(value) : ''}`);
-    const key = `${parts} ${at} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`;
-    if (!found.has(key)) found.set(key, { changes, helps, parts, said: to.said });
+    const does = `${parts} ${times.map(([, by]) => by.toFixed(4))} ${gaps.map(([, by]) => by.toFixed(2))}`, key = `${at} ${does}`;
+    if (!found.has(key)) found.set(key, { changes, helps, parts, said: to.said, picks: to.picks, strays: to.strays, does: changes.map(x => `${who(x)}${x.field}`) + does });
   };
   inputs(again.asked).forEach(weigh);
   // What its user holds can be why a choice was refused.
@@ -294,7 +311,7 @@ export function weighing(again, inputs, wrong) {
     const bare = inputs([{ pid, event: '#item:*', step: 0 }]).find(({ changes: [x] }) => x.field === 'item' && !x.value);
     if (bare) for (const choice of choices) weigh({ changes: [...bare.changes, choice], step: 0 });
   }
-  return [...found.values()].sort((a, b) => b.helps - a.helps);
+  return [...found.values()].sort((a, b) => b.helps - a.helps || a.strays - b.strays);
 }
 
 // Many can say the same, as every nature that dislikes a taste does. Of the items a Pokemon could

@@ -110,6 +110,15 @@ export function heldSearch({ options, slots, training, validator, turns, visible
   };
   // Of its guesses only the one chosen stays, or the next trial could choose another again.
   const justChosen = ({ moves, boxes }, choice) => (boxes?.standIns?.length ? moves.filter(m => m === choice || !boxes.standIns.includes(m)) : undefined);
+  // A trial whose next plays first try these choices, by turn, where the replay shows none.
+  const choosing = (built, picks = {}) => {
+    const variants = built.pins?.variants.slice(), said = { ...built.said };
+    for (const [turn, sides] of Object.entries(picks)) {
+      said[turn] = Object.fromEntries(['p1', 'p2'].map(side => [side, Object.assign([], said[turn]?.[side], sides[side])]));
+      if (variants?.[turn]) variants[turn] = 0;
+    }
+    return Object.keys(picks).length ? { ...built, said, pins: variants && { ...built.pins, variants } } : built;
+  };
   // The turn on which what ends or fails to end here began.
   const begunAt = d => {
     const names = [d.expected, d.actual].filter(line => /^\|-(?:weather|fieldend|sideend|end|activate)\|/.test(line)).flatMap(line => line.split('|').slice(2))
@@ -126,6 +135,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const turn = name && visible.slice(0, d.turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag)\|/.test(line) && line.split('|')[2] === name));
     return turn >= Math.max(0, d.turn - 3) ? turn : undefined;
   };
+  const cameIn = (name, turn) => Math.max(0, turns.slice(0, turn + 1).findLastIndex(lines => lines.some(line => /^\|(?:switch|drag|replace)\|/.test(line) && line.split('|')[2].replace(/^(p[12])[a-d]/, '$1') === name)));
   // The same stats as far as another nature can have them.
   const withNature = (set, slot, nature, d) => {
     const model = new Battle({ formatid });
@@ -160,7 +170,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const made = [], tried = found.slice(0, depth ? 3 : 6), seen = new Set(tried);
     // What a change undoes before this line is mended from there.
     const follow = async ({ trial, moved }) => depth < 2 && passed(await forward(trial, [...kept, ...moved], goal, depth + 1));
-    for (const { changes, ordered = 0 } of tried) {
+    for (const { changes, ordered = 0, picks } of tried) {
       if (changes.every(x => x.side === undefined || x.field === 'aim')) continue;
       let sets = base.sets, keep;
       for (const { side, i, field, value: other, choice } of changes) {
@@ -169,7 +179,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         if (value !== undefined && field !== 'aim') sets = replace(sets, slot, field === 'nature' ? withNature(sets[slot.s][i], slot, value, d) : { [field]: value });
         if (field === 'nature') keep = slot;
       }
-      const trial = !done() && await play(sets, base, sets === base.sets ? 'walk' : undefined, true);
+      const trial = !done() && await play(sets, { ...base, built: choosing(base.built, picks) }, sets === base.sets ? 'walk' : undefined, true);
       if (!trial) continue;
       if (passed(trial)) return far;
       // A guess of moves can be what makes a choice impossible with it.
@@ -214,8 +224,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
    * them that are not held. Gives the furthest of those.
    */
   const solve = async start => {
-    const model = new Battle({ formatid }), counts = new Map(), barred = new Set();
-    const amiss = ({ unfit, unpaced }) => unfit + unpaced;
+    const model = new Battle({ formatid }), counts = new Map();
+    const amiss = ({ unfit, unpaced }) => unfit + unpaced, toldBy = patches => amiss(patches) && JSON.stringify(patches.wrong.map(({ whole, ...x }) => (whole ? `${whole.side}:${whole.i}` : x)));
     const endOf = trial => (trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial));
     const read = (trial, end) => readHits(trial, slots, turns, channel, end, halves);
     // The least change first, then spreads from anywhere.
@@ -241,10 +251,19 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const places = [...new Set([...patches.wrong.filter(x => x.turn >= 0).map(x => x.turn), ...wholes.flatMap(changing)])].filter(turn => turn >= 0 && turn <= end.turn).slice(0, 4);
       const found = [];
       for (const turn of places) {
-        const again = await turnsAgain(trial, turns, turn, turn, channel);
-        if (!again) continue;
-        const wrong = [...patches.wrong.flatMap(({ order, ...x }) => (x.turn !== turn ? [] : order ? [{ pair: order }] : [x])), ...wholes];
-        found.push(...weighing(again, asked => freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, asked, [], false), wrong));
+        // What does nothing on that turn can have begun as the one it is about came in (Unburden).
+        const those = patches.wrong.filter(x => x.turn === turn), names = new Set(those.flatMap(x => x.order || []));
+        const since = Math.min(...[...names].map(name => cameIn(name, turn)));
+        for (const first of new Set([turn, ...since >= turn - 3 ? [since] : []])) {
+          const again = await turnsAgain(trial, turns, first, turn, channel), from = turns.slice(first, turn).flat().length;
+          if (!again) continue;
+          const wrong = [...those.map(({ order, ...x }) => (order ? { pair: order, from } : { ...x, index: x.index + from })), ...wholes];
+          const asks = asked => freeInputs(trial, { turn, index: again.wanted.length, expected: '', actual: '' }, again, asked, [], false);
+          const about = ({ changes }) => first === turn || changes.some(({ side, i }) => [...names].some(name => again.whose(name) === `${side}:${i}`));
+          const other = weighing(again, asked => asks(asked).filter(about), wrong);
+          found.push(...other);
+          if (other.some(x => x.helps && !x.parts)) break;
+        }
       }
       // What it is guessed to have can tie its IVs: a move by its type, an ability by the event it comes from.
       const about = new Set(patches.wrong.flatMap(({ turn, index, whole }) => (whole ? [whole] : hits.hits.filter(hit => hit.key === `${turn}|${index}`)
@@ -277,16 +296,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           found.push({ changes: [{ side, i, field: 'evs', value: evs, patch: { evs, ...ivs && { ivs } } }], helps: 1, parts: false });
         }
       }
-      let best;
-      const parting = [];
-      const consider = async (key, trial, end) => {
+      const parting = [], made = [];
+      const consider = async (trial, end) => {
         const other = await read(trial, end), patches = fit(other, trial.sets, [[true, 1]]);
-        if (!best || amiss(patches) < amiss(best.patches)) best = { key, sets: trial.sets, patches, trial: trial.score && trial };
+        made.push({ sets: trial.sets, patches, trial: trial.score && trial, likely: amiss(patches) });
         return !amiss(patches);
       };
-      for (const { changes, helps, parts, said = [] } of found.sort((a, b) => a.parts - b.parts || b.helps - a.helps).slice(0, 32)) {
-        const key = JSON.stringify(changes);
-        if (done() || barred.has(key)) continue;
+      // Of those that do the same here the third is no likelier to go with all else than the second.
+      const alike = new Map(), nth = x => { const n = alike.get(x.does) || 0; if (x.does) alike.set(x.does, n + 1); return n; };
+      for (const { changes, helps, parts, picks, said = [] } of found.sort((a, b) => a.parts - b.parts || b.helps - a.helps).filter(x => nth(x) < 3).slice(0, 32)) {
+        if (done()) continue;
         let { sets } = trial, again = trial;
         for (const { side, i, field, value, choice, patch } of changes) {
           const slot = slots.find(x => x.side === side && x.i === i), other = patch || { [field]: value ?? (choice && justChosen(sets[slot.s][i], choice)) };
@@ -294,36 +313,43 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           sets = replace(sets, slot, other);
           again = withEquipment(again, [slot], other);
         }
-        // A choice stays for as long as nothing plays the turn anew. A trial that is not held finds it by itself.
+        // The next play makes the same choice again.
         const inputLog = again.built.inputLog.slice();
         for (const [i, command] of said) inputLog[i] = command;
-        again = { sets, built: { ...trial.built, inputLog, held: true }, ...said.length && { score: trial.score } };
+        again = { sets, built: { ...choosing(trial.built, picks), inputLog, held: true }, ...said.length && { score: trial.score } };
         const parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
         if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
-          if (helps) parting.push({ key, sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`) });
-        } else if (await consider(key, again, end)) return best;
+          // It hides what comes after it, so a second change has to go with it.
+          if (helps && parting.length < 6) parting.push({ sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: amiss(patches) + 0.5 });
+        } else if (await consider(again, end)) return made;
       }
-      for (const { key, sets, kept } of parting.slice(0, 6)) {
-        if (done() || best && !amiss(best.patches)) break;
-        const first = await play(sets, trial, undefined, true), again = first && await settle(first, kept, end);
-        if (again && !beyond([end.turn, end.index], again.score) && await consider(key, again, end)) break;
-      }
-      return best && amiss(best.patches) < amiss(patches) ? best : null;
+      return [...made, ...parting];
     };
     let real, trial = start;
     try {
       for (let round = 0; round < 6 && !done(); round++) {
         const end = endOf(trial);
-        let hits = await read(trial, end), patches = fit(hits, trial.sets);
-        for (let more = 0; more < 6 && amiss(patches) && !done(); more++) {
-          const other = await otherwise(trial, hits, patches, end);
-          if (!other) break;
-          const again = other.trial || await play(other.sets, trial, 'align', true);
-          if (!again || better(trial.score, again.score)) { barred.add(other.key); continue; }
-          trial = again;
-          hits = await read(trial, end);
-          patches = fit(hits, trial.sets);
+        const reading = async trial => { const hits = await read(trial, end); return { trial, hits, patches: fit(hits, trial.sets) }; };
+        let now = await reading(trial), least = now, astray = 0;
+        const open = [], met = new Set([toldBy(now.patches)]);
+        for (let more = 0; more < 6 && amiss(now.patches) && !done(); more++) {
+          for (const other of await otherwise(now.trial, now.hits, now.patches, end)) open.push({ ...other, from: now.trial });
+          open.sort((a, b) => a.likely - b.likely);
+          now = null;
+          while (!now && open.length && !done()) {
+            const { sets, trial, from, kept, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
+            // One that mends this and undoes that can need a second change to go with it.
+            if (patches && (seen(patches) || amiss(patches) >= amiss(least.patches) && ++astray > 2)) continue;
+            const first = trial || await play(sets, from, kept ? undefined : 'align', true), again = kept && first ? await settle(first, kept, end) : first;
+            if (!again || kept ? !again || beyond([end.turn, end.index], again.score) : better(from.score, again.score)) continue;
+            const read = await reading(again);
+            if (!kept || !seen(read.patches)) now = read;
+          }
+          if (!now) break;
+          if (amiss(now.patches) < amiss(least.patches)) least = now;
         }
+        const { hits, patches } = least;
+        trial = least.trial;
         count('held trials solved');
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
         const { pins, dice } = trial.built, rolls = pins && rollsFor(model, hits, dice, sets, trial.sets, training);

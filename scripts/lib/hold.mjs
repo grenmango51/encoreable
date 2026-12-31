@@ -161,7 +161,6 @@ export function holdTo(battle, sofar, channel, off) {
   };
   // Of what one sort put together, who prints first in the replay goes first.
   const place = (list, same, keyOf) => {
-    for (const x of list) naturals.after.delete(x);
     for (const x of list) {
       const group = list.flatMap((y, i) => (same(x, y) ? [i] : [])).filter(i => holderOf(list[i]));
       if (group.length < 2 || group[0] !== list.indexOf(x)) continue;
@@ -182,6 +181,7 @@ export function holdTo(battle, sofar, channel, off) {
   };
   battle.speedSort = function (list, comparator) {
     speedSort.call(this, list, ...comparator ? [comparator] : []);
+    for (const x of list) naturals.after.delete(x);
     if (list.length < 2) return;
     // Nothing shows an action after the turn, or another effect once the next one acts.
     const until = (lines, ends) => { const at = lines.findIndex(line => ends.test(line)); return at < 0 ? lines : lines.slice(0, at); };
@@ -189,21 +189,31 @@ export function holdTo(battle, sofar, channel, off) {
     if (list === this.queue.list) {
       // A switch is that of the one going out.
       place(list, (a, b) => alike(a, b) && ACTIONS.test(a.choice) && ACTIONS.test(b.choice), (x) => {
-        const mon = holderOf(x), [out, shows] = SHOWS.find(([choice]) => choice.test(x.choice)), whose = out.test('switch') ? `|${mon.getSlot()}: ` : `|${mon}|`;
-        const at = lines.findIndex(line => shows.test(line) && !line.includes('[from]') && line.replace(/^\|[^|]*/, '').startsWith(whose));
+        const mon = holderOf(x), [out, shows] = SHOWS.find(([choice]) => choice.test(x.choice)), slot = `|${mon.getSlot()}: `;
+        // One in disguise can drop it before it acts.
+        const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
+        const at = lines.findIndex(line => shows.test(line) && !line.includes('[from]') && whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name)));
         return at < 0 ? Infinity : at;
       });
       return;
     }
-    const first = (mon, name) => { const at = name ? lines.findIndex(line => line.includes(`|${mon}`) && line.includes(name)) : -1; return at < 0 ? Infinity : at; };
-    if (comparator) {
+    // What starts on the whole field names whose it is behind that.
+    const about = (line, mon) => line.includes(`|${mon}`) || !/^\|[^|]*\|p[12][a-d]?: /.test(line) && line.includes(`|[of] ${mon}`);
+    const first = (mon, name) => { const at = name ? lines.findIndex(line => about(line, mon) && line.includes(name)) : -1; return at < 0 ? Infinity : at; };
+    if (comparator || list.every(x => x.getAbility)) {
       if (list.some(mon => first(mon, this.effect?.name) < Infinity)) { place(list, () => true, mon => first(mon, this.effect.name)); return; }
       // Where what happens to all prints nothing of its own, what each of them has can answer it at once.
       const names = mon => [mon.getAbility?.().name, mon.getItem?.().name].filter(Boolean);
       const own = mon => { const at = lines.findIndex(line => line.includes(`|${mon}|`) && names(mon).some(name => line.includes(name))); return at < 0 ? Infinity : at; };
-      if (each && each !== 'Update' && list.some(mon => own(mon) === 0)) place(list, () => true, own);
+      if ((each ? each !== 'Update' : !comparator) && list.some(mon => own(mon) === 0)) place(list, () => true, own);
     }
-    else if (list.some(x => x.effectHolder)) place(list, alike, x => first(holderOf(x), x.effect.name));
+    else if (list.some(x => x.effectHolder)) {
+      // Of two with the same effect on the field one can show nothing because the other came first.
+      // What meets those that come in need not say its name (Toxic Spikes).
+      const meets = x => (x.state?.target?.pokemon && x.effect && !lines.some(line => line.includes(x.effect.name)) ? lines.findIndex(line => line.startsWith('|-') && line.split('|')[2] === `${holderOf(x)}` && !line.includes('[from]')) : -1);
+      const own = x => { const at = first(holderOf(x), x.effect?.name), bare = at < Infinity ? -1 : meets(x); return bare < 0 ? at : bare; }, same = x => Math.max(...list.filter(y => y !== x && y.effect?.id === x.effect?.id && holderOf(y) && holderOf(x)).map(own).filter(at => at < Infinity && !/^\|[^|]*\|p[12][a-d]: /.test(lines[at])));
+      place(list, alike, x => { const at = own(x); return at < Infinity ? at : same(x) >= 0 ? same(x) + 0.5 : Infinity; });
+    }
   };
   return naturals;
 }

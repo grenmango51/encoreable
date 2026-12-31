@@ -6060,6 +6060,7 @@ async function reconstructOnce({
   layouts = null,
   lookahead = false,
   hold = false,
+  said = null,
   threads = os.availableParallelism(),
   deadline = Infinity,
   recorded = null,
@@ -6113,8 +6114,11 @@ async function reconstructOnce({
     if (turn >= 1 && turn < reseeds.length) reseeds[turn] = at;
   }
   const localExact = exact ? new Map(exact) : null;
+  // A guess of what was chosen where nothing shows it comes first, as one that the lines give does.
+  const planned = said ? plans.map((plan, k) => (said[k] ? { ...plan, hints: Object.fromEntries(Object.entries(plan.hints).map(([side, own]) =>
+    [side, Object.assign(own.slice(), said[k][side])])) } : plan)) : plans;
   const common = {
-    header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
+    header, segments, plans: planned, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
     directed, guessed, hold,
     id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: { ...layouts }, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),

@@ -3050,7 +3050,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // A full retry can have found that an earlier entrance was a
     // disguise. Keep that reading with the dice while editing the team.
     const forced = retry === 'full' ? options.forced : base?.built.forced ?? options.forced;
-    const key = [hold, ...forced || [], ...packedTeams].join('\n');
+    const said = base?.built.said, key = [hold, said && JSON.stringify(said), ...forced || [], ...packedTeams].join('\n');
     if (!retry && tried.has(key)) return;
     tried.add(key);
     // Across search orders the same teams can start from different dice
@@ -3079,11 +3079,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // readings by rebuild count, so leave those alone.
     const short = retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity &&
       (retry ? retries.failed : retries.edits);
-    const input = short && JSON.stringify([hold, packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
+    const input = short && JSON.stringify([hold, said, packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
     const previous = direct ?? (short && short.get(input));
     const check = short && previous && globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES;
     const built = previous && !check ? previous : await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced, hold,
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced, hold, said,
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
       ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
         maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
@@ -3105,7 +3105,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       snapshotHint,
     });
     if (built !== previous && built.pins) built.pins = { ...built.pins, layouts: built.layouts };
-    built.held = hold;
+    Object.assign(built, { held: hold, said });
     if (!direct && !hold) cache?.set(base, built);
     if (previous) {
       if (check) verifyTrial(previous, built, 'repeated trial');
