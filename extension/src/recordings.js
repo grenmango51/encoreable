@@ -80,7 +80,7 @@ async function render() {
     const reach = r.verifiedOpening ?? (r.complete === false ? r.verifiedThroughTurn : r.turns);
     const kind = document.createElement('span');
     kind.className = 'tag';
-    kind.textContent = r.reconstructed
+    kind.textContent = r.analysis ? 'Analysis' : r.reconstructed
       ? (r.complete ? 'rebuilt from a replay' : reach ? `verified to the start of turn ${reach}` : 'no verified opening')
       : 'recorded';
     const players = cell(r.players.filter(Boolean).join(' vs. '));
@@ -128,6 +128,10 @@ async function render() {
       }, 'danger'),
     );
 
+    if (r.analysis) {
+      turn.remove();
+      actions.querySelector('.primary').remove();
+    }
     if (r.reconstructed && !reach) {
       turn.disabled = true;
       actions.querySelector('.primary').disabled = true;
@@ -150,7 +154,9 @@ document.getElementById('import').addEventListener('change', async (event) => {
   const failed = [];
   for (const file of files) {
     try {
-      await store.put({ name: file.name, text: await file.text(), source: 'imported' });
+      const text = await file.text();
+      const analysis = JSON.parse(text).encoreableAnalysis != null;
+      await store.put({ name: analysis ? 'Analysis-' + crypto.randomUUID() : file.name, text, source: 'imported' });
       done++;
     } catch (err) {
       failed.push(`${file.name}: ${err.message}`);

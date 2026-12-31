@@ -15,6 +15,10 @@ import './node/globals.js';
 import { isMainThread } from './node/worker_threads.js';
 import { methods, rebuildEdit } from './engine.js';
 
+// The upstream battle stream includes a developer console. No browser
+// replay or recording should be able to evaluate console commands.
+Object.defineProperty(self, 'eval', { value: () => { throw new Error('Console disabled'); }, writable: false });
+
 // A pin or a dice search can take seconds of synchronous simulator work.
 // Keep one separate worker per board, serialize its inference calls (the
 // simulator has module-level instrumentation), and release it when idle.

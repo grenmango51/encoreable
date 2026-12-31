@@ -1,13 +1,8 @@
 /**
  * A CommonJS loader for the simulator, so it runs in the page as it runs in Node.
  *
- * The build embeds the pinned `pokemon-showdown` compiled files as text, byte
- * for byte. Each is evaluated when first required, inside the same wrapper Node
- * uses - `(exports, require, module, __filename, __dirname)` - and under its
- * own `//# sourceURL`. That matters beyond tidiness: `rng-command.js` tells
- * which function asked for a random draw by reading stack frames, by class and
- * method name, and a bundler renames self-referencing classes (`Battle` becomes
- * `_Battle`). Evaluated as written, the frames read as they do in Node.
+ * The build wraps each compiled simulator file in a CommonJS function.
+ * It keeps class and method names intact for the dice interceptor.
  *
  * Paths are virtual: the simulator lives under `/ps/` (its `dist/` folder),
  * `rng-command.js` under `/encoreable/`. The data files the supported formats need
@@ -74,9 +69,7 @@ function load(file) {
   const module = { id: file, filename: file, exports: {}, loaded: false, children: [] };
   cache.set(file, module);
   try {
-    const wrapper = (0, eval)(
-      `(function (exports, require, module, __filename, __dirname) {${files[file]}\n})\n//# sourceURL=${file}`
-    );
+    const wrapper = files[file];
     wrapper.call(module.exports, module.exports, makeRequire(file), module, file, path.dirname(file));
   } catch (err) {
     cache.delete(file);

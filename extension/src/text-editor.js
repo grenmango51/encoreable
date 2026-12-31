@@ -183,7 +183,7 @@ function setupPins(dialog, b, model, call) {
 
 /** The team text stays in the play tab. Validate and rebuild before closing
  * the dialog so a pasted export survives a mismatch or a parse error. */
-export function importTeams({ id, turn, players, preview, choices, build }) {
+export function importTeams({ id, turn, players, preview, choices, build, job }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'enc-text-dialog enc-import-dialog';
   dialog.setAttribute('aria-labelledby', 'enc-import-title');
@@ -221,18 +221,19 @@ export function importTeams({ id, turn, players, preview, choices, build }) {
   });
   return new Promise(resolve => {
     let busy = false;
-    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    job.signal.addEventListener('abort', () => dialog.close(), {once:true});
+    dialog.addEventListener('cancel', () => job.abort());
     dialog.addEventListener('close', () => { dialog.remove(); resolve(null); }, { once: true });
     dialog.addEventListener('input', () => {
       if (!busy) { status.textContent = ''; status.classList.remove('enc-team-error'); }
     });
-    dialog.querySelector('[data-action=cancel]').onclick = () => dialog.close();
+    dialog.querySelector('[data-action=cancel]').onclick = () => job.abort();
     dialog.querySelector('[data-action=import]').onclick = async () => {
       if (busy) return;
       busy = true;
       status.classList.remove('enc-team-error');
       status.textContent = 'Checking sets and rebuilding the replay…';
-      const controls = [...dialog.querySelectorAll('textarea, select, button')];
+      const controls = [...dialog.querySelectorAll('textarea, select, button:not([data-action=cancel])')];
       controls.forEach(c => { c.disabled = true; });
       try {
         const result = await build(read.map(get => get()));

@@ -8,6 +8,8 @@
  * the only way one leaves is an explicit delete.
  */
 
+import { checkLog, readAnalysis } from './analysis-file.js';
+
 const DB = 'encoreable';
 const STORE = 'recordings';
 
@@ -41,6 +43,11 @@ function tx(mode, fn) {
 /** What the list shows, read out of a recording's JSON. */
 export function describe(text) {
   const data = JSON.parse(text);
+  if (data.encoreableAnalysis != null) {
+    const game = readAnalysis(data);
+    return { players: data.players.map(String), analysis: true, turns: game.lines.find(l => l.id === game.active).state.last };
+  }
+  checkLog(data.inputLog);
   const inputLog = Array.isArray(data.inputLog) ? data.inputLog : String(data.inputLog || '').split('\n');
   const start = inputLog.find(l => l.startsWith('>start '));
   const formatid = data.format || (start ? JSON.parse(start.slice(start.indexOf('{'))).formatid : '');
@@ -65,7 +72,7 @@ export function describe(text) {
 // store the bytes in one transaction, even if two tabs finish together.
 export async function put({ name, text, source = '' }) {
   const meta = describe(text);
-  const base = String(name).replace(/\.log\.json$/i, '');
+  const base = String(name).replace(/\.(?:log|encoreable)\.json$/i, '');
   const saved = { id: base, ...meta };
   await tx('readwrite', s => {
     const tryName = number => {
@@ -75,7 +82,7 @@ export async function put({ name, text, source = '' }) {
         const previous = request.result;
         if (previous && previous.text !== text) return tryName(number + 1);
         saved.id = id;
-        if (!previous) s.add({ id, name: `${id}.log.json`, text, source, savedAt: Date.now(), ...meta });
+        if (!previous) s.add({ id, name: id + (meta.analysis ? '.encoreable.json' : '.log.json'), text, source, savedAt: Date.now(), ...meta });
       };
     };
     tryName(1);

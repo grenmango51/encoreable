@@ -273,6 +273,8 @@ export function mountTree(room, b, run) {
         node.setAttribute('aria-current', line === selected && (end ? !!active.state.ended : turn === active.state.turn && !active.state.ended));
       }
     }
+    const save = control(panel,'export','download','Export analysis with teams and history');
+    save.style.cssText = 'position:sticky;bottom:4px;left:34px;background:white';
     if (game.deleted) control(panel,'restore','undo','Restore deleted branch');
     if (atEnd) log.scrollTop = log.scrollHeight;
     const chosen = main.querySelector('[aria-current=true]');

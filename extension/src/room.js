@@ -1,5 +1,6 @@
 // A native battle room backed by the local simulator. Intercept every
 // command naming an analysis room before it can reach the live socket.
+import { readAnalysis, exportAnalysis, checkLog } from './analysis-file.js';
 import { readGame, saveGame, current, commit, travel, addLine, mountTree } from './workspace.js';
 import { VGC, replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 import { annotate, install as installSpreads, loadPanel } from './spread-panel.js';
@@ -99,8 +100,8 @@ import { importTeams, installTextEditor } from './text-editor.js';
   }
 
   // A slow conditional search can be abandoned without killing the live battle.
-  function analyst() {
-    const w = new Worker(bundleUrl);
+  function analyst(progress) {
+    const w = new Worker(bundleUrl, progress ? { name:'encoreable-analysis' } : {});
     const jobs = new Map();
     function stop(error = new Error('Editor closed')) {
       w.terminate();
@@ -111,6 +112,7 @@ import { importTeams, installTextEditor } from './text-editor.js';
     w.onmessage = ({ data: msg }) => {
       const job = jobs.get(msg.id);
       if (!job) return;
+      if (msg.push === 'progress') return progress?.(msg.line);
       jobs.delete(msg.id);
       if (msg.error) job.reject(new Error(msg.error));
       else job.resolve(msg.result);
@@ -320,6 +322,15 @@ import { importTeams, installTextEditor } from './text-editor.js';
 
   async function action(b, command, id, value) {
     if (document.querySelector('.enc-team-dialog[open],.enc-text-dialog[open]')) return;
+    if (command === 'export') {
+      const file = new Blob([exportAnalysis(b.game, b.players)], {type:'application/json'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file);
+      a.download = (b.game.replay || 'battle') + '.encoreable.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      return;
+    }
     if (command === 'reload') return openReplay({ id:b.game.replay, importTeams:b.game.imported },current(b.game).state.turn,b);
     const game = b.game;
     const line = id == null ? current(game) : game.lines.find(l => l.id === id);
@@ -408,6 +419,7 @@ import { importTeams, installTextEditor } from './text-editor.js';
     gameId = crypto.randomUUID(), last, replay, imported, previous, resume = false }) {
     if (!window.app || !app.receive) throw new Error('Showdown is still loading');
     await worker();
+    checkLog(inputLog);
     const full = !last && await call('resim',String(inputLog));
     if (full) last = full.turns;
     const finished = full ? full.ended : inference?.complete !== false;
@@ -553,13 +565,21 @@ import { importTeams, installTextEditor } from './text-editor.js';
   }
 
   function report(err) {
+    if (err?.name === 'AbortError') return;
     console.error('[encoreable]', err);
-    banner(`${err.message || err}`, { error: true });
+    const reason = String(err.message || err).split('\n')[0];
+    const message = /Failed to fetch|NetworkError/.test(reason) ? 'Could not reach Showdown. Check your connection and try again.'
+      : /Replay unavailable/.test(reason) ? 'Replay unavailable. Check the link or open a saved copy.'
+      : /No verified turn|replay consistently/.test(reason) ? 'Could not reproduce the opening. Try importing the teams.'
+      : /quota/i.test(reason) ? 'Browser storage is full. Export your analysis before closing.'
+      : /^(Invalid |Unsupported |This format|Analysis updated|The battle changed|Showdown is still)/.test(reason) ? reason
+      : 'Could not finish that action. Try again or reopen the battle.';
+    banner(message, { error: true });
   }
 
   // ------------------------------------------------------------ banner
 
-  let bannerEl = null;
+  let bannerEl = null, loading;
   /** One line of status across the top of the page; `null` text removes it. */
   function banner(text, { error = false, done = false } = {}) {
     if (text === null) { bannerEl?.remove(); bannerEl = null; return; }
@@ -578,6 +598,13 @@ import { importTeams, installTextEditor } from './text-editor.js';
       bannerEl.append(document.createElement('span'), close);
       document.body.append(bannerEl);
     }
+    const cancel = !error && !done && loading && !text.startsWith('Verified') ? loading : null;
+    const close = bannerEl.lastChild;
+    close.textContent = cancel ? 'Cancel' : '×';
+    close.setAttribute('aria-label', cancel ? 'Cancel' : 'Dismiss');
+    close.style.fontSize = cancel ? '13px' : '16px';
+    bannerEl.style.paddingRight = cancel ? '74px' : '32px';
+    close.onclick = () => { cancel?.abort(); banner(null); };
     bannerEl.dataset.kind = error ? 'error' : done ? 'done' : 'working';
     bannerEl.style.background = error ? '#fbe3e4' : done ? '#e2f5e3' : '#e8f0fb';
     bannerEl.style.color = error ? '#8a1f11' : '#123';
@@ -701,10 +728,24 @@ import { importTeams, installTextEditor } from './text-editor.js';
    * Fetches a replay, rebuilds it into a recording in the Worker, keeps it, and
    * branches it, its Stat Points combined with the other games of its set.
    */
-  async function openReplay({ id, resume = false, importTeams:ask = false }, turn, previous = null) {
+  async function openReplay(request, turn, previous = null) {
+    loading?.abort();
+    const job = loading = new AbortController();
+    try { return await rebuildReplay(request, turn, previous, job); }
+    catch (err) {
+      if (job.signal.aborted) return null;
+      throw err;
+    } finally {
+      if (loading === job) loading = null;
+    }
+  }
+
+  async function rebuildReplay({ id, resume = false, importTeams:ask = false }, turn, previous, job) {
+    const { signal } = job;
     const name = 'reconstructed-' + id;
     if (!previous && !ask) {
       const game = await readGame(name);
+      signal.throwIfAborted();
       if (game && (resume || !game.imported)) {
         const base = game.bases[game.latest];
         if (base.inference?.complete === false) banner('Verified through turn ' + base.last);
@@ -712,7 +753,7 @@ import { importTeams, installTextEditor } from './text-editor.js';
       }
     }
     banner('Loading…');
-    const res = await fetch('https://replay.pokemonshowdown.com/' + encodeURIComponent(id) + '.json');
+    const res = await fetch('https://replay.pokemonshowdown.com/' + encodeURIComponent(id) + '.json', {signal});
     if (!res.ok) throw new Error('Replay unavailable (' + res.status + ')');
     const replay = await res.json();
     const formatid = replay.formatid || replayFormatId(id);
@@ -724,20 +765,35 @@ import { importTeams, installTextEditor } from './text-editor.js';
         setTimeout(resolve,3000);
       });
     }
-    const build = teams => call('reconstructReplay', {
+    signal.throwIfAborted();
+    const build = async teams => {
+      await worker();
+      signal.throwIfAborted();
+      const task = analyst(progress);
+      const stop = () => task.stop(signal.reason);
+      signal.addEventListener('abort', stop, {once:true});
+      try {
+        return await task.run('reconstructReplay', {
       source:{name:id, log:replay.log, replay:id}, teams, explicitSides:true,
       infer:teams[0] ? teams[1] ? null : 'p2' : teams[1] ? 'p1' : 'both',
       threads:Math.min(4,navigator.hardwareConcurrency || 2),
-    }, line => {
+        });
+      } finally {
+        signal.removeEventListener('abort', stop);
+        task.stop();
+      }
+    };
+    function progress(line) {
+      if (ask || signal.aborted) return;
       const round = /^round (\d+).*?: (the whole log reproduces|reproduces through turn \d+)/.exec(line);
       if (round) banner('Pass ' + round[1] + (round[2].match(/\d+$/) ? ' · Turn ' + round[2].match(/\d+$/)[0] : ''));
       else if (line.startsWith('closed')) banner('Checking equipment…');
       else if (line.includes('evidence')) banner('Checking stats…');
-    });
+    }
     let built, note = '';
     if (ask) {
       banner(null);
-      built = await importTeams({ id, turn, build, players:replay.players || [], preview:previewSpecies(replay.log),
+      built = await importTeams({ id, turn, build, job, players:replay.players || [], preview:previewSpecies(replay.log),
         choices:(window.Storage?.teams || []).filter(t => t.team && t.format === formatid) });
       if (!built) return null;
     } else {
@@ -749,7 +805,7 @@ import { importTeams, installTextEditor } from './text-editor.js';
         let tried;
         try { tried = await build(teams); }
         catch (error) {
-          if (!mine && !built) throw error;
+          if (signal.aborted || (!mine && !built)) throw error;
           log('team did not reproduce replay',error);
         }
         if (mine && !VGC.test(formatid)) note = `Inferred both teams after "${mine.name}" did not reach turn ${turn}.`;
@@ -764,6 +820,9 @@ import { importTeams, installTextEditor } from './text-editor.js';
         if (built.ok) break;
       }
     }
+    signal.throwIfAborted();
+    if (loading === job) loading = null;
+    banner(null);
     const rec = built.recording;
     if (!built.selfConsistent) throw new Error('The reconstructed battle did not replay consistently.');
     const reach = rec.verifiedOpening ?? (rec.complete ? rec.turns : rec.verifiedThroughTurn);
@@ -792,10 +851,11 @@ import { importTeams, installTextEditor } from './text-editor.js';
     await clientUp();
     if (request.error) throw new Error(request.error);
     if (request.recording) {
-      const gameId = recordingId(request.recording.name);
+      const gameId = request.recordingId || recordingId(request.recording.name);
       const game = await readGame(gameId);
       if (game) return enter(game,Math.min(Number(request.turn),game.bases[game.latest].last),request.resume);
       const data = JSON.parse(request.recording.text);
+      if (data.encoreableAnalysis != null) return enter({ ...readAnalysis(data), id:gameId }, null, true);
       const inputLog = Array.isArray(data.inputLog) ? data.inputLog.join('\n') : String(data.inputLog);
       const set = await withSet(request.recording.name, data);
       const last = data.verifiedOpening ?? (data.complete === false ? data.verifiedThroughTurn : data.turns);

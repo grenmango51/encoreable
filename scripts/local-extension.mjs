@@ -3,7 +3,7 @@
  * Node reference.
  *
  * The extension carries its own simulator: the pinned `pokemon-showdown`
- * compiled files, embedded as text and run in the page by a CommonJS loader
+ * compiled files, embedded as functions and run in the page by a CommonJS loader
  * (`extension/src/cjs.js`) exactly as Node runs them. esbuild bundles only the
  * extension's own code and the `scripts/lib` modules it reuses; it never
  * rewrites a simulator file. Node built-ins resolve to the stand-ins in
@@ -153,7 +153,7 @@ function extensionPlugin(files) {
       build.onResolve({ filter: /^encoreable:/ }, args => ({ path: args.path, namespace: 'encoreable' }));
       build.onLoad({ filter: /.*/, namespace: 'encoreable' }, (args) => {
         if (args.path === 'encoreable:sim-files') {
-          return { contents: `export default ${JSON.stringify(files)};`, loader: 'js' };
+          return { contents: 'export default encoreableModules;', loader: 'js' };
         }
         if (args.path === 'encoreable:build-info') {
           return {
@@ -211,6 +211,7 @@ const ENTRIES = [
 const STATIC = [
   { from: path.join(EXT, 'manifest.json'), to: 'manifest.json' },
   { from: path.join(SRC, 'recordings.html'), to: 'recordings.html' },
+  { from: path.join(SRC, 'privacy.html'), to: 'privacy.html' },
   { from: path.join(packageDir('pokemon-showdown'), 'LICENSE'), to: 'licenses/pokemon-showdown.txt' },
   { from: path.join(packageDir('ts-chacha20'), 'LICENSE'), to: 'licenses/ts-chacha20.txt' },
 ];
@@ -227,6 +228,14 @@ export async function build({ quiet = false } = {}) {
       .map(e => ({ in: path.join(SRC, e.in), out: e.out.replace(/\.js$/, '') })),
     outdir: DIST,
   });
+  // Keep the simulator out of esbuild's renamer. Declare ordinary functions
+  // at build time so the worker never evaluates strings as JavaScript.
+  const worker = path.join(DIST, 'sim-worker.js');
+  const factories = Object.entries(files).map(([id, source]) =>
+    `${JSON.stringify(id)}: function(exports, require, module, __filename, __dirname) {\n${source}\n}`);
+  const packed = `const encoreableModules = {\n${factories.join(',\n')}\n};\n` + fs.readFileSync(worker, 'utf8');
+  fs.writeFileSync(worker, packed);
+  result.metafile.outputs[path.relative(ROOT, worker)].bytes = Buffer.byteLength(packed);
   for (const w of result.warnings) {
     if (!quiet) console.warn(`  warning: ${w.text}${w.location ? ` (${path.relative(ROOT, w.location.file)}:${w.location.line})` : ''}`);
   }

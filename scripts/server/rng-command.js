@@ -60,6 +60,10 @@ const RNG_FILE = 'rng-command.js';
 
 /** Frames that only pass a draw along. The first survivor asked for it. */
 const PASS_THROUGH = new Set([
+	// The packaged worker shares one filename with the simulator. Its
+	// interceptor frames therefore have to be recognised by name too.
+	'framesOf', 'contextOf', 'substitute',
+	'PRNG.rngRandom', 'PRNG.rngRandomChance', 'PRNG.rngSample', 'PRNG.rngShuffle',
 	'PRNG.random', 'PRNG.randomChance', 'PRNG.sample', 'PRNG.shuffle',
 	'Battle.random', 'Battle.randomChance', 'Battle.sample', 'Battle.shuffle',
 	'rngRandom', 'rngRandomChance', 'rngSample', 'rngShuffle',
