@@ -81,6 +81,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         }
       }
       if (named) continue;
+      // Showdown can go by who is quicker without a line that shows it.
+      for (const [value, patch] of paced(set, options.sets[s][i].nature)) if (!held.includes(`${pid}:spe`)) free.push({ step: 0, late: true, changes: [{ side, i, field: 'spe', value, patch }] });
       // One that never came in as itself can be told of by a name that nobody else has.
       const other = d.actual.split('|').findIndex(x => again.whose(x) === pid), shown = d.expected.split('|')[other];
       if (/^p[12][a-d]?: /.test(shown) && !again.whose(shown) && !visible.some(lines => lines.some(line => line.startsWith('|switch|') && identName(line.split('|')[2]) === set.name))) offer('name', 0, identName(shown));
@@ -144,6 +146,18 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const next = { ...evs, [stat]: to };
     for (const other of STAT_IDS) if (other !== stat) next[other] -= Math.max(0, Math.min(next[other], STAT_IDS.reduce((sum, stat) => sum + next[stat], -training.budget)));
     return next;
+  };
+  // The most and the least Speed that it can have.
+  const paced = (set, nature) => {
+    const model = new Battle({ formatid }), { dex } = model, { baseStats } = dex.species.get(set.species), ways = new Map();
+    try {
+      for (const top of [true, false]) {
+        const patch = { evs: invested(set, 'spe', top ? training.cap : 0), ...training.evs && { ivs: { ...set.ivs, spe: training.ivsOf(set, 'spe').at(top ? -1 : 0) } },
+          ...!nature && { nature: dex.natures.all().find(({ plus, minus }) => (top ? plus : minus) === 'spe' && (top ? minus : plus) !== 'spe').name } };
+        ways.set(model.statModify(baseStats, { ...set, ...patch, ivs: { spe: training.ivCap, ...set.ivs, ...patch.ivs } }, 'spe'), patch);
+      }
+    } finally { model.destroy(); }
+    return ways;
   };
   // Of its guesses only the one chosen stays, or the next trial could choose another again.
   const justChosen = ({ moves, boxes }, choice) => (boxes?.standIns?.length ? moves.filter(m => m === choice || !boxes.standIns.includes(m)) : undefined);

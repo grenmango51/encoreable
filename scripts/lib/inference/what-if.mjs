@@ -76,6 +76,10 @@ const swapped = (battle, mon, field, value) => {
   } else if (field === 'type') {
     if (!mon.transformed) mon.hpType = value;
     mon.baseHpType = value;
+  } else if (field === 'spe') {
+    mon.baseStoredStats.spe = value;
+    if (!mon.transformed) mon.storedStats.spe = value;
+    mon.speed = mon.getActionSpeed();
   } else {
     mon.set = { ...mon.set, [field]: value };
     if (field === 'happiness') mon.happiness = value;

@@ -930,6 +930,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const loss = trial.built.held && gift.at && Math.abs(gift.moved), same = loss && gift.last?.now - gift.now === (healed?.raised?.value ?? dealt);
         const step = gift.amounts || raisedStep(healed?.raised, given, dealt, same ? shareStep(given, loss, portion) : portion);
         if (gift.at) entry.transfer = gained ? step : max => -step(max);
+        entry.passed = same;
         const [raises, against] = gift.reads || [];
         found.push({ key: `${turn}|${index}`, turn, index, target: holders.get(who), max, gained, raises, against,
           given: { slot: holders.get(gift.who), value: given }, top: gift.most ?? dealt, low: gift.most ? 1 / gift.most : 1,
@@ -1177,7 +1178,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
-    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed, most, shared, part } of lines) {
+    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed, most, shared, part, passed } of lines) {
       if (!max) continue;
       let chain = open.get(who);
       if (chain?.max !== max) {
@@ -1193,10 +1194,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // capped it. A different maximum can leave room for all of it.
       const by = last ? moved : 0, some = by > 0 && now === max && healed ? healed.amount : Math.abs(by);
       // A share of what a held hit was made to take is none of any roll: go by the hit it would have been.
+      // The same for a gift out of what the replay made its giver lose.
       const own = trial.built.held && shared && part ? [part(shared.hit.amount)].flat().map(Math.abs) : [some];
       const hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
       chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, last: held === 'both' && now === 1, most,
-        ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && (hit.exact.rest || own.some(x => hit.exact.amounts(1).flat().includes(x))) ? { key: hit.key } : portion ? { portion } :
+        ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && (hit.exact.rest || passed || own.some(x => hit.exact.amounts(1).flat().includes(x))) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
     // A recovery between appearances can connect two runs of
@@ -1832,7 +1834,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const same = training.ivsOf?.(set, stat, true).filter(iv => !((iv ^ own) & 2));
       if (same?.length) return same;
     }
-    return training.ivsOf?.(set, stat);
+    // Of one that hit nothing no power is known.
+    return training.ivsOf?.(set, stat, !attackers.has(slot));
   };
   const raised = (slot, set) => STAT_IDS.reduce((set, s) => {
     const iv = set.ivs?.[s] ?? training.ivCap, top = under && fittingIVs(slot, set, s)?.at(-1) || iv, ev = (set.evs[s] || 0) - (top - iv) * step, ivs = { ...set.ivs, [s]: top };
@@ -2553,10 +2556,10 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
     return counts.get(at);
   };
-  const printing = state => state.printing ??= (() => {
+  const printing = (state, low = false) => (state.printing ??= {})[low] ??= (() => {
     let every = [];
     for (let hp = 0; hp <= cap; hp += step) every.push(hp);
-    if (every.every(hp => missing(state, hp))) for (let hp = state.least; hp < 0; hp += step) every.push(hp);
+    if (low || every.every(hp => missing(state, hp))) for (let hp = state.least; hp < 0; hp += step) every.push(hp);
     const fewest = Math.min(...every.map(hp => missing(state, hp)));
     return every.filter(hp => missing(state, hp) === fewest);
   })();
@@ -2570,7 +2573,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     state.evs = evs;
     return every.filter((hp, i) => counts[i] <= state.missed());
   })();
-  const maximaOf = state => (state.held ? alike(state) : printing(state));
+  const maximaOf = (state, low) => (state.held ? alike(state) : printing(state, low));
   const donors = STAT_IDS.filter(s => (paces || s !== 'spe') && (health || s !== 'hp'));
   // The fewest that cannot fit however the others go: a hit out of reach at both ends of every stat
   // behind it, and what no single maximum of one Pokemon prints. No other seed does better than that.
@@ -2843,7 +2846,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       const { evs } = from, found = { count: 0, fits: [] };
       from.evs = { ...evs, hp };
       for (const [to, given] of gifts.get(from)) {
-        const was = to.evs, own = linked.filter(chain => chain.state === to), every = maximaOf(to), counts = every.map(hp => {
+        const was = to.evs, own = linked.filter(chain => chain.state === to), every = maximaOf(to, from.low), counts = every.map(hp => {
           to.evs = { ...was, hp };
           return given.filter(part => !rollsOf(part)).length + own.reduce((sum, chain) => sum + splits(chain, true), 0);
         }), least = Math.min(...counts);
@@ -2856,9 +2859,17 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
     }
     return from.taking.get(hp);
   };
+  // Each can print its own lines with every IV at its most, and yet no two of those maxima go together.
   const giving = from => from.giving ??= (() => {
-    const every = maximaOf(from), least = Math.min(...every.map(hp => taking(from, hp).count));
-    return every.filter(hp => taking(from, hp).count === least);
+    let best, fewest = Infinity;
+    for (const low of from.least ? [false, true] : [false]) {
+      Object.assign(from, { low, taking: undefined });
+      const every = maximaOf(from, low), least = Math.min(...every.map(hp => taking(from, hp).count));
+      if (least < fewest) [best, fewest] = [{ low, taking: from.taking, every: every.filter(hp => taking(from, hp).count === least) }, least];
+      if (!least) break;
+    }
+    Object.assign(from, { low: best.low, taking: best.taking });
+    return best.every;
   })();
   // Try both ends of the HP ranges together, keeping the attacks
   // that matched the earlier hits. The full replay checks them.
