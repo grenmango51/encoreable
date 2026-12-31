@@ -212,6 +212,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       };
       b.actions.modifyDamage = function (base, ...args) {
         if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
+        const own = current?.steps && trial.built.held && base < 12 && current;
+        if (own) {
+          // Cut down to next to nothing, it does not show what else goes into it. Ask what becomes of much more.
+          const { log: { length }, prng } = this.battle, mons = [args[0], args[1]].map(mon => [mon, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(mon, k))]), wide = own.wide = current = { ...own, steps: [], cuts: [], raw: 1000 };
+          for (const [mon] of mons) mon.eatItem = mon.useItem = () => true;
+          try { withDice(this.battle, prng.clone(), () => { wide.amount = modifyDamage.call(this, 1000, ...args); }); } finally {
+            for (const [mon, ...had] of mons) ['eatItem', 'useItem'].forEach((k, i) => { delete mon[k]; if (had[i]) Object.defineProperty(mon, k, had[i]); });
+            this.battle.log.length = length;
+            current = own;
+          }
+        }
         return modifyDamage.call(this, base, ...args);
       };
       b.actions.getDamage = function (source, target, ...rest) {
@@ -521,7 +532,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const used = !hit.reads.length && hit.used?.flags?.futuremove && hits.findLast(x =>
         x.turn < hit.turn && x.waits && x.source === hit.source && x.amount === hit.amount);
       if (used) Object.assign(hit, { computed: { turn: used.turn, at: used.at, target: owners.get(used.target) },
-        reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
+        reads: used.reads, raw: used.raw, wide: used.wide, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
     }
     // Match inside the hit's turn. A later turn's damage can never
     // be the line we want, even when it names the same target.
@@ -1310,7 +1321,8 @@ const eachOf = (rolls, times) => rolls && ((by, stats, rest = 1) => {
 
 // What each roll of a hit takes at some other times the stats it had, by the same
 // changes that Showdown made to this one.
-function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, project) {
+function amountsOf(hit, project) {
+  const { raw, reads, cuts = [], wide } = hit, { base, rolled, steps, amount } = wide || hit;
   const run = (from, to, some) => {
     const all = [];
     let at = from;
@@ -1318,7 +1330,7 @@ function amountsOf({ raw, base, rolled, steps, amount, reads, cuts = [] }, proje
     all.push(becomes(at, to));
     return all.every(Boolean) ? x => all.reduce((x, change) => change(x), x) : null;
   };
-  const first = run(Math.floor(raw), base, steps.filter(step => !step.rolled)), then = run(rolled, amount, steps.filter(step => step.rolled));
+  const first = run(Math.floor(wide?.raw ?? raw), base, steps.filter(step => !step.rolled)), then = run(rolled, amount, steps.filter(step => step.rolled));
   // What the two stats gave before it was cut the first time. Each was cut as well.
   const [, power, share] = cuts.slice(-4), over = share && Math.round(Math.floor(power) / share), [up, down] = reads;
   const force = up?.made && run(up.value, up.made.at(-1).made, up.made), guard = down?.made && over && run(down.value, over, down.made);
