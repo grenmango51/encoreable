@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat } from '../formats.mjs';
 import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf, verifyTrial } from '../reconstruct.mjs';
+import { HP_FIELD, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, trainingFor, variantsByHits } from '../replay-teams.mjs';
@@ -15,8 +15,9 @@ import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpr
 import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
 import { healthDisplays } from './evs.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
-import { count } from './census.mjs';
+
 import { heldSearch } from './held-search.mjs';
+import { sameDice } from './what-if.mjs';
 
 const { Battle, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -26,7 +27,6 @@ export const better = (x, y) => {
 };
 
 const sameMove = (want, got) => want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]);
-const failedOnlyIn = (got, want) => sameMove(want, got) && got.includes('[still]') && !want.includes('[still]');
 
 function score(built, channel) {
   if (built.report.complete) return [Infinity, Infinity, 0, 0];
@@ -255,36 +255,6 @@ export const canHold = (validator, set, item) => !set.boxes?.barredItems?.includ
 // How an effect works, whatever type, stat or amount it does that for. One of each will do at first.
 export const workings = effect => Object.entries(effect).filter(([, fn]) => typeof fn === 'function')
   .map(([name, fn]) => name + String(fn).replace(/(["'`]).*?\1|\d+/g, '')).sort().join();
-
-// Both lines name the same effect on the same Pokemon and only one ends it: a
-// duration drawn earlier came out another length. So it did when both end it and
-// only one was silent: there it had run out, here whoever caused it had left.
-// A move that locks its user can end without a line: then the choice after it
-// is refused, or only one of the two lines says that the move was locked in.
-function otherLength(diff) {
-  if (diff.locked) return true;
-  const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
-  if (!want[2] || want[2] !== got[2]) return false;
-  // Once it has ended its user can choose another move.
-  if (want[1] === 'move' && got[1] === 'move') return want.includes('[from] lockedmove') !== got.includes('[from] lockedmove');
-  return want[3] && want[3] === got[3] && (want[1] !== got[1] || want[1] === '-end' && want.includes('[silent]') !== got.includes('[silent]'));
-}
-
-// Whether the same move only landed on other targets than the replay shows. Two
-// misses at once are two dice, and the move is one line whichever hit.
-function otherHits(diff) {
-  const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|[spread]'));
-  return want[0].startsWith('|move|') && want[0] === got[0] && want.length === 2 && got.length === 2;
-}
-
-const differentTarget = (want, got) => sameMove(want, got) && Boolean(want[4] && got[4]) && want[4] !== got[4];
-const aimedMove = (dex, name) => ['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf'].includes(dex.moves.get(name).target);
-// Whether a move nobody aims, such as Stealth Rock, only names another target
-// than the replay shows. Showdown picks the one it names with a die.
-function otherTarget(diff, dex) {
-  const [want, got] = [diff.expected, diff.actual].map(line => String(line).split('|'));
-  return differentTarget(want, got) && !aimedMove(dex, want[3]);
-}
 
 function missedCover(diff) {
   const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
@@ -843,27 +813,6 @@ const TRIALS_PER_TURN = 28, MOST_TRIALS = 740;
 const STARTS = 3, FRESH_SEED = 100, WIDER = 4, MOST_PASSES = 8;
 const searchWork = () => ({ rounds: 0, rebuilds: 0, reused: 0, probes: 0, backtracks: 0, dieBacktracks: 0, passes: 0, fallback: 0 });
 
-// Keep failed trials within a budget of log lines and draws. Edits
-// and redraws have separate queues so a long scan of new teams cannot
-// displace the redraws that other orders will ask for again.
-function failedTrials(limit, charge) {
-  const saved = new Map();
-  let size = 0;
-  const weight = result => charge(result.rawLog.length + result.dice.length);
-  return {
-    get: input => saved.get(input),
-    add(input, result) {
-      saved.set(input, result);
-      size += weight(result);
-      while (size > limit) {
-        const [key, old] = saved.entries().next().value;
-        size -= weight(old);
-        saved.delete(key);
-      }
-    },
-  };
-}
-
 /**
  * Looks for teams, choices and dice under which Showdown prints the replay. No trial removes a set
  * from the evidence. `opening` returns after the first search, of at most that many trials where it
@@ -876,8 +825,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), shares: new Map(), trialPlan: {},
-    retries: { redraw: new WeakMap(), full: new WeakMap(), failed: failedTrials(256, n => Math.max(1, Math.ceil(n / 1024))) } };
+  const start = { ...hypotheses(options), valid: new Map(), shares: new Map(), trialPlan: {} };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const { onProgress = () => {}, sampleSeed = 1, budgetScale = 1 } = options, work = searchWork();
   let best, capped = false;
@@ -910,10 +858,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
       yield await search(best.resume, { budgetScale: budgetScale * WIDER });
     }
   };
-  const outcome = () => {
-    const { resume, ...result } = best;
-    return { ...result, work, capped };
-  };
+  const outcome = () => ({ sets: best.sets, picks: best.picks, built: best.built, work, capped });
   // Go on to the end, or until what is best says to stop.
   const all = steps(), run = async until => {
     while (!(await all.next()).done) if (until?.(outcome())) return { ...outcome(), more: run };
@@ -924,7 +869,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
   return first.built.report.complete ? { ...first, more: undefined } : first;
 }
 
-async function searchFrom(options, { teams, slots, training, valid, shares, turns, visible, difference, retries, trialPlan }, resume) {
+async function searchFrom(options, { teams, slots, training, valid, shares, turns, visible, difference, trialPlan }, resume) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const validator = TeamValidator.get(formatid);
@@ -933,8 +878,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
   const work = searchWork();
   const maxTrials = ((options.maxTrials ?? options.openingTrials) ||
     Math.min(MOST_TRIALS, 140 + turns.length * TRIALS_PER_TURN)) * budgetScale;
-  const trials = () => work.rebuilds + work.reused;
-  const done = () => trials() >= maxTrials || Date.now() >= deadline;
+  const done = () => work.rebuilds >= maxTrials || Date.now() >= deadline;
   const pack = (team, s) => {
     const key = Teams.pack(team);
     if (!valid.has(key)) {
@@ -962,100 +906,44 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     const [, kind, who, , move] = line.split('|');
     return who === whom && (kind === 'move' || kind === 'cant' && move);
   });
-  // A move that failed only in the trial can go by what its target had chosen (Sucker
-  // Punch), and by the priority of that (Upper Hand). One knocked out before it acted
-  // never showed it.
-  const missedChoice = ({ turn, expected, actual }) => {
-    const [want, got] = [expected, actual].map(line => String(line).split('|'));
-    return failedOnlyIn(got, want) && unsaid(turn, want[4]);
-  };
-  // A Pokemon that could not move, hit itself or fainted first never shows what it
-  // chose, and when it would have moved can depend on that: walk every choice of such
-  // a turn where its place in the order is wrong, or was right only under
-  // another choice than the first. A move printed without its target hides that too.
-  const unshown = (base) => {
-    const d = base?.built.report.diffs?.[0];
-    const still = d && turns[d.turn]?.filter(l => l.startsWith('|cant|') || l.startsWith('|-damage|') &&
-      tagsOf(l).from === 'confusion').map(l => l.split('|')[2]);
-    if (!still) return false;
-    const lines = [d.expected, d.actual].map(String);
-    const ordered = lines.every(opensMoveAct);
-    const [want, got] = lines.map(l => l.split('|'));
-    const silent = ordered && !turns[d.turn].some(l => opensMoveAct(l) && l.split('|')[2] === got[2]);
-    // What a move that never came would have used up ends right there (Charge).
-    const [, stopped, idle] = String(turns[d.turn][d.index - 1]).split('|');
-    if (stopped === 'cant' && [want, got].some(p => p[1]?.startsWith('-') && p[2] === idle)) return true;
-    if (want[1] === 'move' && [1, 2, 3].every(i => want[i] === got[i]) && (!want[4] || missedChoice(d))) return true;
-    // A choice can still be queued after its user fainted.
-    if (failedOnlyIn(got, want) && turns[d.turn].slice(0, d.index).some(l => l.startsWith('|faint|'))) return true;
-    if (!still.length && !silent) return false;
-    return base.built.pins?.variants?.[d.turn] ||
-      ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
-  };
-  // A trial can be held to the replay in what only the spreads decide (`hold.mjs`). Such a one never is the answer.
-  const test = async (sets, base, retry, hold = false) => {
+  /**
+   * Plays these teams with the dice and choices of another trial, as far as those go, and draws what is
+   * still open. Only `again` lets it play the same teams twice, `walk` goes through more of the
+   * choices that nothing showed and `full` through everything. With `hold` the battle is held to the
+   * replay in what only the spreads decide (`hold.mjs`). Such a one never is the answer.
+   */
+  const play = async (sets, base, { hold = false, again = false, walk = false, full = false } = {}) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
-    // A full retry can have found that an earlier entrance was a
-    // disguise. Keep that reading with the dice while editing the team.
-    const forced = retry === 'full' ? options.forced : base?.built.forced ?? options.forced;
-    const said = base?.built.said, key = [hold, said && JSON.stringify(said), ...forced || [], ...packedTeams].join('\n');
-    if (!retry && tried.has(key)) return;
+    // A full play can have found that an earlier entrance was a disguise.
+    const forced = full ? options.forced : base?.built.forced ?? options.forced, said = base?.built.said;
+    const key = [hold, said && JSON.stringify(said), ...forced || [], ...packedTeams].join('\n');
+    if (!again && !full && tried.has(key)) return;
     tried.add(key);
-    // A later search order can resume the same trial and ask for the
-    // same dice search. Reconsider refused choices in the new order.
-    const cache = base?.sets === sets && base.sampleSeed === sampleSeed ? retries[retry] : null;
-    const direct = cache?.get(base);
-    const wide = unshown(base);
-    const pins = base?.built.pins, layouts = pins?.layouts ?? base?.built.layouts;
-    const snapshotHint = base?.built.report.diffs?.[0]?.turn;
-    // Different orders can ask for the same edit or retry. Even an
-    // edit that advanced one order can fail in another. Share only the
-    // simulator result. Each visit still spends a trial, reads its log,
-    // and tries its own follow-ups. Disguise searches schedule competing
-    // readings by rebuild count, so leave those alone.
-    const short = retry !== 'full' && !direct && !pins?.proof && !options.doubts && deadline === Infinity &&
-      retry && retries.failed;
-    const input = short && JSON.stringify([hold, said, packedTeams, [...forced || []], sampleSeed, pins, layouts, snapshotHint, retry, wide, maxProbes]);
-    const previous = direct ?? (short && short.get(input));
-    const check = short && previous && globalThis.process?.env?.ENCOREABLE_VERIFY_PROBES;
-    const built = previous && !check ? previous : await reconstruct({
-      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced, hold, said,
-      guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
-      ...(retry === 'full' ? { maxProbes } : retry === 'redraw' ? {
-        maxProbes: Math.min(96, maxProbes), maxBacktracks: 3, maxDieBacktracks: 1,
-        maxVariants: 8, stopAtMismatch: true, fixedReadings: true,
-      } : {
-        // A doubles turn can need many dice. Walking many choices as well costs
-        // more than the trial can tell, except where the choice is what is asked.
-        // Spreads worked out for a whole battle, with other Speeds, deal every die anew.
-        maxProbes: Math.min(retry === 'speeds' ? 384 : wide && retry !== 'walk' ? 32 : 96, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0,
-        maxVariants: retry === 'walk' ? 96 : wide ? 24 : 4, stopAtMismatch: true, fixedReadings: true,
-      }),
-      // Where no roll of a hit comes near, no die before it is why.
-      ...(retry !== 'full' && { directed: 0.03 }),
-      pins, settledRolls: retry === 'rolls',
-      // An unseen choice keeps its number only under the layout it was found in.
-      layouts,
-      // When one slot changes, the first disagreement often stays on
-      // this turn. Save the new team's state there on its way through.
-      snapshotHint,
-    });
-    if (built !== previous && built.pins) built.pins = { ...built.pins, layouts: built.layouts };
-    Object.assign(built, { held: hold, said });
-    if (!direct && !hold) cache?.set(base, built);
-    if (previous) {
-      if (check) verifyTrial(previous, built, 'repeated trial');
-      if (short) count(retry ? 'repeated retries reused' : 'repeated edits reused');
-      work.reused++;
-    } else {
-      if (short && !built.report.complete) short.add(input, built);
-      work.rebuilds++;
-      for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
+    let pins = base?.built.pins;
+    // An unseen choice keeps its number only under the layout it was found in.
+    const layouts = pins?.layouts ?? base?.built.layouts;
+    if (pins && (sets !== base.sets || base.built.held && !hold)) {
+      pins = await sameDice(base, packedTeams, visible, channel);
+      work.probes++;
     }
+    const built = await reconstruct({
+      formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, trialPlan, threads: 1, forced, hold, said, pins, layouts,
+      guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
+      ...full ? { maxProbes } : {
+        maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: walk ? 96 : 4,
+        stopAtMismatch: true, fixedReadings: true, settledRolls: !hold,
+        // Where no roll of a hit comes near, no die before it is why.
+        directed: 0.03,
+      },
+    });
+    if (built.pins) built.pins = { ...built.pins, layouts: built.layouts };
+    Object.assign(built, { held: hold, said });
+    work.rebuilds++;
+    for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
     learnShares(shares, built.log, validator.dex);
     return { sets, built, score: score(built, channel), sampleSeed };
   };
@@ -1072,12 +960,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
   // it. Fixed equipment never moves. The whole changed team is revalidated.
   const replace = (current, slot, patch) => {
     const { s, i } = slot;
-    // A maximum the replay prints stays as it is: what a patch takes from it comes from the other stats.
-    const was = current[s][i], after = { ...was, ...patch };
-    if (slot.max && patch.evs && patch.evs.hp < was.evs.hp && fullHp(was) === slot.max && fullHp(after) !== slot.max) {
-      const evs = { ...patch.evs, hp: was.evs.hp }, [raised] = STAT_IDS.filter(x => x !== 'hp').sort((a, b) => (evs[b] - was.evs[b]) - (evs[a] - was.evs[a]));
-      if (fullHp({ ...after, evs }) === slot.max) patch = { ...patch, evs: invest(evs, 'hp', evs.hp, training.budget, undefined, raised) };
-    }
+    const was = current[s][i];
     const next = current.slice();
     const team = next[s] = current[s].slice();
     // A one-stat change must preserve the other IVs selected by
@@ -1116,28 +999,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     }
     return next;
   };
-  let best = resume || await test(teams, undefined, undefined, true);
-  // A new reading of a late disguise can leave the entire opening
-  // intact. Replay the earlier guesses once under the new identities,
-  // keeping this reading's moves, revealed equipment and pinned sets.
-  const prior = !resume && options.doubts?.previous;
-  if (prior && !best.built.report.complete && !done() &&
-      prior.built.report.diffs[0].turn > best.built.report.diffs[0].turn) {
-    delete options.doubts.previous;
-    let kept = teams;
-    for (const slot of slots) {
-      const { s, i } = slot, was = prior.sets[s][i], set = teams[s][i];
-      if (slot.pinned || set.species !== was?.species || set.name !== was.name) continue;
-      const { nature = was.nature, ...evs } = prior.picks[s][i];
-      kept = replace(kept, slot, { nature, evs, ivs: was.ivs,
-        ...slot.abilities.includes(was.ability) && { ability: was.ability },
-        ...slot.items.includes(was.item) && { item: was.item } });
-    }
-    // The guesses cross readings, but the prior disguise would undo the
-    // very change of identity this search is testing.
-    const carried = await test(kept, { ...prior, built: { ...prior.built, forced: options.forced } }, 'redraw');
-    if (carried && better(carried.score, best.score)) best = carried;
-  }
+  let best = resume || await play(teams, undefined, { hold: true });
   // The stats of this Pokemon that nothing shown before this line can have used.
   const unread = (slot, d) => {
     const free = new Set(['atk', 'def', 'spa', 'spd']);
@@ -1179,9 +1041,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
         ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, d)) }));
     } finally { model.destroy(); }
   };
-  const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp,
-    play: test,
-    astray: trial => { const d = difference(trial); return otherLength(d) || otherHits(d) || otherTarget(d, validator.dex) ? ['redraw'] : []; } });
+  const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp, play });
   best = await solve(await settle(best));
   const unknownSpreads = sets => sets.map((team, s) => team.map((set, i) => withBoxes(set, {
     nature: options.sets[s][i].nature, evs: options.sets[s][i].evs,
@@ -1190,6 +1050,6 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
   const picks = best.sets.map((team, s) => team.map((set, i) => ({
     ...fullEvs(set.evs), ...(!sets[s][i].nature ? { nature: set.nature } : {}),
   })));
-  onProgress(`${trials()} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
+  onProgress(`${work.rebuilds} trial teams: ${best.built.report.complete ? 'rebuilt' : 'stopped at turn ' + best.score[0]}`);
   return { sets, picks, built: best.built, work, capped: done(), resume: best };
 }

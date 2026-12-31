@@ -29,11 +29,10 @@ const traitsOf = ({ type, flags }) => [type, ...Object.keys(flags)];
 const beyond = (one, other) => one[0] > other[0] || one[0] === other[0] && one[1] > other[1];
 
 /**
- * `play(sets, from, retry, hold)` plays these sets from the dice and choices of another trial,
- * held or not, and `astray(trial)` names the retries that a trial's own line asks for. The rest is
- * what the search knows of the replay: see `searchOrder`.
+ * `play(sets, from, { hold, again, walk, full })` plays these sets from the dice and choices of
+ * another trial, held or not. The rest is what the search knows of the replay.
  */
-export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp, play, astray }) {
+export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp, play }) {
   const { formatid } = options;
   const plainItem = set => validator.dex.items.all().find(it => !it.isNonstandard &&
     !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
@@ -288,7 +287,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         if (field === 'nature') keep = slot;
       }
       const built = telling(choosing(base.built, picks), earlier);
-      const trial = await play(sets, { ...base, built }, earlier.length ? 'prior' : sets === base.sets ? 'walk' : undefined, true);
+      const trial = await play(sets, { ...base, built }, { hold: true, again: earlier.length > 0, walk: sets === base.sets });
       return trial && { trial, sets, keep };
     };
     const whose = ({ changes }) => changes.map(x => `${x.side}${x.i}${x.field}`).join();
@@ -304,7 +303,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       // A guess of moves can be what makes a choice impossible with it.
       const stuck = difference(trial).refused?.map(pid => slots.find(x => `${x.side}:${x.i}` === pid)).find(x => x && sets[x.s][x.i].boxes?.standIns?.length);
       const moves = stuck && withoutFillers(sets[stuck.s][stuck.i]);
-      if (moves && !done() && passed(await play(replace(sets, stuck, { moves }), base, undefined, true))) return far;
+      if (moves && !done() && passed(await play(replace(sets, stuck, { moves }), base, { hold: true }))) return far;
       made.push({ trial, keep, ordered, moved: changes.filter(x => x.side).map(({ side, i, field }) => `${side}:${i}:${field}`) });
       // One nature that does it is as good as another.
       if (keep && await follow(made.pop())) return far;
@@ -330,9 +329,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     for (let again = 0; ; again++) {
       while (!reached() && !done()) {
         let next;
-        for (const retry of [...astray(trial), null, 'full']) {
+        for (const full of [false, true]) {
           if (done()) break;
-          next = retry ? await play(trial.sets, trial, retry, true) : await forward(trial, kept, undefined, 0, aside);
+          next = full ? await play(trial.sets, trial, { hold: true, full }) : await forward(trial, kept, undefined, 0, aside);
           if (next && beyond(next.score, trial.score)) break;
           next = null;
         }
@@ -517,7 +516,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
             again = withEquipment(again, [slot], other);
           }
           if (dice.length) {
-            const played = helps && await play(sets, { ...trial, built: telling(trial.built, dice) }, 'prior', true);
+            const played = helps && await play(sets, { ...trial, built: telling(trial.built, dice) }, { hold: true, again: true });
             if (played && !beyond([end.turn, end.index], played.score) && await consider(played, end)) return made;
             continue;
           }
@@ -554,7 +553,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
             const { sets, trial, from, kept, chance, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
             // One that mends this and undoes that can need a second change to go with it.
             if (patches && (seen(patches) || farOff(patches) > farOff(least.patches) - 0.02 && ++astray > 2)) continue;
-            const first = trial || await play(sets, from, kept ? undefined : 'align', true), again = kept && first ? await settle(first, kept, end) : first;
+            const first = trial || await play(sets, from, { hold: true, again: !kept }), again = kept && first ? await settle(first, kept, end) : first;
             if (!again || kept ? !again || beyond([end.turn, end.index], again.score) : better(from.score, again.score)) continue;
             const read = await reading(again);
             if (!kept || !seen(read.patches) || chance) now = read;
@@ -568,26 +567,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
         const { pins, dice } = trial.built, rolls = pins && rollsFor(model, hits, dice, sets, trial.sets, training);
         const from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
-        let played = rolls && await play(sets, from, 'rolls', false);
-        // A tie that fell the other way in an earlier turn drew all that comes after it anew.
-        const { pins: ties, report: { complete } = {} } = played?.built || {};
-        if (ties && !complete && Object.entries(rolls.subs).some(([i, face]) => ties.subs[i] !== face)) {
-          const again = await play(sets, { ...played, built: { ...played.built, pins: withRolls(ties, rolls) } }, 'rolls', false);
-          if (again && better(again.score, played.score)) played = again;
-        }
-        if (!played?.built.report.complete) {
-          const other = await play(sets, from, 'speeds', false);
-          if (!played || other && better(other.score, played.score)) played = other;
-        }
+        const played = await play(sets, from, { again: true });
         const won = played && (!real || better(played.score, real.score));
         if (won) real = played;
         if (real?.built.report.complete || done()) break;
         // What each hit does at those spreads. They can lead past a line that goes by which of two has more HP.
-        const again = await play(sets, trial, 'align', true);
+        const again = await play(sets, trial, { hold: true, again: true });
         if (!again || !won && round) break;
         trial = beyond(again.score, trial.score) ? await settle(again) : again;
       }
-      return real || await play(start.sets, start, 'speeds', false);
+      return real || await play(start.sets, start, { again: true });
     } finally { model.destroy(); }
   };
   return { settle, solve };

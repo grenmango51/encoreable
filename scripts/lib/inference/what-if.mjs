@@ -62,6 +62,85 @@ function overDice(battle, die) {
   };
 }
 
+// Plays these commands and hands `die` each throw: by what threw it, the number of its first draw, and what its draws
+// gave. What `die` answers takes the place of that. `sorted` gets each list put in order, with the ties drawn for it.
+async function throughout(commands, teams, hold, die, sorted) {
+  const stream = new BattleStream({ keepAlive: true }), drain = (async () => { for await (const chunk of stream) void chunk; })();
+  let by = 0, held = !hold, ties, among;
+  try {
+    for (const command of commands) {
+      by = stream.battle?.turn || 0;
+      const [, side] = /^>player (p[12]) /.exec(command) || [], team = side && teams?.[side[1] - 1];
+      await stream.write(team ? `>player ${side} ${JSON.stringify({ ...JSON.parse(command.slice(11)), team })}` : command);
+      const { battle } = stream;
+      if (!battle || battle.ended) { if (battle) break; continue; }
+      if (!battle.__rng) {
+        const engine = install(battle);
+        engine.trace ??= [];
+        overDice(battle, (key, throwIt) => {
+          const i = engine.draws, thrown = engine.trace.length, value = throwIt(), draws = engine.trace.slice(thrown).map(row => row.value);
+          if (draws.some(x => !Number.isInteger(x))) return value;
+          const row = { key, i, by, value, draws, ...key.includes('|shuffle|') && among };
+          if (row.was) ties?.push(row);
+          return die(row) ?? value;
+        });
+        const { prng } = battle, { shuffle } = prng;
+        prng.shuffle = (list, start = 0, end = list.length) => { among = { from: start, was: list.slice(start, end) }; shuffle(list, start, end); };
+      }
+      if (held || !battle.p2?.team) continue;
+      held = true;
+      hold(battle);
+      const { speedSort } = battle;
+      battle.speedSort = function (list, ...rest) {
+        ties = [];
+        try { speedSort.call(this, list, ...rest); for (const tie of ties) sorted(tie, list); } finally { ties = null; }
+      };
+    }
+  } finally { stream.destroy(); await drain; }
+}
+
+// The draws with which Showdown puts these in that order.
+const drawsFor = (was, order) => {
+  const list = was.slice();
+  return order.slice(0, -1).map((x, k) => { const at = list.indexOf(x, k); [list[k], list[at]] = [list[at], list[k]]; return at; });
+};
+
+const thrownIn = new WeakMap();
+/**
+ * The pins with which other teams throw the dice of this trial. A die goes by the turn and by what
+ * throws it: another Speed or another item can add one or leave one out, and all after it then have
+ * other numbers. Of two as fast as one another the first is the one the replay shows first.
+ */
+export async function sameDice({ built }, teams, turns, channel) {
+  const { inputLog, pins } = built, hold = battle => holdAgain(battle, turns, channel);
+  if (!thrownIn.has(inputLog)) {
+    const rows = [];
+    await throughout(inputLog, null, built.held && hold, ({ key, i, draws, from }) => { rows.push({ key, i, draws, from }); }, () => {});
+    thrownIn.set(inputLog, rows);
+  }
+  // What a draw stood for: a chance that is another one now still comes out the same way.
+  const chance = /\|chance\|(\d+)\|(\d+)/, bare = key => key.replace(chance, '|chance|'), known = new Map(), loose = new Map();
+  for (const row of thrownIn.get(inputLog)) {
+    const draws = row.draws.map((x, k) => (pins.subs[row.i + k] ?? x) - (row.from || 0)), [, n] = chance.exec(row.key) || [], entry = { value: n ? draws[0] < n : draws, used: false };
+    for (const [map, key] of [[known, row.key], [loose, bare(row.key)]]) map.set(key, [...map.get(key) || [], entry]);
+  }
+  const next = key => [known.get(key), loose.get(bare(key))].map(list => list?.find(x => !x.used)).find(Boolean);
+  const subs = {}, marks = {}, tell = (i, by, draws, wanted) => wanted.forEach((x, k) => { delete subs[i + k]; if (x !== draws[k]) { subs[i + k] = x; marks[i + k] = by; } });
+  await throughout(inputLog.filter(line => !line.startsWith('>rng ')), teams, hold, ({ key, i, by, value, draws, was, from = 0 }) => {
+    const entry = next(key);
+    if (!entry) return;
+    entry.used = true;
+    const [, , of] = chance.exec(key) || [];
+    if (of) { if (entry.value !== value) tell(i, by, draws, [entry.value ? 0 : of - 1]); return entry.value; }
+    tell(i, by, draws, entry.value.map(x => x + from));
+    if (!was) return entry.value[0];
+    const places = was.map((_, k) => k);
+    entry.value.forEach((at, k) => { [places[k], places[at]] = [places[at], places[k]]; });
+    return places;
+  }, ({ i, by, was, from, draws }, list) => tell(i, by, draws, drawsFor(was, was.toSorted((a, b) => list.indexOf(a) - list.indexOf(b))).map(x => x + from)));
+  return { ...pins, subs, turns: marks };
+}
+
 const swapped = (battle, mon, field, value) => {
   const id = battle.toID(value);
   if (field === 'item') Object.assign(mon, { item: id, itemState: battle.initEffectState({ id, target: mon }) });
