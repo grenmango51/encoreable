@@ -21,15 +21,11 @@ const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showd
 
 const shareLeft = line => { const [, hp, most] = /(\d+)\/(\d+)/.exec(line) || []; return most ? hp / most : 0; };
 
-/** How far these lines follow the replay's: up to a line that differs in more than HP. `off` is how much the first of those does. */
+/** How far these lines follow the replay's: up to a line that differs in more than HP. */
 export function follows(lines, wanted) {
-  let hp = -1, at = 0;
-  for (; at < wanted.length && at < lines.length; at++) {
-    if (lines[at] === wanted[at]) continue;
-    if (!sameButHp(wanted[at], lines[at])) break;
-    if (hp < 0) hp = at;
-  }
-  return { at, hp: hp < 0 ? at : hp, off: hp < 0 ? 0 : Math.abs(shareLeft(lines[hp]) - shareLeft(wanted[hp])), line: lines[at] };
+  let at = 0;
+  while (at < wanted.length && at < lines.length && (lines[at] === wanted[at] || sameButHp(wanted[at], lines[at]))) at++;
+  return { at, line: lines[at] };
 }
 
 // Every die goes by the turn and by what throws it. A change can add or drop one, so a play with
@@ -186,8 +182,23 @@ export async function turnsAgain(trial, first, last, channel, wanted, after = []
     // Its place in the party changes with every switch.
     const party = new Map(battle.sides.flatMap(side => side.pokemon).map((mon, k) => [mon, places[k]]));
     let begun = false;
+    // The HP goes where the replay has it, whatever the spreads give so far. How far off they
+    // are says which of two changes fits the hits better.
+    const amiss = { hp: Infinity, off: 0 };
+    for (const mon of party.keys()) for (const [way, kind] of [['damage', '-damage'], ['heal', '-heal']]) {
+      const change = mon[way];
+      mon[way] = function (amount, ...rest) {
+        const { at: k, line } = so(), [, what, whom, shown] = line === undefined && wanted[k]?.split('|') || [];
+        if (what !== kind || whom !== `${this}` || !(amount > 0)) return change.call(this, amount, ...rest);
+        const left = shareLeft(shown), sign = way === 'heal' ? 1 : -1, gives = Math.min(Math.max(this.hp + sign * Math.trunc(amount), 0), this.maxhp) / this.maxhp;
+        const hp = left && Math.min(Math.max(Math.round(left * this.maxhp), 1), this.maxhp);
+        if (Math.abs(gives - left) > 0.01) Object.assign(amiss, { hp: Math.min(amiss.hp, k), off: amiss.off + Math.abs(gives - left) });
+        if (sign * (hp - this.hp) <= 0) this.hp = hp - sign;
+        return change.call(this, sign * (hp - this.hp), ...rest);
+      };
+    }
     if (ask) overReads(battle, party, (pid, event) => { if (begun) ask(pid, event); });
-    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), odd, barred: battle.turn > last && barred(party) });
+    const { runAction } = battle, so = () => ({ ...follows(told(battle.log, from), wanted), ...amiss, odd, barred: battle.turn > last && barred(party) });
     const barred = party => open.some(([pid, move]) => [...party].find(([, id]) => id === pid)?.[0].moveSlots.some(slot => slot.id === move && slot.disabled));
     const ahead = changes.find(x => x.field === 'next'), due = changes.find(x => x.field === 'due');
     // Speeds that give the order shown, as far as Speed decides it and those can have them.

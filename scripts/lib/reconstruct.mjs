@@ -41,6 +41,7 @@ import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { delayedOrder, delayedTarget } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
+import { holdTo } from './hold.mjs';
 
 export { heldHit };
 
@@ -3668,7 +3669,7 @@ async function playThrough(options) {
 
 const attemptLimit = Symbol('rebuild attempt limit');
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, descending = false, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, exact, state0, dex, cutEarly = false, stopAt, snapshotAt = stopAt, descending = false, trialPrefixes = null, unusedPriorityDraws = false, verifyPriority = null, lateRolls = false, tolerant, steer = null, snaps = null, from = null, tally = null, lenientFrom = Infinity, recorded = null, guessed = null, hold = false }) {
   if (tally) {
     if (tally.plays >= tally.limit) throw attemptLimit;
     tally.plays++;
@@ -3954,6 +3955,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const announced = steered && lateRolls && battle.activePerHalf === 2 ? new Map() : null;
   if (steered) steerDice(battle, { at, turn: steer, compare, channel, out: steered, announced });
   if (!from) await stream.write(header.slice(1).join('\n'));
+  if (hold) holdTo(battle, () => { const { wantHard: want, gotHard: got } = compare(at.k, battle.log.slice(at.logAt)); return { want, got }; }, [null, 'p1', 'p2'][channel] ?? (channel < 0 ? 'all' : null));
 
   const notes = from ? from.notes.slice() : [];
   // The turns where a choice the replay never showed was substituted.
@@ -6057,6 +6059,7 @@ async function reconstructOnce({
   pins = null,
   layouts = null,
   lookahead = false,
+  hold = false,
   threads = os.availableParallelism(),
   deadline = Infinity,
   recorded = null,
@@ -6112,7 +6115,7 @@ async function reconstructOnce({
   const localExact = exact ? new Map(exact) : null;
   const common = {
     header, segments, plans, reseeds, variants, channel, exact: localExact, state0, dex, formatid, cutEarly, deadline,
-    directed, guessed,
+    directed, guessed, hold,
     id: ++contextCount, snaps: new Map(), threads, pool: null, tally, radices: { ...layouts }, maxVariants, recorded,
     unusedPriorityDraws: stopAtMismatch && expandedFormat(formatid),
     lateRolls: !!trialPlan && stopAtMismatch && expandedFormat(formatid),

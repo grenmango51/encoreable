@@ -21,6 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
+import { ordersShown } from './order-fit.mjs';
 import { explaining, turnsAgain } from './what-if.mjs';
 import { coveredHistory, fitHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
@@ -3735,7 +3736,52 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return { ...patch, evs: next.evs, ...(training.evs && { ivs: next.ivs }) };
     };
+    // The Speeds that give every order the replay shows up to where this trial leaves it, that one
+    // included, and those that the next trials get wrong instead.
+    const inStep = async (model, { trial: base, moved, keep }) => {
+      const known = new Map(), tables = new Map(), pairs = [], through = difference(better(best.score, base.score) ? best : base);
+      const slotOf = pid => slots.find(x => `${x.side}:${x.i}` === pid && !x.pinned && x !== keep);
+      const speeds = (pid) => {
+        const slot = slotOf(pid);
+        if (!slot) return;
+        if (!known.has(slot)) {
+          const set = training.settled(base.sets[slot.s][slot.i]), fixed = options.sets[slot.s][slot.i].nature;
+          const all = speedsOf(model, set, fixed, training, changesForm.has(`${slot.side}: ${slot.name}`));
+          const best = all.filter(x => staysBest(model, slot, set, x.set.nature, x.value));
+          known.set(slot, { now: model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe'), speeds: best.length ? best : all });
+        }
+        return known.get(slot).speeds.map(x => x.set);
+      };
+      let trial = base, reached;
+      for (let round = 0; round < 8 && !done(); round++) {
+        const shown = await ordersShown(trial, visible, channel, difference(trial), speeds, tables);
+        work.probes++;
+        count('orders read');
+        if (!shown.wrong) return reached;
+        for (const { first, second, ...pair } of shown.pairs) if (!pairs.some(x => x.tables[0] === pair.tables[0] && x.tables[1] === pair.tables[1])) pairs.push({ ...pair, first: slotOf(first), second: slotOf(second) });
+        const found = orderedSpeeds(pairs, known) || orderedSpeeds(pairs, known, true) || orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true);
+        if (!found) for (const pid of shown.wrong) if (slotOf(pid)) crossed.add(slotOf(pid));
+        let { sets } = base;
+        const changed = [];
+        for (const [slot, { value, v, set: { nature, ivs } }] of found || []) {
+          const set = base.sets[slot.s][slot.i], formed = changesForm.has(`${slot.side}: ${slot.name}`), sign = n => ['plus', 'minus'].map(x => model.dex.natures.get(n)[x] === 'spe').join();
+          if (value === known.get(slot).now && (!formed || sign(set.nature) === sign(nature))) continue;
+          changed.push(`${slot.side}:${slot.i}:spe`);
+          const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name).filter(n => !formed || sign(n) === sign(nature));
+          sets = replace(sets, slot, belowSpeed(model, slot, set, heldSpread(model, set, 'spe', value, natures, training, unread(slot, through)) ||
+            { nature, evs: invest(set.evs, 'spe', v, training.budget), ...(training.evs && { ivs }) }));
+        }
+        const played = changed.length && await test(sets, trial, 'speeds', base);
+        if (!played) return reached;
+        trial = played;
+        const step = { trial, moved: [...new Set([...moved, ...changed])] };
+        if (Number.isFinite(trial.score[2]) || trial.built.report.complete || better(trial.score, best.score)) return step;
+        if (better(trial.score, (reached?.trial || base).score)) reached = step;
+      }
+      return reached;
+    };
     const fitOrder = async (model, { trial: base, moved, tie = false, keep }) => {
+      if (globalThis.process?.env?.INSTEP && !tie) return inStep(model, { trial: base, moved, keep });
       const speedOf = set => model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
       const known = new Map(), pairs = [], formes = new Set();
       // Another item can put an earlier turn out of order. The hits
