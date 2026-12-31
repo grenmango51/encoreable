@@ -4705,6 +4705,12 @@ function scoreOf(run, t) {
   if (got[1] === '-crit' && want[1] !== '-crit') return [diff.index, 0, 0];
   let fields = 0;
   while (fields < want.length && fields < got.length && want[fields] === got[fields]) fields++;
+  // Two effects can tie on the same holder. Keep the draw that
+  // restored the right effect even if its HP figure needs a new spread.
+  if (fields >= 3 && HP_FIELD[want[1]] === 3) {
+    const from = tagsOf(wantText).from, actual = tagsOf(gotText).from;
+    if (from && actual && from !== actual) fields = 2.5;
+  }
   const crossActorMove = want[1] === 'move' && got[1] === 'move' && want[2] !== got[2];
   let shared = 0;
   for (let i = 0; i < want.length && i < got.length; i++) {
