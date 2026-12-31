@@ -3,6 +3,7 @@
  * a turn. Imports keep the file's exact text; exports give it back.
  */
 
+import { replayFormat, replayFormatId } from '../../scripts/lib/formats.mjs';
 import * as store from './store.js';
 
 const rows = document.getElementById('rows');
@@ -13,6 +14,34 @@ function say(text, kind = '') {
   status.textContent = text;
   status.className = kind;
 }
+
+const replay = document.getElementById('replay');
+document.getElementById('open-replay').addEventListener('submit', async event => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector('button');
+  if (submit.disabled) return;
+  const input = replay.value.trim();
+  let id = input;
+  if (input.includes('/')) {
+    let url;
+    try { url = new URL(input); } catch { /* Invalid link. */ }
+    if (!url || url.origin !== 'https://replay.pokemonshowdown.com' || url.username || url.password) {
+      return say('Use a Showdown replay link.', 'error');
+    }
+    id = url.pathname.slice(1).replace(/(\.json|\.html|\/)$/, '');
+  }
+  const format = replayFormatId(id);
+  if (!format) return say('Use a Showdown replay link.', 'error');
+  if (!replayFormat(format)) return say('Unsupported format.', 'error');
+  submit.disabled = true;
+  say('');
+  try {
+    const reply = await chrome.runtime.sendMessage({ op: 'open', replay: { id, resume: true }, turn: 1 });
+    if (!reply?.ok) throw new Error(reply?.error || 'Could not open replay.');
+    replay.value = '';
+  } catch (err) { say(err.message, 'error'); }
+  finally { submit.disabled = false; }
+});
 
 function cell(content, className = '') {
   const td = document.createElement('td');
@@ -42,6 +71,7 @@ function download(name, text) {
 
 async function render() {
   const list = await store.list();
+  const turns = new Map([...rows.children].map(row => [row.dataset.id, row.querySelector('input').value]));
   rows.replaceChildren();
   empty.hidden = list.length > 0;
   for (const r of list) {
@@ -66,7 +96,7 @@ async function render() {
     const turn = document.createElement('input');
     turn.type = 'number';
     turn.min = '1';
-    turn.value = '1';
+    turn.value = turns.get(r.id) ?? '1';
     if (reach) turn.max = String(reach);
     turn.setAttribute('aria-label', `Turn to open ${r.name} at`);
 
@@ -131,4 +161,7 @@ document.getElementById('import').addEventListener('change', async (event) => {
   render();
 });
 
-render().catch(err => say(err.message, 'error'));
+// A replay opened in another tab can add a recording while this page is hidden.
+const refresh = () => render().catch(err => say(err.message, 'error'));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+refresh();

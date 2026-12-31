@@ -35,24 +35,25 @@ Or skip the build: every push to `main` publishes it as
 Unzip it and load the `encoreable-extension` folder the same way. To update, unzip the new one
 over it and press reload on the extension's card.
 
+- **From the toolbar.** Click Encoreable and paste a Showdown replay link. **Open replay**
+  resumes a saved analysis or starts at turn 1.
 - **From a replay.** On replay.pokemonshowdown.com, pause at a turn and press **Play from here**.
   Encoreable looks for a matching team in this browser's teambuilder. Use **Import teams**
   to choose a team or paste a Showdown export for either player. Leave a side blank to infer it.
 - **Hidden sets.** **Sets to test** shows the playable teams. **Replay evidence** separates
   observations from guesses and shows the remaining Stat Points or EVs and IVs. Gen 3 has
   no team preview. You can replace an **Unseen** teammate with another legal Pokémon.
-  **Pin a Pokémon** tests one spread or set against the replay. **Apply and resume** verifies
-  your edits against the visible history and opens a separate branch.
+  **Pin a Pokémon** tests one spread or set against the replay. The editor checks changes
+  against the visible history before applying them.
 - **Partial matches.** If the whole game could not be rebuilt, the recording opens only
   through the last turn whose opening the simulator reproduced. A search that stops early
   cannot rule out a team. Even on a complete replay some hidden values can stay unknown,
   and a combination of values within the displayed ranges may be impossible.
 - **A best-of-3.** Games of the same set combine automatically once they are all in your
   recordings: the Stat Points shown are what every game allows.
-- **Playing.** A branch opens as two rooms, one per side. Hover a move or a Pokémon for the dice
-  controls (crit, roll, hit or miss, secondary effects, speed ties). Hover a Pokémon for
-  Stat Point or EV sliders. The battle log includes the ranges, the turns that narrowed
-  them and observations that could not safely narrow them.
+- **Playing.** Both sides play in one room. Hover a move or a Pokémon for the dice
+  controls (crit, roll, hit or miss, secondary effects, speed ties). Open the tree and click **+** before a turn to
+  try another line while keeping the original. Use the pencil to name it.
 - **Recordings.** The toolbar button opens the recordings page. Import any `.log.json`, pick a
   turn, press **Open**. **Export** gives back the exact file. If you rebuild the same replay
   with different teams, the new recording gets a numbered filename and the original stays available.

@@ -91,6 +91,25 @@ export async function run({ root, dist, headful }) {
     const list = await connect(chrome.port, created);
     await list.send('Runtime.enable');
     const empty = await list.waitFor(`!document.getElementById('empty').hidden && document.querySelectorAll('#rows tr').length === 0`, 15000).catch(() => false);
+    const links = await list.evaluate(`(async () => {
+      const sent = [];
+      chrome.runtime.sendMessage = async msg => { sent.push(msg); return {ok: true}; };
+      const paste = value => {
+        document.querySelector('#replay').value = value;
+        document.querySelector('#open-replay').requestSubmit();
+      };
+      paste('https://example.com/gen9ou-123');
+      paste('https://replay.pokemonshowdown.com/gen9randombattle-456');
+      paste('https://replay.pokemonshowdown.com/gen3ou-789-abc123pw.json?x=1#turn2');
+      await Promise.resolve();
+      paste('gen9championsvgc2026regmdbo3-123');
+      return sent;
+    })()`);
+    if (links.length !== 2 || links[0].replay.id !== 'gen3ou-789-abc123pw' ||
+        links[1].replay.id !== 'gen9championsvgc2026regmdbo3-123' ||
+        !links.every(m => m.op === 'open' && m.replay.resume && m.turn === 1)) {
+      throw new Error('Replay link handoff failed: ' + JSON.stringify(links));
+    }
     list.close();
 
     const page = await connect(chrome.port, 'about:blank');

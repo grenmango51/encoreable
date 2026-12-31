@@ -19,7 +19,8 @@
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
-  p.lede { margin: 0 0 20px; color: var(--muted); }
+  #replay { flex: 1 1 260px; min-width: 0; font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 6px 10px; border-radius: 6px; }
+  #status:empty { display: none; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
   button, label.button {
     font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
@@ -34,6 +35,7 @@
   #status.error { color: var(--danger); }
   #status.ok { color: var(--ok); }
   .table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .table-wrap:has(#empty:not([hidden])) table { display: none; }
   table { border-collapse: collapse; width: 100%; min-width: 720px; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
@@ -49,17 +51,18 @@
 <body>
 <main>
   <h1>Encoreable recordings</h1>
-  <p class="lede">Battles you can open at any turn in the real battle UI, both sides. A recording cannot be regenerated, so export anything you want to keep outside this browser.</p>
-  <div class="bar">
-    <label class="button primary">Import .log.json<input id="import" type="file" accept=".json,application/json" multiple></label>
+  <form class="bar" id="open-replay">
+    <input id="replay" aria-label="Showdown replay link" placeholder="Paste a Showdown replay link" autocomplete="off" spellcheck="false" required>
+    <button class="primary">Open replay</button>
+    <label class="button">Import .log.json<input id="import" type="file" accept=".json,application/json" multiple></label>
     <span id="status" role="status" aria-live="polite"></span>
-  </div>
+  </form>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Recording</th><th>Players</th><th>Turns</th><th>Kind</th><th>Saved</th><th>Actions</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
-    <div id="empty" class="empty" hidden>No recordings yet. Import a <code>.log.json</code> from <code>recordings/</code>, or press <strong>Play from here</strong> on a Champions replay.</div>
+    <div id="empty" class="empty" hidden>No recordings yet.</div>
   </div>
 </main>
 <script src="recordings.js"></script>
