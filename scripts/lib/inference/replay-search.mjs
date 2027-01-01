@@ -1082,7 +1082,8 @@ export async function statHints(trial, slots, channel, d) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    const received = ['-enditem', '-item'].includes(want[1]) ? [...owners].filter(([mon]) => mon.item === toID(want[3])).map(([, slot]) => slot) : [];
+    const held = ['-enditem', '-item'].includes(want[1]) ? want[3] : /^item: (.+)$/.exec(tagsOf(String(d.expected)).from)?.[1];
+    const received = held ? [...owners].filter(([mon]) => mon.item === toID(held)).map(([, slot]) => slot) : [];
     return { hints, readings, amounts, equipment, questions, speedReads, unavailable, received };
   } finally { stream.destroy(); await drain; }
 }
@@ -8303,8 +8304,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         want[1] === '-item' && got[1] === '-enditem' && want[2] === got[2] && got.includes('[silent]');
       const donor = got[1] === '-item' && want[1] !== '-item' && shownBy(tagsOf(diff.actual).of);
       const keep = donor && best.sets[donor.s][donor.i].boxes?.assumedItems?.includes(got[3]);
-      const recipients = missing ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
-      for (const slot of recipients) if (await occupy(best, slot, keep)) break experiments;
+      // A silent transfer on a hit can also take an item away
+      // before a later residual. The recipient may be on the bench.
+      const residual = want[1] === '-damage' && named && source.from !== tagsOf(String(diff.actual)).from &&
+        !!validator.dex.items.get(named).onHit;
+      const recipients = missing || residual ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
+      for (const slot of recipients) if (await occupy(best, slot, keep || residual)) break experiments;
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
