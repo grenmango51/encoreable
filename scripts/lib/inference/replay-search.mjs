@@ -2194,7 +2194,9 @@ function linkedHistory(read, moreDonors, diff) {
   const direct = new Set([last, first, ...linked].filter(Boolean).flatMap(line =>
     line.spent && !line.now ? [] : reads(line).map(r => r?.slot && key(r.slot, r.stat))));
   const roots = [...inputs.values()].filter(f => !end.slot || unchanged || f.stat === 'hp' || f.stat === 'spe' || direct.has(key(f.slot, f.stat)));
-  const tied = !unchanged && history.some(line => line.equal || line.meets);
+  // On the hit after a copy, the next attacker's stat can be the
+  // only editable input. Do not start with the two old holders alone.
+  const tied = !read.twoAttackers && !unchanged && history.some(line => line.equal || line.meets);
   return { history, end, partner, lines, roots, related, tied, moreDonors, later, residual, mixed, diff };
 }
 
@@ -2207,10 +2209,12 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
     const line = history.find(l => l.turn === hit.turn && l.index === hit.index &&
       (hit.given ? l.ofRest || l.transfer || l.equal : l.hit && !l.hit.roll && !l.hit.reads.some(Boolean)));
     if (!line) continue;
-    // Two recipients can copy the same total before either recovers.
-    // Rank their maxima using both displays and each later HP change.
+    // Another recipient or a later hit can pin a copied total
+    // even when the donor was at full HP.
     if (hit.exact) transfers.push(hit);
-    else if (line.copy && history.some(l => l !== line && l.equal === line.equal)) transfers.push({ ...hit, exact: line.copy });
+    else if (line.copy && (end.last === line || history.some(l => l !== line && l.equal === line.equal))) {
+      transfers.push({ ...hit, exact: line.copy });
+    }
   }
   return field => {
     const { slot, stat, value } = field;
@@ -2254,9 +2258,9 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
         const fits = field.fitting(start.sets);
         if (fits.length) {
           field.restricted = all.indexOf(fits[0]) >= 4;
-          // Several maxima can agree on repeated fixed hits. A later
-          // attack can distinguish the far end of that interval.
-          field.first = fixedDamage(end, links) ? fits.reverse() : fits;
+          // Several maxima can agree on a copy or repeated fixed
+          // hits. A later attack can distinguish the far end.
+          field.first = end.last?.equal || fixedDamage(end, links) ? fits.reverse() : fits;
         }
       }
       // Holding on at one HP can change an earlier HP copy. A
@@ -2920,6 +2924,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
   const tried = new Set(), halves = {}, readings = new WeakMap();
   const pairedEffect = turns.some(turn => turn.some(l => l.startsWith('|-activate|') && l.includes('|[of] ')));
+  const callback = turns.some(turn => turn.some(line =>
+    line.startsWith('|move|') && validator.dex.moves.get(line.split('|')[3]).damageCallback));
   // Several fits start at the very same trial, with the same dice
   // and first difference. A later drain or recoil can teach us how a
   // share is rounded. Re-read the trial if either answer has changed.
@@ -5978,9 +5984,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if (direct && diff.turn > 1 && pairedEffect) {
-        const { hits } = await hitsOf(best, diff);
-        if (writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
+      if (direct && (callback || diff.turn > 1 && pairedEffect)) {
+        const read = await hitsOf(best, diff), { hits } = read, end = read.lines.at(-1);
+        // A callback that copied another Pokémon's exact HP ties
+        // the next hit to that copy, even across a change of attacker.
+        if (end?.hit && end.last?.equal && await tryHistory({ ...read, twoAttackers: true })) return true;
+        if (diff.turn > 1 && pairedEffect && writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
           await solveHits(best, [[false, true]]);
           if (done() || further()) return true;
         }
