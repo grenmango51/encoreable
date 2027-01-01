@@ -370,6 +370,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             if (dealt.length === 1) portion.dealt = [1, totalDamage / amount];
             else portion.sum = { dealt, totalDamage, share: amount / totalDamage };
           }
+          // Others cost the attacker as much as their holder had left (Innards Out).
+          if (flat && by === 'damage' && this.event.id === 'DamagingHit' && !this.event.target.hp && hits.at(-1)?.target === this.event.target && hits.at(-1).hp === amount) portion.dealt = [1, 1];
           try { return inner.call(this, amount, target, ...args); } finally { portion = outer; }
         };
       }
@@ -571,7 +573,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const lastGift = gift && last && from.turn === line.turn && !from.now && !from.hit && from.last?.now &&
         (line.healed?.raised?.value ?? line.healed?.amount) === from.last.now;
       if (lastGift) line.left = from;
-      const shares = line.reversed || line.healed?.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
+      line.dealt = line.healed ? line.healed.dealt : line.kind === '-damage' && portions.get(line.at - 1)?.dealt;
+      const shares = line.reversed || line.dealt || /\[from\] (?:drain|Recoil)/.test(log[line.at]);
       // A heal cut short in the trial can still be a regular step
       // in the log. Fit the amount offered before Showdown capped it.
       const clipped = line.now === max && heal && line.kind === '-heal' && shown?.[1] < 1;
@@ -746,12 +749,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const holders = new Map([...owners].map(([mon, slot]) => [`${mon.side.id} ${mon.name}`, slot]));
     // Half of an even hit is the same however a half is cut. Another drain or recoil says how
     // it is, also one of another trial.
-    const partOf = (line, hit, gained) => line.healed?.dealt || (line.reversed || gained ? hit.drain : hit.recoil);
-    const cutsOf = (line, sign) => (line.healed?.dealt ? CUTS.slice(0, 1) : cutting(line.reversed ? 1 : sign));
-    for (const { by, healed, shared, left, reversed, now } of lines) {
+    const partOf = (line, hit, gained) => line.dealt || (line.reversed || gained ? hit.drain : hit.recoil);
+    const cutsOf = (line, sign) => (line.dealt ? CUTS.slice(0, 1) : cutting(line.reversed ? 1 : sign));
+    for (const { by, healed, dealt, shared, left, reversed, now } of lines) {
       if (!now) continue;
       const hit = (shared || left)?.hit, sign = reversed ? 1 : Math.sign(by), [part, of] = hit && (sign > 0 ? hit.drain : hit.recoil) || [], whole = shared ? tookBy(hit) : hit?.hp - left?.now;
-      if (!part || healed?.dealt || !(whole > 0)) continue;
+      if (!part || dealt || !(whole > 0)) continue;
       const size = healed?.raised?.value ?? Math.abs(by), fit = cutting(sign).filter(cut => Math.max(1, cut(whole * part / of)) === size);
       if (fit.length) halves[sign] = fit;
     }
@@ -1792,8 +1795,8 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     for (const { state } of part.ends) state.hits.push(part);
   }
   // A move can read both participants before choosing its category.
-  // Keep the category of the fitted hit. Introducing a tie can also
-  // shift the draws that follow, so prefer a fit without a new draw.
+  // Keep the category of the fitted hit. Where the two stats tie Showdown draws it, which
+  // can shift the draws that follow, so prefer a fit without a new draw.
   for (const { choice, raises, against } of hits) {
     if (!choice || !raises || !against || raises.slot === against.slot) continue;
     const { level, move, reads } = choice, original = model.dex.moves.get(move.id);
@@ -1817,7 +1820,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       try {
         original.onModifyMove.call({ randomChance() { tied = true; return false; } }, used, source, target);
       } catch { return false; }
-      return !tied && used.category === move.category;
+      return tied ? 'tied' : used.category === move.category;
     };
     if (!ends.length) continue;
     const part = { ends, matches, wrong: 0 };
@@ -2307,7 +2310,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // rolls do it, a little for each that does not.
   const off = part => {
     scores++;
-    if (part.matches) return (part.wrong = part.matches() ? 0 : 0.03);
+    if (part.matches) {
+      const fits = part.matches();
+      part.wrong = fits ? 0 : 0.03;
+      return fits === 'tied' ? 0.002 : part.wrong;
+    }
     if (part.pace) {
       const [fast, slow] = part.pace.map(speedOf);
       part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : part.firm && slow > fast - 1e-6 ? 1e-3 : 0;
@@ -2813,7 +2820,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // Two that act in the wrong order can do so for want of another two: one is no faster than
   // what is faster than it, and no slower than what is slower.
   const around = ({ pace: [fast, slow], wrong }) => parts.filter(({ pace, wrong: also }) => pace && !also && (pace[1].state && pace[1].state === fast.state || pace[0].state && pace[0].state === slow.state) &&
-    speedOf(pace[0]) < speedOf(pace[1]) * Math.exp(wrong));
+    speedOf(pace[0]) <= speedOf(pace[1]) * Math.exp(wrong) + 1e-6);
   // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
   // whose HP no numbers lead through.
   const astray = [...new Set([...parts.filter(part => part.wrong), ...parts.filter(part => part.wrong && part.pace).flatMap(around), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),

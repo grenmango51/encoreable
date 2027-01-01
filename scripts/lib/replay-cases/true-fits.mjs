@@ -38,6 +38,8 @@ const BATTLES = [
       [{ species: 'Barraskewda', ability: 'Propeller Tail', evs: { hp: 4 }, moves: ['Agility'] }]] },
   { why: 'A chance can have a fraction', formatid: 'gen3ou', seeds: ['1,2,3,5', '1,2,3,7'], choices: Array(3).fill(['move 1', 'move 1']),
     teams: [[{ species: 'Mawile', ability: 'Intimidate', evs: { hp: 252 }, moves: ['Mud-Slap'] }], [{ species: 'Tyranitar', ability: 'Sand Stream', moves: ['Rock Slide'] }]] },
+  { why: 'Where the two stats tie, a draw says which one a move goes by', formatid: 'gen9ou', seeds: ['1,2,3,4', '1,2,3,5', '1,2,3,6', '1,2,3,7'], choices: [['move 1', 'move 1']],
+    teams: [[{ species: 'Slowbro-Galar', ability: 'Regenerator', moves: ['Shell Side Arm'] }], [{ species: 'Mew', ability: 'Synchronize', moves: ['Agility'] }]] },
 ];
 
 export default async ({ played, bench }) => {

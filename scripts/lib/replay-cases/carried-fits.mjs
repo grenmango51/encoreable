@@ -21,6 +21,8 @@ const BATTLES = [
     teams: [[{ species: 'Snorlax', ability: 'Thick Fat', moves: ['Body Slam', 'Amnesia'] }], [{ species: 'Medicham', ability: 'Telepathy', evs: { hp: 252, atk: 252 }, moves: ['Power Trick', 'Calm Mind'] }]] },
   { why: 'The recoil off a broken Substitute goes by what the hit before left of it', formatid: 'gen9ou', line: '[from] Recoil', choices: [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 2']], other: [{ hp: 0 }, {}],
     teams: [[{ species: 'Rillaboom', ability: 'Overgrow', evs: { hp: 252 }, moves: ['Wood Hammer'] }], [{ species: 'Heatran', ability: 'Flash Fire', evs: { spe: 252, hp: 252 }, moves: ['Substitute', 'Sunny Day'] }]] },
+  { why: 'Innards Out takes what its holder had left', formatid: 'gen9nationaldex', line: 'ability: Innards Out', choices: [['move 1', 'move 1'], ['move 1', 'move 1']], other: [{ hp: 252 }, { hp: 120 }],
+    teams: [[{ species: 'Xurkitree', ability: 'Beast Boost', evs: { hp: 4 }, moves: ['Thunderbolt'] }], [{ species: 'Pyukumuku', ability: 'Innards Out', moves: ['Recover'] }]] },
 ];
 
 export default async ({ played }) => {
