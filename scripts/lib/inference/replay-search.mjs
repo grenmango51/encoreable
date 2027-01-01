@@ -3537,8 +3537,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A possible donor can lose the item on an earlier hit if the
       // earlier attacker was guessed empty. Keep the donor and try
       // occupying the slot where that same item now shows up.
-      if (patch.item && trial && trial.score[0] < diff.turn && validator.dex.items.get(patch.item).onHit &&
+      if (patch.item && trial && trial.score[0] <= diff.turn && validator.dex.items.get(patch.item).onHit &&
           tagsOf(String(diff.expected)).from === 'item: ' + patch.item) {
+        // If restoring the donor still leaves this item missing, look
+        // for its recipient in that trial, even after it left the field.
+        if (level(trial.score, best.score)) {
+          for (const recipient of (await inspectStats(trial)).received) {
+            if (await occupy(trial, recipient, true)) return true;
+          }
+        }
         const { actual } = difference(trial);
         if (actual?.startsWith('|-damage|') && tagsOf(actual).from === 'item: ' + patch.item &&
             await occupy(trial, shownBy(actual.split('|')[2]), true)) return true;
