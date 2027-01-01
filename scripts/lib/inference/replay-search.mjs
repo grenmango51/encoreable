@@ -5586,9 +5586,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return [...hits].reverse();
     };
-    const trySecondaries = async (base, others, who = want[2]) => {
+    const trySecondaries = async (base, others, who = want[2], prior = base) => {
       for (const sets of others) {
-        const trial = !done() && await test(sets, base);
+        const trial = !done() && await test(sets, prior);
         // An ability change can disturb an earlier hit on another
         // target. Refit it too on a direct retry of the best team.
         if (!trial) continue;
@@ -5606,17 +5606,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (now.ability !== was.ability && await solveWithout(trial, actor, 'ability')) return true;
             if (of && now.item !== was.item && await solveWithout(trial, actor)) return true;
           }
-          if (!readable(trial) || base !== best && d.turn !== diff.turn && d.expected?.split('|')[2] !== who) continue;
+          if (!level(trial.score, best.score) && (!readable(trial) ||
+              prior !== best && d.turn !== diff.turn && d.expected?.split('|')[2] !== who)) continue;
         }
         if (better(trial.score, next.score)) next = trial;
-        if (!further() && readable(trial)) await solveHits(trial);
+        const fit = !further() && readable(trial) ? await solveHits(trial) : trial;
         if (further()) return true;
+        // Suppressing contact can reveal a guessed recovery at the
+        // very same line. Keep the modifier and its refitted hit.
+        const line = level(fit.score, best.score) && difference(fit).actual;
+        if (line && line.startsWith('|-heal|') && tagsOf(line).from?.startsWith('item: ') && await tryAnnouncement(fit)) return true;
       }
       return false;
     };
     // The attacker itself may change the move before the hit, even
     // when the target's item is in plain view.
-    const tryModified = async (base = best) => {
+    const tryModified = async (base = best, prior = base) => {
       const d = difference(base), got = String(d.actual).split('|');
       // The move user's ability can suppress the user's item after
       // the hit. Another holder's guessed item can hide the same line.
@@ -5704,7 +5709,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      return trySecondaries(base, others, target);
+      return trySecondaries(base, others, target, prior);
     };
     const missingStop = trial => want[1] === 'cant' && level(trial.score, best.score) &&
       difference(trial).actual?.startsWith(`|move|${want[2]}|`) && tryUnspared(trial);
@@ -6942,7 +6947,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
         // The ability can have spared its holder something before (Inner Focus), which an item did.
-        if (ability && better(base.score, trial.score) && await trySparing(trial, [], base)) return true;
+        if (ability && better(base.score, trial.score)) {
+          if (await trySparing(trial, [], base)) return true;
+          // Restoring the ability can expose an earlier contact.
+          // Refit the move user's hits with the longer trial's dice.
+          if (base === best && validator.dex.abilities.get(value).onDamagingHit && await tryModified(trial, base)) return true;
+        }
         // The hit the item was given for: others that make it larger or smaller
         // the same way come before the usual ones.
         const hit = !weighed && missedHit(trial, other, turns, slots);
