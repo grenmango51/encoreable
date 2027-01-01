@@ -48,7 +48,8 @@ const chance = /\|chance\|([\d.]+)\|(\d+)/, bare = key => key.replace(chance, '|
 
 // Every die goes by the turn and by what throws it. A change can add or drop one, so a play with
 // a change finds its dice by that and not by their number. `die` gets the outcomes to choose from
-// where none was thrown before: the likely one, and what else it could have been.
+// where none was thrown before: the likely one, and what else it could have been. One that takes an
+// entry of a list goes by its place there, and `die` gets the list.
 function overDice(battle, die) {
   const { random, randomChance, sample } = battle, { prng } = battle, { shuffle } = prng;
   const by = (...what) => [battle.turn, ...what, battle.activeMove?.id, battle.activePokemon?.fullname, battle.effect?.id].join('|');
@@ -57,7 +58,7 @@ function overDice(battle, die) {
     return die(by('random', m, n), () => random.call(battle, m, n), m === undefined ? [0.5, 0] : [(low + end) >> 1, low]);
   };
   battle.randomChance = (n, d) => die(by('chance', n, d), () => randomChance.call(battle, n, d), n >= d ? [true] : n <= 0 ? [false] : n * 2 >= d ? [true, false] : [false, true]);
-  battle.sample = items => items[die(by('sample', items.length), () => items.indexOf(sample.call(battle, items)), [...new Set([0, items.length - 1, items.length >> 1, items.length * 3 >> 2])])];
+  battle.sample = items => items[die(by('sample', items.length), () => items.indexOf(sample.call(battle, items)), [...new Set([0, items.length - 1, items.length >> 1, items.length * 3 >> 2])], items)];
   prng.shuffle = (list, start = 0, end = list.length) => {
     const was = list.slice(start, end), same = was.map((_, i) => i);
     const order = die(by('shuffle', was.length), () => { shuffle.call(prng, list, start, end); return list.slice(start, end).map(x => was.indexOf(x)); }, [same, same.toReversed()]);
@@ -273,12 +274,12 @@ export async function turnsAgain(trial, turns, first, last, channel) {
       from = first ? battle.log.lastIndexOf(`|turn|${first}`) + 1 : 0;
       for (const [mon, pid] of rosterOf(battle)) names.set(mon.fullname, pid);
       step(battle);
-      overDice(battle, (key, throwIt, outcomes) => {
+      overDice(battle, (key, throwIt, outcomes, items) => {
         const draws = battle.__rng?.draws, value = throwIt(), i = battle.__rng?.draws === draws + 1 ? draws : undefined;
         // Those after the lines parted say nothing about how the right ones went on.
         if (parted) return value;
         if (!thrown.has(key)) thrown.set(key, []);
-        dice.push({ turn: battle.turn, by, i, key, nth: thrown.get(key).length, value, outcomes, step: steps.length - 1 });
+        dice.push({ turn: battle.turn, by, i, key, nth: thrown.get(key).length, value, outcomes, items, step: steps.length - 1 });
         thrown.get(key).push(value);
         return value;
       });
@@ -617,6 +618,8 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const found = [], near = [], sooner = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [], likewise = new Map();
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1];
+  // How much of the wanted line this is, where the same one does the same.
+  const likeness = other => { const [a, b] = [line, other || ''].map(x => x.split('|')); return a.slice(0, 4).join() === b.slice(0, 4).join() ? a.filter((x, k) => x === b[k]).length : 0; };
   // The furthest that a play with these changes gets. A die nobody threw before can also fall another
   // way. Those its user throws for a choice that was never shown would come after it, but for the
   // one that stops it, or where another move took its place.
@@ -625,15 +628,19 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     const worth = key => { const [effect, by] = key.split('|').reverse(); return effect && line === `|cant|${line.split('|')[2]}|${effect}` ? 2 : choosers.includes(by) ? -1 : Number(by !== ''); };
     const play = other => { plays++; reads.length = 0; return again.play([...first, ...changes], step, other, (pid, event) => reads.push({ pid, event, step })); };
     let best = null;
-    const ways = [known || {}];
+    // Two dice can both show in the line that is wanted (whom a move is aimed at, and whom it misses): one that brings it nearer stays.
+    const ways = [known || {}], like = [0];
     for (let k = 0; k < ways.length && plays < limit; k++) {
       const to = play(ways[k]);
       if (!to) break;
       if (!best || to.at > best.at) best = { ...to, changes, other: ways[k] };
       if (best.at > start.at) break;
-      const reaches = !k && !known && to.odd.length ? to.reaches?.(to.at) ?? to.odd.map(() => 1) : [];
-      if (!k && !known) ways.push(...[...to.odd.keys()].filter(n => reaches[n] >= 0 && worth(to.odd[n]) >= 0).sort((a, b) => reaches[b] - reaches[a] || worth(to.odd[b]) - worth(to.odd[a])).slice(0, 4)
-        .flatMap(n => (to.odd[n].includes('|sample|') ? [1, 2, 3] : [1]).map(way => ({ [n]: way }))));
+      const alike = to.at === start.at ? likeness(to.line) : 0;
+      if (known || !to.odd.length || k && !(alike > like[k])) continue;
+      const reaches = to.reaches?.(to.at) ?? to.odd.map(() => 1);
+      for (const n of [...to.odd.keys()].filter(n => !(n in ways[k]) && reaches[n] >= 0 && worth(to.odd[n]) >= 0).sort((a, b) => reaches[b] - reaches[a] || worth(to.odd[b]) - worth(to.odd[a])).slice(0, 4)) {
+        for (const way of to.odd[n].includes('|sample|') ? [1, 2, 3] : [1]) { ways.push({ ...ways[k], [n]: way }); like.push(alike); }
+      }
     }
     return best;
   };
@@ -688,7 +695,9 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
   // How long something lasts was drawn when it began.
-  const lasting = again.dice.filter(die => die.turn < again.dice.at(-1).turn && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, step }) => {
+  const lasting = again.dice.filter(die => die.turn < again.dice.at(-1).turn && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, items, step }) => {
+    // Champions takes it from a list of lengths, and not one between two.
+    if (items) return items.length <= 8 && items.every(Number.isInteger) ? [...new Map(items.map((length, to) => [length, to]))].filter(([length]) => length !== items[value]).map(([, to]) => ({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: to }] })) : [];
     const [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];
     return to - from > 1 && to - from <= 8 ? Array.from({ length: to - from }, (_, k) => from + k).filter(face => face !== value).map(face => ({ step, changes: [{ field: 'die', value: key, nth, to: face, i, turn, face }] })) : [];
   }).slice(-24);

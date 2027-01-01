@@ -1105,7 +1105,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const losses = lines.filter(x => x.hit && sum.dealt.includes(x.hit));
       if (losses.length !== sum.dealt.length || losses.reduce((n, x) => n + (x.last?.now ?? 0) - x.now, 0) !== sum.totalDamage) continue;
       const group = [line, ...losses];
-      if (!group.every(x => x.slot && x.last?.shown && x.shown && x.last.max === x.max)) continue;
+      // One of them can have a set that is known, and then only this maximum.
+      if (!group.some(x => x.slot) || !group.every(x => x.last?.shown && x.shown && x.last.max === x.max)) continue;
       const changes = group.map((x, i) => {
         const cache = new Map(), between = changeRange(!i);
         return max => {

@@ -196,21 +196,18 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const { pins } = built, by = value => Object.fromEntries(dice.map(x => [x.i, value(x)]));
     return dice.length && pins ? { ...built, pins: { ...pins, turns: { ...pins.turns, ...by(x => x.turn) }, subs: { ...pins.subs, ...by(x => x.face) } } } : built;
   };
-  // The turn on which what ends or fails to end here began.
-  const begunAt = d => {
+  // The turn before this one on which what this line says of began: what ends or fails to end there.
+  const begunAt = (line, before) => {
+    const last = starts => visible.slice(0, before).findLastIndex(lines => lines.some(starts));
     // One goes on with a move that it began on the last turn it chose it.
-    const locked = [d.expected, d.actual].find(line => /^\|move\|.*\[from\] ?lockedmove/.test(line));
-    if (locked) {
-      const own = locked.split('|', 4).join('|'), turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(line => line.startsWith(own) && !/\[from\]/.test(line)));
-      return turn < 0 ? undefined : turn;
-    }
-    const names = [d.expected, d.actual].filter(line => /^\|-(?:weather|fieldend|sideend|end|activate)\|/.test(line)).flatMap(line => line.split('|').slice(2))
-      .map(name => name.replace(/^(?:move|ability|item): /, '')).filter(name => name && !/^(?:none|\[.*|p[12][a-d]?: .*)$/.test(name));
-    const starts = line => /^\|-(?:weather|fieldstart|sidestart|start|activate)\|/.test(line) && !line.includes('[upkeep]') &&
-      (names.length ? names.some(name => line.includes(name)) : line.startsWith('|-weather|') && !line.includes('|none'));
-    if (!names.length && ![d.expected, d.actual].some(line => String(line).startsWith('|-weather|'))) return;
-    const turn = visible.slice(0, d.turn).findLastIndex(lines => lines.some(starts));
-    return turn < 0 ? undefined : turn;
+    if (/^\|move\|.*\[from\] ?lockedmove/.test(line)) return last(other => other.startsWith(line.split('|', 4).join('|')) && !/\[from\]/.test(other));
+    if (!/^\|(?:-(?:weather|fieldend|sideend|end|activate|curestatus)|cant)\|/.test(line)) return -1;
+    const names = line.split('|').slice(2).map(name => name.replace(/^(?:move|ability|item): /, '')).filter(name => name && !/^(?:none|\[.*|p[12][a-d]?: .*)$/.test(name));
+    const starts = other => /^\|-(?:weather|fieldstart|sidestart|start|activate|status)\|/.test(other) && !other.includes('[upkeep]') &&
+      (names.length ? names.some(name => other.includes(name)) : line.startsWith('|-weather|') && other.startsWith('|-weather|') && !other.includes('|none'));
+    // Both sides can have the same, and what one Pokemon began can end on another (Future Sight).
+    const whose = line => line.split('|')[2].replace(/^(p[12])[a-d]/, '$1'), own = last(other => starts(other) && /^p[12]: /.test(whose(line)) && whose(other) === whose(line));
+    return own < 0 ? last(starts) : own;
   };
   // The turn on which the one this line is about came in, if that is not long ago.
   const enteredAt = d => {
@@ -339,7 +336,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const wants = new Map(shown.map((line, k) => { const [, kind, , what, move] = line.split('|'); return [d.refused[k], kind === 'move' ? toID(what) : kind === 'cant' ? toID(move) : '']; }));
       return offering(again, asked => freeInputs(base, { ...d, expected: shown[0], actual: '' }, again, asked, kept), wants);
     });
-    const asks = [leftAt(d) ?? d.turn, spentAt(d), begunAt(d), enteredAt(d), givenAt(d)].map(turn => turn && Math.max(turn, begins));
+    const begun = [expected, actual].map(line => begunAt(line, d.turn)).filter(turn => turn >= 0).sort((a, b) => b - a);
+    const asks = [leftAt(d) ?? d.turn, spentAt(d), ...begun, enteredAt(d), givenAt(d)].map(turn => turn && Math.max(turn, begins));
     for (const first of new Set(d.index < 0 ? [] : asks)) ways.push(async () => {
       const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
       if (!again || again.start.at !== visible.slice(first, d.turn).flat().length + d.index) return;
