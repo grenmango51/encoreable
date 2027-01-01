@@ -8500,6 +8500,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // A refusal to lose an item may be silent with an empty slot.
+      if (want[1] === '-activate' && want[3]?.startsWith('ability: ') &&
+          validator.dex.abilities.get(want[3].slice(9)).onTakeItem &&
+          await occupy(best, shownBy(want[2]), true)) break experiments;
       // A silent transfer can leave an item unavailable for a later
       // removal or exchange. An unexpected transfer can also take
       // away an item suggested by a later effect. Try occupying the
