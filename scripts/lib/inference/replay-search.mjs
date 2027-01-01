@@ -6101,6 +6101,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (await tryLater()) return true;
       if (!component) return false;
       const { history, end } = component, guessed = new Set();
+      // A smaller target can pay for a smaller drain, but only if
+      // something softens the hit. Try the opposite HP endpoints
+      // with an item on the defence Showdown read, then refit both.
+      const target = end.shared?.dealt?.slot, defence = end.shared?.hit.reads[1];
+      if (training.evs && target?.items.length && defence?.slot === target && end.slot && end.slot !== target &&
+          !target.pinned && !target.max && !end.slot.pinned && !end.slot.max &&
+          end.shared.sign > 0 && parseFloat(want[3]) < parseFloat(got[3])) {
+        const key = 'onModify' + validator.dex.stats.shortNames[defence.stat], set = best.sets[target.s][target.i];
+        const maxima = new Map([[target, 0], [end.slot, training.cap]]);
+        for (const item of validator.dex.items.all()) {
+          if (!item[key] || item.name === set.item || !canHold(validator, set, item)) continue;
+          if (done() || await refitHeld([target], item.name, { maxima })) return true;
+        }
+      }
       // Earlier gains in the same component may have fitted only with
       // an assumed healing item. Remove it and read the complete chain
       // again. The donor can also have received HP from somebody else.
