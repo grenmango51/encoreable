@@ -5862,6 +5862,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             continue;
           }
         }
+        // A modifier can take a short drain past the right display.
+        // Before dismissing it as a worse guess, refit both maxima
+        // and the hits that left room for the heal under that item.
+        if (trial && from === 'drain' && trial.score[0] === diff.turn && trial.score[1] === diff.index &&
+            parseFloat(got[3]) < parseFloat(want[3]) && parseFloat(difference(trial).actual?.split('|')[3]) > parseFloat(want[3]) &&
+            (done() || await refitHeld([slot], item, { through }))) return true;
         // A changed item can undo the hit behind the heal or a hit
         // on an earlier turn. Leave an earlier recovery for the
         // paired transfer fit below, and skip a worse heal here.
