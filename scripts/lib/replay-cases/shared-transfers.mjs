@@ -1,9 +1,12 @@
 // One donor feeds three successive occupants. The last heal distinguishes
 // maxima that fit the first two. In OU the middle recipient also needs
 // an item that the first and last recipients don't hold.
-export const battles = ['gen9ou', 'gen3ou'].map(formatid => {
+export const battles = [
+  ['gen9ou', 64, 96, 112],
+  ['gen3ou', 16, 56, 200],
+  ['gen3ou', 248, 208, 64, true],
+].map(([formatid, hp, other, donor, typed]) => {
   const old = formatid === 'gen3ou';
-  const [hp, other, donor] = old ? [16, 56, 200] : [64, 96, 112];
   return {
     formatid,
     teams: [
@@ -19,6 +22,13 @@ export const battles = ['gen9ou', 'gen3ou'].map(formatid => {
       for (const set of sets.flat()) {
         set.item = '';
         set.evs.hp = 248;
+        // The validator supplies IVs for the guessed move. Even a change
+        // to investment alone must score the maximum with those IVs.
+        if (typed) {
+          set.moves.push('Hidden Power Flying');
+          set.boxes.standIns = ['Hidden Power Flying'];
+          delete set.ivs;
+        }
       }
     },
     maxTrials: 6,

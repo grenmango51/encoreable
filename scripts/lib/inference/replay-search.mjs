@@ -379,41 +379,49 @@ function invest(evs, stat, value, budget, first, preserve) {
 // single point on the next heal. Try distinct nearby maxima, even when
 // the spread already has zero HP investment. The ordinary validator and
 // replay still decide whether the entire change works.
-function nearbyHp(formatid, set, training, most = 16) {
-  set = training.settled(set);
-  const model = new Battle({ formatid });
-  try {
-    const species = model.dex.species.get(set.species);
-    const investment = set.evs.hp;
-    const original = hpAt(model, species, set, investment);
-    const candidates = new Map();
-    const add = (value, patch, cost) => {
-      if (value === original || candidates.get(value)?.cost <= cost) return;
-      candidates.set(value, { patch, cost, distance: Math.abs(value - original) });
-    };
-    for (let hp = 0; hp <= training.cap; hp++) {
-      const evs = invest(set.evs, 'hp', hp, training.budget);
-      const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
-      add(hpAt(model, species, set, hp), { evs }, cost);
-    }
-    if (training.evs) {
-      // A sequence of recoveries can require a maximum attainable
-      // only by giving up power on a typed move.
-      for (const hp of training.ivsOf(set, 'hp', most === Infinity)) {
-        const ivs = { ...set.ivs, hp };
-        const cost = 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap));
-        add(hpAt(model, species, set, investment, hp), { ivs }, cost);
-        // When an earlier hit lowered the IV as well as the investment,
-        // either change alone can miss the maximum a later transfer needs.
-        if (most === Infinity) for (const end of [0, training.cap]) {
-          const value = hpAt(model, species, set, end, hp);
-          if (value === original || candidates.has(value)) continue;
-          add(value, { ivs, evs: invest(set.evs, 'hp', end, training.budget) }, cost + Math.abs(end - investment));
-        }
+function hpChanges(model, species, current, training, most = Infinity) {
+  const set = training.settled(current);
+  const investment = set.evs.hp;
+  const original = hpAt(model, species, set, investment);
+  const candidates = new Map();
+  const add = (value, patch, cost) => {
+    if (value === original || candidates.get(value)?.cost <= cost) return;
+    candidates.set(value, { max: value, patch, cost, distance: Math.abs(value - original) });
+  };
+  for (let hp = 0; hp <= training.cap; hp++) {
+    const evs = invest(set.evs, 'hp', hp, training.budget);
+    const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0);
+    add(hpAt(model, species, set, hp), { evs }, cost);
+  }
+  if (training.evs) {
+    // A guessed move can cost the last HP IV. Ask the validator
+    // again without optional guesses for the missing values.
+    const legal = training.ivsOf(set, 'hp', most === Infinity);
+    const moves = !legal.includes(training.ivCap) && withoutFillers(current);
+    const shorter = moves && { moves, hpType: undefined };
+    const extra = shorter && training.ivsOf({ ...set, ...shorter }, 'hp', most === Infinity);
+    for (const hp of extra ? new Set([...legal, ...extra]) : legal) {
+      const patch = { ivs: { ...set.ivs, hp } };
+      if (extra && !legal.includes(hp)) Object.assign(patch, shorter);
+      const cost = 1 + Math.abs(hp - (set.ivs?.hp ?? training.ivCap));
+      add(hpAt(model, species, set, investment, hp), patch, cost);
+      // When an earlier hit lowered the IV as well as the investment,
+      // either change alone can miss the maximum a later transfer needs.
+      if (most === Infinity) for (const end of [0, training.cap]) {
+        const value = hpAt(model, species, set, end, hp);
+        if (value === original || candidates.has(value)) continue;
+        add(value, { ...patch, evs: invest(set.evs, 'hp', end, training.budget) }, cost + Math.abs(end - investment));
       }
     }
-    return [...candidates.values()].sort((a, b) => a.distance - b.distance || a.cost - b.cost)
-      .slice(0, most).map(entry => entry.patch);
+  }
+  return [...candidates.values()].sort((a, b) => a.distance - b.distance || a.cost - b.cost)
+    .slice(0, most);
+}
+
+function nearbyHp(formatid, set, training, most = 16) {
+  const model = new Battle({ formatid });
+  try {
+    return hpChanges(model, model.dex.species.get(set.species), set, training, most).map(x => x.patch);
   } finally { model.destroy(); }
 }
 
@@ -4622,11 +4630,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       return played?.species === set.species ? bodyOf(model, played, max) : model.dex.species.get(set.species);
     };
     const hpChoices = (model, trial, slot) => {
-      const set = trial.sets[slot.s][slot.i], species = bodyIn(model, slot, set);
-      return nearbyHp(formatid, set, training, Infinity).map(patch => {
-        const next = { ...set, ...patch };
-        return { patch, max: hpAt(model, species, next, next.evs.hp) };
-      });
+      const set = trial.sets[slot.s][slot.i];
+      return hpChanges(model, bodyIn(model, slot, set), set, training);
     };
     const coverChanges = (trial, read, hit, target, held) => {
       const model = new Battle({ formatid }), tries = [], { coverHP: source, coverSpeed: pace } = hit;
@@ -4670,22 +4675,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     // The nearest maxima among those that print the most of what was shown.
     const likelyHp = (model, trial, slot, times) => {
-      const set = trial.sets[slot.s][slot.i], species = bodyIn(model, slot, set);
+      const set = training.settled(trial.sets[slot.s][slot.i]), species = bodyIn(model, slot, set);
       const wrong = unshownBy(formatid, set, shares, slot, turns);
-      const all = hpChoices(model, trial, slot).map(({ patch, max }) => ({ patch, wrong: wrong(max) }));
+      const all = hpChoices(model, trial, slot).map(({ patch, max }) => ({ patch, max, wrong: wrong(max) }));
       const least = Math.min(...all.map(x => x.wrong));
       const likely = all.filter(x => x.wrong === least);
       if (!times || !likely.length) return likely.map(x => x.patch);
       const now = hpAt(model, species, set, set.evs.hp);
       return [...new Set(times.map(by => likely.reduce((a, b) => {
-        const off = ({ patch }) => Math.abs(hpAt(model, species, { ...set, ...patch }, (patch.evs || set.evs).hp) - now * by);
+        const off = ({ max }) => Math.abs(max - now * by);
         return off(b) < off(a) ? b : a;
       }).patch))];
     };
     // That maximum with every other stat left as it is, where some spread has both.
     const alone = (model, trial, slot, patch) => {
-      const set = trial.sets[slot.s][slot.i];
-      if (!patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
+      const set = training.settled(trial.sets[slot.s][slot.i]);
+      if (patch.moves || !patch.evs || STAT_IDS.every(s => s === 'hp' || patch.evs[s] === set.evs[s])) return patch;
       const wanted = hpAt(model, model.dex.species.get(set.species), { ...set, ...patch }, patch.evs.hp);
       return heldSpread(model, set, 'hp', wanted, options.sets[slot.s][slot.i].nature ? [set.nature] :
         model.dex.natures.all().map(n => n.name), training) || patch;
@@ -8245,7 +8250,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!transfers.length) return;
       const recipient = shownBy(want[2]), from = drained(turns[diff.turn][diff.index - 1], diff.expected);
       const donor = from && shownBy(from);
-      const model = new Battle({ formatid }), found = [], edges = [];
+      const model = new Battle({ formatid }), found = [];
       const nearer = (a, b) => (a.wrong - b.wrong || a.off - b.off) <= 0 ? a : b;
       try {
         for (const [by, gains] of Map.groupBy(transfers, line => line.gift.slot)) {
@@ -8264,7 +8269,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             { who: backTo.who, shares: hp => cover.remainder.sharesOf(cover.remainder.size(hp)) });
           const fields = [];
           for (const slot of [by, ...getters]) {
-            const set = start.sets[slot.s][slot.i], species = bodyIn(model, slot, set);
+            const set = training.settled(start.sets[slot.s][slot.i]), species = bodyIn(model, slot, set);
             const now = hpAt(model, species, set, set.evs.hp);
             const values = [{ max: now }, ...slot.max || slot.pinned ? [] : hpChoices(model, start, slot)];
             const gear = [{}];
@@ -8286,21 +8291,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // A share in the opposite direction can separate donor maxima
           // giving the same amount. Keep the high end as well when it does.
           const back = read.hits.some(hit => hit.target === by && getters.has(hit.given?.slot));
-          // Equal transfers need not fit the same earlier hit. Also try the
-          // widest gap in maxima when the recipient still gets too little.
-          const own = each.find(choices => choices[0].slot === recipient);
-          if (own && by === donor && training.evs &&
-              parseFloat(diff.expected.split('|')[3]) > parseFloat(diff.actual?.split('|')[3]) && !by.pinned && !by.max) {
-            const low = own.reduce((a, b) => a.max <= b.max ? a : b);
-            const set = start.sets[by.s][by.i];
-            // Keep the defenses that matched the preceding hit. A guessed
-            // move may still be needed to reproduce a stopped action's order.
-            const high = { evs: invest(set.evs, 'hp', training.cap, training.budget, 'spe'),
-              ivs: { hp: training.ivCap }, hpType: undefined };
-            const moves = withoutFillers(set);
-            if (moves && !pack(replace(start.sets, by, high)[by.s], by.s)) high.moves = moves;
-            edges.push({ patches: [[by, high], ...low.patch ? [[low.slot, low.patch]] : []] });
-          }
           const gifts = new Map(), key = `${by.side} ${by.name}`;
           const missed = read.missedHP(key);
           for (const one of theirs) {
@@ -8330,9 +8320,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const least = Math.min(...all.map(x => x.wrong));
           found.push(...all.filter(x => x.wrong === least && x.patches.length));
         }
-        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12).concat(edges)) {
+        for (const { patches } of found.sort((a, b) => a.off - b.off).slice(0, 12)) {
           if (done()) return;
-          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, { ...('hpType' in patch ? patch : alone(model, start, slot, patch)), ...('item' in patch ? { item: patch.item } : {}) }), start.sets);
+          const sets = patches.reduce((sets, [slot, patch]) => replace(sets, slot, {
+            ...alone(model, start, slot, patch), ...('item' in patch ? { item: patch.item } : {}),
+          }), start.sets);
           if (sets.some((team, s) => !pack(team, s))) continue;
           const paired = await test(sets, start, 'redraw');
           if (!paired) continue;
@@ -9274,11 +9266,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // formes. Try the nearby maxima on both candidate slots.
         for (const name of pair ? pair.times.keys() : [who]) for (const slot of pair ? slots : relevant) {
           if (!HP_FIELD[kind] || slot.side !== identSide(name) || slot.name !== identName(name) || slot.pinned || slot.max) continue;
-          // A guessed move can cost the last HP IV even at full investment.
           const set = best.sets[slot.s][slot.i];
-          const moves = training.evs && withoutFillers(set);
-          if (moves && training.settled(set).ivs?.hp < training.ivCap &&
-              await tryChange(slot, { moves, hpType: undefined, ivs: { hp: training.ivCap } })) break experiments;
           const model = new Battle({ formatid }), likely = likelyHp(model, best, slot);
           model.destroy();
           // A whole run of neighbours can leave the same display.
