@@ -1276,10 +1276,11 @@ export function delayedOrder(header, lines) {
 // a Berry triggered by the entrance comes last.
 export const SWITCHES_TOGETHER = Date.UTC(2025, 0, 29);
 const RETURNED_FACE = /^\|detailschange\|([^|]*)\|Eiscue(?:,|$)/;
+const ENTRY_FORME = /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/;
 const HELD_BACK = [
   [1, /^\|-enditem\|([^|]*)\|(?:Electric|Grassy|Misty|Psychic) Seed(?:\||$)/, /^\|-(?:un)?boost\|([^|]*)\|.*\|\[from\] item: \w+ Seed/, true],
   [1, /^\|-enditem\|([^|]*)\|Room Service$/, /^\|-(?:un)?boost\|([^|]*)\|.*\|\[from\] item: Room Service$/],
-  [1, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Shields Down|Schooling)/],
+  [1, ENTRY_FORME],
   [1, /^\|-start\|([^|]*)\|typechange\|.*\|\[from\] ability: Mimicry/, null, true],
   [2, /^\|-formechange\|([^|]*)\|.*\|\[from\] ability: (?:Forecast|Flower Gift)/, null, true],
   [2, /^\|-heal\|.*\|\[from\] ability: Hospitality\|\[of\] ([^|]*)/],
@@ -1306,7 +1307,15 @@ export function printEnergyLast(log, at) {
     later.push(...log.splice(i, energyEnd(log, i, who) - i));
     i--;
   }
-  log.push(...later);
+  // The earlier log waits for entry abilities. The items that
+  // waited() places after those announcements still come last.
+  if (later.length) {
+    const end = from(log, at, line => {
+      const item = usedOnBoost(line)?.[2];
+      return !item || !WAITING.some(use => use.item === item);
+    });
+    log.splice(end, 0, ...later);
+  }
 }
 // Before the single switch-in event (7bb2fd186), an entrant
 // could spend its energy before the next switch. An item set off
@@ -1368,6 +1377,27 @@ function hosted(lines) {
     if (mover) end = Math.max(at, beforeMoving(out, end, mover));
     end = beforeLeaving(out, end, out[end], at);
     for (let k = at - 1; ENTERED.test(out[k]); k--) entered.add(out[k].split('|')[2]);
+    // Before 7bb2fd186 a lead could be replaced before another
+    // lead's item or change of forme. Finish the original entries
+    // together, leaving the replacement's own effects with it.
+    if (entered.size === 4) {
+      const next = from(out, end, l => /^\|(?:$|t:\||c:?\||inactive\|)/.test(l));
+      const slot = /^\|switch\|(p[12][ab]): /.exec(out[next])?.[1];
+      if (slot && out.slice(at, end).some(l => {
+        const [, who, item] = usedOnBoost(l) || [];
+        return who?.startsWith(slot + ': ') && Dex.items.get(item).onAnySwitchIn;
+      })) {
+        for (let j = next + 1; out[j]?.startsWith('|-'); j++) {
+          const holder = energy.exec(out[j])?.[1];
+          const who = holder || ENTRY_FORME.exec(out[j])?.[1];
+          if (!entered.has(who) || who.startsWith(slot + ': ')) continue;
+          const after = holder ? energyEnd(out, j, who) : j + 1;
+          out.splice(end, 0, ...out.splice(j, after - j));
+          end += after - j;
+          j = after - 1;
+        }
+      }
+    }
     // A hazard knockout finishes, including the silent end of the
     // entrant's ability, before the held-back effects of the others.
     const fallen = /^\|faint\|(.+)$/.exec(out[end])?.[1];
@@ -1893,9 +1923,13 @@ function thrown(lines) {
     if (eats && prior?.startsWith(`|-enditem|${eater}|`) &&
         prior.endsWith('|[eat]') && lines[i + 1] === prior.replace('|[eat]', '|[weaken]')) {
       let j = i - 2;
-      while (/^\|-(?:supereffective|resisted|crit)\|/.test(lines[j])) j--;
-      const [, kind, source, , target] = lines[j]?.split('|') || [];
-      if (kind === 'move' && source !== eater && target === eater) return `${line}|[of] ${source}`;
+      while (/^\|-(?:supereffective|resisted|crit|immune|miss)\|/.test(lines[j])) j--;
+      // A spread move names just one of the slots it hit.
+      const [, kind, source, , target, ...tags] = lines[j]?.split('|') || [];
+      const spread = tags.find(tag => tag.startsWith('[spread] '))?.slice(9).split(',');
+      if (kind === 'move' && source !== eater && (target === eater || spread?.includes(eater.slice(0, 3)))) {
+        return `${line}|[of] ${source}`;
+      }
     }
     const berry = item || eats && prior?.split('|')[2] === eater &&
       /\|\[from\] item: ([^|]* Berry)(?:\||$)/.exec(prior)?.[1];

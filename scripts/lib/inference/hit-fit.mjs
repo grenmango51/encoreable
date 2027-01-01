@@ -460,14 +460,31 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const ahead = opened < 0 || told < 0 ? 0 : told - shownBy(0, opened);
     const indexOf = (turn, i) => shownBy(turn, i) + (turn ? 0 : ahead);
     // Where each printed HP is in the log shown, beside the exact one.
+    const skipped = new Set();
+    let offset = 0;
     for (let i = 0, turn = 0; i < log.length; i++) {
       const next = /^\|turn\|(\d+)/.exec(log[i]);
-      if (next) starts.set(turn = Number(next[1]), i + 1);
+      if (next) {
+        starts.set(turn = Number(next[1]), i + 1);
+        offset = 0;
+      }
       if (turn > lastTurn) break;
       if (!log[i].startsWith('|split|')) continue;
       const p = log[i + 1].split('|');
       if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
-      let index = indexOf(turn, i);
+      let index = indexOf(turn, i) + offset;
+      // Changing equipment can fill a bar early. Later heals then
+      // disappear from the trial, shifting the damage after them.
+      const recorded = turns[turn];
+      if (turn < lastTurn && p[1] === '-damage' && recorded?.[index]?.startsWith('|-heal|')) {
+        let j = index;
+        while (recorded[j]?.startsWith('|-heal|')) j++;
+        if (recorded[j]?.startsWith('|-damage|' + p[2] + '|') && tagsOf(recorded[j]).from === tagsOf(log[i + 1]).from) {
+          for (const l of recorded.slice(index, j)) skipped.add(l.split('|')[2]);
+          offset += j - index;
+          index = j;
+        }
+      }
       // If only the trial held at 1 HP, the ordinary hit in the
       // recording starts where the survival announcements began.
       const count = heldBefore(log, i);
@@ -480,7 +497,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (turn === lastTurn && index > lastIndex && !(index === lastIndex + 1 && p[1] === '-sethp' && lines.at(-1)?.kind === '-sethp' && lines.at(-1).index === lastIndex)) break;
       const line = heldHit(turns[turn] || [], index) || turns[turn]?.[index] || '', shown = line.split('|');
       const [now, max] = tokenOf(log[i + 1]).split('/').map(Number);
-      lines.push({ at: i + 1, turn, index, held, kind: p[1], who: `${identSide(p[2])} ${identName(p[2])}`, now, max: max || 0,
+      lines.push({ at: i + 1, turn, index, held, gap: skipped.delete(p[2]), kind: p[1], who: `${identSide(p[2])} ${identName(p[2])}`, now, max: max || 0,
         line: shown[1] === p[1] && identSide(shown[2]) === identSide(p[2]) && identName(shown[2]) === identName(p[2]) ? line : '' });
     }
     // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
@@ -536,7 +553,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A heal cut short in the trial can still be a regular step
       // in the log. Fit the amount offered before Showdown capped it.
       const clipped = line.now === max && heal && line.kind === '-heal' && shown?.[1] < 1;
-      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped ||
+      const apart = !last || line.gap || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped ||
         line.kind === '-sethp' || line.healed?.by || line.healed?.sum || shares;
       // A recorded full heal starts a new interval. If the trial fell
       // short, keep its uncapped step for fitting a new maximum without
@@ -579,16 +596,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       }
       // No line shows a hit on a Substitute, so the one before it is another's.
       const dealt = shares && !broken && previousHit;
-      // When both faint only the target may have fainted in the
-      // replay. Keep the link, but the clipped loss says nothing about rounding.
-      if (dealt?.turn === line.turn && (!dealt.now || dealt.held) && last && (line.now || shown?.[0]) && !cutAt) {
-        dealt.spent = line;
-        line.left = dealt;
-      } else if (dealt?.turn === line.turn && last && !cutAt && (line.now || shown?.[0] && lethal.has(line.at - 1))) {
-        // Only the trial fainted. The simulator still supplied the
-        // full loss before clipping it to the HP left by earlier rolls.
-        if (!line.now) line.by = -lethal.get(line.at - 1);
-        line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.by) / dealt.hit.amount, sign: Math.sign(line.by) };
+      if (dealt?.turn === line.turn && last && !cutAt && (line.now || shown?.[0])) {
+        // Only the trial user fainted. Keep the amount Showdown
+        // offered before clipping, even if the target fainted too.
+        const loss = !line.now && lethal.get(line.at - 1);
+        if (loss) line.by = -loss;
+        if (!dealt.now || dealt.held) {
+          dealt.spent = line;
+          line.left = dealt;
+        } else if (line.now || loss) {
+          line.shared = { dealt, hit: dealt.hit, part: Math.abs(line.by) / dealt.hit.amount, sign: Math.sign(line.by) };
+        }
       }
       // What Leech Seed takes from one Pokemon is a share of that one's maximum, and
       // the other gains as much. Such a line says how many times the one is the other,
@@ -796,7 +814,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const before = left.hit?.hp ?? fallen.now, given = left.hit?.max ?? fallen.max;
       if (!(before > left.now) || !given) continue;
       const gained = line.by > 0, between = changeRange(gained);
-      const [from, to] = between(was, is), full = gained && FULL.test(tokenOf(line.line)), { raised } = line.healed || {};
+      const [from, to] = between(was, is), full = gained ? FULL.test(tokenOf(line.line)) : is[1] === 0, { raised } = line.healed || {};
       const [part, of] = left.hit ? partOf(line, left.hit, gained) || [] : [1, 1];
       // Few whole numbers of HP left give a share that prints every line, and under many maxima none does.
       const sharesOf = part && (hp => cutsOf(line, gained ? 1 : -1).map((cut) => {
@@ -823,7 +841,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         top: had[1] * given * Math.abs(line.by) / (before - left.now), low: had[0] / had[1],
         takes: [from - 1 / line.max, full ? Infinity : to + 1 / line.max],
         ...(part && { exact: { amounts, room: whole => {
-          const [before, after] = [wholes(last, whole), wholes(line, whole)], room = before && after && between(before, after);
+          // Recoil that finishes its user can take more than it had left.
+          const before = wholes(last, whole);
+          if (!gained && full) return before && [before[0], Infinity];
+          const after = wholes(line, whole), room = before && after && between(before, after);
           return room && [room[0], full ? Infinity : room[1]];
         } } }) });
     }
@@ -1353,35 +1374,38 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   // A shared HP change ties the rolls that led to it on both sides.
   const shows = (hp, max, room) => !room || hp / max >= room[0] - 1e-9 && hp / max <= room[1] + 1e-9;
   const groups = new Map(), paired = new Map();
+  // Contact damage can come between a hit and its drain or recoil.
+  // Check that display at the proposed maximum before applying the share.
+  const contact = (line, turn) => under && line?.turn === turn && line.step &&
+    line.kind === '-damage' && !line.hit && !line.shared;
+  const pairShare = (line, other, cost, changes) => {
+    const whole = cost && under.max(cost);
+    const losses = cost ? [cost.stay.steps[cost.step - 1](whole)].flat() : [0];
+    paired.set(line, { other, cost, amounts: (a, b) => {
+      const [left, by] = changes(a, b);
+      return losses.filter(n => !cost || shows(b + n, whole, cost.shown))
+        .flatMap(n => by.map(x => [left, b + n + x]));
+    } });
+  };
   for (const [i, line] of lines.entries()) {
     const { who, meets, left, ofRest } = line;
     if (!groups.has(who)) groups.set(who, [who]);
     // The last hit used what was left. Its share and the HP it
     // changes can both vary while the earlier displays stay put.
-    const previous = line.equal || lines[i - 1];
+    const cost = ofRest && left === lines[i - 2] && line.last === lines[i - 1] && contact(line.last, line.turn) && line.last;
+    const previous = line.equal || (cost ? left : lines[i - 1]);
     if (line.equal) {
       // A recovery can read the amount lost when the two HP values
       // met. Use the same two integers for the hit and its share.
-      // The target may use an item before the user recovers.
       const gain = lines.find(x => x.shared?.dealt === line && (x.last === previous ||
-        under && x.last?.last === previous && x.last.turn === line.turn && x.last.step &&
-        x.last.kind === '-damage' && !x.last.hit && !x.last.shared));
+        x.last?.last === previous && contact(x.last, line.turn)));
       if (gain?.part) {
-        // Contact can cost HP before recovery. The target still
-        // copied the user's earlier HP. Check both displays.
-        const cost = gain.last !== previous && gain.last;
-        const whole = cost && under.max(cost);
-        const losses = cost ? [cost.stay.steps[cost.step - 1](whole)].flat() : [0];
-        paired.set(line, { other: gain, cost, amounts: (a, b) => {
-          if (a <= b) return [];
-          const gains = [gain.part(a - b)].flat();
-          return losses.filter(by => !cost || shows(b + by, whole, cost.shown))
-            .flatMap(by => gains.map(x => [b, b + by + x]));
-        } });
+        pairShare(line, gain, gain.last !== previous && gain.last, (a, b) =>
+          [b, a > b ? [gain.part(a - b)].flat() : []]);
       } else paired.set(line, { other: previous, amounts: (a, b) => [[b, b]] });
     } else if (ofRest && left === previous && left.who !== who) {
-      paired.set(left, { other: line, amounts: (a, b) => a === left.last.now ? [[left.now, b + line.by]] :
-        ofRest.sharesOf(a).map(x => [left.now, b + Math.sign(line.by) * x]) });
+      pairShare(left, line, cost, a =>
+        [left.now, a === left.last.now ? [line.by] : ofRest.sharesOf(a).map(x => Math.sign(line.by) * x)]);
     } else if (meets && !meets.first && meets.other === previous) {
       paired.set(previous, { other: line, amounts: (a, b) => [meets.both(a, b) || []] });
     } else continue;
@@ -1432,7 +1456,7 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
         if (pair.cost) met.add(pair.cost);
         const whole = maxOf(pair.other);
         for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
-          const left = Math.min(two, whole);
+          const left = Math.max(0, Math.min(two, whole));
           if (one != null && shows(left, whole, roomOf(pair.other))) add(Math.min(one, max), changes, state, die, face, [[other, left]]);
         }
       });
@@ -2808,4 +2832,18 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
       ...(least ? { ivs: Object.fromEntries(STAT_IDS.map(s => [s, ivAt({ set, legal }, s, evs[s])])) } : set.ivs && { ivs: set.ivs }) } })),
   // The fewest that any seed leaves, and whether this one was done almost as it began.
   { unpaced, unfit, fewest: unfit && steps ? bottom : 0, still: at < 128 });
+}
+
+// A maximum that prints the same lines alone can break a transfer.
+// Keep the whole group fixed while refitting each earlier attacker's
+// item. Every proposal still needs its rolls checked in a full replay.
+export function* fitSharedHits(model, hits, sets, settings, group, gear) {
+  const maxima = new Map(group);
+  for (const [by, items] of gear) {
+    if (!hits.some(h => h.source === by && h.target !== by && maxima.has(h.target))) continue;
+    for (const item of items) {
+      const patches = fitHits(model, hits, sets, { ...settings, maxima, gear: new Map([[by, [item]]]) });
+      if (!patches.unfit) yield patches;
+    }
+  }
 }
