@@ -1337,10 +1337,10 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
   // And the hits of a Beat Up, each as strong as the one it goes by.
   const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
   if (hits) {
-    const { strengths, defence, screen } = hits;
+    const { strengths, scale, screen } = hits;
     const off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence, screen)];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
   }
@@ -1377,28 +1377,28 @@ function choiceFor(side, plan, state, notes) {
     const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
       const { battle } = side, attack = battle.dex.moves.get('Beat Up'), { basePowerCallback } = attack;
       const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
-      // A change of Defence between hits can make a weaker party
-      // member look stronger. Compare them on one scale for ordering.
+      // The simulator can read a different Attack or Defence on a
+      // critical hit. Compare the party members on one scale for ordering.
       const values = new Map();
-      const defence = (who, stage, critical) => {
+      const scale = (who, stat, stage, critical) => {
         if (!stage) return 1;
-        const key = `${who}|${stage}|${critical}`;
+        const key = `${who}|${stat}|${stage}|${critical}`;
         if (!values.has(key)) {
           const mon = battle.getSide(identSide(who)).pokemon.find(p => p.name === identName(who));
           values.set(key, mon ? askedDry(battle, () => {
-            if (!critical) return mon.calculateStat('def', stage);
-            // Ask which boost the simulator actually reads on a
-            // critical hit. Keep the preview Pokemon unchanged.
-            const source = side.pokemon[0], target = Object.create(mon);
-            target.boosts = { ...mon.boosts, def: stage };
+            if (!critical) return mon.calculateStat(stat, stage);
+            const asked = Object.create(mon);
+            asked.boosts = { ...mon.boosts, [stat]: stage };
+            const source = stat === 'atk' ? asked : side.pokemon[0];
+            const target = stat === 'def' ? asked : Object.create(side.foe.pokemon[0]);
             let value;
-            target.calculateStat = (...args) => (value = mon.calculateStat(...args));
+            asked.calculateStat = (...args) => (value = mon.calculateStat(...args));
             const move = battle.dex.getActiveMove(attack.id);
             move.willCrit = true;
             move.allies = [source];
             battle.actions.getDamage(source, target, move);
-            return value ?? mon.calculateStat('def', stage);
-          }) / mon.storedStats.def : 1);
+            return value ?? mon.calculateStat(stat, stage);
+          }) / mon.storedStats[stat] : 1);
         }
         return values.get(key);
       };
@@ -1422,7 +1422,7 @@ function choiceFor(side, plan, state, notes) {
         scales.set(name, scale(true) / scale(false));
         return scales.get(name);
       };
-      return { strengths, defence, screen };
+      return { strengths, scale, screen };
     });
     const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
     if (state.sizes[sideId] < bench.length) {
