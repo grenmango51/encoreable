@@ -27,6 +27,7 @@ import { expandedFormat } from './formats.mjs';
 import { abilitiesByStatus, broughtForward, completeRoster, eventIVsWhenPlayed, guessTeam, poweredBase, replayMovePool, teamInLogOrder, trainingFor, zMoveOptions } from './replay-teams.mjs';
 import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.mjs';
 import { blockedCopy, delayedEnergy, delayedTarget, inTodaysLines } from './older-logs.mjs';
+import { CLAUSE_FIRST, clauseFirst } from './historical-printing.mjs';
 import { BLOCKED_ITEM, EXIT_NAME, revealedLeaving, BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, DISGUISED_HINT, disguisedHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { LAST_DELAY, lastDelay } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
@@ -279,6 +280,7 @@ export function formatWhenPlayed(formatid, lines, id = '', uploadtime) {
       !rules.has('illusionlevelmod') && lines.some(line => line.startsWith('|poke|') &&
         Object.values(dex.species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Illusion')) ? ['illusionlevelmod'] : []),
     ...clausesThen(dex, rules, lines),
+    ...(clauseFirst(lines, date) ? [toID(CLAUSE_FIRST)] : []),
     ...(flash ? [toID(SILENT_FLASH)] : []),
     ...(roundedDown(dex, lines, server, uploadtime) ? [toID(ROUNDED_DOWN)] : []),
     ...(revealedLeaving(lines, date) ? [toID(EXIT_NAME)] : []),
