@@ -3796,7 +3796,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!slot || slot.pinned || line[1] !== 'move') return false;
       const { dex } = validator, set = base.sets[slot.s][slot.i];
       const shown = dex.moves.get(line[3]), optional = set.boxes?.standIns;
-      if (!shown.exists || !optional?.some(m => dex.moves.get(m).id === shown.id)) return false;
+      if (!shown.exists || !optional?.length) return false;
+      // The simulator may choose a revealed move for someone that
+      // never acted here. An ability can raise every guessed move
+      // of one category while leaving another at the same base priority.
+      if (!optional.some(m => dex.moves.get(m).id === shown.id)) {
+        return unsaid(difference(base).turn, line[2]) && placeOf(shown, set) > shown.priority &&
+          tryPriority(base, slot, true, line);
+      }
       const required = set.moves.filter(m => !optional.includes(m));
       const pool = replayMovePool(dex, formatid, dex.species.get(set.species).id);
       const later = [...pool].map(m => dex.moves.get(m))
