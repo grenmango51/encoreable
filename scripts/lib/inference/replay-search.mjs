@@ -3523,6 +3523,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // ability of the departing Pokemon at the very same line.
       if (trial && want[1] === 'switch' && got[1] === 'switch' && level(trial.score, best.score)) trial = await sparedByAbility(trial);
       else if (patch.item !== undefined && !patch.ability && !other) trial = await sparedByAbility(trial, base);
+      // A possible donor can lose the item on an earlier hit if the
+      // earlier attacker was guessed empty. Keep the donor and try
+      // occupying the slot where that same item now shows up.
+      if (patch.item && trial && trial.score[0] < diff.turn && validator.dex.items.get(patch.item).onHit &&
+          tagsOf(String(diff.expected)).from === 'item: ' + patch.item) {
+        const { actual } = difference(trial);
+        if (actual?.startsWith('|-damage|') && tagsOf(actual).from === 'item: ' + patch.item &&
+            await occupy(trial, shownBy(actual.split('|')[2]), true)) return true;
+      }
       // A replacement item can put an earlier HP line back at a
       // mismatch we already solved by redrawing. Give the changed
       // team the same opportunity before changing its investments.
