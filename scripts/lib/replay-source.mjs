@@ -29,7 +29,7 @@ import { formatGuesses, formesShownAs, shownAbilities } from './inference/usage.
 import { blockedCopy, delayedEnergy, delayedTarget, inTodaysLines } from './older-logs.mjs';
 import { BLOCKED_ITEM, EXIT_NAME, revealedLeaving, BENCHED_NAME, keptName, SILENT_DELAY, delayWasSilent, SILENT_CHARGE, chargeWasSilent, DELAYED_ENERGY, EARLY_HINT, earlierHint, ONE_MORE, ROUNDED_DOWN, SECOND_IMMUNITY, secondImmunity, SHARE_FIRST, SILENT_FLASH, flashWasSilent, SILENT_GUARD, guardWasSilent } from './historical-printing.mjs';
 import { outOfOrder } from './shown-order.mjs';
-import { announcedMove, curedInOrder, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
+import { announcedMove, curedInOrder, hpNumbers, illusionStays, permutations, unmaskIllusion, unsettledStays } from './protocol.mjs';
 
 const require = createRequire(import.meta.url);
 const { Battle, Dex, Teams, TeamValidator, toID } = require('pokemon-showdown');
@@ -1405,7 +1405,7 @@ function beatUpOrder(formatid, dex, mons, size, lines, side) {
     const entry = kind === 'switch' || kind === 'drag';
     if (entry) shown.set(who, parseDetails(what));
     if (entry || kind === '-damage' || kind === '-heal') {
-      const [now, max = left.get(who)?.max] = token.split(' ')[0].split('/').map(Number);
+      const [now, max = left.get(who)?.max] = hpNumbers(token);
       if (use && kind === '-damage' && !own && !line.includes('|[from]')) {
         const { species, level } = shown.get(who), kept = [...screens], key = JSON.stringify([species, level, max, !!use.crit, kept]);
         if (!rolled.has(key)) rolled.set(key, beatUpRolls(formatid, dex, { species, level, max: max === 100 ? 0 : max }, !!use.crit, kept));
