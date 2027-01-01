@@ -8390,6 +8390,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // before a later residual. The recipient may be on the bench.
       const residual = want[1] === '-damage' && named && source.from !== tagsOf(String(diff.actual)).from &&
         !!validator.dex.items.get(named).onHit;
+      if (residual) {
+        // The item may have passed on a hit before either participant
+        // switched. Try its possible donors even on the bench. An
+        // ability that spared the donor earlier can change the hit.
+        const holder = shownBy(want[2]);
+        for (const by of slots) {
+          const set = best.sets[by.s][by.i];
+          if (by === holder || by.pinned || !set.boxes?.assumedItems?.includes(named) || !by.items.includes(named)) continue;
+          if (await tryChange(by, { item: named })) break experiments;
+          for (const ability of by.abilities) {
+            if (ability === set.ability || !validator.dex.abilities.get(ability).onDamage || done()) continue;
+            const again = withEquipment(best, [by], { item: named, ability });
+            if (await refitChanged(again, { near: true })) break experiments;
+          }
+        }
+      }
       const recipients = missing || residual ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
       for (const slot of recipients) if (await occupy(best, slot, keep || residual)) break experiments;
       // A one-turn priority roll can reverse both moves and residuals.
