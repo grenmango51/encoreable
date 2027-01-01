@@ -559,14 +559,16 @@ export async function searchReadings(options, propose = null, { priorityPools = 
       propose && (trial => propose(trial, forced)), { priorityPools, pause: true });
     if (!trial) return;
     readings.push({ forced, trial, doubts, from, over: from && String(reach(from)) });
-    // The same disguised move can fit two users but the damage only
-    // one. Drop a guessed copy so playback can try the other actor.
+    // Two users can share a move but only one fits its damage. Even
+    // the apparent user may be a guess if its ability spoke only in
+    // the trial. Drop one guessed copy so playback can try another actor.
     if (!multiple || base !== sets || forced.length || priorityPools || pin || trial.built.report.complete || Date.now() >= deadline) return;
-    const { turn, index, expected } = trial.built.report.diffs[0];
-    if (!turn || !expected?.startsWith('|-damage|')) return;
+    const { turn, index, expected, actual } = trial.built.report.diffs[0];
+    const announced = tagsOf(String(actual)).from?.startsWith('ability: ') && actual.split('|')[2];
+    if (!turn || !expected?.startsWith('|-damage|') && !announced) return;
     const attack = log => splitTurns(battleLines(log))[turn]?.slice(0, index).findLast(l => l.startsWith('|move|'))?.split('|');
     const [, , who, move] = attack(unmasked) || [];
-    if (!who || who === attack(lines)?.[2]) return;
+    if (!who || (who === attack(lines)?.[2] && who !== announced)) return;
     const s = Number(who[1]) - 1, team = sets[s];
     const user = team.find(m => (m.name || m.species) === identName(who));
     if (known[s] || !user?.boxes?.assumedMoves?.includes(move) || user.moves.length < 2 ||
