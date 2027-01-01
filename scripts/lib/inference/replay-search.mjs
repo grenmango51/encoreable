@@ -5533,6 +5533,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A common item may announce itself or be spent before the hit.
       return fitItem(slot, plainItem(set), base);
     };
+    // A restored item can be taken on an earlier hit. Keep it on
+    // the donor by filling the recipient's guessed empty slot.
+    const keepOnHolder = (trial, by) => {
+      const { expected, actual } = difference(trial);
+      return actual?.startsWith('|-item|') && !expected?.startsWith('|-item|') &&
+        shownBy(tagsOf(actual).of) === by && occupy(trial, shownBy(actual.split('|')[2]));
+    };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
     // what its item or its ability spares it. Without the one it had, the hits before it
     // can need other stats. It can then uncover the same on the next one that move hit, or
@@ -5612,11 +5619,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         spared.push({ by, patch, trial });
       }
       for (const { by, patch, trial } of spared) {
-        // A protective item can be taken on an earlier hit. Keep it
-        // on the donor by filling the recipient's guessed empty slot.
-        const { expected, actual } = difference(trial);
-        if (patch.item && actual?.startsWith('|-item|') && !expected?.startsWith('|-item|') &&
-            shownBy(tagsOf(actual).of) === by && await occupy(trial, shownBy(actual.split('|')[2]))) return true;
+        if (patch.item && await keepOnHolder(trial, by)) return true;
         // The item that fitted an earlier order may be the one we
         // just replaced. Refit that order with the protection in place.
         let solved = trial;
@@ -8539,6 +8542,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (better(trial.score, next.score)) next = trial;
             if (further()) break experiments;
             if (!Number.isFinite(trial.score[2])) {
+              if (await keepOnHolder(trial, by)) break experiments;
               // The displaced item may have set an earlier order.
               const paced = await placed({ trial, moved: [`${by.side}:${by.i}:item`] });
               if (paced && !further()) await solveHits(paced.trial);
