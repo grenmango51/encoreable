@@ -5908,11 +5908,27 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (direct && diff.turn > 1) {
         const line = turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'));
         const user = line && shownBy(line.split('|')[2]), target = shownBy(want[2]);
-        // Ignoring the attacker's boosts can expose an earlier
-        // hazard. Refit with items checked on the way in.
         if (line && target && !target.pinned) {
           const set = best.sets[target.s][target.i];
           for (const ability of target.abilities) {
+            // An ability that normally disables the item may itself
+            // have been suppressed for only some of the hits. Ask
+            // about the item with that ability in place throughout.
+            if (target.items.length && !target.working.includes(ability)) {
+              const own = partOf(await hitsOf(best, diff), target).filter(hit => hit.target === target);
+              if (own.length > 1) {
+                const gear = new Map();
+                await offerItems(gear, best, target, own, ability);
+                const through = turns[diff.turn][diff.index + 1]?.startsWith('|-damage|') && diff.index + 1;
+                for (const { patch, by } of gear.get(target) || []) {
+                  if (![...by.values()].includes(1)) continue;
+                  const again = withEquipment(best, [target], { ...patch, ability });
+                  if (await refitChanged(again, { near: true, through }) || done()) return true;
+                }
+              }
+            }
+            // Ignoring the attacker's boosts can expose an earlier
+            // hazard. Refit with items checked on the way in.
             if (ability === set.ability || !validator.dex.abilities.get(ability).onAnyModifyBoost) continue;
             const boost = `|-boost|${line.split('|')[2]}|`;
             if (!turns.slice(0, diff.turn + 1).some(t => t.some(l => l.startsWith(boost)))) continue;
@@ -7393,11 +7409,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!hitQuestions.has(start)) hitQuestions.set(start, await itemQuestions(start, difference(start).turn));
       return hitQuestions.get(start).get(`${slot.side}:${slot.i}`);
     };
-    const offerItems = async (gear, start, slot, own) => {
+    const offerItems = async (gear, start, slot, own, ability) => {
       const asked = await questionsOf(start, slot);
       // One that does nothing can be what a hit asks for as well.
-      const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(start.sets[slot.s][slot.i].item));
-      offer(gear, slot, 'item', items, own, await itemTimes(start, slot, items, Math.max(...own.map(hit => hit.turn))));
+      const base = ability ? withEquipment(start, [slot], { ability, item: '' }) : start;
+      const held = ability ? '' : start.sets[slot.s][slot.i].item;
+      const items = [...new Set([...askedItems(slot, asked), ...slot.items])].filter(item => toID(item) !== toID(held));
+      offer(gear, slot, 'item', items, own, await itemTimes(base, slot, items, Math.max(...own.map(hit => hit.turn))));
     };
     // Spreads for all the hits so far at once. A line the answer still gets wrong
     // bounds the hit behind it for the next one.
