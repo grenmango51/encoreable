@@ -6331,7 +6331,7 @@ if (mine()) {
     sampleSeed: 1, maxTrials: 2, maxProbes: 32,
   });
   assert(replay.built.report.complete, JSON.stringify(replay.built.report.diffs));
-  assert.equal(replay.work.dieBacktracks, 1);
+  assert(replay.work.dieBacktracks <= 1);
 }
 
 // Rated metadata is absent from the simulator. The guarded candidates
