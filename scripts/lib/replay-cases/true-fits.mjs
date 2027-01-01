@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { fitHits, readHits } from '../inference/hit-fit.mjs';
-import { hypotheses, learnShares, unshownBy } from '../inference/replay-search.mjs';
-import { playedAgain } from '../inference/what-if.mjs';
 
-const { Battle, Dex, Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
 // Held to its own log a battle prints that log, and its own spreads put every hit and every order right. Each of these
@@ -42,27 +39,13 @@ const BATTLES = [
     teams: [[{ species: 'Slowbro-Galar', ability: 'Regenerator', moves: ['Shell Side Arm'] }], [{ species: 'Mew', ability: 'Synchronize', moves: ['Agility'] }]] },
 ];
 
-export default async ({ played, bench }) => {
+export default async ({ played, bench, heldTo, refused }) => {
   for (const { why, formatid, teams: shown, full, choices, channel = 0, seeds = ['1,2,3,4'] } of BATTLES) for (const seed of seeds) {
     const teams = shown.map(team => (full ? [...team, ...bench] : team)), all = teams.map(team => `team ${team.map((_, i) => i + 1).join('')}`);
     const game = played(formatid, teams, Dex.formats.getRuleTable(Dex.formats.get(formatid)).has('teampreview') ? all : [], choices, channel, seed);
-    const { inputLog, observed } = game, packed = game.sets.map(team => Teams.pack(team));
-    const sets = game.sets.map(team => team.map(set => ({ ...set, level: set.level || 100 })));
-    const { slots, training, turns, visible } = hypotheses({ formatid, known: [false, false], sets, observed });
-    const { log, pins } = await playedAgain({ built: { inputLog, pins: { subs: {} } } }, packed, visible, channel, true);
-    const lines = extractChannelMessages(log.join('\n'), [-1])[-1], shares = new Map();
-    // Where the hold put two as fast as one another in order, its dice go with the commands.
-    const ties = Object.entries(pins.subs).map(([at, face]) => `${at}=${face}`), dice = ties.length ? inputLog.toSpliced(1, 0, `>rng at ${ties.join(' ')}`) : inputLog;
-    learnShares(shares, lines, Dex.forFormat(formatid));
-    const read = await readHits({ sets, built: { inputLog: dice, pins, log: lines, held: true } }, slots, turns, channel, { turn: turns.length - 1, index: turns.at(-1).length }, {}, visible);
-    const still = text => text.filter(line => !line.startsWith('|t:|'));
-    assert.deepEqual(still(extractChannelMessages(read.log.join('\n'), [-1])[-1]), still(lines), why);
-    const model = new Battle({ formatid });
-    try {
-      const fit = fitHits(model, read.hits, sets, { training, near: true, steps: 0, fixed: () => true, ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits,
-        unshown: slot => unshownBy(formatid, sets[slot.s][slot.i], shares, slot, turns) });
-      assert.equal(fit.unfit + fit.unpaced + fit.length, 0, `${why}: ${JSON.stringify(fit.wrong.map(({ order, turn, index, whole }) => order || whole?.name || turns[turn][index]))}`);
-      assert(read.hits.length + read.paces.length, why);
-    } finally { model.destroy(); }
+    const read = await heldTo(game, game.sets), still = text => text.filter(line => !line.startsWith('|t:|'));
+    assert.deepEqual(still(extractChannelMessages(read.log.join('\n'), [-1])[-1]), still(read.held), why);
+    assert.deepEqual(refused(read, game.sets), [], why);
+    assert(read.hits.length + read.paces.length, why);
   }
 };

@@ -11,7 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { fitHits, readHits } from './inference/hit-fit.mjs';
 import { hypotheses, searchReplay } from './inference/replay-search.mjs';
+import { playedAgain } from './inference/what-if.mjs';
 import { inTodaysLines } from './older-logs.mjs';
 import { reconstruct } from './reconstruct.mjs';
 import { setsFromLog } from './replay-source.mjs';
@@ -45,8 +47,31 @@ export const parting = async options => {
   return report.diffs[0];
 };
 
+// What the solver reads off a battle that was played with these sets and held to what the replay shows.
+export const heldTo = async ({ formatid, inputLog, observed, channel }, sets) => {
+  sets = sets.map(team => team.map(set => ({ ...set, level: set.level || 100 })));
+  const { slots, training, turns, visible } = hypotheses({ formatid, known: [false, false], sets, observed }), packed = sets.map(team => Teams.pack(team));
+  const { log, pins } = await playedAgain({ built: { inputLog, pins: { subs: {} } } }, packed, visible, channel, true);
+  // Where the hold put two as fast as one another in order, its dice go with the commands.
+  const subs = Object.entries(pins.subs).map(([at, face]) => `${at}=${face}`), lines = extractChannelMessages(log.join('\n'), [-1])[-1];
+  const input = inputLog.flatMap(command => {
+    const [, start, side, json] = /^(>player p([12]) )(.*)$/.exec(command) || [];
+    return start ? start + JSON.stringify({ ...JSON.parse(json), team: packed[side - 1] }) : command.startsWith('>start') && subs.length ? [command, `>rng at ${subs.join(' ')}`] : command;
+  });
+  const read = await readHits({ sets, built: { inputLog: input, pins, log: lines, held: true } }, slots, turns, channel, { turn: turns.length - 1, index: turns.at(-1).length }, {}, visible);
+  return { ...read, formatid, training, turns, held: lines };
+};
+// The lines and orders that cannot have come from these sets, by such a reading.
+export const refused = ({ formatid, training, turns, hits, ranks, paces, chains, splits }, sets) => {
+  const model = new Battle({ formatid });
+  try {
+    const { wrong } = fitHits(model, hits, sets.map(team => team.map(set => ({ ...set, level: set.level || 100 }))), { training, near: true, steps: 0, fixed: () => true, ranks, paces, chains, splits });
+    return wrong.map(({ order, turn, index, whole }) => order || whole?.name || turns[turn][index]);
+  } finally { model.destroy(); }
+};
+
 const others = ['Venusaur Overgrow', 'Charizard Blaze', 'Pidgeot Keen Eye', 'Arbok Intimidate'].map(both => both.split(/ (.*)/));
-const helpers = { played, readOff, parting, searchReplay,
+const helpers = { played, readOff, parting, searchReplay, heldTo, refused,
   // Teammates that stay in the back, for the formats that want a full team.
   spare: { species: 'Pinsir', ability: 'Hyper Cutter', evs: { hp: 32 }, moves: ['Protect'] },
   bench: others.map(([species, ability]) => ({ species, ability, evs: { hp: 32 }, moves: ['Protect'] })) };

@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readHits } from '../inference/hit-fit.mjs';
-import { hypotheses } from '../inference/replay-search.mjs';
-import { playedAgain } from '../inference/what-if.mjs';
 import { battleLines } from '../protocol.mjs';
 
-const { Dex, Teams } = createRequire(import.meta.url)('pokemon-showdown');
+const { Dex } = createRequire(import.meta.url)('pokemon-showdown');
 const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showdown/dist/sim/battle.js');
 
 // A trial with other spreads, held to a battle, has to say what each hit and each share of a maximum comes to under the
-// battle's own. In each of these one of them (`line`) goes by something that the reading once carried over wrongly.
+// battle's own. In each of these one of them goes by something that the reading once carried over wrongly: the lines
+// with this in them (`line`) are compared one by one, and the battle's own spreads have to explain it all.
 const BATTLES = [
   { why: 'The cost of Struggle is cut to the nearest whole number before it is asked for', formatid: 'gen9ou', line: '[from] recoil', choices: [['move struggle', 'move 1']], other: [{ hp: 12 }, {}],
     teams: [[{ species: 'Blissey', ability: 'Natural Cure', item: 'Assault Vest', evs: { hp: 4 }, moves: ['Protect'] }], [{ species: 'Skarmory', ability: 'Sturdy', moves: ['Iron Defense'] }]] },
@@ -44,28 +42,29 @@ const BATTLES = [
   { why: 'One that fainted beside another as fast is out of the way however that tie was drawn', formatid: 'gen9doublesou', free: true, seed: '3,2,3,4', line: '|-damage|p1b', choices: [['move 1 1, move 1 1', 'move 1 2, move 1 1'], ['switch 3, pass', ''], ['move 1 1, move 1 1', 'move 1 2, move 1 2'], ['move 1 1, move 1 1', 'move 1 2, move 1 2']], other: [{}, { spe: 0 }],
     teams: [[{ species: 'Volcarona', ability: 'Flame Body', evs: { def: 4 }, moves: ['Bug Buzz'] }, { species: 'Mew', ability: 'Synchronize', evs: { hp: 252 }, moves: ['Psychic'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Foul Play'] }],
       [{ species: 'Hydreigon', ability: 'Levitate', evs: { spe: 252 }, moves: ['Dragon Pulse'] }, { species: 'Garchomp', ability: 'Rough Skin', evs: { atk: 252, spe: 252 }, moves: ['Stone Edge'] }]] },
+  { why: 'A power that goes by both Speeds is another at other Speeds', formatid: 'gen9ou', choices: [['move 1', 'move 1']], other: [{ spe: 252 }, { spe: 0 }],
+    teams: [[{ species: 'Bronzong', ability: 'Levitate', moves: ['Gyro Ball'] }], [{ species: 'Blissey', ability: 'Natural Cure', evs: { spe: 252 }, moves: ['Calm Mind'] }]] },
+  { why: 'Chloroblast costs its user half of its own maximum, and no share of the hit', formatid: 'gen9ou', line: '[from] Recoil', choices: [['move 1', 'move 1']], other: [{ hp: 4, spa: 0 }, { spd: 0 }],
+    teams: [[{ species: 'Electrode-Hisui', ability: 'Static', evs: { hp: 252, spa: 252 }, moves: ['Chloroblast'] }], [{ species: 'Blissey', ability: 'Natural Cure', evs: { hp: 252, spd: 252 }, moves: ['Calm Mind'] }]] },
+  { why: 'A recoil goes by both hits of a Parental Bond', formatid: 'gen9championsou', full: true, seed: '1,2,3,2', choices: [['move 1 mega', 'move 1']], other: [{ atk: 0, hp: 0 }, { def: 32, hp: 0 }],
+    teams: [[{ species: 'Kangaskhan', ability: 'Scrappy', item: 'Kangaskhanite', evs: { hp: 32, atk: 32 }, moves: ['Double-Edge'] }], [{ species: 'Slowbro', ability: 'Own Tempo', evs: { hp: 32 }, moves: ['Calm Mind'] }]] },
+  { why: 'A move that takes all of any maximum tells none', formatid: 'gen9championsbssregmd', full: true, seed: '1,2,3,5', choices: [['move 1', 'move 1']], other: [{}, { hp: 0 }],
+    teams: [[{ species: 'Excadrill', ability: 'Sand Rush', evs: { atk: 32 }, moves: ['Horn Drill'] }], [{ species: 'Slowking', ability: 'Own Tempo', evs: { hp: 32 }, moves: ['Calm Mind'] }]] },
+  { why: 'A Substitute that only the replay keeps up pays for what the replay leaves of the hit', formatid: 'gen9ou', choices: [['move 1', 'move 2'], ['move 2', 'move 1'], ['move 2', 'move 1']], other: [{ hp: 0 }, { atk: 252 }],
+    teams: [[{ species: 'Snorlax', ability: 'Thick Fat', evs: { hp: 252 }, moves: ['Substitute', 'Amnesia'] }], [{ species: 'Araquanid', ability: 'Water Bubble', evs: { hp: 4 }, moves: ['Leech Life', 'Substitute'] }]] },
+  { why: 'The boost of the best stat that the last knockout would have brought names none', formatid: 'gen9nationaldex', choices: [['move 1', 'move 1']], other: [{ spd: 252, spa: 0 }, {}],
+    teams: [[{ species: 'Celesteela', ability: 'Beast Boost', evs: { spa: 252 }, moves: ['Giga Drain'] }], [{ species: 'Quagsire', ability: 'Unaware', evs: { hp: 4 }, moves: ['Amnesia'] }]] },
 ];
 
-export default async ({ played }) => {
-  for (const { why, formatid, teams, choices, line, other, against, free, seed = '1,2,3,4' } of BATTLES) {
-    const { inputLog, sets, observed } = played(formatid, teams, Dex.formats.getRuleTable(Dex.formats.get(formatid)).has('teampreview') ? teams.map(team => `team ${team.map((_, i) => i + 1).join('')}`) : [], choices, 0, seed);
-    const read = async teams => {
-      const packed = teams.map(team => Teams.pack(team)), sets = teams.map(team => team.map(set => ({ ...set, level: set.level || 100 })));
-      const { slots, turns, visible } = hypotheses({ formatid, known: [false, false], sets, observed });
-      const { log, pins } = await playedAgain({ built: { inputLog, pins: { subs: {} } } }, packed, visible, 0, true);
-      const subs = Object.entries(pins.subs).map(([at, face]) => `${at}=${face}`);
-      const input = inputLog.flatMap(command => {
-        const [, start, side, json] = /^(>player p([12]) )(.*)$/.exec(command) || [];
-        return start ? start + JSON.stringify({ ...JSON.parse(json), team: packed[side - 1] }) : command.startsWith('>start') && subs.length ? [command, `>rng at ${subs.join(' ')}`] : command;
-      });
-      const held = extractChannelMessages(log.join('\n'), [-1])[-1];
-      return { turns, ...await readHits({ sets, built: { inputLog: input, pins, log: held, held: true } }, slots, turns, 0, { turn: turns.length - 1, index: turns.at(-1).length }, {}, visible) };
-    };
-    const [own, trial] = [await read(sets), await read(sets.map((team, s) => team.map((set, i) => (i ? set : { ...set, evs: { ...set.evs, ...other[s] } }))))];
+export default async ({ played, spare, bench, heldTo, refused }) => {
+  for (const { why, formatid, teams: shown, full, choices, line, other, against, free, seed = '1,2,3,4' } of BATTLES) {
+    const teams = shown.map(team => (full ? [...team, spare, ...bench] : team));
+    const game = played(formatid, teams, Dex.formats.getRuleTable(Dex.formats.get(formatid)).has('teampreview') ? teams.map(team => `team ${team.map((_, i) => i + 1).join('')}`) : [], choices, 0, seed), { sets, observed } = game;
+    const own = await heldTo(game, sets), trial = await heldTo(game, sets.map((team, s) => team.map((set, i) => (i ? set : { ...set, evs: { ...set.evs, ...other[s] } }))));
     // The reading plays the trial once more, with the dice of the held one.
     assert.deepEqual(battleLines(extractChannelMessages(trial.log.join('\n'), [0])[0]), battleLines(observed), `${why}: played another way`);
     let asked = 0;
-    for (const [turn, lines] of own.turns.entries()) for (const [index, text] of lines.entries()) {
+    if (line) for (const [turn, lines] of own.turns.entries()) for (const [index, text] of lines.entries()) {
       if (!text.includes(line)) continue;
       const key = `${turn}|${index}`, [hit, guess] = [own, trial].map(({ hits }) => hits.find(x => x.key === key && x.exact?.amounts));
       const [item, its] = [own, trial].map(({ chains }) => chains.flatMap(({ max, items }) => items.map(x => ({ ...x, max }))).find(x => x.place === key));
@@ -81,6 +80,7 @@ export default async ({ played }) => {
       } else if (item.share) assert.deepEqual([its.share(item.max)].flat(), [item.share(item.max)].flat(), `${why}: ${text}`);
       asked++;
     }
-    assert(asked, why);
+    assert(asked || !line, why);
+    assert.deepEqual(refused(trial, sets), [], why);
   }
 };

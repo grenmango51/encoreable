@@ -6,15 +6,13 @@
  */
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
-import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
+import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
 import { effectMatchesLooked } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpreads } from './usage.mjs';
 import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
-import { healthDisplays } from './evs.mjs';
-import { printAsBefore } from '../historical-printing.mjs';
 
 import { heldSearch } from './held-search.mjs';
 import { sameDice } from './what-if.mjs';
@@ -259,220 +257,6 @@ export const workings = effect => Object.entries(effect).filter(([, fn]) => type
 function missedCover(diff) {
   const [held, fell] = [diff.expected, diff.actual].map(line => /^\|-(activate|end)\|([^|]+)\|(?:move: )?Substitute(?:\|\[damage\])?$/.exec(line));
   return held && fell && held[1] !== fell[1] && held[2] === fell[2] && held;
-}
-
-// A heal with no source of its own can take the previous loss.
-// A named recovery may follow unrelated damage on contact.
-function drained(before, heal) {
-  const [, kind, who] = String(before).split('|');
-  if (kind === '-damage' && heal.startsWith('|-heal|') && !tagsOf(heal).from && tagsOf(before).of === heal.split('|')[2]) return who;
-}
-// Whom, and what HP it was shown with before that took the last of it.
-function drainedBy(before, heal, tokens, shares) {
-  const donor = drained(before, heal);
-  if (!donor) return;
-  const who = `${identSide(donor)} ${identName(donor)}`;
-  if (/\|0 fnt/.test(before)) return { who, last: tokens.get(who) };
-  // When fitting one donor, keep the others' amounts where the
-  // simulator always lost the same HP. A knockout can give less.
-  const amount = shares.get(constant(`${shareName(before)} ${who}`));
-  return { who, other: amount && { amount } };
-}
-
-const hpToken = parts => String(parts[HP_FIELD[parts[1]]]).split(' ')[0];
-
-// An amount that follows from the maximum, named by its cause: one that names none
-// is that of its Pokemon's own move just before (Soft-Boiled, Substitute).
-function shareName(line, acted = [], dex, sides) {
-  const { from, wisher } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted;
-  // The simulator identifies fixed hits. Learn the amount from its log
-  // just as for a fixed heal, without trying to infer a fraction first.
-  if (!from && kind === '-damage' && mover && mover !== who && dex?.moves.get(move).damage) return `hit ${mover} ${move}`;
-  // Another one's Wish can go by that one's maximum.
-  if (wisher && wisher !== identName(who)) return;
-  if (!from && /^-(heal|damage)$/.test(kind) && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
-  if (!from || /^(Recoil|drain)$/.test(from)) return;
-  const starts = sides?.[identSide(who)]?.get(from);
-  return starts > 1 ? `${kind} ${from}, applied ${starts} times` : `${kind} ${from}`;
-}
-
-// Count how often each cause has affected a holder since entry or status.
-// Reapplying a side condition can change its fraction. Keep the samples
-// before and after each announcement separate, even on the same holder.
-function countCauses(dex) {
-  const counts = new Map(), sides = { p1: new Map(), p2: new Map() };
-  let acted;
-  return (p, line) => {
-    const [, kind, holder, effect] = p;
-    if (kind === 'move') acted = p;
-    if (kind === '-swapsideconditions') [sides.p1, sides.p2] = [sides.p2, sides.p1];
-    if ((kind === '-sidestart' || kind === '-sideend') && effect && sides[identSide(holder)]) {
-      const field = sides[identSide(holder)], key = effect.replace(/^move: /, '');
-      if (kind === '-sideend') field.delete(key);
-      else field.set(key, (field.get(key) || 0) + 1);
-    }
-    if (!line && kind !== '-status') return;
-    const side = identSide(holder), who = `${side} ${identName(holder)}`;
-    if (/^(?:switch|drag|-status)$/.test(kind)) counts.delete(who);
-    if (!line) return;
-    const name = shareName(line, acted, dex, sides);
-    if (!name) return [name, 0];
-    if (!counts.has(who)) counts.set(who, new Map());
-    const own = counts.get(who);
-    return [name, own.set(name, (own.get(name) || 0) + 1).get(name)];
-  };
-}
-const grown = key => `${key}, more every time`;
-const constant = key => `${key}, same amount`;
-
-// Such an amount is the same share of any maximum, cut to a whole number. Read
-// off a trial's log what each cause's share can be. Every other maximum a trial
-// plays narrows it; one that is no fixed share ends up with none left. It can still
-// be one for each Pokemon: Stealth Rock and Salt Cure go by its type. Or it is one that
-// is taken once more every time (Toxic).
-export function learnShares(shares, log, dex) {
-  const before = new Map(), count = countCauses(dex);
-  for (let i = 0; i < log.length; i++) {
-    const line = log[i];
-    const p = line.split('|');
-    if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) { count(p); continue; }
-    const who = `${identSide(p[2])} ${identName(p[2])}`, was = before.get(who);
-    const [hp, max] = hpToken(p).split('/').map(Number);
-    before.set(who, max ? hp : 0);
-    // Keep what a survival effect left in this trial. At low levels even
-    // one remaining HP can print as different percentages.
-    const held = hp === 1 && heldBefore(log, i);
-    if (held) shares.set(log[i - held], hp);
-    // A hit absorbed by the announced effect can still print a damage line.
-    if (hp && hp === was && p[1] === '-damage' && log[i - 1]?.startsWith('|-activate|' + p[2] + '|')) {
-      shares.set(log[i - 1], 0);
-    }
-    const [cause, times] = count(p, line), name = max && was && hp !== max && cause;
-    if (!name) continue;
-    const lost = Math.abs(hp - was);
-    const narrow = (key, amount) => {
-      const share = shares.get(key) || [0, 1];
-      shares.set(key, Number.isInteger(amount) ? [Math.max(share[0], amount / max), Math.min(share[1], (amount + 1) / max)] : [1, 0]);
-    };
-    // When no fraction fits, a named change can still have moved
-    // the same number of HP at every maximum tried on this holder.
-    const flat = constant(`${name} ${who}`);
-    shares.set(flat, !shares.has(flat) || shares.get(flat) === lost ? lost : null);
-    if (name.startsWith('hit ')) continue;
-    for (const key of [name, `${name} ${who}`]) {
-      narrow(key, lost);
-      narrow(grown(key), lost / times);
-    }
-  }
-}
-
-// The simple fractions a share can be: up to twice the smallest denominator, as one
-// small maximum cannot tell 1/16 from 1/15.
-function fractionsIn([from, to]) {
-  const found = new Set();
-  for (let q = 1, last = Infinity; q <= last; q++) {
-    for (let p = Math.ceil(from * q - 1e-9); p / q < to - 1e-12; p++) {
-      if (last === Infinity) last = 2 * q;
-      found.add(p / q);
-    }
-  }
-  return [...found];
-}
-
-// How many of the percentages shown for this Pokemon each maximum cannot print:
-// step every HP a display can hide from one line to the next by those shares. An
-// unlabelled hit can be of any size. This only says where to look first: a share
-// read wrong costs a few trials. What a Leech Seed took from another one can be told
-// as `given`: the maximum and the share by `drainedBy`.
-export function unshownBy(formatid, set, shares, slot, turns) {
-  const battle = new Battle({ formatid });
-  const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const shown = [], names = [], times = [], gifts = [], afterEffect = [], tokens = new Map(), count = countCauses(battle.dex);
-  let before, body;
-  for (const line of turns.flat()) {
-    const p = line.split('|');
-    if (/^(?:switch|drag|replace|detailschange|-formechange)$/.test(p[1]) && identSide(p[2]) === slot.side && identName(p[2]) === slot.name) {
-      // A forme with more HP has another maximum, which is the one asked about (Terapagos).
-      const was = body;
-      body = battle.dex.species.get(p[3].split(',')[0]).baseStats.hp;
-      if (was && body !== was && !/^(?:switch|drag)$/.test(p[1])) for (const list of [shown, names, times, gifts, afterEffect]) list.length = 0;
-    }
-    if (about(p)) {
-      const left = shares.get(before);
-      afterEffect.push(left !== undefined && p[1] === '-damage' && before.split('|')[2] === p[2] && left);
-      shown.push(line);
-      const [name, time] = count(p, line);
-      names.push(name);
-      times.push(time);
-      gifts.push(drainedBy(before, line, tokens, shares));
-    } else count(p);
-    if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
-    before = line;
-  }
-  battle.reportPercentages = shown.some(line => /\/100/.test(line));
-  battle.setPlayer('p1', { name: '', team: [set] });
-  printAsBefore(battle);
-  const mon = battle.sides[0].pokemon[0];
-  const fractions = new Map([...new Set(names)].flatMap(name => {
-    const keys = [name, `${name} ${slot.side} ${slot.name}`], all = [...keys, ...keys.map(grown)];
-    const key = all.find(key => shares.get(key)?.[0] < shares.get(key)?.[1]);
-    if (key) return [[name, { parts: fractionsIn(shares.get(key)), grows: !keys.includes(key) }]];
-    const amount = shares.get(constant(keys[1]));
-    return amount ? [[name, { amount }]] : [];
-  }));
-  // What the one that gets it holds can change how much that is (Big Root).
-  let by;
-  mon.getItem().onTryHeal?.call({ chainModify: (x) => { by = x; } }, 1, mon, null, battle.dex.conditions.get('leechseed'));
-  const got = hp => (by ? battle.modify(hp, by) : hp);
-  // The last transfer is capped by the HP the donor still had.
-  // Ask the same simulator for both displays, including formats
-  // where a public percentage rounds down.
-  const printed = new Map();
-  const displaysAt = max => {
-    if (!printed.has(max)) printed.set(max, healthDisplays(mon, false, max));
-    return printed.get(max);
-  };
-  const lastOf = (token, { amount, max }) => {
-    if (!token) return [amount];
-    const possible = token.endsWith('/' + max) ? [parseInt(token)] : displaysAt(max).get(token);
-    const left = possible?.filter(hp => hp <= amount);
-    return left?.length ? left : [amount];
-  };
-  return (max, given) => {
-    const displays = displaysAt(max);
-    let hidden, token, wrong = 0;
-    for (const [i, line] of shown.entries()) {
-      const p = line.split('|'), last = token, held = hidden;
-      token = hpToken(p);
-      let all = displays.get(token) || [];
-      // Carry the HP this trial's survival effect left into the next
-      // recovery. A percentage can cover several starting values.
-      if (afterEffect[i] && all.length) {
-        if (all.includes(afterEffect[i])) all = [afterEffect[i]];
-        else wrong++;
-      }
-      if (token === last && (afterEffect[i] === 0 || /^(switch|drag|replace)$/.test(p[1]))) continue;
-      hidden = all;
-      // Below a hundred HP some percentages are never shown at all.
-      if (!all.length && parseFloat(token) > 0) wrong++;
-      if (!held?.length || !all.length) continue;
-      const simple = fractions.get(names[i]), sign = p[1] === '-heal' ? 1 : -1;
-      const gift = gifts[i] && given && (given.get(gifts[i].who) || gifts[i].other);
-      if (simple || gift) {
-        // Any less simple share would blur whether half of an odd maximum is cut
-        // down or up. The last of its HP can be less than a whole share.
-        const amounts = gift ? lastOf(gifts[i].last, gift).map(got) : simple.amount ? [simple.amount] :
-          simple.parts.map(by => Math.max(1, Math.floor(max * by + 1e-9)) * (simple.grows ? times[i] : 1)), most = Math.max(...amounts);
-        hidden = all.filter(hp => held.some(from => {
-          const moved = (hp - from) * sign;
-          return amounts.includes(moved) || hp === max && moved <= most;
-        }));
-      } else if (!/^\-(heal|damage)$/.test(p[1])) continue;
-      else hidden = all.filter(hp => held.some(from => (hp - from) * sign > 0));
-      if (!hidden.length) { wrong++; hidden = all; }
-    }
-    return wrong;
-  };
 }
 
 // The spread nearest this one with one stat at another value and the rest as
@@ -843,7 +627,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
-  const start = { ...hypotheses(options), valid: new Map(), shares: new Map() };
+  const start = { ...hypotheses(options), valid: new Map() };
   if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const { onProgress = () => {}, sampleSeed = 1, budgetScale = 1 } = options, work = searchWork();
   let best, capped = false;
@@ -887,7 +671,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
   return first.built.report.complete ? { ...first, more: undefined } : first;
 }
 
-async function searchFrom(options, { teams, slots, training, valid, shares, turns, visible, difference }, resume) {
+async function searchFrom(options, { teams, slots, training, valid, turns, visible, difference }, resume) {
   const { formatid, observed, channel, known, playerNames, sampleSeed, onProgress = () => {},
     maxProbes = 4000, deadline = Infinity, budgetScale = 1 } = options;
   const validator = TeamValidator.get(formatid);
@@ -959,7 +743,6 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
     built.held = hold;
     work.rebuilds++;
     for (const k of ['probes', 'backtracks', 'dieBacktracks']) work[k] += built.cost[k];
-    learnShares(shares, built.log, validator.dex);
     return { sets, built, score: score(built, channel), sampleSeed };
   };
   const fullHps = new Map();
@@ -1056,7 +839,7 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
         ...typedSpread(model, { ...set, ivs }, name, training, unread(slot, d)) }));
     } finally { model.destroy(); }
   };
-  const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp, play });
+  const { settle, solve } = heldSearch({ options, slots, training, validator, turns, visible, difference, channel, halves, work, done, replace, unsaid, unread, typed, fullHp, play });
   best = await solve(await settle(best));
   const unknownSpreads = sets => sets.map((team, s) => team.map((set, i) => withBoxes(set, {
     nature: options.sets[s][i].nature, evs: options.sets[s][i].evs,

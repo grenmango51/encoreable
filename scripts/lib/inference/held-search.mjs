@@ -20,7 +20,7 @@ import { count } from './census.mjs';
 import { STAT_IDS } from './knowledge.mjs';
 import { effectMatchesLooked } from './equipment.mjs';
 import { fitHits, readHits, rollsFor } from './hit-fit.mjs';
-import { alternateBases, better, canHold, heldSpread, unshownBy, withEquipment, withRolls, withoutFillers, workings } from './replay-search.mjs';
+import { alternateBases, better, canHold, heldSpread, withEquipment, withRolls, withoutFillers, workings } from './replay-search.mjs';
 import { explaining, offering, partsAt, turnsAgain, weighing } from './what-if.mjs';
 
 const { Battle, toID } = createRequire(import.meta.url)('pokemon-showdown');
@@ -32,7 +32,7 @@ const beyond = (one, other) => one[0] > other[0] || one[0] === other[0] && one[1
  * `play(sets, from, { hold, again, walk, full })` plays these sets from the dice and choices of
  * another trial, held or not. The rest is what the search knows of the replay.
  */
-export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, shares, halves, work, done, replace, unsaid, unread, typed, fullHp, play }) {
+export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, halves, work, done, replace, unsaid, unread, typed, fullHp, play }) {
   const { formatid } = options;
   // Those whose sets are known: all but the choices that nothing showed.
   const supplied = options.sets.flatMap((team, s) => (options.known[s] ? team.map((set, i) => ({ s, i, side: `p${s + 1}`, name: set.name || set.species, moves: set.moves })) : []));
@@ -357,7 +357,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
    * them that are not held. Gives the furthest of those.
    */
   const solve = async start => {
-    const model = new Battle({ formatid }), counts = new Map();
+    const model = new Battle({ formatid });
     // How many are off, and of as many by how much: one change can be half of what a hit lacks.
     const amiss = ({ unfit, unpaced }) => unfit + unpaced, farOff = patches => amiss(patches) + Math.min(patches.short, 9) / 10;
     const toldBy = patches => amiss(patches) && JSON.stringify([Math.round(patches.short * 5), ...patches.wrong.map(({ whole, ...x }) => (whole ? `${whole.side}:${whole.i}` : x))]);
@@ -379,12 +379,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     };
     // The least change first, then spreads from anywhere.
     const fit = (read, sets, ways = [[true, 1], [false, 1], [false, 98], [false, 195]], gear) => {
-      const unshown = slot => { const set = sets[slot.s][slot.i]; return counts.get(set) || counts.set(set, unshownBy(formatid, set, shares, slot, turns)).get(set); };
       // A maximum the replay prints is known.
       const maxima = new Map(slots.filter(slot => slot.max && fullHp(sets[slot.s][slot.i]) === slot.max).map(slot => [slot, sets[slot.s][slot.i].evs.hp]));
       let patches;
       for (const [near, seed] of ways) {
-        const other = fitHits(model, read.hits, sets, { training, near, seed, unshown, maxima, gear, tastes, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        const other = fitHits(model, read.hits, sets, { training, near, seed, maxima, gear, tastes, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
           ranks: read.ranks, paces: read.paces, chains: read.chains, splits: read.splits });
         if (!patches || farOff(other) < farOff(patches)) patches = other;
         // Where no seed can leave fewer, the others need not be asked.
@@ -482,15 +481,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           if (training.evs) offer('evs', { ...patch, ivs: { ...set.ivs, [first.stat]: training.ivsOf(set, first.stat)[0] } }, 1);
         }
       }
-      // The power of some hits goes by Speeds, and what others take by HP: which way is for Showdown to say.
-      const asks = patches.wrong.flatMap(({ turn, index }) => hits.hits.filter(hit => hit.key === `${turn}|${index}`).flatMap(hit => [...hit.asks || [], ...(hit.minds || []).map(slot => ({ slot, stat: 'hp' }))]));
-      for (const { slot, stat } of new Map(asks.filter(({ slot }) => !slot.pinned).map(x => [`${x.slot.side}${x.slot.i}${x.stat}`, x])).values()) {
-        const { side, i, s } = slot, set = training.settled?.(trial.sets[s][i]) ?? trial.sets[s][i];
-        // The least and the most HP it can have, and one between.
-        const wholes = stat === 'hp' ? patches.wholes(slot) : [];
-        const ways = stat === 'hp' ? [...new Set([0, wholes.length - 1, wholes.length >> 1])].flatMap(k => wholes[k] || []) :
-          [0, 1, 2, 3].map(k => ({ evs: invested(set, stat, training.evs ? 84 * k : Math.round(training.cap * k / 3)), ...!k && training.evs && { ivs: { ...set.ivs, [stat]: training.ivsOf(set, stat)[0] } } }));
-        for (const patch of ways) found.push({ changes: [{ side, i, field: 'evs', value: patch.evs, patch }], helps: 1, parts: false });
+      // What some hits take goes by HP: which way is for Showdown to say, at the least and the most it can have, and one between.
+      for (const slot of new Set(patches.wrong.flatMap(({ turn, index }) => hits.hits.filter(hit => hit.key === `${turn}|${index}`).flatMap(hit => [...hit.asks || [], ...hit.minds || []])))) {
+        if (slot.pinned) continue;
+        const wholes = patches.wholes(slot);
+        for (const patch of [...new Set([0, wholes.length - 1, wholes.length >> 1])].flatMap(k => wholes[k] || [])) found.push({ changes: [{ side: slot.side, i: slot.i, field: 'evs', value: patch.evs, patch }], helps: 1, parts: false });
       }
       // Another type comes with IVs that give it another power.
       const consider = async (trial, end, typed) => {

@@ -22,7 +22,7 @@ import { fixture, gradeReplay, playInput, sourceGame } from './replay-grade.mjs'
 import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
-import { heldSpread, learnShares, searchReplay, typedSpread, unshownBy } from './inference/replay-search.mjs';
+import { heldSpread, searchReplay, typedSpread } from './inference/replay-search.mjs';
 import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
@@ -952,17 +952,6 @@ if (mine()) {
   const one = '|-damage|p1a: A|8/100|[from] Sandstorm', sooner = formatWhenPlayed('gen3ou', then([...views[0], one], '2025-06-20'));
   assert.deepEqual([then([...views[0], one], '2025-06-28'), then([...views[0], one.replace('8/', '9/')], '2025-06-20')].map(lines => formatWhenPlayed('gen3ou', lines)), ['gen3ou', 'gen3ou']);
   assert.deepEqual([whole('gen3ou'), whole(sooner)], [[7, 8, 28, 29, 55, 56, 100], [8, 8, 29, 29, 56, 57, 100]]);
-  // Which maxima print a log goes by the same rule. Toxic takes a sixteenth more every time: of these maxima
-  // only 300 goes down to 21 HP, shown as 8% then and as 7% now.
-  const learnt = new Map(), poisoned = ['|switch|p1a: A|Aerodactyl, F|100/100', '|-damage|p1a: A|25/100', '|-status|p1a: A|tox', '|-damage|p1a: A|19/100 tox|[from] psn', '|-damage|p1a: A|8/100 tox|[from] psn'];
-  for (const [max, ...left] of [[315, 315, 296, 258], [361, 361, 339, 295], [388, 388, 364, 316]]) {
-    learnShares(learnt, ['|switch|p1a: A|Aerodactyl, F|' + `${max}/${max}`, '|-status|p1a: A|tox', ...left.slice(1).map(hp => `|-damage|p1a: A|${hp}/${max} tox|[from] psn`)]);
-  }
-  const fits = formatid => {
-    const wrong = unshownBy(formatid, { species: 'Aerodactyl', ability: 'Pressure', moves: ['Rest'], evs: {} }, learnt, { side: 'p1', name: 'A' }, [poisoned]);
-    return Array.from({ length: 21 }, (_, i) => 284 + 4 * i).filter(max => !wrong(max));
-  };
-  assert.deepEqual([fits('gen3ou'), fits(sooner)], [[], [300]]);
   console.log('PASS: HP is read exactly, rounded up or rounded down, as the log printed it.');
 }
 
@@ -1246,52 +1235,6 @@ if (mine()) {
     assert(result.pokemon.find(p => p.id === sides[i] + ':0').contains(fullEvs(team[0].evs), team[0].nature, team[0].ivs));
   }
   console.log('PASS: a replay older than a ban is read and rebuilt with only that ban lifted.');
-}
-
-// Half of an odd maximum is cut down, so 25% healed to 74% says that it is odd. One
-// small maximum cannot tell a sixteenth from a fifteenth: 50% healed to 55% has to stay
-// possible at 140 HP, where only a sixteenth prints it. The shares come from battles of
-// the pinned Showdown at one other maximum each.
-if (mine()) {
-  const team = (species, moves, more) => Teams.pack([{ species, ability: 'No Ability', moves, nature: 'Hardy', evs: {}, ...more }]);
-  const learnt = (attacker, holder) => {
-    const battle = new Battle({ formatid: 'gen3customgame', seed: '1,2,3,4', p1: { name: 'A', team: attacker }, p2: { name: 'B', team: holder } }), shares = new Map();
-    battle.makeChoices('move 1', 'move 1');
-    battle.makeChoices('move 1', 'move 1');
-    learnShares(shares, extractChannelMessages(battle.log.join('\n'), [-1])[-1]);
-    battle.destroy();
-    return shares;
-  };
-  const wrong = (species, shares, lines) => unshownBy('gen3ou', { species, ability: 'No Ability', moves: ['Soft-Boiled'], evs: {} }, shares, { side: 'p2', name: species }, [[`|switch|p2a: ${species}|${species}, F|100/100`, ...lines]]);
-  const halved = learnt(team('Salamence', ['Brick Break']), team('Blissey', ['Soft-Boiled'], { evs: { hp: 248 } }));
-  assert.deepEqual([702, 703, 704, 707, 714].map(wrong('Blissey', halved, ['|-damage|p2a: Blissey|25/100', '|move|p2a: Blissey|Soft-Boiled|p2a: Blissey', '|-heal|p2a: Blissey|74/100'])), [1, 0, 1, 0, 1]);
-  const eaten = learnt(team('Chansey', ['Pound'], { level: 60 }), team('Eevee', ['Tail Whip'], { level: 50, item: 'Leftovers' }));
-  assert.deepEqual(eaten.get('-heal item: Leftovers'), [8 / 130, 9 / 130]);
-  assert.deepEqual([140, 143, 160, 175].map(wrong('Eevee', eaten, ['|-damage|p2a: Eevee|50/100', '|-heal|p2a: Eevee|55/100|[from] item: Leftovers'])), [0, 1, 1, 0]);
-  // So does what a move costs its own user.
-  const paid = learnt(team('Chansey', ['Tail Whip'], { level: 60 }), team('Eevee', ['Substitute'], { level: 50 }));
-  assert(paid.has('-damage Substitute'), [...paid.keys()].join());
-  // What goes by the type is another share for each Pokemon, and as good a clue.
-  const hurt = learnt(team('Skarmory', ['Spikes']), team('Eevee', ['Tail Whip']));
-  learnShares(hurt, ['|switch|p2a: Eevee|Eevee, F|251/251', '|-damage|p2a: Eevee|220/251|[from] Stealth Rock',
-    '|switch|p2a: Moltres|Moltres|321/321', '|-damage|p2a: Moltres|161/321|[from] Stealth Rock']);
-  assert(!(hurt.get('-damage Stealth Rock')[0] < hurt.get('-damage Stealth Rock')[1]));
-  assert.deepEqual([320, 321].map(wrong('Moltres', hurt, ['|-damage|p2a: Moltres|50/100|[from] Stealth Rock'])), [0, 1]);
-  // A Leech Seed gives a share of the maximum of the one it drains, or the last of its HP: only certain pairs of maxima print
-  // all of these lines.
-  const own = learnt(team('Weezing', ['Poison Gas'], { evs: { spe: 252 } }), team('Abomasnow', ['Substitute'], { item: 'Leftovers', level: 80 }));
-  const [snow, puff] = ['p2a: Abomasnow', 'p1a: Overqwil'], leech = (left, to) => [`|-damage|${puff}|${left}|[from] Leech Seed|[of] ${snow}`, `|-heal|${snow}|${to}|[silent]`];
-  const fed = to => `|-heal|${snow}|${to}/100|[from] item: Leftovers`, sub = to => [`|move|${snow}|Substitute|${snow}`, `|-damage|${snow}|${to}/100`], sick = to => `|-damage|${snow}|${to}/100 psn|[from] psn`;
-  const lines = [`|-damage|${snow}|52/100`, ...sub(27), fed(33), ...leech('76/100', '44/100'), fed(50), ...leech('64/100', '62/100'), `|move|${puff}|Barb Barrage|${snow}`, `|-damage|${snow}|39/100`, ...sub(15), fed(21), ...leech('51/100', '32/100'), sick(20),
-    `|-damage|${puff}|2/100`, fed(26), ...leech('0 fnt', '27/100'), sick(14)];
-  const set = { species: 'Abomasnow', ability: 'Soundproof', moves: ['Leech Seed'], evs: {} };
-  const paired = unshownBy('gen9ou', set, own, { side: 'p2', name: 'Abomasnow' }, [[`|switch|${snow}|Abomasnow, M|100/100`, ...lines]]);
-  assert.deepEqual([[347, 325], [347, 318], [362, 333]].map(([mine, theirs]) => paired(mine, new Map([['p1 Overqwil', { amount: Math.floor(theirs / 8), max: theirs }]])) > 0),
-    [true, false, false]);
-  // A Big Root makes 52 of the 40 that a maximum of 320 gives.
-  const rooted = item => unshownBy('gen9ou', { ...set, item }, own, { side: 'p2', name: 'Abomasnow' }, [[`|switch|${snow}|Abomasnow, M|100/100`, `|-damage|${snow}|50/100`, ...leech('88/100', '76/100')]]);
-  assert.deepEqual(['Big Root', ''].map(item => rooted(item)(200, new Map([['p1 Overqwil', { amount: 40, max: 320 }]]))), [0, 1]);
-  console.log('PASS: a heal by a share of the maximum tells an odd one from an even one.');
 }
 
 // Sleep Clause stops a second sleep: two dice in one action, and the log shows only
