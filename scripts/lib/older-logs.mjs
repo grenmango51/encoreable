@@ -1307,7 +1307,15 @@ export function printEnergyLast(log, at) {
     later.push(...log.splice(i, energyEnd(log, i, who) - i));
     i--;
   }
-  log.push(...later);
+  // The earlier log waits for entry abilities. The items that
+  // waited() places after those announcements still come last.
+  if (later.length) {
+    const end = from(log, at, line => {
+      const item = usedOnBoost(line)?.[2];
+      return !item || !WAITING.some(use => use.item === item);
+    });
+    log.splice(end, 0, ...later);
+  }
 }
 // Before the single switch-in event (7bb2fd186), an entrant
 // could spend its energy before the next switch. An item set off
