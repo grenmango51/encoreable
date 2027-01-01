@@ -5588,12 +5588,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         [...await askedByName(base, slot), ...activated || hurt && cause !== 'Weather' ? [] : await sparingItems(validator, base, slot, d.turn)];
       const spared = [];
       const abilities = slot.abilities.filter(ability => ability !== set.ability && spares(ability, ''));
-      // An item suggested by another observation may still be needed
-      // later. Try sparing the effect without replacing it first.
-      const edits = items.map(item => ({ item }));
-      const alternatives = abilities.map(ability => ({ ability }));
-      if (set.boxes?.assumedItems?.includes(set.item)) edits.unshift(...alternatives);
-      else edits.push(...alternatives);
+      const edits = [...items.map(item => ({ item })), ...abilities.map(ability => ({ ability }))];
       // The replay can show one secondary but not another on the same
       // recipient. The ability that blocks the recorded one may need to
       // go while an item keeps the other one out, or vice versa.
@@ -5603,7 +5598,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const choices = exchange ? slot.abilities.filter(a => a !== set.ability) : abilities;
         for (const item of items) for (const ability of choices) edits.push({ item, ability });
       }
-      for (const { by, patch } of [...edits.map(patch => ({ by: slot, patch })), ...allies]) {
+      // Try both partners' abilities before replacing an item suggested
+      // by another observation, such as a terrain's duration.
+      const changes = [...edits.map(patch => ({ by: slot, patch })), ...allies];
+      if (set.boxes?.assumedItems?.includes(set.item)) {
+        changes.sort((a, b) => Number('item' in a.patch) - Number('item' in b.patch));
+      }
+      for (const { by, patch } of changes) {
         const trial = !done() && await test(replace(base.sets, by, patch), furtherOf(base, prior));
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
