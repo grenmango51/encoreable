@@ -171,8 +171,7 @@ function focus(diff, turns, slots, log = []) {
   const met = new Set();
   const read = line => {
     for (const [who, side, name] of String(line || '').matchAll(/(p[12])[a-d]?: ([^|]+)/g)) {
-      const slot = slots.find(x => x.side === side && x.name === name);
-      if (slot) found.add(slot);
+      for (const slot of slots) if (slot.side === side && slot.name === name) found.add(slot);
       met.add(who);
     }
   };
@@ -9038,9 +9037,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // The second half of a shared HP change can be the first
         // discrepancy even when only the other maximum needs to move.
         const pair = kind === '-sethp' && splitOff(best, diff, turns, channel);
-        for (const name of pair ? pair.times.keys() : [who]) {
-          const slot = (pair ? slots : relevant).find(x => x.side === identSide(name) && x.name === identName(name));
-          if (!HP_FIELD[kind] || !slot || slot.pinned || slot.max) continue;
+        // A public nickname can refer to either of two regional
+        // formes. Try the nearby maxima on both candidate slots.
+        for (const name of pair ? pair.times.keys() : [who]) for (const slot of pair ? slots : relevant) {
+          if (!HP_FIELD[kind] || slot.side !== identSide(name) || slot.name !== identName(name) || slot.pinned || slot.max) continue;
           // A guessed move can cost the last HP IV even at full investment.
           const set = best.sets[slot.s][slot.i];
           const moves = training.evs && withoutFillers(set);
