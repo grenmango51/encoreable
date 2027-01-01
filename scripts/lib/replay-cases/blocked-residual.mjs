@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { inTodaysLines } from '../older-logs.mjs';
 
 export default ({ played }) => {
-  for (const move of ['Thunder Wave', 'Future Sight']) {
+  for (const move of ['Thunder Wave', 'Future Sight', 'Leech Seed']) {
     const { observed } = played('gen9nationaldex', [
-      [{ species: 'Celebi', ability: 'Natural Cure', moves: ['Leech Seed', move] }],
+      [{ species: 'Celebi', ability: 'Natural Cure', moves: [move === 'Leech Seed' ? 'Calm Mind' : 'Leech Seed', move] }],
       [{ species: 'Iron Crown', ability: 'Quark Drive', moves: ['Calm Mind', 'Psychic Noise'],
         nature: 'Timid', evs: { spe: 252 } }],
     ], ['team 1', 'team 1'], [['move 1', 'move 1'], ['move 2', 'move 2']], 0);

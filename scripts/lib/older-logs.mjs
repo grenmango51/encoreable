@@ -895,6 +895,7 @@ function blockedDrain(lines) {
         const drain = (from, to) => cost.startsWith(`|-damage|${from}|`) && cost.endsWith(`|[from] ${effect}|[of] ${to}`);
         if (user[1] !== foe[1] && drain(foe, user) &&
             (move.status && result === `|-status|${foe}|${move.status}` ||
+             move.volatileStatus && result === `|-start|${foe}|move: ${name}` ||
              move.flags?.futuremove && result === `|-start|${user}|move: ${name}`)) {
           out[at] = `|move|${user}|${name}|${foe}`;
           continue;
