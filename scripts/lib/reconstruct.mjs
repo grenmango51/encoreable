@@ -75,6 +75,7 @@ export const identName = ident => String(ident || '').split(': ').slice(1).join(
 export const identSide = ident => String(ident || '').slice(0, 2);
 export const identSlot = ident => 'abc'.indexOf(String(ident || '')[2]);
 
+export const checksChoice = move => String(move.onTry).includes('.queue.willMove(');
 export const setsIllusion = (dex, ability) => /\.illusion\s*=/.test(String(dex.abilities.get(ability).onBeforeSwitchIn || ''));
 export const couldDisguise = (dex, set) => setsIllusion(dex, set.ability)
   || (set.boxes?.ability === 'assumed' && shownAbilities(dex, set.species).some(a => setsIllusion(dex, a)));
@@ -6657,6 +6658,9 @@ async function reconstructOnce({
       // outcome even at the same priority. Try each move before walking
       // the visible targets, as we do for a refused action.
       const onMove = sameMoveHead(run.diffs[0]?.expected, run.diffs[0]?.actual);
+      // A stopped action can hide the next mismatch. A later move
+      // can check the target's choice even at the same priority.
+      const checks = plans[t].order.some(a => a.kind === 'move' && checksChoice(dex.moves.get(a.moveid)));
       const refused = new Set(plans[t].order.filter(a => a.kind === 'cant').map(a => `${a.side}:${a.slot}`));
       // When the move itself agrees, vary its target before the other
       // visible choices. Leave the strides in the simulator's order.
@@ -6673,7 +6677,7 @@ async function reconstructOnce({
         const seen = new Set();
         const next = [];
         for (const [i, opt] of options.entries()) {
-          const key = !orderFirst && (onMove || refused.has(slotKey)) ? opt.base : opt.prio;
+          const key = !orderFirst && (onMove || checks || refused.has(slotKey)) ? opt.base : opt.prio;
           if (hidden && seen.has(key)) continue;
           seen.add(key);
           for (const v of sampled) {

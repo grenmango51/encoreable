@@ -7,7 +7,7 @@
 import { createRequire } from 'module';
 import { baseFormat, expandedFormat } from '../formats.mjs';
 import { announcedMove, battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
-import { HP_FIELD, ROLLS, SOFT_PRETURN, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf, verifyTrial } from '../reconstruct.mjs';
+import { HP_FIELD, ROLLS, SOFT_PRETURN, checksChoice, heldHit, hpRank, identName, identSide, identSlot, opensMoveAct, reconstruct, restoreItems, snapItems, splitTurns, switchAfter, tagsOf, verifyTrial } from '../reconstruct.mjs';
 import { maxHpFromLog, playerOptionsFromInputLog } from '../replay-source.mjs';
 import { effectMatchesLooked, installClosedLookups, rosterIndexOf } from './equipment.mjs';
 import { bodyOf, checkedTeam, guessTeam, happinessFor, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, replayMovePool, trainingFor, variantsByHits, zMoveOptions } from '../replay-teams.mjs';
@@ -5345,7 +5345,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const { dex } = validator, missed = missedChoice(diff), used = dex.moves.get(want[3]);
       // This probe supplies only the queued action. A different
       // callback can need a real Pokemon or the full battle.
-      if (!missed && !String(used.onTry).includes('.queue.willMove(')) return false;
+      if (!missed && !checksChoice(used)) return false;
       // The line of one that failed does not say which foe it was used on.
       const aimed = missed ? [want[4]] : failedOnlyIn(want, got) ? [...new Set([got[4], ...[...standing(diff, turns, slots)]
         .filter(([place, x]) => x && x.side !== identSide(want[2])).map(([place, x]) => `${place}: ${x.name}`)])].filter(whom => unsaid(diff.turn, whom)) : [];
