@@ -106,7 +106,11 @@ function add(effect, field, text) {
       '$',
   );
   const fields = parts.filter((_, i) => i % 2).map(p => p.slice(1, -1));
-  const rule = { effect, field, text, re, fields, kinds: families[family].split(' ') };
+  const kinds = families[family].split(' ');
+  // Some ability messages describe the transformation, while the
+  // simulator names that ability on its activation line.
+  if (family === 'transform' && sources[3][effect]) kinds.push('-activate');
+  const rule = { effect, field, text, re, fields, kinds };
   templates.push(rule);
   if (!index.has(anchor)) index.set(anchor, []);
   index.get(anchor).push(rule);
@@ -165,7 +169,8 @@ function parse(rule, match, subject, find) {
       if (stage) result.stages = Number(/boost(\d)/.exec(rule.field)?.[1] || 1);
     } else if (key === 'number') {
       if (!/^\d{1,2}$/.test(raw)) return [];
-      result.hits = Number(raw);
+      if (rule.kinds.includes('-hitcount')) result.hits = Number(raw);
+      else result.counter = Number(raw);
     } else if (['item', 'move', 'ability', 'effect'].includes(key)) {
       const value = key === 'effect' ? toID(raw) : find(key === 'ability' ? 'abilities' : key + 's', raw);
       if (!value) return [];
@@ -271,6 +276,12 @@ function agrees(a, l) {
     !l.tokens.has('p' + (a.source.side + 1) + 'b' + toID(a.source.species))
   )
     return false;
+  // Numbered volatile identifiers may abbreviate the effect name and
+  // encode the counter in the same field. Require both parts to agree.
+  if (a.counter !== undefined) {
+    const m = /^([a-z]{4,})([0-9]+)$/.exec(l.value);
+    return l.kind === '-start' && !!m && !!a.effect?.startsWith(m[1]) && Number(m[2]) === a.counter;
+  }
   for (const k of ['effect', 'item', 'move', 'ability']) if (a[k] && !l.tokens.has(toID(a[k]))) return false;
   return (
     (!a.stat || a.stat === l.value) &&

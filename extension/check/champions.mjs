@@ -74,6 +74,29 @@ export async function run({ dist, headful }) {
     [true, true, false],
   );
   assert.ok(Object.values(conflict.hpWarnings).some(w => w.includes('conflicting HP')));
+  // Two partial send-outs must not slide the second lead into slot one.
+  // A legible numerator can be used without assuming a maximum.
+  const cropped = interpret(
+    format,
+    [
+      message(1, 'Go! Rillaboom and ???!'),
+      message(2, 'Go! ??? and Gengar!'),
+      hud(3, 0, 0, '???', '206/'),
+      { kind: 'decision', time: 3.3 },
+      hud(3.3, 0, 1, '???', '154/'),
+      hud(3.6, 0, 0, 'Rillaboom', '202/206'),
+      message(7, 'Gengar used Protect!'),
+    ],
+    'phone',
+  );
+  assert.deepEqual(
+    cropped.hp.filter(x => x.opening).map(x => [x.species, x.value]),
+    [
+      ['Gengar', '154/?'],
+      ['Rillaboom', '202/206'],
+    ],
+  );
+  assert.ok(cropped.hp[0].bySlot);
   const broadcast = interpret(
     format,
     [hud(0, 0, 0, 'Registeel', '59%'), hud(0, 1, 1, 'Espathra', '100%')],
@@ -129,6 +152,16 @@ export async function run({ dist, headful }) {
   assert.equal(cues.forfeit, true);
   assert.equal(cues.critical[0].species, 'Espathra');
   assert.match(cues.timeline, /2 \| P1 \| Registeel \| switch \| Dragonite/);
+  const ending = interpret(
+    format,
+    [
+      message(4, 'The battle has ended due 2 forfeit.'),
+      { ...message(5, 'You defs-'), confidence: 55, alternatives: [{ text: 'You defeated Pat!', confidence: 46 }] },
+    ],
+    'phone',
+  );
+  assert.equal(ending.forfeit, true);
+  assert.equal(ending.winner, 0);
   const switched = interpret(
     format,
     [
@@ -205,6 +238,29 @@ export async function run({ dist, headful }) {
   assert.match(noisy.timeline, /King's Shield/);
   assert.match(noisy.timeline, /Rillaboom \| High Horsepower/);
   assert.match(noisy.timeline, /Golisopod \| Leech Life/);
+  const followup = interpret(
+    format,
+    [
+      message(1, 'Incineroar used Parting Shot!'),
+      message(3, "The opposing Golisopod's Attack and Sp. Atk fell!"),
+      message(5, 'Regieleki hung on using its Focus Sash!'),
+      message(7, "The opposing Mimikyu's disguise was busted!"),
+      message(9, "The opposing Golisopod's perish count fell to 3!"),
+    ],
+    'auto',
+  );
+  assert.match(followup.timeline, /Parting Shot \| Golisopod/);
+  assert.equal(followup.hints[0].find(s => s.species === 'Regieleki').item, 'Focus Sash');
+  const log = [
+    '|turn|1',
+    '|-unboost|p2a: Golisopod|atk|1',
+    '|-unboost|p2a: Golisopod|spa|1',
+    '|-enditem|p1b: Regieleki|Focus Sash',
+    '|-activate|p2b: Mimikyu|ability: Disguise',
+    '|-start|p2a: Golisopod|perish2',
+    '|-start|p2a: Golisopod|perish3',
+  ];
+  assert.deepEqual(alignEffects(log, followup.effects), [1, 2, 3, 4, 6]);
   const twoHits = interpret(
     format,
     [

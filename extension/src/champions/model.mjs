@@ -134,6 +134,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
     unread = [],
     rows = [],
     hp = [],
+    fallbackHP = [],
     faints = [],
     critical = [],
     hpWarnings = {},
@@ -178,7 +179,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
       if (typeof reading?.text !== 'string') continue;
       let text = reading.text
         .trim()
-        .replace(/^G[ao][!’']\s*/i, 'Go ')
+        .replace(/^[GU][ao][!’']\s*/i, 'Go ')
         .split('!')[0]
         .replace(/[.]+$/, '');
       text = text
@@ -212,7 +213,8 @@ export function interpret(format, events, layout, teams = ['', '']) {
           text = used[1] + ' used ' + move;
         }
       } else if (readMessage(text, subject, find).length) score += 3;
-      else if (/sent out |^Go |withdrew |come back|fainted|forfeit/i.test(text)) score += 2;
+      else if (/sent out |^Go |withdrew |come back|fainted|forfeit|^You (?:defeated|[lf]ost to) /i.test(text))
+        score += 2;
       if (!best || score > best.score) best = { score, text, reading };
     }
     return best;
@@ -284,11 +286,37 @@ export function interpret(format, events, layout, teams = ['', '']) {
       if (move) targets.push({ ...e, move });
     } else if (e.kind === 'hp') {
       const species = find('species', e.owner);
-      if (!species || !e.text) continue;
+      if (!e.text) continue;
       const digits = e.text.replace(/\s/g, '');
       const percent = broadcast || e.side === 1;
       const m = percent ? /^(\d{1,3})%?$/.exec(digits) : /^(\d{1,3})\/?([12]\d\d)$/.exec(digits);
-      if (!m || (percent ? +m[1] > 100 : +m[1] > +m[2])) continue;
+      // A low-resolution stream can preserve the large current value
+      // while losing the name or the smaller maximum. Keep it separate
+      // from complete readings and never change an occupant with it.
+      if (!species || !m) {
+        const owner = active[e.side][e.slot];
+        if (broadcast || !owner || (species && owner !== species)) continue;
+        // The HUD may appear one sample before the menu detector fires.
+        const early =
+          !percent &&
+          events.slice(i + 1, i + 6).some(x => x.kind === 'decision' && x.time >= e.time && x.time - e.time <= 0.5);
+        if (!early && e.time - lastDecision > 4) continue;
+        const partial = !percent && /^([1-9]\d{0,2})\/\d{0,2}$/.exec(digits);
+        if (!m && !partial) continue;
+        if (m && (percent ? +m[1] > 100 : +m[1] > +m[2])) continue;
+        const value = partial ? partial[1] + '/?' : percent ? +m[1] + '%' : +m[1] + '/' + m[2];
+        fallbackHP.push({
+          time: e.time,
+          side: e.side,
+          species: owner,
+          value,
+          turn: turn + Number(boundary || (early && !!rows.length)),
+          opening: true,
+          bySlot: !species,
+        });
+        continue;
+      }
+      if (percent ? +m[1] > 100 : +m[1] > +m[2]) continue;
       see(e.side, species, e.slot);
       const value = percent ? +m[1] + '%' : +m[1] + '/' + m[2];
       hp.push({
@@ -341,14 +369,12 @@ export function interpret(format, events, layout, teams = ['', '']) {
         }
       for (const candidates of groups) {
         const [fact] = candidates;
-        if (
-          fact.item &&
-          fact.species &&
-          candidates.every(x => x.item === fact.item) &&
-          fact.kinds.includes('-enditem')
-        ) {
+        const itemName = x =>
+          x.item || (x.effect && dex.items.get(x.effect).exists ? dex.items.get(x.effect).name : undefined);
+        const item = itemName(fact);
+        if (item && fact.species && candidates.every(x => itemName(x) === item) && fact.kinds.includes('-enditem')) {
           const hint = see(fact.side, fact.species);
-          if (!hint.item) hint.item = fact.item;
+          if (!hint.item) hint.item = item;
         }
         if (
           during &&
@@ -356,7 +382,13 @@ export function interpret(format, events, layout, teams = ['', '']) {
           fact.side !== lastMove.side &&
           !['allAdjacent', 'allAdjacentFoes', 'all'].includes(dex.moves.get(lastMove.move).target) &&
           (fact.effect === toID(lastMove.move) ||
-            candidates.some(a => a.kinds.includes('-block')) ||
+            candidates.some(
+              a =>
+                a.kinds.includes('-block') ||
+                (!lastMove.named &&
+                  a.kinds.includes('-unboost') &&
+                  groups.every(group => group.every(x => x.species === fact.species))),
+            ) ||
             fact.kinds.some(k => ['-supereffective', '-resisted', '-immune', '-miss', '-crit'].includes(k)))
         ) {
           if (!lastMove.named) lastMove.targets.clear();
@@ -367,34 +399,31 @@ export function interpret(format, events, layout, teams = ['', '']) {
         }
       }
       let m;
-      if (/battle (?:has )?ended due to a forfeit/i.test(text)) forfeit = true;
+      if (/battle (?:has )?ended due (?:to a|2) forfeit/i.test(text)) forfeit = true;
       else if (!broadcast && /^You defeated /i.test(text)) winner = 0;
       else if (!broadcast && /^You [lf]ost to /i.test(text)) winner = 1;
       else if ((m = /^(.*) sent out (.+)$|^Go[lI]?[!, ]+(.+)$/i.exec(text))) {
         const side = m[3] ? 0 : 1;
-        const names = (m[2] || m[3])
-          .split(/ and /i)
-          .map(x => {
-            const species = subject(x).species;
-            if (species) return species;
-            const id = toID(x.split(/ the /i)[0]);
-            if (id.length < 6 || id.length > 24) return '';
-            const candidates = [...actors[side]].filter(
-              s =>
-                !active[side].includes(s) &&
-                distance(toID(s), id) <= Math.floor(Math.max(id.length, toID(s).length) * 0.5),
-            );
-            if (candidates.length !== 1) return '';
-            warnings.add('Check entrance at ' + e.time.toFixed(1) + 's • ' + x + ' → ' + candidates[0]);
-            return candidates[0];
-          })
-          .filter(Boolean);
-        if (!names.length) {
+        const names = (m[2] || m[3]).split(/ and /i).map(x => {
+          const species = subject(x).species;
+          if (species) return species;
+          const id = toID(x.split(/ the /i)[0]);
+          if (id.length < 6 || id.length > 24) return '';
+          const candidates = [...actors[side]].filter(
+            s =>
+              !active[side].includes(s) &&
+              distance(toID(s), id) <= Math.floor(Math.max(id.length, toID(s).length) * 0.5),
+          );
+          if (candidates.length !== 1) return '';
+          warnings.add('Check entrance at ' + e.time.toFixed(1) + 's • ' + x + ' → ' + candidates[0]);
+          return candidates[0];
+        });
+        if (!names.some(Boolean)) {
           warnings.add('Check entrance at ' + e.time + 's');
           continue;
         }
         for (const [i, name] of names.entries()) {
-          if (active[side].includes(name)) continue;
+          if (!name || active[side].includes(name)) continue;
           const out = withdrawn[side];
           if (out && !order[side].includes(out)) see(side, out, active[side][0] ? 1 : 0);
           const slot = out ? active[side].indexOf(out) : active[side].indexOf(null);
@@ -549,6 +578,14 @@ export function interpret(format, events, layout, teams = ['', '']) {
       }
     }
   }
+  // Only fill missing readings at a decision. A complete reading of
+  // that participant takes precedence over every partial alternative.
+  const keyOf = h => [h.turn, h.side, h.species].join('/');
+  const complete = new Set(hp.filter(h => h.opening).map(keyOf));
+  for (const h of fallbackHP) if (!complete.has(keyOf(h))) hp.push(h);
+  if (hp.some(h => h.bySlot || h.value.endsWith('/?')))
+    warnings.add('Check partial HP readings. An unreadable name uses the active slot. ? marks an unreadable maximum.');
+  hp.sort((a, b) => a.time - b.time);
   // A single blurred frame just before the turn shouldn't replace a
   // stable reading. Keep every observation, including suppressed votes.
   const decisions = new Map();
@@ -576,7 +613,11 @@ export function interpret(format, events, layout, teams = ['', '']) {
     }
     const total = group => byCurrent.get(group[0].value.split('/')[0]);
     const [chosen, others] = votes.sort(
-      (a, b) => total(b) - total(a) || support(b) - support(a) || b.length - a.length || b.at(-1).time - a.at(-1).time,
+      (a, b) =>
+        total(b) - total(a) ||
+        support(b) - support(a) ||
+        b.length - a.length ||
+        (a[0].bySlot && b[0].bySlot ? a[0].time - b[0].time : b.at(-1).time - a.at(-1).time),
     );
     const h = chosen.at(-1);
     hpWarnings[[h.turn, h.side, h.species].join('/')] =
@@ -602,7 +643,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
     for (const species of team.keys()) {
       const maxima = new Set(
         hp
-          .filter(h => h.side === side && h.species === species && h.value.includes('/'))
+          .filter(h => h.side === side && h.species === species && h.value.includes('/') && !h.value.endsWith('/?'))
           .map(h => h.value.split('/')[1]),
       );
       if (maxima.size > 1) warnings.add(species + ' • conflicting HP maxima ' + [...maxima].join(', '));
@@ -671,6 +712,7 @@ export function prepare(format, teams, order, timeline, hints, date, hp = []) {
   const training = trainingFor(format);
   if (timeline.length > 40000 || teams.some(t => t.length > 40000)) throw new Error('Use one battle per import.');
   const alternatives = [[], []],
+    abilityTrials = [[], []],
     speedTrials = [[], []];
   const snapshot = formatGuesses(format, date);
   const spreads = snapshot?.spreads || (!date && format.includes('vgc') ? prior.spreads : undefined);
@@ -824,6 +866,10 @@ export function prepare(format, teams, order, timeline, hints, date, hp = []) {
           team[i] = seeds[i];
           continue;
         }
+        if (!seeds[i].ability)
+          abilityTrials[side][i] = [...new Set(Object.values(dex.species.get(s.species).abilities))].filter(
+            a => a !== s.ability,
+          );
         const candidates = usualSpreads(spreads, dex, s).slice(0, 40);
         const spread = candidates[0];
         if (!s.nature) s.nature = spread?.nature || 'Serious';
@@ -833,7 +879,9 @@ export function prepare(format, teams, order, timeline, hints, date, hp = []) {
         if (!seeds[i].evs && readings.length) {
           const counts = new Map();
           for (const r of readings) {
-            const max = Number(r.value.split('/')[1]),
+            // An unreadable maximum can suggest a starting point only.
+            // Grade against the current value alone.
+            const max = r.value.endsWith('/?') ? parseInt(r.value) : Number(r.value.split('/')[1]),
               points = hpGuess(calculator, s, max);
             if (points !== undefined) counts.set(points, (counts.get(points) || 0) + 1);
           }
@@ -909,7 +957,7 @@ export function prepare(format, teams, order, timeline, hints, date, hp = []) {
       selected.push(indices.map(i => i + 1).join(''));
       return valid;
     });
-    return { sides, selected, actions, warnings, alternatives, speedTrials, training };
+    return { sides, selected, actions, warnings, alternatives, abilityTrials, speedTrials, training };
   } finally {
     calculator.destroy();
   }

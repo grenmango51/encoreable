@@ -55,7 +55,8 @@ function choose(side, actions, variant, mega, notes, guesses, offsets) {
     // A replacement may enter after this choice but before its attack.
     // Ask Showdown about each slot, including a target absent at choice time.
     const options = [aim, 0, 1 + (variant % 2), 2 - (variant % 2), -1, -2];
-    if (action && !aim && side.foe.active.length > 1) {
+    const reentry = target && actions.opposing.some(a => a.move === 'replace' && toID(a.actor) === toID(target));
+    if (action && (!aim || reentry) && side.foe.active.length > 1) {
       const targetKey = key + '/target';
       guesses.push({ key: targetKey, count: 3, start: offsets[targetKey] || 0 });
       if (offsets[targetKey]) options.unshift(offsets[targetKey]);
@@ -127,7 +128,11 @@ function compare(log, hp, faints, critical, winner) {
           cost += 1;
           continue;
         }
-        const score = reading.value.endsWith('%') ? shown.split('/')[0] + '%' : shown;
+        const score = reading.value.endsWith('%')
+          ? shown.split('/')[0] + '%'
+          : reading.value.endsWith('/?')
+            ? shown.split('/')[0] + '/?'
+            : shown;
         checked++;
         if (score === reading.value) matchedHP++;
         else {
@@ -345,6 +350,9 @@ export function simulate(options) {
       best = candidate;
     return candidate;
   };
+  // The missing effect may itself change which moves execute. Try a
+  // different outcome while the alternative team is still available.
+  let redraws = Math.floor(variants / 2);
   for (let i = 0; i < variants; i++) {
     if (i % 8 === 0) options.onProgress?.('Trying simulation ' + (i + 1) + ' of ' + variants + '…');
     const sampled = trialTeams(format, p, i);
@@ -365,8 +373,56 @@ export function simulate(options) {
         }
       }
     }
-    attempt(sampled, i);
+    const tested = attempt(sampled, i);
+    if (redraws && variants >= 96 && tested.differences.length && best.differences.length) {
+      const turns = new Set(
+        effects.flatMap((e, j) =>
+          tested.alignment[j] === null && e.alternatives.some(a => a.kinds?.includes('-miss')) ? [e.turn] : [],
+        ),
+      );
+      for (const d of tested.trace) {
+        if (!redraws || !best.differences.length) break;
+        if (!turns.has(d.mark) || !d.chance || d.chanceNum <= 0 || d.chanceNum >= d.from || d.value >= d.chanceNum)
+          continue;
+        attempt(sampled, i, { [d.i]: d.chanceNum });
+        redraws--;
+      }
+    }
     if (!best.differences.length && !best.evidence.cost) break;
+  }
+  // The missing choices do not have to take the same menu position on
+  // every turn. A legal selection can be interrupted before it is shown.
+  function fitChoices() {
+    if (variants >= 24 && (best.differences.length || best.alignment.includes(null))) {
+      let left = Math.min(variants, 64);
+      for (const { key, count, start } of best.guesses) {
+        const base = best;
+        for (let i = 0; i < count && left && (best.differences.length || best.alignment.includes(null)); i++) {
+          if (i === start) continue;
+          left--;
+          attempt(base.sides, base.variant, base.pins, { ...base.offsets, [key]: i });
+        }
+      }
+    }
+  }
+  // Fit targets before adjusting HP. Otherwise the search could be
+  // comparing two different recipients for the entire roll search.
+  if (best.differences.length) fitChoices();
+  // Unexplained entry effects can distinguish abilities even if the
+  // popup was covered. Test only unknown abilities on a legal team.
+  if (variants >= 24 && effects.some((e, i) => !e.turn && best.alignment[i] === null)) {
+    for (const [side, order] of p.selected.entries())
+      for (const number of order.slice(0, 2)) {
+        const slot = +number - 1;
+        for (const ability of p.abilityTrials[side][slot] || []) {
+          const trial = [...best.sides];
+          const changed = trial[side].map((s, i) => (i === slot ? { ...s, ability } : s));
+          const valid = checkedTeam(format, changed, 'ability trial', { trial: true });
+          if (!valid) continue;
+          trial[side] = valid;
+          attempt(trial, best.variant, best.pins);
+        }
+      }
   }
   if (variants >= 96 && best.differences.length) {
     options.onProgress?.('Checking alternative orders with Showdown…');
@@ -381,6 +437,20 @@ export function simulate(options) {
           if (!valid) continue;
           trial[side] = valid;
           const tried = attempt(trial, original.variant);
+          // A single seed can obscure a viable order. Try the same
+          // change on a small sample of other legal teams and seeds.
+          if (variants >= 384 && best.differences.length) {
+            for (let seed = 1; seed <= 12; seed++) {
+              const sampled = trialTeams(format, p, seed);
+              const other = sampled[side].map((s, i) => (i === slot ? { ...s, ...row } : s));
+              const v = checkedTeam(format, other, 'order trial', { trial: true });
+              if (v) {
+                const next = [...sampled];
+                next[side] = v;
+                attempt(next, seed);
+              }
+            }
+          }
           if (variants < 384 || !best.differences.length) continue;
           // A changed order can need a different outcome in the same turn.
           // Ask Showdown to retry it before discarding the team.
@@ -413,10 +483,10 @@ export function simulate(options) {
       left--;
     }
   }
-  // A change of set can repair an HP discrepancy while keeping the move
+  // A change of set can repair an HP or effect discrepancy while keeping the move
   // sequence. Hold the seed and already chosen outcomes steady for each test.
-  if (variants >= 384 && best.evidence.missed.size) {
-    options.onProgress?.('Comparing remaining HP differences across legal spreads…');
+  if (variants >= 384 && (best.evidence.missed.size || best.alignment.includes(null))) {
+    options.onProgress?.('Comparing HP and effects across legal spreads…');
     for (const [side, order] of p.selected.entries())
       for (const number of order) {
         const slot = Number(number) - 1;
@@ -457,13 +527,33 @@ export function simulate(options) {
     }
   }
   fitRolls(variants);
-  if (variants >= 384 && best.evidence.missed.size) {
+  // An item activation or other missing effect can distinguish draws
+  // even when there is no later HP display to compare.
+  if (variants >= 96 && best.alignment.includes(null)) {
+    let left = Math.min(variants, 96);
+    for (const draw of best.trace) {
+      if (!left || !best.alignment.includes(null)) break;
+      if (draw.from !== ROLLS || draw.to !== -1 || draw.chance) continue;
+      if (!effects.some((e, i) => e.turn === draw.mark && best.alignment[i] === null)) continue;
+      for (const value of [0, ROLLS - 1]) {
+        if (value === draw.value || !left) continue;
+        attempt(best.sides, best.variant, { ...best.pins, [draw.i]: value });
+        left--;
+      }
+    }
+  }
+  const needsTraining = () =>
+    best.evidence.missed.size ||
+    effects.some(
+      (e, i) => best.alignment[i] === null && e.alternatives.some(a => a.stat || a.kinds?.includes('-enditem')),
+    );
+  if (variants >= 384 && needsTraining()) {
     // Search neighbours of a guessed set. Never edit supplied training or
     // change the HP investment selected from a player's numeric display.
     const keys = ['atk', 'spa', 'def', 'spd', 'spe'];
     let budget = variants;
     for (const step of [16, 8, 4, 2, 1]) {
-      if (!best.evidence.missed.size || !budget) break;
+      if (!needsTraining() || !budget) break;
       options.onProgress?.('Trying nearby Stat Point allocations with Showdown…');
       const start = best;
       for (const [side, order] of p.selected.entries())
@@ -513,7 +603,9 @@ export function simulate(options) {
       if (slot < 0) continue;
       const original = baseTrial.sides[side][slot];
       const changes = [original.evs];
-      const canChangeHP = !hp?.some(h => h.side === side && h.species === species && h.value.includes('/'));
+      const canChangeHP = !hp?.some(
+        h => h.side === side && h.species === species && h.value.includes('/') && !h.value.endsWith('/?'),
+      );
       if (p.speedTrials[side][slot]) {
         for (const step of [4, 8, 6, 10, 2, 12, 16, 1, 24, 32]) {
           for (const from of [...(canChangeHP ? ['hp'] : []), 'def', 'spd', 'spe', 'atk', 'spa']) {
@@ -667,20 +759,8 @@ export function simulate(options) {
       }
     }
   }
-  // The missing choices do not have to take the same menu position on
-  // every turn. A legal selection can be interrupted before it is shown.
-  if (variants >= 24 && (best.differences.length || best.alignment.includes(null))) {
-    let left = Math.min(variants, 64);
-    for (const { key, count, start } of best.guesses) {
-      const base = best;
-      for (let i = 0; i < count && left && (best.differences.length || best.alignment.includes(null)); i++) {
-        if (i === start) continue;
-        left--;
-        attempt(base.sides, base.variant, base.pins, { ...base.offsets, [key]: i });
-      }
-    }
-    mid = compareEndpoints(best);
-  }
+  fitChoices();
+  mid = compareEndpoints(best);
   // Release redundant pins, including an outcome or draw that disappeared
   // when a later trial changed the earlier history.
   for (const key of Object.keys(best.pins)) {
