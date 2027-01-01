@@ -4327,7 +4327,7 @@ async function reconstructOnce({
     pins: { subs: { ...subs }, turns: Object.fromEntries(run.trace.map(r => [r.i, r.mark])), variants: variants.map((v, k) => (v || picks?.[k] ? run.plain[k] ?? v : v)) },
     // What was chosen where the first guess did not do, by turn and then by who and when.
     picks: Object.fromEntries(Object.entries(run.picked).filter(([k]) => k <= (run.badTurn ?? Infinity))),
-    dice: run.trace.map(({ i, from, to, value, mark, chance, at }) => ({ i, from, to, value, mark, chance, at })),
+    dice: run.trace.map(({ i, from, to, value, mark, chance, chanceNum: below, at }) => ({ i, from, to, value, mark, chance, below, at })),
     choices: run.choices.map(({ turn, side, choice, at }) => ({ turn, side, choice, at })),
     reseeds: reseeds.map((s, i) => (s ? { turn: i, seed: s } : null)).filter(Boolean),
     report: {

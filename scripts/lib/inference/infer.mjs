@@ -27,7 +27,7 @@ import { createRequire } from 'module';
 import { expandedFormat } from '../formats.mjs';
 import { checkedTeam, guessTeam, replayMovePool, trainingFor } from '../replay-teams.mjs';
 import { evSliders, inferEVs } from './evs.mjs';
-import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
+import { battleLines, illusionStays, unmaskIllusion, unsettledStays, firstDivergence, maskTimestamps } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
   HP_FIELD, couldDisguise, disguisableStays,
@@ -42,7 +42,7 @@ import {
 import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, requiredItems, shownAbilities, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, itemEquivMap, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { NATURE_ITSELF, NATURE_STATS, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
+import { NATURE_ITSELF, NATURE_STATS, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents, replayRaw } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -3727,6 +3727,20 @@ function byClassKnowledge(read) {
   };
 }
 
+// Hidden equipment can move the odds of a chance (accuracy, a critical hit). With the face that is furthest from the
+// other outcome, what came up in this play still comes up under as many odds as it can.
+async function steadied(built) {
+  const subs = { ...built.pins.subs };
+  for (const { i, from, to, value, chance, below } of built.dice) if (chance && to < 0 && from > 1) subs[i] = value < below ? 0 : from - 1;
+  const lines = [].concat(built.inputLog).flatMap(l => String(l).split('\n')).filter(l => l.startsWith('>') && !l.startsWith('>rng at '));
+  const at = Object.entries(subs).map(([i, face]) => `${i}=${face}`).join(' ');
+  if (!at) return built;
+  const inputLog = [lines[0], `>rng at ${at}`, ...lines.slice(1)];
+  const same = !firstDivergence(maskTimestamps(built.rawLog), maskTimestamps(await replayRaw(inputLog)));
+  count(`closed plays with steady chances, ${same ? 'the same' : 'another'}`);
+  return same ? { ...built, inputLog, pins: { ...built.pins, subs } } : built;
+}
+
 async function inferClosed(options) {
   options = { ...options, formatid: withPreviewed(options.formatid, options.observed) };
   const { formatid, known, observed, channel = 1, deadline = Infinity, budgetScale = 1 } = options;
@@ -3804,6 +3818,7 @@ async function inferClosed(options) {
   if (trainingFor(formatid).evs) {
     return inferEVs(options, playback, { candidatesFor, fielded, refute: refuteClosedEquipment, itemClause });
   }
+  if (playback.built.report.complete) playback = { ...playback, built: await steadied(playback.built) };
   const { work, lost, limits, absorb } = tally(), blank = blankOf(options);
   // The final pass can stop before the first ambiguous entrance.
   // Never reuse an earlier order from a search under one disguise.
