@@ -129,9 +129,14 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       printed = printedShares(b.p1.pokemon[0]);
       const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
+      // Showdown can roll every spread target before printing any
+      // damage. A later fit may keep only one target's HP history.
+      let previous, ordinal;
       b.randomizer = function (amount) {
         const at = this.log.length, raw = cut, rolled = randomizer.call(this, amount);
-        if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at });
+        ordinal = at === previous ? ordinal + 1 : 0;
+        previous = at;
+        if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at, ordinal });
         if (current?.own && Math.floor(raw) + 2 === amount) Object.assign(current, { raw, steps: [] });
         return rolled;
       };
@@ -515,7 +520,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const used = !hit.reads.length && hit.used?.flags?.futuremove && hits.findLast(x =>
         x.turn < hit.turn && x.waits && x.source === hit.source && x.amount === hit.amount);
       if (used) Object.assign(hit, { computed: { turn: used.turn, at: used.at, target: owners.get(used.target) },
-        reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
+        reads: used.reads, raw: used.raw, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt, ordinal: used.ordinal });
     }
     // Match inside the hit's turn. A later turn's damage can never
     // be the line we want, even when it names the same target.
@@ -1368,8 +1373,10 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
       continue;
     }
     if (hit?.rolledAt == null) continue;
-    hit.die = draws.get(hit.rolledAt)?.find(d => !used.has(d) &&
-      (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02));
+    const at = draws.get(hit.rolledAt), draw = at?.[hit.ordinal];
+    const fits = d => !used.has(d) &&
+      (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02);
+    hit.die = draw && fits(draw) ? draw : at?.find(fits);
     if (!hit.die) continue;
     used.add(hit.die);
     faces.set(hit.die, hit.die.value);
