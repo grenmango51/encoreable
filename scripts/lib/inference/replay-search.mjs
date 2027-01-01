@@ -8350,12 +8350,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         }
       }
       // A consumed item can select the first eligible move in the set.
-      // Try the reported move first without changing the pool.
+      // Put it just ahead of the other candidate first. An earlier
+      // use may have picked a third move that still has to come first.
       if (want[1] === '-activate' && want[4] !== got[4] && [1, 2, 3].every(i => want[i] === got[i])) {
         const slot = shownBy(want[2]);
         const moves = slot && !slot.pinned && best.sets[slot.s][slot.i].moves;
-        if (moves && moves.includes(got[4]) && moves.indexOf(want[4]) > 0 &&
-            await tryChange(slot, { moves: [want[4], ...moves.filter(m => m !== want[4])] })) break experiments;
+        if (moves && moves.includes(got[4]) && moves.indexOf(want[4]) > 0) {
+          const rest = moves.filter(m => m !== want[4]), at = rest.indexOf(got[4]);
+          if (at > 0 && at < moves.indexOf(want[4]) && await tryChange(slot, { moves: rest.toSpliced(at, 0, want[4]) })) break experiments;
+          if (await tryChange(slot, { moves: [want[4], ...rest] })) break experiments;
+        }
       }
       const source = tagsOf(String(diff.expected));
       const named = /^item: (.+)$/.exec(source.from)?.[1];
