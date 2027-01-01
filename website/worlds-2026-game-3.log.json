@@ -1,0 +1,43 @@
+{
+  "inputLog": [
+    ">start {\"formatid\":\"gen9championsvgc2026regmbbo3\",\"seed\":\"1,2,3,22\"}",
+    ">player p1 {\"name\":\"Onishi\",\"team\":\"Kingambit||OccaBerry|Defiant|KowtowCleave,SuckerPunch,IronHead,LowKick|Adamant|5,29,,,4,28|F|||50|]Basculegion||LifeOrb|Adaptability|WaveCrash,LastRespects,AquaJet,Protect|Adamant|4,28,8,,5,21|M|||50|]Garchomp||SitrusBerry|RoughSkin|DragonClaw,Earthquake,RockSlide,Protect|Jolly|21,7,6,,,32|F|||50|]Charizard||CharizarditeY|Blaze|HeatWave,WeatherBall,AncientPower,Protect|Timid|12,,14,8,,32|F|||50|]Whimsicott||FocusSash|Prankster|Moonblast,Tailwind,Encore,Protect|Timid|2,,,32,,32|M|||50|]Floette|FloetteEternal|Floettite|FlowerVeil|Moonblast,DazzlingGleam,LightofRuin,Protect|Modest|14,,14,19,,19|F|||50|\"}",
+    ">player p2 {\"name\":\"Yamazaki\",\"team\":\"Floette|FloetteEternal|Floettite|FlowerVeil|Moonblast,DazzlingGleam,LightofRuin,Protect|Timid|4,,8,32,,22|F|||50|]Basculegion||LifeOrb|Adaptability|WaveCrash,LastRespects,AquaJet,Protect|Adamant|4,18,4,,15,25|M|||50|]Kingambit||ChopleBerry|Defiant|SuckerPunch,KowtowCleave,LowKick,IronHead|Adamant|32,15,,,19,|M|||50|]Dragonite||Dragoninite|Multiscale|DragonPulse,HeatWave,ExtremeSpeed,Protect|Modest|2,,,32,,32|F|||50|]Garchomp||ChoiceScarf|RoughSkin|DragonClaw,StompingTantrum,Earthquake,RockSlide|Adamant|10,20,9,,,27|F|||50|]Sneasler||FocusSash|PoisonTouch|CloseCombat,DireClaw,FakeOut,Feint|Jolly|2,32,,,,32|M|||50|\"}",
+    ">rng at 10=11 16=11 22=11 35=12 39=90 45=3 47=10 57=5 58=90 61=5 70=15 79=0 84=6",
+    ">p1 team 4, 3, 2, 5",
+    ">p2 team 3, 4, 2, 6",
+    ">p1 move heatwave mega, move rockslide",
+    ">p2 move suckerpunch +1, move protect mega",
+    ">p1 move heatwave, move rockslide",
+    ">p2 switch 3, move dragonpulse +2",
+    ">p1 pass, switch 3",
+    ">p1 move ancientpower +2, move lastrespects +1",
+    ">p2 move protect, move protect",
+    ">p1 move ancientpower +2, move lastrespects +1",
+    ">p2 move lastrespects +2, move dragonpulse +2",
+    ">p1 pass, switch 4",
+    ">p1 move heatwave, move moonblast +1",
+    ">p2 switch 3, move extremespeed +2",
+    ">p2 switch 3, switch 4",
+    ">p1 move protect, move protect",
+    ">p2 move aquajet +1, move feint +1",
+    ">p1 pass, move moonblast +1",
+    ">p2 move lastrespects +2, move direclaw +2"
+  ],
+  "turns": 7,
+  "p1": "Onishi",
+  "p2": "Yamazaki",
+  "format": "gen9championsvgc2026regmbbo3",
+  "description": "2026 Worlds Game 3 reconstruction, published Stat Points. Simulated rolls. https://www.youtube.com/watch?v=GHNLQjVj1Xc&t=1430s",
+  "winner": "Yamazaki",
+  "sources": [
+    "https://note.com/cona_5757/n/n0b5081073f01",
+    "https://note.com/rapid_mint7926/n/nf439490f62a6",
+    "https://limitlessvgc.com/tournaments/437/teams",
+    "https://www.youtube.com/watch?v=GHNLQjVj1Xc&t=1430s"
+  ],
+  "assumptions": [
+    "Rolls reproduce the broadcast. The original seed and exact HP are unknown.",
+    "Turn 4 Onishi Basculegion and turn 7 Whimsicott and Yamazaki Basculegion did not act. Their queued moves are placeholders."
+  ]
+}

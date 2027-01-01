@@ -39,7 +39,7 @@ if (!fs.existsSync(path.join(client,'js/battledata.js'))) {
 fs.rmSync(out,{force:true,recursive:true});
 const copy = (from,to) => fs.cpSync(from,path.join(out,to),{recursive:true,dereference:true});
 for (const name of ['icons','privacy.html','sim-worker.js','rng-panel.js','recordings.js','licenses']) copy('extension/dist/'+name,name);
-for (const name of ['_headers','battle.css','config.js','globals.js']) copy('website/'+name,name);
+for (const name of ['worlds-2026-game-3.log.json','_headers','battle.css','config.js','globals.js']) copy('website/'+name,name);
 copy(root+'/LICENSE','licenses/showdown-client.txt');
 const style = ['battle','oldclient','sim-types','utilichart','font-awesome'].map(s=>'style/'+s+'.css');
 const scripts = ['config/config.js','config.js','js/lib/jquery-2.2.4.min.js','js/lib/jquery-cookie.js','js/lib/autoresize.jquery.min.js',
@@ -64,7 +64,7 @@ const demo = JSON.parse(fs.readFileSync('recordings/showdown/others-open/gen9cha
 demo.log = demo.log.split('\n').filter(l=>!/^\|(?:c|c:|chat|j|l|join|leave|J|L|raw|html|uhtml|inactive|inactiveoff)\|/.test(l)).join('\n');
 fs.writeFileSync(out+'/example.json',JSON.stringify(demo));
 const home = fs.readFileSync('extension/src/recordings.html','utf8').replaceAll('Encoreable recordings','Encoreable')
-  .replace('<label class="button">','<button type="button" id="demo">Try an example</button><label class="button">')
+  .replace('<label class="button">','<a style="color:var(--text);align-self:center" href="/battle?demo=worlds-2026" title="Reconstructed from the broadcast and published teams">2026 Worlds final · Game 3</a><label class="button">')
   .replace('Privacy</a>', 'Privacy</a> · '+source);
 fs.writeFileSync(out+'/index.html',home);
 fs.writeFileSync(out+'/battle.html',`<!doctype html><html lang="en"><head><meta charset="utf-8">

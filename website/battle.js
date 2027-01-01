@@ -14,7 +14,18 @@ window.app = new App();
 document.getElementById("header").insertAdjacentHTML("beforeend", '<a class="home" href="/">← Encoreable</a>');
 app.singlePanelMode = true;
 app.updateLayout();
-const request = JSON.parse(sessionStorage.getItem('encoreable-open') || 'null');
+async function openRequest() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('demo') !== 'worlds-2026') return JSON.parse(sessionStorage.getItem('encoreable-open') || 'null');
+  const response = await fetch('/worlds-2026-game-3.log.json');
+  if (!response.ok) throw new Error('Example unavailable.');
+  const text = await response.text();
+  const saved = await store.put({name:'Worlds 2026 final - Game 3 (reconstruction).log.json', text});
+  const turn = Number(params.get('turn'));
+  const valid = Number.isInteger(turn) && turn >= 1 && turn <= saved.turns;
+  history.replaceState(null, '', '/battle');
+  return {recordingId:saved.id, turn:valid ? turn : 1, resume:!valid};
+}
 const status = document.getElementById('startup');
 window.addEventListener('message', async event => {
   if (event.source !== window || event.origin !== location.origin) return;
@@ -27,6 +38,7 @@ window.addEventListener('message', async event => {
   window.postMessage(reply, location.origin);
 });
 async function open() {
+  const request = await openRequest();
   if (!request) return location.replace('/');
   if (request.recordingId) {
     const row = await store.get(request.recordingId);
