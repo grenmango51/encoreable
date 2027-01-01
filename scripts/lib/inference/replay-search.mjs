@@ -8269,7 +8269,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             if (!trial) continue;
             if (better(trial.score, next.score)) next = trial;
             if (further()) break experiments;
-            if (!Number.isFinite(trial.score[2])) continue;
+            if (!Number.isFinite(trial.score[2])) {
+              // The displaced item may have set an earlier order.
+              const paced = await placed({ trial, moved: [`${by.side}:${by.i}:item`] });
+              if (paced && !further()) await solveHits(paced.trial);
+              if (further()) break experiments;
+              continue;
+            }
             const read = await hitsOf(trial, difference(trial)), last = read.lines.at(-1);
             if (last?.slot !== by && last?.hit?.reads[0]?.slot !== by) continue;
             // An ally can reduce only the later hit. Try the restored
