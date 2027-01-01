@@ -24,6 +24,7 @@ self.onmessage = async ({ data: { id, bitmap, time, layout, reset, crop } }) => 
     }
     context.drawImage(bitmap, x, y, w, h, 0, 0, width, height);
     const frame = raster(context.getImageData(0, 0, width, height).data, width, height);
+    frame.sourceHeight = h;
     self.postMessage({ id, result: time == null ? readCards(frame, ocr) : scan(frame, time) });
   } catch (e) {
     self.postMessage({ id, error: e.message });

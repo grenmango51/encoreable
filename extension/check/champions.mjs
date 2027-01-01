@@ -2,6 +2,7 @@ import { battleLines } from '../../scripts/lib/protocol.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { cardsToTeam, interpret, formats } from '../src/champions/model.mjs';
+import { alignEffects, endpointErrors } from '../src/champions/protocol.mjs';
 import { protocolMoves, simulate } from '../src/champions/simulation.mjs';
 import { scanner } from '../src/champions/scan.mjs';
 import { raster } from '../src/champions/ocr.mjs';
@@ -140,6 +141,84 @@ export async function run({ dist, headful }) {
     teams,
   );
   assert.match(switched.timeline, /2 \| P2 \| Incineroar \| switch \| Rillaboom/);
+  // Visible messages become partial protocol constraints before choosing
+  // teams. Do not lose the recipient, confuse starting an effect with its
+  // later damage, or choose one of two indistinguishable statuses.
+  const seeded = interpret(
+    format,
+    [
+      message(1, 'Gengar used Leech Seed!'),
+      message(3, 'The opposing Gyarados was seeded!'),
+      message(3.5, 'The opposing Gyarados was seeded!'),
+      message(5, 'The opposing Gyarados’s health is sapped'),
+      message(5, 'by Leech Seed!'),
+      message(6, 'Gengar was hurt by poison!'),
+      message(7, 'Gengar’s Attack, Sp. Atk, and Speed rose!'),
+      message(8, 'The opposing Gyarados and the opposing Dragonite’s Attack fell!'),
+      message(10, 'The opposing Gyarados flinched and couldn’t move!'),
+      message(11, 'Gengar knocked off the opposing Gyarados’s Leftovers!'),
+      { ...message(13, 'An unfamiliar banner needs review!'), confidence: 92 },
+    ],
+    'auto',
+  );
+  assert.match(seeded.timeline, /Leech Seed \| Gyarados/);
+  assert.equal(seeded.effects.length, 10);
+  assert.equal(seeded.effects[0].until, 3.5);
+  assert.deepEqual(seeded.effects[2].alternatives.map(a => a.effect).sort(), ['psn', 'tox']);
+  assert.equal(seeded.hints[1].find(s => s.species === 'Gyarados').item, 'Leftovers');
+  assert.equal(seeded.unread[0].time, 13);
+  const lines = [
+    '|turn|1',
+    '|move|p1a: Gengar|Leech Seed|p2a: Gyarados',
+    '|-start|p2a: Gyarados|move: Leech Seed',
+    '|-damage|p2a: Gyarados|76/100|[from] Leech Seed|[of] p1a: Gengar',
+    '|-damage|p1a: Gengar|150/160 tox|[from] psn',
+    '|-boost|p1a: Gengar|atk|1',
+    '|-boost|p1a: Gengar|spa|1',
+    '|-boost|p1a: Gengar|spe|1',
+    '|-unboost|p2a: Gyarados|atk|1',
+    '|-unboost|p2b: Dragonite|atk|1',
+    '|cant|p2a: Gyarados|flinch',
+    '|-enditem|p2a: Gyarados|Leftovers|[from] move: Knock Off|[of] p1a: Gengar',
+  ];
+  assert.deepEqual(alignEffects(lines, seeded.effects), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.equal(
+    alignEffects(
+      lines.map(l => l.replace('p2a: Gyarados', 'p1b: Gyarados')),
+      seeded.effects,
+    )[0],
+    null,
+  );
+  const landed = interpret(
+    format,
+    [
+      message(1, 'The opposing Gengar used Taunt!'),
+      message(2, 'Sneasler fell for the taunt!'),
+      hud(3, 0, 0, 'Salamence', '160/160'),
+      hud(3, 0, 1, 'Sneasler', '152/152'),
+    ],
+    'auto',
+  );
+  assert.match(landed.timeline, /Taunt \| Sneasler/);
+  const change = interpret(
+    format,
+    [message(1, 'Gengar used Shadow Ball!'), hud(3, 1, 1, 'Dragonite', '92%'), hud(3.5, 1, 1, 'Dragonite', '76%')],
+    'auto',
+  );
+  assert.equal(change.endpoints[0].value, '76%');
+  assert.deepEqual(
+    endpointErrors(
+      [
+        '|turn|1',
+        '|move|p1a: Gengar|Shadow Ball|p2b: Dragonite',
+        '|-damage|p2b: Dragonite|76/100',
+        '|-damage|p2b: Dragonite|70/100|[from] psn',
+      ],
+      change.endpoints,
+    ),
+    ['76%'],
+  );
+  assert.deepEqual(endpointErrors(lines, change.endpoints), [null]);
   const options = { ...v, format, teams, date: '2026-12-11', attempts: 2 };
   const { recording } = simulate(options);
   assert.ok(!recording.inputLog.some(line => line.startsWith('>force')));

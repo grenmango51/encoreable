@@ -108,6 +108,7 @@ function embeddedFiles() {
   addPs(path.join(PS, 'lib', 'utils.js'));
   addPs(path.join(PS, 'config', 'formats.js'));
   jsIn(path.join(PS, 'data')).forEach(addPs);
+  for (const table of ['default','moves','items','abilities']) addPs(path.join(PS, 'data', 'text', table + '.js'));
   for (const mod of BUNDLED_MODS) jsIn(path.join(PS, 'data', 'mods', mod)).forEach(addPs);
   files['/ps/lib/index.js'] = LIB_INDEX;
   files['/ps/encoreable-sim.js'] = SIM_ENTRY;

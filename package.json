@@ -18,6 +18,7 @@
     "stop": "node scripts/local-stop.mjs",
     "check": "node scripts/local-check.mjs",
     "catalog": "node scripts/local-catalog.mjs",
+    "champions": "node scripts/local-champions.mjs",
     "score": "node scripts/local-score.mjs",
     "false": "node scripts/local-false.mjs",
     "crawl": "node scripts/local-crawl.mjs",

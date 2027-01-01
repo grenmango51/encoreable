@@ -1,3 +1,4 @@
+import { betweenMoves, observe, readMessage } from './protocol.mjs';
 import prior from '../../../scripts/fixtures/usage-spreads.json' with { type: 'json' };
 import { createRequire } from 'module';
 import { guessTeam, checkedTeam, hpGuess, trainingFor } from '../../../scripts/lib/replay-teams.mjs';
@@ -37,6 +38,8 @@ export function dictionary(format) {
       key = type + ':' + id;
     if (!id || id.length > 36) return '';
     if (cache.has(key)) return cache.get(key);
+    const exact = dex[type].getByID(id);
+    if (exact.exists && !exact.isNonstandard && !exact.battleOnly) return exact.name;
     const list = (lists[type] ??= dex[type].all().filter(x => !x.isNonstandard && !x.battleOnly));
     let best = Math.min(3, Math.floor(id.length * 0.32)),
       name = '';
@@ -127,7 +130,9 @@ export function interpret(format, events, layout, teams = ['', '']) {
     active = [[], []],
     order = [[], []],
     warnings = new Set();
-  const rows = [],
+  const effects = [],
+    unread = [],
+    rows = [],
     hp = [],
     faints = [],
     critical = [],
@@ -153,16 +158,64 @@ export function interpret(format, events, layout, teams = ['', '']) {
     return map.get(species);
   }
   function subject(text) {
-    const opposing = /^(?:the )?[ao]pp[oa]sing /i;
+    const opposing = /^(?:the )?[aou]pp[oa]sing /i;
     const species = find(
       'species',
       text
         .replace(opposing, '')
-        .replace(/ the .*/i, '')
+        .replace(/ (?:of )?the[s]? .*/i, '')
         .replace(/[’']s$/i, ''),
     );
     const side = opposing.test(text) ? 1 : 0;
     return { species, side };
+  }
+  // Read a banner as a whole. A less confident threshold can preserve the
+  // verb and both names better. Keep competing readings in the raw frames.
+  function phrase(e) {
+    const readings = [e, ...(Array.isArray(e.alternatives) && !e.original ? e.alternatives.slice(0, 3) : [])];
+    let best;
+    for (const reading of readings) {
+      if (typeof reading?.text !== 'string') continue;
+      let text = reading.text
+        .trim()
+        .replace(/^G[ao][!’']\s*/i, 'Go ')
+        .split('!')[0]
+        .replace(/[.]+$/, '');
+      text = text
+        .replace(/\b(?:sent ou[lti]|seat out|sot out) /i, 'sent out ')
+        .replace(/ (?:wsed|wed|usecl|uscd) /i, ' used ')
+        .replace(/([a-z])[lu]sed /i, '$1 used ');
+      let score = (reading.confidence || 0) / 100;
+      const used = /^(.+?) used (.+)$/i.exec(text);
+      if (used) {
+        const { species } = subject(used[1]);
+        const words = used[2].split(/[^a-zA-Z0-9é -]| [A-Z]{1,2} [A-Z] /)[0].trim();
+        let move = find('moves', words);
+        if (!move && species && words.length >= 5) {
+          // The verb and actor may survive in one threshold and the name
+          // of the move in another. Require a unique exact suffix.
+          const names = new Set();
+          for (const alt of readings) {
+            if (typeof alt?.text !== 'string') continue;
+            const parts = alt.text.split('!')[0].trim().split(/\s+/);
+            for (let n = 1; n <= Math.min(parts.length, 5); n++) {
+              const id = toID(parts.slice(-n).join(' '));
+              if (id.length < 5 || distance(id, toID(words)) > Math.ceil(id.length / 3)) continue;
+              const hit = dex.moves.getByID(id);
+              if (hit.exists && !hit.isNonstandard) names.add(hit.name);
+            }
+          }
+          if (names.size === 1) move = [...names][0];
+        }
+        if (species && move) {
+          score += 4 + (toID(words) === toID(move) ? 1 : 0);
+          text = used[1] + ' used ' + move;
+        }
+      } else if (readMessage(text, subject, find).length) score += 3;
+      else if (/sent out |^Go |withdrew |come back|fainted|forfeit/i.test(text)) score += 2;
+      if (!best || score > best.score) best = { score, text, reading };
+    }
+    return best;
   }
   function row(e, side, species, move, target = '') {
     const key = [side, species, move].join();
@@ -181,7 +234,32 @@ export function interpret(format, events, layout, teams = ['', '']) {
     lastAction = action;
     return action;
   }
-  for (const e of events) {
+  // A later action can disambiguate a compressed entrance. Only try a
+  // unique actor seen on that side, and flag the repair for review.
+  const actors = [new Set(), new Set()];
+  for (const event of events) {
+    if (event.kind !== 'message') continue;
+    const m = /^(.+?) used .+/i.exec(event.text);
+    if (!m) continue;
+    const { side, species } = subject(m[1]);
+    if (species) actors[side].add(species);
+  }
+  for (let i = 0; i < events.length; i++) {
+    let e = events[i];
+    const next = events[i + 1];
+    if (e.kind === 'message' && next?.kind === 'message' && next.time === e.time && e.text && next.text) {
+      const combined = e.text.trim() + ' ' + next.text.trim();
+      // A second line can also be a completely separate message.
+      if (
+        !readMessage(e.text, subject, find).length &&
+        !readMessage(next.text, subject, find).length &&
+        (readMessage(combined, subject, find).length || (/ used$/i.test(e.text.trim()) && find('moves', next.text)))
+      ) {
+        e = { ...e, text: combined, confidence: Math.min(e.confidence ?? 0, next.confidence ?? 0) };
+        i++;
+      }
+    }
+    if (e.original != null && !e.text) continue;
     if (e.kind === 'moves') {
       const species = find('species', e.owner);
       if (species) {
@@ -223,6 +301,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
       });
       if (
         lastMove &&
+        !lastMove.named &&
         dex.moves.get(lastMove.move).target !== 'self' &&
         e.time - lastMove.time <= 8 &&
         lastMove.side !== e.side
@@ -236,23 +315,79 @@ export function interpret(format, events, layout, teams = ['', '']) {
       const hint = see(e.side, species);
       const item = find('items', e.text),
         ability = find('abilities', e.text);
+      const possible = [];
+      if (ability) possible.push({ species, side: e.side, ability, popup: true });
+      if (item) possible.push({ species, side: e.side, item, popup: true });
+      if (possible.length) observe(effects, e, rows.length ? turn : 0, [possible]);
       if (ability && !hint.ability) hint.ability = ability;
       else if (item && !hint.item) hint.item = item;
     } else if (e.kind === 'message') {
-      const text = e.text.trim().replace(/[!.]+$/, '');
+      const chosen = phrase(e);
+      if (!chosen) continue;
+      const { text, reading } = chosen;
+      if (reading !== e) e = { ...e, text: reading.text, confidence: reading.confidence };
+      const groups = readMessage(text, subject, find);
+      const before = effects.length;
+      observe(effects, e, rows.length ? turn : 0, groups);
+      const during = lastMove && e.time - lastMove.time <= 10;
+      if (during)
+        for (const fact of effects.slice(before)) {
+          if (
+            fact.alternatives.some(a =>
+              a.kinds.some(k => ['-supereffective', '-resisted', '-crit', '-immune', '-miss', '-block'].includes(k)),
+            )
+          )
+            fact.after = toID(lastMove.move);
+        }
+      for (const candidates of groups) {
+        const [fact] = candidates;
+        if (
+          fact.item &&
+          fact.species &&
+          candidates.every(x => x.item === fact.item) &&
+          fact.kinds.includes('-enditem')
+        ) {
+          const hint = see(fact.side, fact.species);
+          if (!hint.item) hint.item = fact.item;
+        }
+        if (
+          during &&
+          fact.species &&
+          fact.side !== lastMove.side &&
+          !['allAdjacent', 'allAdjacentFoes', 'all'].includes(dex.moves.get(lastMove.move).target) &&
+          (fact.effect === toID(lastMove.move) ||
+            candidates.some(a => a.kinds.includes('-block')) ||
+            fact.kinds.some(k => ['-supereffective', '-resisted', '-immune', '-miss', '-crit'].includes(k)))
+        ) {
+          if (!lastMove.named) lastMove.targets.clear();
+          lastMove.named = true;
+          lastMove.targets.add(fact.species);
+          if (lastMove.targets.size === 1) lastMove.target = fact.species;
+          else lastMove.target = '';
+        }
+      }
       let m;
       if (/battle (?:has )?ended due to a forfeit/i.test(text)) forfeit = true;
       else if (!broadcast && /^You defeated /i.test(text)) winner = 0;
       else if (!broadcast && /^You [lf]ost to /i.test(text)) winner = 1;
-      else if ((m = /^(.+?) knocked off (?:the [ao]pposing )?(.+?)[’']s (.+)$/i.exec(text))) {
-        const species = subject(m[2]).species,
-          item = find('items', m[3]);
-        if (species && item) see(1 - subject(m[1]).side, species).item = item;
-      } else if ((m = /^(.*) sent out (.+)$|^Go[lI]?[!, ]+(.+)$/i.exec(text))) {
+      else if ((m = /^(.*) sent out (.+)$|^Go[lI]?[!, ]+(.+)$/i.exec(text))) {
         const side = m[3] ? 0 : 1;
         const names = (m[2] || m[3])
           .split(/ and /i)
-          .map(x => subject(x).species)
+          .map(x => {
+            const species = subject(x).species;
+            if (species) return species;
+            const id = toID(x.split(/ the /i)[0]);
+            if (id.length < 6 || id.length > 24) return '';
+            const candidates = [...actors[side]].filter(
+              s =>
+                !active[side].includes(s) &&
+                distance(toID(s), id) <= Math.floor(Math.max(id.length, toID(s).length) * 0.5),
+            );
+            if (candidates.length !== 1) return '';
+            warnings.add('Check entrance at ' + e.time.toFixed(1) + 's • ' + x + ' → ' + candidates[0]);
+            return candidates[0];
+          })
           .filter(Boolean);
         if (!names.length) {
           warnings.add('Check entrance at ' + e.time + 's');
@@ -271,7 +406,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
           withdrawn[side] = null;
         }
         lastMove = null;
-      } else if ((m = /^(?:.* withdrew (.+)|(.+?), (?:c[oa]me back|switch out|that's enough).*)$/i.exec(text))) {
+      } else if ((m = /^(?:.* withdrew (.+)|(.+?),? (?:c[oa][mn]e back|switch out|that's enough).*)$/i.exec(text))) {
         const side = m[1] ? 1 : 0;
         withdrawn[side] = subject(m[1] || m[2]).species;
       } else if ((m = /^(.+?) (?:has Mega Evolved|is reacting)/i.exec(text))) {
@@ -287,6 +422,13 @@ export function interpret(format, events, layout, teams = ['', '']) {
         if (!species || !move) {
           warnings.add('Check move at ' + e.time.toFixed(1) + 's • ' + e.text);
           continue;
+        }
+        // When the entrance was unreadable, a named lead's first move
+        // still identifies a participant. Do not assign bench slots here.
+        const width = format.includes('bss') ? 1 : 2;
+        if (!active[side].includes(species) && order[side].length < width) {
+          const slot = Array.from({ length: width }, (_, i) => i).find(i => !active[side][i]);
+          if (slot != null) see(side, species, slot);
         }
         const hint = see(side, species);
         if (!hint.moves.includes(move)) hint.moves.push(move);
@@ -316,11 +458,39 @@ export function interpret(format, events, layout, teams = ['', '']) {
         const { species, side } = subject(m[1]);
         const slot = active[side].indexOf(species);
         if (slot >= 0) active[side][slot] = null;
-        if (species) faints.push({ side, species, turn });
-        if (species && lastMove && lastMove.side !== side && !lastMove.target && !lastMove.targets.size)
+        if (
+          species &&
+          !faints.some(f => f.turn === turn && f.side === side && f.species === species && e.time - f.time < 3)
+        )
+          faints.push({ side, species, turn, time: e.time });
+        if (
+          species &&
+          lastMove &&
+          e.time - lastMove.time <= 10 &&
+          lastMove.side !== side &&
+          !lastMove.target &&
+          !lastMove.targets.size
+        )
           lastMove.target = species;
-      } else if (/buffeted|restored|lost some|subsided/i.test(text)) lastMove = null;
+      } else {
+        if (/buffeted|restored|lost some|subsided/i.test(text)) lastMove = null;
+        if (
+          !groups.length &&
+          /[a-z]{3,} .*[a-z]{3,}/i.test(text) &&
+          e.confidence >= 65 &&
+          !/choosing actions/i.test(text)
+        )
+          unread.push({ time: e.time, turn, text: e.text, confidence: e.confidence });
+      }
     }
+  }
+  // The animation and resulting field effects precede the first attack.
+  // Showdown prints these after |turn|, unlike the leads' entry effects.
+  let evolvedBefore;
+  for (const e of effects) {
+    if (e.alternatives.some(a => a.kinds?.includes('-mega')))
+      evolvedBefore = rows.find(r => r.time >= e.time && r.move !== 'replace');
+    if (evolvedBefore && e.time <= evolvedBefore.time) e.turn = evolvedBefore.turn;
   }
   // Full HUD readings can precede the menu by several seconds. The
   // spectator feed has no menu at all. Take the last stable display in the
@@ -348,6 +518,24 @@ export function interpret(format, events, layout, teams = ['', '']) {
     // can lag the other three by a second, even with a fully visible HUD.
     // Accept a missing card only if it repeats in the same decision gap.
     const windows = visible.filter(h => h.opening && h.turn === t);
+    // OCR can confuse one digit of the maximum. Repeated readings with
+    // the same current HP during this decision can supply the other pair.
+    for (const h of visible) {
+      if (h.opening || !h.value.includes('/')) continue;
+      if (
+        windows.some(
+          w =>
+            w.side === h.side &&
+            w.species === h.species &&
+            w.value.split('/')[0] === h.value.split('/')[0] &&
+            h.time > w.time &&
+            h.time - w.time <= 10,
+        )
+      ) {
+        h.turn = t;
+        h.opening = true;
+      }
+    }
     const missing = new Map();
     for (const h of visible) {
       if (windows.some(w => w.species === h.species && w.side === h.side)) continue;
@@ -437,6 +625,9 @@ export function interpret(format, events, layout, teams = ['', '']) {
     if (hint) hint.mega = true;
   }
   return {
+    endpoints: betweenMoves(rows, hp, faints, effects),
+    effects,
+    unread,
     faints,
     winner,
     forfeit,

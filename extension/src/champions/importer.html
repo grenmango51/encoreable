@@ -31,7 +31,11 @@ video{width:100%;border-radius:8px;display:block;margin:14px 0;background:#111a2
 .tag{font-size:13px;padding:4px 10px;color:var(--blue);background:var(--soft);border-radius:20px}
 #status{position:sticky;bottom:8px;white-space:pre-wrap;background:var(--soft);border-radius:9px;padding:12px;color:var(--fg);max-height:30vh;overflow:auto}
 #status:empty,[hidden]{display:none!important}.warning,#status.error{color:var(--warning);white-space:pre-line;overflow-wrap:anywhere}
-#evidence,#hpRows{max-height:330px;overflow:auto}
+#messages label{display:flex;align-items:center;gap:6px}
+#unresolved{width:auto;margin:0}
+#signals button{text-align:left;font-weight:400;display:block;width:100%;margin:5px 0;white-space:normal;overflow-wrap:anywhere}
+#signals small{display:block;white-space:pre-wrap}
+#signals,#evidence,#hpRows{max-height:330px;overflow:auto}
 #hpRows label{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:6px 0}
 #hpRows select{max-width:52%}
 #clips{display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow:auto;margin-top:8px}
@@ -86,8 +90,15 @@ pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;ov
 <details id="health" hidden><summary id="hpCount">Review HP</summary>
 <small>These readings guide the simulation. Choose a different frame or ignore a reading. The original scan stays in your draft.</small>
 <div id="hpRows"></div></details>
+<details id="messages" hidden><summary id="signalCount">Battle messages</summary>
+<small>Choose a message to replay the clip. HP between moves can catch the bar in motion. Each reading can fit several Showdown events. A match means the simulation can explain it. Unread text stays available for review.</small>
+<div class="bar"><label><input id="unresolved" type="checkbox"> Only unmatched or unread</label><button id="exportEvidence">Save observations</button></div>
+<div id="signals"></div></details>
 <details id="readings"><summary id="readCount">Frame readings</summary><label>Filter by text<input type="search" id="filter" placeholder="Move, Pokémon, HP, …"></label>
-<div id="evidence"></div></details>
+<div id="evidence"></div>
+<div id="correction" hidden><label id="correctLabel" for="correctText">Correct a reading</label>
+<input id="correctText" maxlength="200"><div class="bar"><button id="applyText">Apply correction</button><button id="discardText">Ignore reading</button><button id="resetText">Restore original</button></div>
+<small>Corrections keep the original OCR. Manually edited action lines and team orders stay as entered.</small></div></details>
 <div class="bar"><button id="derive" disabled>Rebuild from readings</button><button id="download" disabled>Save draft</button><label class="file">Load draft<input id="load" type="file" accept=".json"></label></div>
 <p class="warning" id="warnings"></p>
 <label>Player 1 · leads first, then reserves<input id="order0" type="text" placeholder="First lead, second lead, …"></label>

@@ -1,3 +1,4 @@
+import { alignEffects, endpointErrors } from './protocol.mjs';
 import { createRequire } from 'module';
 import { checkedTeam } from '../../../scripts/lib/replay-teams.mjs';
 import { keepTargets, traceOn, markDraws, atLine } from '../../../scripts/lib/rng-control.mjs';
@@ -13,7 +14,7 @@ function matches(mon, name) {
 
 // Let the simulator accept/reject each complete choice, including the target
 // location. An absent action can be a flinch or a KO before that slot acted.
-function choose(side, actions, variant, mega, notes) {
+function choose(side, actions, variant, mega, notes, guesses, offsets) {
   if (!side.requestState) return;
   const forced = side.requestState === 'switch';
   const replacements = actions.filter(a => a.move === 'replace');
@@ -38,10 +39,13 @@ function choose(side, actions, variant, mega, notes) {
     const offered = req.active[index].moves.filter(m => !m.disabled);
     const chosen = offered.find(m => m.id === toID(action?.move));
     if (action && !chosen) throw new Error(mon.name + ' was not offered ' + action.move);
-    const moves = chosen
-      ? [chosen]
-      : offered.slice(variant % offered.length).concat(offered.slice(0, variant % offered.length));
-    if (!action) notes.push(side.id + ' • guessed unshown choice for ' + mon.name);
+    const key = [side.battle.turn, side.id, index].join('/');
+    const start = (offsets[key] ?? variant) % offered.length;
+    const moves = chosen ? [chosen] : offered.slice(start).concat(offered.slice(0, start));
+    if (!action) {
+      notes.push(side.id + ' • guessed unshown choice for ' + mon.name);
+      if (offered.length > 1) guesses.push({ key, count: offered.length, start });
+    }
     const target = action?.target || action?.later;
     const pos = side.foe.active.findIndex(m => matches(m, target));
     const ally = side.active.findIndex(m => matches(m, target));
@@ -89,7 +93,8 @@ function compare(log, hp, faints, critical, winner) {
     outcome;
   const pending = [...critical],
     chanceTurns = new Set();
-  const observed = new Map(),
+  const discrepancies = new Map(),
+    observed = new Map(),
     actual = new Map(),
     fainted = new Set(),
     issues = [],
@@ -107,11 +112,23 @@ function compare(log, hp, faints, critical, winner) {
       for (const [key, reading] of observed) {
         if (reading.turn !== turn) continue;
         const shown = actual.get(id(reading.side, reading.species));
-        if (!shown) continue;
+        if (!shown) {
+          issues.push(
+            'Turn ' + turn + ' • no simulator HP for ' + reading.species + ' (' + reading.value + ' in video)',
+          );
+          cost += 1;
+          continue;
+        }
         const score = reading.value.endsWith('%') ? shown.split('/')[0] + '%' : shown;
         checked++;
         if (score === reading.value) matchedHP++;
         else {
+          discrepancies.set(key, {
+            side: reading.side,
+            species: reading.species,
+            turn: turn - 1,
+            error: Math.abs(parseInt(score) - parseInt(reading.value)) || 1,
+          });
           missed.add(turn - 1);
           issues.push(
             'Turn ' + turn + ' • ' + reading.species + ' HP ' + reading.value + ' in video, ' + score + ' simulated',
@@ -160,7 +177,7 @@ function compare(log, hp, faints, critical, winner) {
     );
     cost += 5;
   }
-  return { issues, checked, matchedHP, cost, missed, chanceTurns, outcome };
+  return { discrepancies, issues, checked, matchedHP, cost, missed, chanceTurns, outcome };
 }
 
 // The ordinary target field can name a different slot from the [spread]
@@ -191,7 +208,8 @@ export function protocolMoves(lines, occupants) {
   return moves;
 }
 
-function run(format, prepared, variant, hints, layout, pins = {}) {
+function run(format, prepared, variant, hints, layout, pins, offsets) {
+  const guesses = [];
   const { sides, selected, actions } = prepared;
   const players = sides.map((s, i) => ({ name: 'Player ' + (i + 1), team: Teams.pack(s) }));
   const b = new Battle({ formatid: format, seed: [8973, 361, 432, variant + 1], p1: players[0], p2: players[1] });
@@ -247,6 +265,8 @@ function run(format, prepared, variant, hints, layout, pins = {}) {
               Math.floor(variant / 4) + i,
               hints[i].filter(h => h.mega).map(h => h.species),
               turnNotes,
+              guesses,
+              offsets,
             );
           }
           if (!b.allChoicesDone()) throw new Error('incomplete choices');
@@ -283,7 +303,7 @@ function run(format, prepared, variant, hints, layout, pins = {}) {
       }
       last = { inputLog: [...b.inputLog], turns: b.turn, log: view(), debug: b.getDebugLog() };
     }
-    return { ...last, notes, differences, matched, completed, trace };
+    return { ...last, notes, differences, matched, completed, trace, guesses, offsets };
   } finally {
     b.destroy();
   }
@@ -294,12 +314,21 @@ export function simulate(options) {
   const p = prepare(format, teams, order, timeline, hints, date, hp);
   if (options.forfeit && [0, 1].includes(options.winner)) p.concession = 'p' + (options.winner + 1);
   const variants = Math.max(1, Math.min(384, Number(options.attempts) || 8));
+  const effects = options.effects || [];
   let best;
-  const attempt = (sides, variant, pins = {}) => {
-    const trial = run(format, { ...p, sides }, variant, hints, layout, pins);
+  const attempt = (sides, variant, pins = {}, offsets = best?.offsets || {}) => {
+    const trial = run(format, { ...p, sides }, variant, hints, layout, pins, offsets);
     const evidence = compare(trial.log, hp || [], options.faints || [], options.critical || [], options.winner);
+    const alignment = alignEffects(trial.log, effects);
+    for (const [i, index] of alignment.entries()) {
+      if (index !== null) continue;
+      const e = effects[i];
+      if (e.alternatives.some(a => a.kinds?.includes('-crit') || a.kinds?.includes('faint'))) continue;
+      evidence.cost += 0.18;
+      if (e.turn) evidence.chanceTurns.add(e.turn);
+    }
     const score = trial.matched * 10 + trial.completed - trial.differences.length - evidence.cost;
-    const candidate = { ...trial, score, sides, evidence, variant, pins };
+    const candidate = { ...trial, alignment, score, sides, evidence, variant, pins };
     if (
       !best ||
       score > best.score ||
@@ -458,16 +487,213 @@ export function simulate(options) {
   // Two earlier results can print the same percentage and diverge much
   // later. Revisit earlier rolls even when that turn appeared to match.
   if (variants >= 384 && best.evidence.missed.size) fitRolls(variants, true);
+  // Fit a sequence of readings for the same recipient. A different spread
+  // can need several different draws before it improves the whole battle.
+  // Keep the intermediate candidate local and grade every trial globally.
+  if (variants >= 96 && best.evidence.discrepancies.size) {
+    options.onProgress?.('Refitting HP across successive hits…');
+    let remaining = 6 * variants;
+    const start = best;
+    const visited = new Set();
+    for (const { side, species } of start.evidence.discrepancies.values()) {
+      if (!remaining || visited.has(side + species)) continue;
+      let budget = Math.min(remaining, 4 * variants);
+      const initial = budget;
+      visited.add(side + species);
+      const baseTrial = best;
+      const slot = baseTrial.sides[side].findIndex(s => toID(s.name || s.species) === toID(species));
+      if (slot < 0) continue;
+      const original = baseTrial.sides[side][slot];
+      const changes = [original.evs];
+      const canChangeHP = !hp?.some(h => h.side === side && h.species === species && h.value.includes('/'));
+      if (p.speedTrials[side][slot]) {
+        for (const step of [4, 8, 6, 10, 2, 12, 16, 1, 24, 32]) {
+          for (const from of [...(canChangeHP ? ['hp'] : []), 'def', 'spd', 'spe', 'atk', 'spa']) {
+            const evs = original.evs;
+            if (!(evs[from] >= step)) continue;
+            for (const to of ['def', 'spd', ...(canChangeHP ? ['hp'] : []), 'spe']) {
+              if (to !== from && (evs[to] || 0) + step <= p.training.cap)
+                changes.push({ ...evs, [from]: evs[from] - step, [to]: (evs[to] || 0) + step });
+            }
+          }
+        }
+      }
+      const histories = new Set();
+      for (const evs of changes) {
+        if (!budget || ![...best.evidence.discrepancies.values()].some(d => d.side === side && d.species === species))
+          break;
+        const sides = [...baseTrial.sides];
+        sides[side] = checkedTeam(
+          format,
+          sides[side].map((s, i) => (i === slot ? { ...s, evs } : s)),
+          'HP sequence',
+          { trial: true },
+        );
+        if (!sides[side]) continue;
+        budget--;
+        let current = attempt(sides, baseTrial.variant, baseTrial.pins);
+        if (current.matched < start.matched || current.completed < start.completed) continue;
+        const key = current.debug
+          .split('\n')
+          .filter(l => /^\|-(damage|heal|sethp)\|/.test(l) && l.includes(': ' + species + '|'))
+          .join('\n');
+        if (histories.has(key)) continue;
+        histories.add(key);
+        for (const t of new Set(
+          hp
+            .filter(h => h.opening && h.side === side && h.species === species)
+            .map(h => h.turn)
+            .sort((a, b) => a - b),
+        )) {
+          const id = t + ' ' + side + ' ' + toID(species);
+          const d = current.evidence.discrepancies.get(id);
+          if (!d) continue;
+          if (!budget) break;
+          for (const draw of current.trace) {
+            if (!budget || draw.mark !== d.turn || draw.from !== ROLLS || draw.to !== -1 || draw.chance) continue;
+            const base = current;
+            const error = x => x.evidence.discrepancies.get(id)?.error || 0;
+            for (const value of new Set([
+              0,
+              ROLLS - 1,
+              Math.floor(ROLLS / 2),
+              ...Array.from({ length: ROLLS }, (_, i) => i),
+            ])) {
+              if (!budget || !error(current)) break;
+              if (value === draw.value) continue;
+              budget--;
+              const next = attempt(base.sides, base.variant, { ...base.pins, [draw.i]: value });
+              if (
+                next.completed >= base.completed &&
+                next.matched >= base.matched &&
+                next.evidence.checked >= base.evidence.checked &&
+                (error(next) < error(current) || (error(next) === error(current) && next.score > current.score))
+              )
+                current = next;
+              if ((value === 0 || value === ROLLS - 1) && error(next) === error(base)) break;
+            }
+            if (!error(current)) break;
+          }
+        }
+      }
+      remaining -= initial - budget;
+    }
+  }
+  if (variants >= 384 && best.evidence.missed.size) fitRolls(variants);
+  // Opening HP can hide which of two hits did how much. Refine the
+  // intermediate displays only among equally good or better histories.
+  const endpoints = options.endpoints || [];
+  function compareEndpoints(candidate) {
+    const values = endpointErrors(candidate.log, endpoints);
+    const cost = values.reduce(
+      (sum, v, i) =>
+        sum +
+        (v === null
+          ? 1
+          : v === endpoints[i].value
+            ? 0
+            : Math.min(1, 0.2 + Math.abs(parseInt(v) - parseInt(endpoints[i].value)) / 20)),
+      0,
+    );
+    return { values, cost };
+  }
+  let mid = compareEndpoints(best);
+  if (variants >= 24 && mid.cost) {
+    options.onProgress?.('Checking HP between moves…');
+    const roll = d => d.from === ROLLS && d.to === -1 && !d.chance;
+    // Keep distinct earlier displays, then repair the most promising
+    // prefixes first. One bad read should not spend the entire budget.
+    const turns = [...new Set(endpoints.map(c => c.turn))];
+    let total = 2 * variants;
+    for (const turn of turns) {
+      if (!endpoints.some((c, i) => c.turn === turn && mid.values[i] !== c.value)) continue;
+      let left = Math.min(variants, total);
+      const pending = endpoints.flatMap((e, i) => (e.turn === turn && e.value !== mid.values[i] ? [i] : []));
+      for (const index of pending) {
+        if (!left || mid.values[index] === endpoints[index].value) continue;
+        const before = best;
+        const tried = new Set();
+        const prefixes = [];
+        function probe(base, draw, v) {
+          const prior = best;
+          total--;
+          left--;
+          const x = attempt(base.sides, base.variant, { ...base.pins, [draw.i]: v });
+          if (
+            x.matched < prior.matched ||
+            x.completed < prior.completed ||
+            x.evidence.checked < prior.evidence.checked
+          ) {
+            best = prior;
+            return;
+          }
+          const test = compareEndpoints(x);
+          if (x.score > prior.score || (x.score === prior.score && test.cost < mid.cost)) {
+            best = x;
+            mid = test;
+          } else best = prior;
+          // Improving the first hit can worsen the second by the very
+          // same amount. Compare the individual display before the sum.
+          if (base === before && test.values[index] === endpoints[index].value && x.evidence.missed.has(turn)) {
+            const key = x.debug
+              .split('\n')
+              .filter(l => l.startsWith('|-damage|'))
+              .join('\n');
+            if (!tried.has(key)) prefixes.push({ x, after: draw.i });
+            tried.add(key);
+          }
+        }
+        const done = () => !left || mid.values[index] === endpoints[index].value;
+        for (const draw of before.trace) {
+          if (done()) break;
+          if (!roll(draw) || draw.mark !== turn) continue;
+          for (let v = 0; v < ROLLS && !done(); v++) if (v !== draw.value) probe(before, draw, v);
+        }
+        for (const { x, after } of prefixes) {
+          for (const other of x.trace) {
+            if (done()) break;
+            if (other.i <= after || other.mark !== turn || !roll(other)) continue;
+            for (let n = 0; n < ROLLS && !done(); n++) if (n !== other.value) probe(x, other, n);
+          }
+        }
+      }
+    }
+  }
+  // The missing choices do not have to take the same menu position on
+  // every turn. A legal selection can be interrupted before it is shown.
+  if (variants >= 24 && best.differences.length) {
+    let left = Math.min(variants, 64);
+    for (const { key, count, start } of best.guesses) {
+      const base = best;
+      for (let i = 0; i < count && left && best.differences.length; i++) {
+        if (i === start) continue;
+        left--;
+        attempt(base.sides, base.variant, base.pins, { ...base.offsets, [key]: i });
+      }
+    }
+    mid = compareEndpoints(best);
+  }
   // Release redundant pins, including an outcome or draw that disappeared
   // when a later trial changed the earlier history.
   for (const key of Object.keys(best.pins)) {
     const pins = { ...best.pins };
     delete pins[key];
+    const prior = best;
     attempt(best.sides, best.variant, pins);
+    if (best !== prior) {
+      const test = compareEndpoints(best);
+      if (best.score === prior.score && test.cost > mid.cost) best = prior;
+      else mid = test;
+    }
   }
   const { inputLog, turns, log, matched, completed, notes, differences } = best;
   const count = p.actions.filter(a => !['switch', 'replace'].includes(a.move)).length;
   const warnings = [...p.warnings, ...notes, ...differences, ...best.evidence.issues];
+  const aligned = effects.map((e, i) => {
+    const line = best.alignment[i];
+    if (line === null) warnings.push('At ' + e.time.toFixed(1) + 's • no matching simulator line for “' + e.text + '”');
+    return { ...e, simulation: line === null ? null : log[line] };
+  });
   return {
     log,
     recording: {
@@ -493,6 +719,10 @@ export function simulate(options) {
         observedForfeit: Boolean(options.forfeit),
         observedWinner: options.winner ?? null,
         simulatedWinner: best.evidence.outcome ?? null,
+        endpoints: endpoints.map((c, i) => ({ ...c, simulation: mid.values[i] })),
+        effects: aligned,
+        matchedEffects: aligned.filter(e => e.simulation).length,
+        unread: options.unread || [],
         checkedHP: best.evidence.checked,
         matchedHP: best.evidence.matchedHP,
         warnings,

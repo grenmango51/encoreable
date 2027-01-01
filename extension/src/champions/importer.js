@@ -49,7 +49,10 @@ function status(text = '', error = false) {
 }
 function invalidate() {
   $('result').hidden = true;
-  recording = null;
+  if (recording) {
+    recording = null;
+    showSignals();
+  }
 }
 function controls() {
   for (const el of document.querySelectorAll('button,input,textarea,select')) {
@@ -230,7 +233,137 @@ function selectedHP() {
     return [{ ...h, opening: true, alternative: false, reviewed: true }];
   });
 }
+function showSignals() {
+  const effects = recording?.champions.effects || derived?.effects || [];
+  const unread = derived?.unread || [];
+  const mid = (recording?.champions.endpoints || derived?.endpoints || []).map(e => ({
+    ...e,
+    channel: 'hp',
+    text: e.species + ' · ' + e.value + ' after ' + e.move,
+    mismatch: e.simulation !== undefined && e.simulation !== e.value,
+  }));
+  const unresolved =
+    mid.filter(e => e.mismatch).length + effects.filter(e => e.simulation === null).length + unread.length;
+  $('messages').hidden = !effects.length && !unread.length && !mid.length;
+  $('signalCount').textContent =
+    'Battle messages · ' +
+    effects.length +
+    ' effects · ' +
+    mid.length +
+    ' HP changes' +
+    (unresolved ? ' · ' + unresolved + ' to review' : '');
+  $('signals').replaceChildren();
+  for (const e of [...effects, ...unread, ...mid].sort((a, b) => a.time - b.time)) {
+    const missing = e.channel === 'hp' ? e.mismatch : e.simulation === null || !e.alternatives;
+    if (!missing && $('unresolved').checked) continue;
+    const button = document.createElement('button');
+    if (missing) button.className = 'warning';
+    button.textContent = stamp(e.time) + ' · ' + (e.turn ? 'T' + e.turn : 'Leads') + ' · ' + e.text;
+    const note = document.createElement('small');
+    const choices = e.alternatives?.map(a =>
+      [a.species, a.stat, a.item || a.ability || a.effect, a.kinds?.join(' / ')].filter(Boolean).join(' · '),
+    );
+    note.textContent =
+      e.channel === 'hp'
+        ? e.simulation === undefined
+          ? 'Check the last visible frame'
+          : e.simulation === null
+            ? 'No matching hit'
+            : 'Simulated HP · ' + e.simulation
+        : e.simulation ||
+          [missing ? (choices ? 'No matching line' : 'Unread') : '', ...new Set(choices)].filter(Boolean).join(' · ');
+    button.append(note);
+    button.onclick = () =>
+      task(async () => {
+        const i = events.findIndex(
+          r =>
+            r.time >= e.time &&
+            r.time <= (e.until ?? e.time) &&
+            r.kind === (e.channel || 'message') &&
+            (r.text === e.text ||
+              r.alternatives?.some?.(a => a.text === e.text) ||
+              (e.channel === 'hp' && r.side === e.side) ||
+              e.text.startsWith(r.text + ' ')),
+        );
+        if (i >= 0) editReading(i);
+        if (!video.videoWidth) {
+          if (i < 0) throw new Error('Choose the matching video to review its frames.');
+          $('correction').scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        video.pause();
+        clipEnd = Infinity;
+        await seek(Math.max(0, e.time - 1.5));
+        video.scrollIntoView({ block: 'nearest' });
+        clipEnd = Math.min(e.time + 4, video.duration);
+        await video.play();
+      });
+    $('signals').append(button);
+  }
+  if (!$('signals').childElementCount) $('signals').textContent = 'No outstanding messages.';
+}
+$('unresolved').onchange = showSignals;
+$('exportEvidence').onclick = () =>
+  save(
+    {
+      championsObservations: 1,
+      layout: $('layout').value,
+      format: $('format').value,
+      timeline: $('timeline').value,
+      order: [$('order0').value, $('order1').value],
+      ...Object.fromEntries(
+        ['times', 'effects', 'endpoints', 'unread', 'critical', 'faints', 'winner', 'forfeit', 'hints'].map(k => [
+          k,
+          derived[k],
+        ]),
+      ),
+      hp: selectedHP(),
+      frames: events,
+    },
+    '.observations.json',
+  );
+
+let editing;
+function editReading(i) {
+  const e = events[i];
+  editing = i;
+  $('readings').open = true;
+  $('correction').hidden = false;
+  $('correctText').value = e.text;
+  $('correctLabel').textContent = stamp(e.time) + ' · Original ' + e.kind + ' · ' + (e.original ?? e.text);
+}
+function revise(mode) {
+  return task(async () => {
+    const e = events[editing];
+    if (!e) return;
+    const before = derived;
+    const original = e.original ?? e.text;
+    const text = mode === 'reset' ? original : mode === 'ignore' ? '' : $('correctText').value.trim();
+    if (
+      e.kind === 'hp' &&
+      mode === 'apply' &&
+      !($('layout').value === 'broadcast' || e.side === 1 ? /^(?:100|\d{1,2})%?$/ : /^\d{1,3}\/[12]\d{2}$/).test(text)
+    )
+      throw new Error('Enter HP in the form shown on the card, such as 64% or 117/192.');
+    const next = events.slice();
+    next[editing] = { ...e, text, original };
+    const updated = await invoke('interpret', $('format').value, next, $('layout').value, teams());
+    if ($('timeline').value === before.timeline) $('timeline').value = updated.timeline;
+    for (const i of [0, 1]) if ($('order' + i).value === before.order[i]) $('order' + i).value = updated.order[i];
+    invalidate();
+    derived = updated;
+    events = next;
+    evidence();
+    reviewActions();
+    $('warnings').textContent = reviewNotes().join('\n');
+    status('Reading updated. Check the timeline before simulating.');
+  });
+}
+$('applyText').onclick = () => revise('apply');
+$('discardText').onclick = () => revise('ignore');
+$('resetText').onclick = () => revise('reset');
 function reviewActions() {
+  showSignals();
   reviewHP();
   $('clips').replaceChildren();
   $('actions').hidden = !derived?.times.length;
@@ -258,23 +391,41 @@ $('filter').oninput = () => {
   for (const row of $('evidence').children) row.hidden = !row.textContent.toLowerCase().includes(text);
 };
 function evidence() {
+  $('correction').hidden = true;
+  editing = undefined;
   const box = $('evidence');
   box.replaceChildren();
   $('filter').value = '';
   $('readCount').textContent = events.length + ' frame readings · select one to seek';
-  for (const e of events) {
+  for (const [i, e] of events.entries()) {
     const button = document.createElement('button');
-    const text = e.slots?.map(s => s.species.text).join(', ') || e.moves?.map(m => m.text).join(', ') || e.text || '';
+    const text =
+      e.slots?.map(s => s.species.text).join(', ') ||
+      e.moves?.map(m => m.text).join(', ') ||
+      e.text ||
+      (e.original ? 'Ignored · ' + e.original : '');
     button.textContent = [stamp(e.time), e.kind, e.side != null ? 'P' + (e.side + 1) : '', e.owner, text]
       .filter(Boolean)
       .join(' · ');
     if (e.confidence != null) {
       const meter = document.createElement('small');
-      meter.textContent = 'OCR confidence ' + e.confidence + '/100';
+      meter.textContent =
+        'OCR confidence ' +
+        e.confidence +
+        '/100' +
+        (e.original != null && e.original !== e.text ? ' · edited from ' + e.original : '') +
+        (e.alternativeText && e.alternativeText !== e.text ? ' · alternative ' + e.alternativeText : '');
+      if (Array.isArray(e.alternatives))
+        meter.textContent += ' · also read ' + e.alternatives.map(r => r.text).join(' / ');
       button.append(meter);
     }
     button.onclick = () =>
       task(async () => {
+        if (['message', 'effect', 'hp'].includes(e.kind)) {
+          editReading(i);
+          $('correction').scrollIntoView({ block: 'nearest' });
+          if (!video.videoWidth) return;
+        }
         if (!video.videoWidth) throw new Error('Choose the matching video to review its frames.');
         video.pause();
         clipEnd = Infinity;
@@ -530,6 +681,7 @@ $('build').onclick = () =>
     });
     recording = result.recording;
     const details = recording.champions;
+    showSignals();
     details.observations = events;
     details.hpEdits = Object.fromEntries(hpEdits);
     details.battleDate = $('date').value || null;
@@ -549,6 +701,10 @@ $('build').onclick = () =>
       ' of ' +
       details.checkedHP +
       ' checked HP readings matched. ' +
+      details.matchedEffects +
+      ' of ' +
+      details.effects.length +
+      ' effect readings matched. ' +
       details.pinnedDraws +
       (details.pinnedDraws === 1 ? ' simulated roll adjusted.' : ' simulated rolls adjusted.');
     $('issues').textContent = [...details.warnings, ...details.review].join('\n');

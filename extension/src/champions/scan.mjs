@@ -9,11 +9,11 @@ const dark = (r, g, b) => r < 116 && g < 121 && b < 150;
 
 // Keep the immediately preceding mask for each field. Compare before OCR,
 // so a minute spent deciding costs roughly one reading per visible label.
-function changed(a, b) {
+function changed(a, b, numbers) {
   if (!a || a.pixels.length !== b.pixels.length) return true;
   let delta = 0;
   for (let i = 0; i < b.pixels.length; i += 3) if (a.pixels[i] !== b.pixels[i]) delta++;
-  return delta * 3 > (a.ink + b.ink) * 0.18;
+  return delta * 3 > (a.ink + b.ink) * (numbers ? 0.07 : 0.18);
 }
 
 export function scanner(ocr, layout = 'auto') {
@@ -23,26 +23,48 @@ export function scanner(ocr, layout = 'auto') {
     lastTarget = -Infinity;
   return function scan(frame, time) {
     const { w, strip, count } = frame;
+    const small = frame.sourceHeight < 540;
     const broadcast = layout === 'broadcast';
     const phone = layout === 'phone' || (layout === 'auto' && w > 1990);
     const middle = Math.round(w / 2);
     const events = [];
     function once(id, region, numbers = false) {
       const prev = cache.get(id);
-      if (prev && time - prev.time < 8 && !changed(prev.region, region)) return prev.answer;
+      // A bar in motion can briefly look like a different, high-confidence
+      // number. Re-read once it settles, even if only a few pixels changed.
+      if (prev && time - prev.time < (numbers ? 1 : 8) && !changed(prev.region, region, numbers)) return prev.answer;
       const answer = read(ocr, region, numbers);
       cache.set(id, { region, answer, time });
       return answer;
     }
     function banner(y, key) {
       const x = middle - 656;
-      if (count(x, y, 162, 43, dark, 3) < 365) return;
-      const line = strip(x, y, 1312, 50, { color: lettering, stretch: 1.04 });
+      if (count(x, y, 162, 43, dark, 3) < (small ? 220 : 365)) return;
+      const line = strip(x, y, 1312, 50, { color: small ? (r, g) => r >= 138 && g >= 138 : lettering, stretch: 1.04 });
       if (line.ink < 215 || line.left > 30 || line.bottom - line.top < 19 || line.ink > 18000) return;
-      const result = once(key, line);
+      let result = once(key, line);
+      if (small && result.confidence < 83) {
+        const otherText = [];
+        for (const cut of [120, 160]) {
+          const other = strip(x, y, 1312, 50, { color: (r, g) => r >= cut && g >= cut, stretch: 1.04 });
+          if (other.ink > 18000 || other.left > 32) continue;
+          const trial = once(key + cut, other);
+          if (trial.text.length > 3 && trial.text !== result.text) {
+            if (trial.confidence > result.confidence) {
+              otherText.push(result);
+              result = trial;
+            } else otherText.push(trial);
+          }
+        }
+        if (otherText.length) result = { ...result, alternatives: otherText };
+      }
       if (result.text.length > 3) events.push({ kind: 'message', time, ...result });
     }
     banner(794, 'message');
+    if (phone && (!events.length || events[0].confidence < 50)) {
+      banner(740, 'raised');
+      if (events.length === 2) events.splice(events[1].confidence > events[0].confidence ? 0 : 1, 1);
+    }
     if (events.length && count(middle - 656, 847, 185, 42, dark, 3) > 480) banner(846, 'second');
 
     if (
@@ -84,8 +106,17 @@ export function scanner(ocr, layout = 'auto') {
         const name = strip(x, 951, 205, 40, { slant: 0.26, threshold: 211 });
         // Stop before the small percent sign. OCR can merge it into the last digit.
         const hp = strip(x + 87, 1004, 96, 50, { slant: 0.26, threshold: 220 });
-        if (hp.ink < 270 || name.ink < 240 || hp.ink > 2400 || name.ink > 2700) continue;
-        const value = once('hp' + index, hp, true);
+        if (hp.ink < 180 || name.ink < 240 || hp.ink > 2400 || name.ink > 2700) continue;
+        let value = once('hp' + index, hp, true);
+        if (value.confidence < 80 || (hp.right - hp.left > 45 && value.text.replace(/%/g, '').length < 2)) {
+          const second = once(
+            'check' + index,
+            strip(x + 87, 1004, 96, 50, { slant: 0.26, threshold: 220, stretch: 1 }),
+            true,
+          );
+          if (/^\d{1,3}%?$/.test(second.text) && parseInt(second.text) <= 100 && second.confidence > value.confidence)
+            value = { ...second, alternativeText: value.text };
+        }
         if (!/^\d{1,3}%?$/.test(value.text)) continue;
         events.push({
           kind: 'hp',
@@ -103,21 +134,29 @@ export function scanner(ocr, layout = 'auto') {
     for (let index = 0; index < 4; index++) {
       const side = index < 2 ? 0 : 1,
         slot = index % 2;
-      const x = side ? w - (phone ? 405 : 333) - slot * 399 : (phone ? 225 : 155) + slot * 399;
-      const y = side ? (phone ? 59 : 72) : phone ? 980 : 954;
+      let x = side ? w - (phone ? 405 : 333) - slot * 399 : (phone ? 225 : 155) + slot * 399;
+      let y = side ? (phone ? 59 : 72) : phone ? 980 : 954;
+      if (phone && !side && count(x + 25, 904, 210, 41, blue, 3) > count(x - 5, y - 20, 210, 41, blue, 3)) {
+        x += 30;
+        y = 924;
+      }
       if (count(x - 5, y - 20, 210, 41, side ? red : blue, 3) < 280) continue;
-      const name = strip(x, y - 20, 218, 40, { threshold: 207, slant: 0.25 });
+      const name = strip(x, y - 20, 218, 40, { threshold: small ? 155 : 207, slant: 0.25 });
       if (name.ink < 165 || name.ink > 2600) continue;
       const owner = once('name' + index, name);
       if (owner.text.length < 2) continue;
-      const hp = strip(x + 70, y + 51, 175, 46, { slant: 0.29, threshold: 226, stretch: 1 });
+      const hp = strip(x + 70, y + 51, 175, 46, { slant: 0.29, threshold: small ? 178 : 226, stretch: 1 });
       let value;
       if (side) value = once('hp' + index, hp, true);
       else {
-        const current = once('now' + slot, strip(x + 85, y + 52, 95, 45, { slant: 0.26, threshold: 211 }), true);
+        const current = once(
+          'now' + slot,
+          strip(x + 85, y + 52, 95, 45, { slant: 0.26, threshold: small ? 165 : 211 }),
+          true,
+        );
         const max = once(
           'max' + slot,
-          strip(x + 190, y + 63, 60, 35, { slant: 0.26, threshold: 211, stretch: phone ? 1 : 1.25 }),
+          strip(x + 190, y + 63, 60, 35, { slant: 0.26, threshold: small ? 158 : 211, stretch: phone ? 1 : 1.25 }),
           true,
         );
         value = { text: current.text + '/' + max.text, confidence: Math.min(current.confidence, max.confidence) };
