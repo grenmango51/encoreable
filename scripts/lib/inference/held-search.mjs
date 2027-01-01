@@ -609,10 +609,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const won = played && (!real || better(played.score, real.score));
         if (won) real = played;
         if (real?.built.report.complete || done()) break;
-        // What each hit does at those spreads. They can lead past a line that goes by which of two has more HP.
+        // What each hit does at those spreads. They can lead past a line that goes by which of two has more HP,
+        // or bring one that only a hit that strong does (a Focus Sash).
         const again = await play(sets, trial, { hold: true, again: true });
         if (!again || !won && round) break;
-        trial = beyond(again.score, trial.score) ? await settle(again) : again;
+        trial = beyond(again.score, trial.score) || beyond(trial.score, again.score) ? await settle(again) : again;
       }
       return real || await play(start.sets, start, { again: true });
     } finally { model.destroy(); }

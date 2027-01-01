@@ -1695,13 +1695,17 @@ function unheld(lines) {
     else if (was && kind === '-start' && what === 'typeadd') was.types = [...was.types, to];
     if (kind === 'move' && trappingHits.has(what) && !line.includes('|[spread]')) {
       const foe = field.get(to.slice(0, 3));
-      if (!foe || foe.who !== to || foe.held || foe.behind || canTrap(foe)) continue;
+      if (!foe || foe.who !== to || foe.held || foe.behind) continue;
       const hit = from(lines, i + 1, l => /^\|-(?:crit|resisted|supereffective)\|/.test(l) ||
         l.startsWith(`|-enditem|${to}|`) ||
         l.startsWith(`|-activate|${to}|ability: `) && Dex.abilities.get(l.split('|')[3].slice(9)).onDamage);
       const trap = `|-activate|${to}|trapped`;
+      // The hit can expose the recipient immediately after the
+      // announcement, which still names the disguise.
+      const next = lines[hit + 1]?.split('|');
+      const revealed = next?.[1] === 'replace' && next[2]?.slice(0, 3) === to.slice(0, 3) && next[3];
       if (lines[hit]?.startsWith(`|-damage|${to}|`) && !lines[hit].includes('|0 fnt') && lines[hit + 1] !== trap &&
-          !lines[hit + 1]?.startsWith('|replace|')) {
+          !canTrap(revealed ? { ...foe, types: typesOf(revealed.split(',')[0]) } : foe)) {
         after.set(hit, trap);
         foe.held = true;
       }

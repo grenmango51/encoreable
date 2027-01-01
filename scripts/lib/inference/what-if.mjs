@@ -501,10 +501,15 @@ export function weighing(again, inputs, wrong) {
   const baseOf = step => bases.get(step) || bases.set(step, again.play([], step, {}, undefined, true)).get(step);
   const weigh = ({ changes, step }, other) => {
     if (changes.some(x => !x.choice && !['item', 'ability', 'die'].includes(x.field)) && changes[0].field !== 'type') return;
-    const to = again.play(changes, step, other, undefined, true);
+    let to = again.play(changes, step, other, undefined, true);
     if (to?.refused && changes.length === 1) refused.set(who(changes[0]), [...refused.get(who(changes[0])) || [], changes[0]]);
     const base = baseOf(step);
     if (!base || base.at < 0 || !to || to.at < 0) return;
+    // A die that nobody threw before (whether it hits at all) falls as the replay has it, if it can.
+    for (const n of other || to.at >= base.at ? [] : [...to.odd.keys()].filter(n => /\|chance\|/.test(to.odd[n])).slice(0, 3)) {
+      const fell = again.play(changes, step, { [n]: 1 }, undefined, true);
+      if (fell?.at > to.at) { to = fell; break; }
+    }
     const parts = to.at < base.at || to.line !== undefined && base.line === undefined;
     const times = [...base.amounts].map(([at, amount]) => [at, (to.amounts.get(at) ?? amount) / amount]);
     // Two that more than Speed tells apart now are in order at any.

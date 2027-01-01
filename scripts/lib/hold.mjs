@@ -190,6 +190,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     if (event === 'Damage' && value > 0 && target?.hp) {
       const lines = ahead(), own = lines.slice(0, 3).findIndex(line => line.startsWith(`|-damage|${target}|`)), hp = own < 0 ? undefined : nearest(target, lines[own], Math.max(target.hp - value, 0));
       const was = value;
+      // How strong it was also counts where something then keeps it from landing so.
+      if (own === 0) naturals.at.set(here, value / target.maxhp);
       if (hp && value >= target.hp && own === 0) value = Math.max(target.hp - hp, 1);
       else if (own > 0 && hp <= target.maxhp / 50 && value < target.hp && effect?.effectType === 'Move' && lines[0].includes(`|${target}|`)) value = target.hp;
       raised = value === was ? null : { mon: target, value: was };
