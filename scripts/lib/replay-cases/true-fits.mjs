@@ -96,6 +96,8 @@ const BATTLES = [
   { why: 'One that is held in the air says nothing when its turn comes', formatid: 'gen9championsnationaldex', full: true, choices: [['move 1', 'move 2'], ['switch 2', 'move 1'], ['move 1', 'move 1']],
     teams: [[{ species: 'Umbreon', ability: 'Inner Focus', evs: { hp: 32 }, moves: ['Calm Mind'] }, { species: 'Aerodactyl', ability: 'Pressure', nature: 'Jolly', evs: { spe: 32 }, moves: ['Fly'] }],
       [{ species: 'Tapu Koko', ability: 'Electric Surge', evs: { atk: 32 }, moves: ['Sky Drop', 'Wild Charge'] }]] },
+  { why: 'The hardest roll can take just what a Substitute had', formatid: 'gen9ou', seeds: ['2,2,3,4', '14,2,3,4'], choices: [['move 1', 'move 1']],
+    teams: [[{ species: 'Gholdengo', ability: 'Good as Gold', evs: { spa: 252 }, moves: ['Focus Blast'] }], [{ species: 'Salamence', ability: 'Moxie', evs: { hp: 188, spe: 252 }, moves: ['Substitute'] }]] },
   { why: 'What a Substitute took is not the same loss of its holder later that turn', formatid: 'gen9ou', seeds: ['3,2,3,4', '18,2,3,4'], choices: [['move 1', 'move 1'], ['move 2', 'move 2'], ['move 3', 'move 3']],
     teams: [[{ species: 'Venusaur', ability: 'Overgrow', moves: ['Toxic', 'Substitute', 'Giga Drain'] }], [{ species: 'Snorlax', ability: 'Thick Fat', evs: { spa: 4 }, moves: ['Substitute', 'Belly Drum', 'Amnesia'] }]] },
   { why: 'An item that starts by itself is no answer to the Terrain before it', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1']],

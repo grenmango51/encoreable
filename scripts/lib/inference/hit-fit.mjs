@@ -2457,7 +2457,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     }
     const force = forceOf(part), { takes: [from, to], low, floor, ceiling } = part.hit, most = Math.exp(part.base + force), least = most * low;
     part.wrong = 0;
-    part.more = from > most;
+    part.more = from * (1 - 1e-9) > most;
     if (part.more) part.wrong = Math.log(from / most);
     else if (to < least * (1 - 1e-9)) part.wrong = Math.log(least / Math.max(to, 1e-3));
     // Showdown cuts to whole numbers on the way, so just outside its own rolls say whether one fits.
