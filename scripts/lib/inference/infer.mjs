@@ -3663,7 +3663,7 @@ const STAGE2_QUESTION = 2;
 // A quick rebuild from a VGC player's view still leaves a few classes worth
 // reading to the end. A spectator's are too many for a floor to finish, and in
 // the other formats it narrowed nothing.
-const STAGE2_LEAST = 10_000_000;
+const STAGE2_LEAST = 20_000_000;
 const rowWork = new WeakMap();
 const priorReading = best => (best?.work?.events || 0) + (rowWork.get(best)?.adjustment || 0);
 const stage2Question = (best, least = 1) => {
