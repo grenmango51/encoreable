@@ -2832,8 +2832,11 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
         options.onProgress?.(`Retrying the replay with ${starts[order]} first.`);
       }
       const resume = restart ?? best?.resume ?? null;
-      const keepAbilities = restart && start.slots.filter(({ s, i }) => restart.sets[s][i].ability !== best.resume.sets[s][i].ability);
-      const search = { ...options, keepAbilities, taste: restart?.taste, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
+      const keep = restart && start.slots.flatMap(({ s, i }) => {
+        const set = restart.sets[s][i], before = best.resume.sets[s][i];
+        return ['ability', 'item'].filter(field => set[field] !== before[field]).map(field => ({ s, i, field }));
+      });
+      const search = { ...options, keep, taste: restart?.taste, budgetScale: scale, sampleSeed: resume?.sampleSeed ?? firstSeed, openingTrials, solveFirst: searchedOnce };
       const suggest = order === (options.known.some(Boolean) ? 'guided' : 'repair');
       const trial = await searchOrder(search, start, order, resume, suggest ? propose : null);
       for (const key of Object.keys(work)) work[key] += trial.work[key];
@@ -2877,7 +2880,7 @@ export async function searchReplay(options, propose = null, { priorityPools = fa
   };
   const whole = async function* (first = orders) {
     yield* advance(first);
-    // A later secondary or berry can call for a change to a much
+    // A later effect can call for a change to a much
     // earlier hit. Give that trial a turn at the linked edits, keeping
     // the longest replay if the earlier damage cannot be fitted again.
     if (!best.built.report.complete && best.resume.restart) yield* advance(['chain'], 0, best.resume.restart);
@@ -3041,7 +3044,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   };
   const unhelped = new Map();
   const test = async (sets, base, retry, prior = base) => {
-    if (options.keepAbilities?.some(({ s, i }) => sets[s][i].ability !== resume.sets[s][i].ability)) return;
+    if (options.keep?.some(({ s, i, field }) => sets[s][i][field] !== resume.sets[s][i][field])) return;
     const taste = options.taste;
     if (taste && !taste.natures.includes(sets[taste.s][taste.i].nature)) return;
     const packedTeams = sets.map(pack);
@@ -8351,6 +8354,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
                 if (await tryChange(allies[k].slot, { ability }, trial)) break experiments;
               }
             }
+            // Keep the extender during the retry of earlier hits.
+            // A damage item could fit them but lose the duration again.
+            retryEarlier(trial);
             // A spread attack or a switch can put several recipients
             // under the damage item. Refit their rolls together.
             if (await refitHeld([by], item, { near: true, steps: 1200 })) break experiments;
