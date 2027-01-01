@@ -21,7 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
-import { coveredHistory, fitHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
+import { coveredHistory, fitHits, fitSharedHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -1082,7 +1082,8 @@ export async function statHints(trial, slots, channel, d) {
       if (seenBefore(at) > end || hints.some(h => h.slot === slot && h.stat === stat)) continue;
       hints.push({ slot, stat });
     }
-    const received = ['-enditem', '-item'].includes(want[1]) ? [...owners].filter(([mon]) => mon.item === toID(want[3])).map(([, slot]) => slot) : [];
+    const held = ['-enditem', '-item'].includes(want[1]) ? want[3] : /^item: (.+)$/.exec(tagsOf(String(d.expected)).from)?.[1];
+    const received = held ? [...owners].filter(([mon]) => mon.item === toID(held)).map(([, slot]) => slot) : [];
     return { hints, readings, amounts, equipment, questions, speedReads, unavailable, received };
   } finally { stream.destroy(); await drain; }
 }
@@ -6048,6 +6049,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else await solveHits(best);
         if (further() || done()) return true;
       }
+      // A later residual may be the first display to distinguish a
+      // larger drain on a larger maximum. Rounding can move the
+      // display either way. Try refitting both if the rolls failed.
+      if (!done() && end.step && end.slot && end.kind === '-damage') {
+        const gain = history.findLast(line => line.slot === end.slot && line.transfer && !line.delayed);
+        if (gain && await tryMoreHealing(end.slot, gain.turn, diff.index)) return true;
+      }
       if (!end.transfer || !(parseInt(got[3]) > parseInt(want[3]))) return false;
       for (const [slot, turn] of otherRecipients(history, end)) if (await tryMoreHealing(slot, turn)) return true;
       return false;
@@ -6056,7 +6064,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (slot.pinned || !slot.items.length || done()) return false;
       for (const item of await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
         if (through !== undefined) {
-          if (await refitHeld([slot], item, { through, near: true }) || done()) return true;
+          if (await refitHeld([slot], item, { through, near: through > diff.index }) || done()) return true;
           continue;
         }
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
@@ -7765,9 +7773,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       };
       const maxima = new Map(struck.map(slot => [slot, printing(slot, start.sets)?.hp]).filter(([, hp]) => hp !== undefined));
       const jointHP = [];
+      const settings = { training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
+        health: true, paces: read.paces, ranks, chains: read.chains, splits: read.splits };
       const fit = (hits, steps, maxima, gear, seed) => {
-        const patches = fitHits(model, hits, start.sets, { gear, seed, jointHP: !maxima && !gear && jointHP, training, fixed: slot => Boolean(options.sets[slot.s][slot.i].nature),
-          health: true, unshown, paces: read.paces, ranks, chains: read.chains, splits: read.splits, steps, maxima });
+        const patches = fitHits(model, hits, start.sets, { ...settings, gear, seed, jointHP: !maxima && !gear && jointHP, unshown, steps, maxima });
         const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
         return { sets, off: patches.unfit || struck.some(slot => printing(slot, sets)) };
       };
@@ -7827,6 +7836,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // earlier hit on one of them can then need both another
         // item and another ability on the attacker.
         for (const group of jointHP) {
+          for (const patches of fitSharedHits(model, read.hits, start.sets, settings, group, gear)) {
+            if (done()) return;
+            const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), start.sets);
+            const trial = await testFit(model, read, start, sets, 'redraw');
+            if (trial && better(trial.score, next.score)) next = trial;
+            if (further() || done()) return;
+          }
           const sets = group.reduce((sets, [slot, hp]) => replace(sets, slot, {
             evs: invest(sets[slot.s][slot.i].evs, 'hp', hp, training.budget),
           }), start.sets);
@@ -8305,8 +8321,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         want[1] === '-item' && got[1] === '-enditem' && want[2] === got[2] && got.includes('[silent]');
       const donor = got[1] === '-item' && want[1] !== '-item' && shownBy(tagsOf(diff.actual).of);
       const keep = donor && best.sets[donor.s][donor.i].boxes?.assumedItems?.includes(got[3]);
-      const recipients = missing ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
-      for (const slot of recipients) if (await occupy(best, slot, keep)) break experiments;
+      // A silent transfer on a hit can also take an item away
+      // before a later residual. The recipient may be on the bench.
+      const residual = want[1] === '-damage' && named && source.from !== tagsOf(String(diff.actual)).from &&
+        !!validator.dex.items.get(named).onHit;
+      const recipients = missing || residual ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
+      for (const slot of recipients) if (await occupy(best, slot, keep || residual)) break experiments;
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
