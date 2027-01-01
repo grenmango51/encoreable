@@ -594,8 +594,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           now = null;
           while (!now && open.length && !done()) {
             const { sets, trial, from, than, kept, chance, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
-            // One that mends this and undoes that can need a second change to go with it, one that mends nothing cannot.
-            const idle = () => { const wrong = new Set(wrongIn(patches)); return farOff(patches) > farOff(than) - 0.02 && wrongIn(than).every(x => wrong.has(x)); };
+            // One that mends this and undoes that can need a second change to go with it. One that leaves every order as wrong
+            // as it was cannot, while another amount is a start for a hit.
+            const idle = () => { const wrong = new Set(wrongIn(patches)); return than.wrong.every(x => x.order) && farOff(patches) > farOff(than) - 0.02 && wrongIn(than).every(x => wrong.has(x)); };
             if (patches && (seen(patches) || idle() || farOff(patches) > farOff(least.patches) - 0.02 && ++astray > 2)) continue;
             const first = trial || await play(sets, from, { hold: true, again: !kept }), again = kept && first ? await settle(first, kept, end) : first;
             if (!again || kept ? !again || beyond([end.turn, end.index], again.score) : better(from.score, again.score)) continue;

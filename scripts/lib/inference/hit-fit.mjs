@@ -2423,6 +2423,12 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     for (const state of new Set(ends.map(end => end.state))) state.hits.push(common);
   }
   const speedOf = ({ speed, by, table, state }) => speed ?? by * Math.round(Math.exp(table(state.evs, state.nature)));
+  // How many times as hard a hit is as it was in the trial, as a logarithm.
+  const forceOf = part => {
+    let force = wornOf(part);
+    for (const { state, table, value, sign } of part.ends) force += sign * (table(state.evs, state.nature) - value);
+    return part.times ? force + Math.log(part.times()) : force;
+  };
   // How far a hit is, as a share, from what it took whatever its roll. Where some
   // rolls do it, a little for each that does not.
   const off = part => {
@@ -2449,10 +2455,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       part.wrong = part.shortfall ? part.shortfall() : together(part.split.map(([side, state]) => [state ? maxOf(state, side) : side.max, side])) ? 0 : 1;
       return part.wrong && part.wrong + 0.03;
     }
-    let force = wornOf(part);
-    for (const { state, table, value, sign } of part.ends) force += sign * (table(state.evs, state.nature) - value);
-    if (part.times) force += Math.log(part.times());
-    const { takes: [from, to], low, floor, ceiling } = part.hit, most = Math.exp(part.base + force), least = most * low;
+    const force = forceOf(part), { takes: [from, to], low, floor, ceiling } = part.hit, most = Math.exp(part.base + force), least = most * low;
     part.wrong = 0;
     part.more = from > most;
     if (part.more) part.wrong = Math.log(from / most);
@@ -2946,9 +2949,16 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // what is faster than it, and no slower than what is slower.
   const around = ({ pace: [fast, slow], wrong }) => parts.filter(({ pace, wrong: also }) => pace && !also && (pace[1].state && pace[1].state === fast.state || pace[0].state && pace[0].state === slow.state) &&
     speedOf(pace[0]) <= speedOf(pace[1]) * Math.exp(wrong) + 1e-6);
+  // A hit can stay wrong because another that goes by the same stat would be wrong at the one that it needs.
+  const beside = ({ hit, ends, wrong, more }) => ends.filter(end => end.sign).flatMap(({ state, stat, sign }) => state.hits.flatMap(part => {
+    const end = part.hit && !part.wrong && part.ends.find(end => end.state === state && end.stat === stat);
+    if (!end?.sign || part.hit === hit) return [];
+    const { takes: [from, to], low } = part.hit, most = Math.exp(part.base + forceOf(part) + (more ? wrong : -wrong) * sign * end.sign);
+    return from > most ? [{ hit: part.hit, more: true }] : to < most * low ? [{ hit: part.hit, more: false }] : [];
+  }));
   // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
   // whose HP no numbers lead through.
-  const astray = [...new Set([...parts.filter(part => part.wrong), ...parts.filter(part => part.wrong && part.pace).flatMap(around), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),
+  const astray = [...new Set([...parts.filter(part => part.wrong), ...parts.filter(part => part.wrong && part.pace).flatMap(around), ...parts.filter(part => part.wrong && part.hit).flatMap(beside), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),
     // Where the best stat of one is not the one named, what else asks for its stats.
     ...all.filter(state => torn(state)).flatMap(state => state.hits)])]
     .flatMap(part => (part.pace ? [{ order: part.between, turn: part.turn }] : part.matches ? besides(part) : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))
