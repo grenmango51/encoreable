@@ -4218,10 +4218,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // reproduced, whatever the simulator is still waiting for.
     const divergence = lines => {
       const found = firstDivergence(wantHard, lines);
-      if (!found && plans[k].dragged) for (const { slot, actor, line } of plans[k].dragged) {
+      // Even if a later line differs, the matching entrance may have
+      // drawn the wrong teammate. Resolve that draw before fitting HP.
+      if (plans[k].dragged) for (const { slot, actor, line } of plans[k].dragged) {
+        const index = wantHard.indexOf(line);
+        if (index < 0 || found && found.index <= index) continue;
         const chosen = battle.getSide(identSide(slot)).active[identSlot(slot)];
         if (chosen && chosen.name !== identName(actor)) {
-          return { index: wantHard.indexOf(line), expected: actor, actual: slot + ': ' + chosen.name };
+          return { index, expected: actor, actual: slot + ': ' + chosen.name };
         }
       }
       const announced = abilityTurns.get(segments[k]);
