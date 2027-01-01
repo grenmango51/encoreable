@@ -4151,7 +4151,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         else if (donors || !/^p[12][a-d]: /.test(parts[2])) parts[2] = tagsOf(line).of;
         return parts;
       });
-      const actions = [d.expected, d.actual].every(opensMoveAct);
+      // A slower guess can make the search pick a preparation for
+      // the rival whose move was never seen. Try the old order too.
+      const actions = [d.expected, d.actual].every(opensMoveAct) ||
+        !!fixed && opensMoveAct(d.expected) && !!announcedMove(validator.dex, lines[1]);
       const switching = lines.every(p => p[1] === 'switch');
       // Different effects can announce simultaneous entrants. Treat their
       // public subjects as order hints, whatever each line calls them.
@@ -4183,7 +4186,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (!slot || slot.pinned || fixed.includes(slot)) continue;
           const set = base.sets[slot.s][slot.i];
           for (const value of [i === 0 ? training.cap : 0, training.cap >> 1, i === 0 ? 0 : training.cap]) {
-            const evs = invest(set.evs, 'spe', value, training.budget);
+            const evs = invest(set.evs, 'spe', value, training.budget, undefined, 'hp');
             if (await tryChange(slot, { evs }, base)) return true;
           }
         }
@@ -6699,7 +6702,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           for (const targetIV of values) for (const nature of natures) for (const part of [0, 1, 2, 3, 4]) {
             for (const rest of [set.evs, { ...set.evs, [now]: 0 }]) {
               const amount = Math.max(rest[stat], Math.round(training.cap * part / 4));
-              const evs = invest(rest, stat, amount, training.budget, now, now === 'spe' ? now : undefined);
+              // Preserve the earlier order when lowering Speed. Otherwise
+              // keep the maximum used for earlier damage and recoveries.
+              const evs = invest(rest, stat, amount, training.budget, now, now === 'spe' ? now : 'hp');
               const patch = { nature, evs }, next = { ...this.set, ...patch, ivs: { ...this.set.ivs, [stat]: targetIV } };
               probe.storedStats = b.spreadModify(this.species.baseStats, next);
               const lowered = new Map();
@@ -6736,8 +6741,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
               if (changed) patch.ivs = next.ivs;
               const cost = STAT_IDS.reduce((sum, s) => sum + Math.abs(evs[s] - set.evs[s]), 0) / training.cap +
                 Number(nature !== set.nature) + 2 * changed;
-              const heldSpeed = now === 'spe' && probe.storedStats.spe === this.storedStats.spe;
-              patches.set(JSON.stringify(patch), { patch, cost, heldSpeed });
+              // When no spread keeps Speed exactly, a small drop
+              // can still preserve the order of earlier moves.
+              const speedChange = now === 'spe' ? Math.abs(probe.storedStats.spe - this.storedStats.spe) : 0;
+              patches.set(JSON.stringify(patch), { patch, cost, speedChange });
             }
           }
           return top;
@@ -6752,7 +6759,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       const made = [];
       let raced = 0;
-      for (const { patch, heldSpeed } of [...patches.values()].sort((a, b) => b.heldSpeed - a.heldSpeed || a.cost - b.cost).slice(0, 16)) {
+      for (const { patch, speedChange } of [...patches.values()].sort((a, b) => a.speedChange - b.speedChange || a.cost - b.cost).slice(0, 16)) {
         const trial = !done() && await test(replace(best.sets, slot, patch), best);
         if (!trial) continue;
         if (better(trial.score, next.score)) next = trial;
@@ -6770,12 +6777,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (now === 'spe' && earlier && !isLater(d) && await tryAnnouncement(trial)) return [];
         // A field change can activate both abilities just as an entrance
         // can. Keep the new spread and try moving the other participant.
-        if ((diff.turn === 0 || arriving(d) || earlier && isLater(d)) && await tryOrder(trial, false, [slot])) return [];
+        if ((diff.turn === 0 || arriving(d) || earlier && isLater(d) || speedChange && opensMoveAct(d.expected)) &&
+            await tryOrder(trial, false, [slot])) return [];
         const step = { trial, moved: [`${slot.side}:${slot.i}:${stat}`] };
         if (readable(trial)) {
           // Keep the new attack and its Speed tie while asking if
           // more HP and a different defence restore the earlier hit.
-          if (heldSpeed && behind(trial) && d.expected?.startsWith('|-damage|')) {
+          if (now === 'spe' && !speedChange && behind(trial) && d.expected?.startsWith('|-damage|')) {
             const target = shownBy(d.expected.split('|')[2]);
             if (target && target !== slot && !target.pinned && !target.max) {
               const model = new Battle({ formatid });
