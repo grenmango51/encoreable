@@ -8609,10 +8609,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const missedPreparation = want[1] === '-anim' && got[1] !== '-anim' &&
         turns[diff.turn][diff.index - 1]?.startsWith(`|-prepare|${want[2]}|`);
       const leaving = want[1] === 'switch' && got[1] === '-activate' && want[2].slice(0, 3) === got[2].slice(0, 3);
-      if (missedPreparation || leaving) {
+      // A survival item can stay silent until the hit is strong
+      // enough to knock out its holder. Try the attacker's ability
+      // and the spread again without that item.
+      const survived = training.evs && want[1] === '-damage' && want[3] === '0 fnt' && got[1] === '-damage' &&
+        got[2] === want[2] && !source.from && !tagsOf(diff.actual).from;
+      if (missedPreparation || leaving || survived) {
         const user = shownBy(leaving ? got[2] : want[2]);
         const item = user?.items.length && !user.pinned && best.sets[user.s][user.i].item;
-        if (item && (!leaving || validator.dex.items.get(item).onEnd)) {
+        const hook = survived ? 'onDamage' : leaving && 'onEnd';
+        if (item && (!hook || validator.dex.items.get(item)[hook])) {
           const bare = await test(replace(best.sets, user, { item: '' }), best);
           if (bare && better(bare.score, next.score)) next = bare;
           if (bare && !further() && readable(bare)) {
