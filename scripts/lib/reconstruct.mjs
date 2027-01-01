@@ -1615,7 +1615,8 @@ function choiceFor(side, plan, state, notes) {
     }
     // Several moves can become the same Z-Move, and the replay names only that.
     if (matches.length > 1) state.invisible = true;
-    const at = matches.length > 1 ? state.pick(matches, j => slot.moves[j]?.id, true, `${sideId}:${i}:move`) : matches[0] ?? -1;
+    const which = `${sideId}:${i}:move`, at = matches.length > 1 ? state.pick(matches, j => slot.moves[j]?.id, true, which) : matches[0] ?? -1;
+    for (const j of matches) if (j !== at) (state.alike ||= []).push({ [`${state.guard}|${which}`]: slot.moves[j]?.id });
     // Imprison disables a foe's moves without telling its player: the request
     // still offers them, and choosing one makes the Pokemon Struggle.
     // The choice is read before it is turned into Struggle, so a move that
@@ -3304,7 +3305,7 @@ const pinsBefore = (subs, draws) => Object.keys(subs || {})
  * refuses, and it is installed again on restore. A battle the serializer cannot
  * take gets no snapshot, and its probes replay from the start as before.
  */
-function takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden }) {
+function takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden, alike }) {
   const st = battle.__rng;
   let json;
   delete battle.__rng;
@@ -3333,6 +3334,7 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, no
     open: open.slice(0, k),
     notes: notes.slice(),
     hidden: hidden.slice(),
+    alike: alike.slice(),
   };
 }
 
@@ -3616,6 +3618,8 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
   const notes = from ? from.notes.slice() : [];
   // The turns where a choice the replay never showed was substituted.
   const hidden = from ? from.hidden.slice() : [];
+  // The other choices, each by its turn, for which the replay would show the same.
+  const alike = from ? from.alike.slice() : [];
   // Each choice written, with how long the log was when it was: like a die, a
   // choice cannot change a line written before it.
   const choices = [];
@@ -3630,7 +3634,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
     if (snaps && (!from || k > from.turn) && k === stopAt && k >= 1) {
-      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden });
+      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden, alike });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
@@ -3744,6 +3748,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
 
     open[k] = state.open;
     if (state.invisible && !hidden.includes(k)) hidden.push(k);
+    for (const pick of state.alike || []) alike.push({ [k]: pick });
     const slice = battle.log.slice(logAt);
     logAt = battle.log.length;
 
@@ -3825,6 +3830,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
     gear,
     notes,
     hidden,
+    alike,
     picked,
     plain,
     trace,
@@ -4347,8 +4353,9 @@ async function reconstructOnce({
       drawsSeen: run.trace.length,
       diffs: run.diffs,
       open: run.open,
-      parties: Object.values(state0.orders || {}).flatMap(({ next: [which, names] = ['', []] }) =>
-        names.filter(name => name !== (run.picked[0]?.[which] ?? names[0])).map(name => ({ [which]: name }))),
+      // What could have been chosen without a word of it here: the party in another order, or the other move behind a Z-Move.
+      alike: [...Object.values(state0.orders || {}).flatMap(({ next: [which, names] = ['', []] }) =>
+        names.filter(name => name !== (run.picked[0]?.[which] ?? names[0])).map(name => ({ 0: { [which]: name } }))), ...run.alike || []],
       notes: [...new Set(run.notes)],
       hidden: (run.hidden || []).filter(k => k <= (run.badTurn ?? Infinity)),
       ended: run.ended,

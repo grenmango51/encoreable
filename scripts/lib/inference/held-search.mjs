@@ -400,7 +400,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const model = new Battle({ formatid });
     // How many are off, and of as many by how much: one change can be half of what a hit lacks.
     const amiss = ({ unfit, unpaced }) => unfit + unpaced, farOff = patches => amiss(patches) + Math.min(patches.short, 9) / 10;
-    const toldBy = patches => amiss(patches) && JSON.stringify([Math.round(patches.short * 5), ...patches.wrong.map(({ whole, ...x }) => (whole ? `${whole.side}:${whole.i}` : x))]);
+    const wrongIn = patches => patches.wrong.map(({ whole, ...x }) => JSON.stringify(whole ? `${whole.side}:${whole.i}` : x));
+    const toldBy = patches => amiss(patches) && [Math.round(patches.short * 5), ...wrongIn(patches)].join();
     const endOf = trial => (trial.built.report.complete ? { turn: turns.length - 1, index: turns.at(-1).length } : difference(trial));
     const read = (trial, end) => readHits(trial, slots, turns, channel, end, halves, visible);
     // Showdown can ask for a nature itself: those under which that turn still prints what it did.
@@ -573,11 +574,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           const parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
           if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
             // It hides what comes after it, so a second change has to go with it.
-            if (helps && parting.length < 6) parting.push({ sets, from: { ...trial, built: { ...choosing(trial.built, picks), said } }, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: farOff(patches) + 0.5 });
+            if (helps) parting.push({ sets, at: parts ? -1 : parted.turn, from: { ...trial, built: { ...choosing(trial.built, picks), said } }, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: farOff(patches) + 0.5 });
           } else if (await consider(again, end, training.evs && changes.some(x => x.patch?.moves || x.patch?.hpType) && slots.find(x => x.side === changes[0].side && x.i === changes[0].i))) return made;
         }
       }
-      return [...made, ...parting];
+      // The later such a line the more of the replay agrees with it.
+      return [...made, ...parting.filter(x => x.chance), ...parting.filter(x => !x.chance).sort((a, b) => b.at - a.at).slice(0, 6)];
     };
     let real, trial = start;
     try {
@@ -587,13 +589,14 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         let now = await reading(trial), least = now, astray = 0;
         const open = [], met = new Set([toldBy(now.patches)]);
         for (let more = 0; more < 6 && amiss(now.patches) && !done(); more++) {
-          for (const other of await otherwise(now.trial, now.hits, now.patches, end)) open.push({ from: now.trial, ...other });
+          for (const other of await otherwise(now.trial, now.hits, now.patches, end)) open.push({ from: now.trial, than: now.patches, ...other });
           open.sort((a, b) => a.likely - b.likely);
           now = null;
           while (!now && open.length && !done()) {
-            const { sets, trial, from, kept, chance, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
-            // One that mends this and undoes that can need a second change to go with it.
-            if (patches && (seen(patches) || farOff(patches) > farOff(least.patches) - 0.02 && ++astray > 2)) continue;
+            const { sets, trial, from, than, kept, chance, patches } = open.shift(), seen = patches => { const told = toldBy(patches), was = met.has(told); met.add(told); return was; };
+            // One that mends this and undoes that can need a second change to go with it, one that mends nothing cannot.
+            const idle = () => { const wrong = new Set(wrongIn(patches)); return farOff(patches) > farOff(than) - 0.02 && wrongIn(than).every(x => wrong.has(x)); };
+            if (patches && (seen(patches) || idle() || farOff(patches) > farOff(least.patches) - 0.02 && ++astray > 2)) continue;
             const first = trial || await play(sets, from, { hold: true, again: !kept }), again = kept && first ? await settle(first, kept, end) : first;
             if (!again || kept ? !again || beyond([end.turn, end.index], again.score) : better(from.score, again.score)) continue;
             const read = await reading(again);
@@ -614,10 +617,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         // Every line can fit by itself where no rolls lead through them all. Other spreads that fit as well can have some.
         const torn = trial.built.pins && !amiss(patches);
         for (let seed = 2; torn && !rolls && seed < 10; seed++) other({ trial, hits, patches: fit(hits, trial.sets, [[seed % 3 > 0, seed]]) });
-        // So can a party in another order, where a move went by the one it stands in (Beat Up).
-        for (const order of torn && trial.built.report.parties || []) {
+        // So can a party in another order, where a move went by the one it stands in (Beat Up), or the other move that
+        // becomes the same Z-Move.
+        for (const picks of torn && trial.built.report.alike || []) {
           if (rolls || done()) break;
-          const again = await play(trial.sets, { ...trial, built: choosing(trial.built, { 0: order }) }, { hold: true, again: true });
+          const again = await play(trial.sets, { ...trial, built: choosing(trial.built, picks) }, { hold: true, again: true });
           if (again && !beyond(trial.score, again.score)) other(await reading(again));
         }
         const { pins } = trial.built, from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;

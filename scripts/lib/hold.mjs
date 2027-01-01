@@ -323,8 +323,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       const names = mon => (each === 'Update' && !mon.isStarted ? [] : has(mon).filter(answers).map(x => x.name));
       // A line about somebody else names whose it is behind that (Hospitality).
       // What something else did to it is no answer of its own (Frisk, which names its item).
+      // Another forme is, though its line names only that (Disguise).
       const own = mon => {
-        const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && all.some(name => line.includes(name) && (causeOf(line) ?? name) === name));
+        const all = names(mon), at = lines.findIndex(line => [`|${mon}|`, `|[of] ${mon}|`].some(whose => `${line}|`.includes(whose)) && (all.some(name => line.includes(name) && (causeOf(line) ?? name) === name) || all.length && /^\|(?:detailschange|-formechange)\|/.test(line)));
         // Once something else it has printed a line, which has no answer to this, this is over (a Booster Energy behind a Terrain).
         const over = each && lines.slice(0, at).some(line => about(line, mon) && has(mon).some(x => x?.name && !answers(x) && says(line, x.name)));
         return at < 0 || over ? Infinity : at;

@@ -611,7 +611,7 @@ const searchWork = () => ({ rounds: 0, rebuilds: 0, probes: 0, passes: 0 });
 export async function searchReplay(options, { priorityPools = false, opening = false } = {}) {
   if (priorityPools) {
     const sets = options.sets.map((team, s) => options.known?.[s] ? team :
-      guessTeam(options.formatid, team, options.battleDate, { trial: true }));
+      guessTeam(options.formatid, team, options.battleDate, { trial: true, lines: options.observed, side: `p${s + 1}` }));
     if (sets.some(team => team.some(set => !set))) return null;
     options = { ...options, sets };
   }
