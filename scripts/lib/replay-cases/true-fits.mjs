@@ -79,6 +79,14 @@ const BATTLES = [
       [{ species: 'Glimmora', ability: 'Corrosion', evs: { spe: 252 }, moves: ['Stealth Rock', 'Toxic Spikes', 'Rock Polish'] }]] },
   { why: 'The power of a Hidden Power can leave no IV that does as much as a lower one and its EVs', formatid: 'gen3ou', choices: [['move 1', 'move 1']],
     teams: [[{ species: 'Blaziken', ability: 'Blaze', evs: { spe: 8 }, ivs: { hp: 31, atk: 29, def: 31, spa: 31, spd: 31, spe: 12 }, moves: ['Hidden Power Ice'] }], [{ species: 'Ludicolo', ability: 'Swift Swim', evs: { spe: 8 }, moves: ['Rain Dance'] }]] },
+  { why: 'One name can end in another', formatid: 'gen9ou', choices: [['move 1', 'move 2'], ['move 1', 'move 1'], ['move 1', 'move 3'], ['switch 2', 'move 4']],
+    teams: [[{ species: 'Gardevoir', ability: 'Trace', evs: { hp: 252 }, moves: ['Calm Mind'] }, { species: 'Muk', ability: 'Poison Touch', moves: ['Curse'] }],
+      [{ species: 'Glimmora', ability: 'Corrosion', evs: { spe: 252 }, moves: ['Stealth Rock', 'Toxic Spikes', 'Spikes', 'Rock Polish'] }]] },
+  { why: 'Of two that both have Frisk each names what the other holds', formatid: 'gen9ou', choices: [['move 1', 'move 1']],
+    teams: [[{ species: 'Furret', ability: 'Frisk', item: 'Leftovers', moves: ['Coil'] }], [{ species: 'Noivern', ability: 'Frisk', item: 'Sharp Beak', evs: { spe: 252 }, moves: ['Air Slash'] }]] },
+  { why: 'A burn that somebody cured has shown nothing of when its own turn is', formatid: 'gen9doublesou', seeds: ['1,2,3,4', '1,2,3,5'], choices: Array(6).fill(['move 1, move 1', 'move 1, move 1']),
+    teams: [[{ species: 'Mew', ability: 'Synchronize', item: 'Flame Orb', evs: { spe: 252 }, moves: ['Calm Mind'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind'] }],
+      [{ species: 'Snorlax', ability: 'Thick Fat', item: 'Flame Orb', evs: { hp: 252 }, moves: ['Curse'] }, { species: 'Blissey', ability: 'Healer', moves: ['Calm Mind'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

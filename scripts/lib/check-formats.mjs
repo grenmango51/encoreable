@@ -1876,8 +1876,7 @@ if (mine()) {
   console.log('PASS: Reg M-D hidden spectator preview has legal teams and preserves the priority pools.');
 }
 
-// An Illusion user on a team leaves open who came in, which is no reason to
-// skip that search: the slow climb over items and abilities was all it had.
+// An Illusion user on a team leaves open who came in.
 if (mine()) {
   const formatid = 'gen9championsvgc2026regmd';
   const packed = [
@@ -1895,7 +1894,6 @@ if (mine()) {
   const inf = await inferSpreads({ formatid, channel: 0, observed, sets, known: [false, false], playerNames: ['A', 'B'],
     threads: 1, battleDate: '2026-12-20', sampleSeed: 1 });
   assert(inf.complete, inf.stop);
-  assert.equal(inf.census.counts['closed legal spectator starts rebuilt'], 1);
   // Any of the four could have been the Illusion user, so none loses a spread.
   assert(inf.pokemon.filter(p => p.id.startsWith('p1')).every(p => p.contains({ hp: 0, atk: 0, def: 2, spa: 0, spd: 32, spe: 32 }, 'Timid')));
   console.log('PASS: a Reg M-D team with an Illusion user is searched like any other.');

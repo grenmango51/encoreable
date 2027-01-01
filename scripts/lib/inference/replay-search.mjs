@@ -631,7 +631,8 @@ export async function searchReplay(options, { priorityPools = false, opening = f
     options = { ...options, sets };
   }
   const start = { ...hypotheses(options), valid: new Map() };
-  if (priorityPools && start.teams.some((team, s) => !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
+  // A team that is given was played, whatever today's rules say of it.
+  if (priorityPools && start.teams.some((team, s) => !options.known?.[s] && !checkedTeam(options.formatid, team, `p${s + 1}`, { trial: true }))) return null;
   const { onProgress = () => {}, sampleSeed = 1, budgetScale = 1 } = options, work = searchWork();
   let best, capped = false;
   const search = async (from, given) => {
@@ -663,7 +664,14 @@ export async function searchReplay(options, { priorityPools = false, opening = f
       yield await search(best.resume, { budgetScale: budgetScale * WIDER });
     }
   };
-  const outcome = () => ({ sets: best.sets, picks: best.picks, built: best.built, work, capped });
+  // The battle played once more with this item and ability in one hidden place, on from the best play. None where so few teams find none.
+  const playedWith = async (side, i, gear, limits) => {
+    const given = { ...options, ...limits, sets: options.sets.map((team, s) => (side !== `p${s + 1}` ? team : team.map((set, k) => (k !== i ? set :
+      Object.defineProperty({ ...set, ...gear }, 'boxes', { value: { ...set.boxes, item: 'read', ability: 'read' } }))))) };
+    const { sets, built } = await searchFrom(given, { ...hypotheses(given), valid: new Map() }, { ...best.resume, gear: { side, i, patch: gear } });
+    return built.report.complete ? { sets, built } : null;
+  };
+  const outcome = () => ({ sets: best.sets, picks: best.picks, built: best.built, work, capped, playedWith });
   // Go on to the end, or until what is best says to stop.
   const all = steps(), run = async until => {
     while (!(await all.next()).done) if (until?.(outcome())) return { ...outcome(), more: run };
@@ -715,20 +723,19 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
   });
   /**
    * Plays these teams with the dice and choices of another trial, as far as those go, and draws what is
-   * still open. Only `again` lets it play the same teams twice, `walk` goes through more of the
-   * choices that nothing showed and `full` through everything. With `hold` the battle is held to the
-   * replay in what only the spreads decide (`hold.mjs`). Such a one never is the answer.
+   * still open. Only `again` lets it play the same teams twice and `walk` goes through more of the
+   * choices that nothing showed. With `hold` the battle is held to the replay in what only the
+   * spreads decide (`hold.mjs`). Such a one never is the answer.
    */
-  const play = async (sets, base, { hold = false, again = false, walk = false, full = false } = {}) => {
+  const play = async (sets, base, { hold = false, again = false, walk = false } = {}) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
       return;
     }
-    // A full play can have found that an earlier entrance was a disguise.
-    const forced = full ? options.forced : base?.built.forced ?? options.forced, picks = base?.built.picks;
+    const forced = base?.built.forced ?? options.forced, picks = base?.built.picks;
     const key = [hold, JSON.stringify(picks), ...forced || [], ...packedTeams].join('\n');
-    if (!again && !full && tried.has(key)) return;
+    if (!again && tried.has(key)) return;
     tried.add(key);
     let pins = base?.built.pins;
     if (pins && (sets !== base.sets || base.built.said?.length || base.built.held && !hold)) {
@@ -738,10 +745,8 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, sampleSeed, deadline, threads: 1, forced, hold, picks, pins: pins && { ...pins, variants: [] },
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
-      ...full ? { maxProbes } : {
-        maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: walk ? 96 : 4,
-        stopAtMismatch: true, fixedReadings: true,
-      },
+      maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxBacktracks: 0, maxDieBacktracks: 0, maxVariants: walk ? 96 : 4,
+      stopAtMismatch: true, fixedReadings: true,
     });
     built.held = hold;
     work.rebuilds++;
@@ -800,7 +805,13 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
     }
     return next;
   };
-  let best = resume || await play(teams, undefined, { hold: true });
+  let best = resume;
+  if (!best) best = await play(teams, undefined, { hold: true });
+  else if (best.gear) {
+    const { side, i, patch } = best.gear, sets = replace(best.sets, slots.find(slot => slot.side === side && slot.i === i), patch);
+    best = await play(sets, best, { hold: true, again: true });
+    if (!best) return { sets, built: { report: {} } };
+  }
   // The stats of this Pokemon that nothing shown before this line can have used.
   const unread = (slot, d) => {
     const free = new Set(['atk', 'def', 'spa', 'spd']);

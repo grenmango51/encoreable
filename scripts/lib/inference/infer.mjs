@@ -33,7 +33,7 @@ import {
   HP_FIELD, couldDisguise, disguisableStays,
   identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, trialDisguises, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
-import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, setsFromLog } from '../replay-source.mjs';
+import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, setsFromLog, withPreviewed } from '../replay-source.mjs';
 import {
   BUDGET, FLAT, SPAN, STAT_IDS, cloneKnowledge, containsSpread, freshKnowledge, fullEvs,
   intersectKnowledge, maskKeys, packKnowledge, pinKnowledge, sameNatureKnowledge, spreadAt, spreadsLeft, summarise,
@@ -3662,6 +3662,8 @@ const stage2Question = (best, least = 1) => {
   count('closed stage 2 budget basis', events);
   return events;
 };
+// How many teams a class of equipment may take to play the whole battle.
+const CLASS_PLAY = { maxTrials: 6, maxProbes: 64 };
 // A Stage 2B read: one evidence pass, its hits read over the natures left
 // open, none read again a nature at a time. Reading each class so leaves
 // more narrowed for the events than reading fewer classes to the end.
@@ -3716,6 +3718,7 @@ function byClassKnowledge(read) {
 }
 
 async function inferClosed(options) {
+  options = { ...options, formatid: withPreviewed(options.formatid, options.observed) };
   const { formatid, known, observed, channel = 1, deadline = Infinity, budgetScale = 1 } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const stage2Least = !expandedFormat(formatid) && player ? STAGE2_LEAST : 1;
@@ -4344,13 +4347,13 @@ async function inferClosed(options) {
           surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: cloneOneKn(prunedBaseKn.get(pid)), wide: true });
           continue;
         }
+        const preEv = eventsNow();
         const candSets = withItemClause(cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { item: cls.repItem, ability: cls.repAbil } : {})), s, i);
         const classHidden = prunedHiddenOf(candSets, pid, cls.items.length === 1);
         const patches = diffPatches(candSets);
         const swapLog = patches.length ? patchInputLogTeams(refBase.rawInput, formatid, patches) : best.built.inputLog;
 
         // Fast exact check on swapped scaffold input log (0 rebuilds!).
-        const preEv = eventsNow();
         const pre = await classRead(() => settleClosedFocus({
           inputLog: swapLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
           focusId: pid, hidden: classHidden, cache: cacheFor(swapLog), simCache, disguiseCandidates, deadline, eventDeadline: stage2EventDeadline,
@@ -4419,10 +4422,44 @@ async function inferClosed(options) {
         // Shown otherwise before the replay's end, and not refuted: a rebuild
         // pinned to the class seldom finished, and one that stopped proved
         // nothing, so the class keeps what its read left.
-        dbg2?.(cls, 'diverges, kept on its read');
-        entry.budgetHit = true;
-        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: classKn, wide: isWide });
+        dbg2?.(cls, `diverges, kept on its read (${spreadsLeft(classKn)} spreads)`);
+        surviving.push({ items: cls.items, abilities: cls.abilities, knowledge: classKn, wide: isWide, stopped: cls });
       }
+    }
+    // Another item can throw a die more or take other spreads. With those it can play the whole battle too,
+    // and be read to the end. What is left of a Pokemon is as wide as its widest class: where that one
+    // finds no play of its own, the others need none.
+    for (const { s, i, pid, entry, surviving, dbg2 } of queued) {
+      while (surviving.length && withinStage2()) {
+        const widest = surviving.reduce((a, b) => (spreadsLeft(b.knowledge) > spreadsLeft(a.knowledge) ? b : a)), cls = widest.stopped;
+        if (!cls) break;
+        const from = eventsNow();
+        const own = await playback.playedWith?.(`p${s + 1}`, i, { item: cls.repItem, ability: cls.repAbil }, CLASS_PLAY);
+        count(`closed 2B classes ${own ? 'played in full' : 'not played in full'}`);
+        if (!own) break;
+        const candSets = cloneTeamsWithBoxes(bestSets, (cs, ci) => { const { item, ability } = own.sets[cs][ci]; return { item, ability }; });
+        const hidden = prunedHiddenOf(candSets, pid, cls.items.length === 1), { inputLog } = own.built;
+        const read = await settleClosedFocus({
+          inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn, focusId: pid, hidden, cache: cacheFor(inputLog), simCache, disguiseCandidates,
+          deadline, eventDeadline: stage2EventDeadline, focusSet: focusSetFor(pid), ...QUICK_READ,
+        });
+        entry.events += eventsNow() - from;
+        if (!withinStage2()) break;
+        if (read.empty) {
+          surviving.splice(surviving.indexOf(widest), 1);
+          dbg2?.(cls, 'refuted on its own play');
+          continue;
+        }
+        delete widest.stopped;
+        if (!read.focusKn || isEmptiedKn(read.focusKn) || spreadsLeft(read.focusKn) > spreadsLeft(widest.knowledge)) break;
+        Object.assign(widest, {
+          knowledge: read.focusKn, wide: spreadsLeft(read.focusKn) >= entry.beforeSp, ...(read.orders?.length ? { orders: read.orders } : {}),
+          reread: { inputLog, candSets, holdsOne: cls.items.length === 1, hiddenKey: hiddenSig(hidden) },
+        });
+        dbg2?.(cls, `played in full (${spreadsLeft(read.focusKn)} spreads)`);
+      }
+      if (surviving.some(c => c.stopped)) entry.budgetHit = true;
+      for (const c of surviving) delete c.stopped;
     }
 
     for (const entry of splitPokemon) {

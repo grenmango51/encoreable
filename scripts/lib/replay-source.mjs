@@ -246,6 +246,14 @@ const CLAWS_GONE = Date.UTC(2026, 5, 13);
 const clawed = (dex, rules, lines, formatid) => dex.gen === 3 && rules.isBanned('item:quickclaw') && Date.parse(battleDateOf(lines)) < CLAWS_GONE &&
   outOfOrder(dex, lines, species => Math.min(...Array.from(replayMovePool(dex, formatid, species.id) || [''], id => (id ? dex.moves.get(id).priority : -Infinity))));
 
+/** The format with the Pokemon that its rules do not have but the preview of this battle shows. */
+export function withPreviewed(formatid, lines) {
+  const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
+  const shown = lines.filter(line => line.startsWith('|poke|')).map(line => dex.species.get(parseDetails(line.split('|')[3]).species.replace(/-\*$/, '')));
+  const lifted = [...new Set(shown.filter(species => species.isNonstandard && !rules.has(`+pokemon:${species.id}`)).map(species => `+pokemon:${species.id}`))];
+  return lifted.length ? `${formatid}${formatid.includes('@@@') ? ',' : '@@@'}${lifted.join()}` : formatid;
+}
+
 /**
  * The format as it was when the replay was made. Its clauses are those the log lists.
  * Of the bans made since, only what a public line shows and today's rules refuse is
@@ -257,7 +265,7 @@ export function formatWhenPlayed(formatid, lines, id = '', uploadtime) {
   const flash = formatid.startsWith('gen9champions') && flashWasSilent(lines, Date.parse(battleDateOf(lines))) &&
     lines.some(line => line.startsWith('|poke|') &&
       Object.values(Dex.forFormat(formatid).species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Flash Fire'));
-  if (!expandedFormat(formatid)) return flash ? `${formatid}@@@${toID(SILENT_FLASH)}` : formatid;
+  if (!expandedFormat(formatid)) return withPreviewed(flash ? `${formatid}@@@${toID(SILENT_FLASH)}` : formatid, lines);
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   // A tournament can have a preview where the format has none. It says how many of them can come along.
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);

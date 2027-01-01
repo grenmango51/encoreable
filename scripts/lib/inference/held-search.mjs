@@ -29,7 +29,7 @@ const traitsOf = ({ type, flags }) => [type, ...Object.keys(flags)];
 const beyond = (one, other) => one[0] > other[0] || one[0] === other[0] && one[1] > other[1];
 
 /**
- * `play(sets, from, { hold, again, walk, full })` plays these sets from the dice and choices of
+ * `play(sets, from, { hold, again, walk })` plays these sets from the dice and choices of
  * another trial, held or not. The rest is what the search knows of the replay.
  */
 export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, halves, work, done, replace, unsaid, unread, typed, fullHp, play }) {
@@ -362,14 +362,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     let best = trial;
     for (let again = 0; ; again++) {
       while (!reached() && !done()) {
-        let next;
-        for (const full of [false, true]) {
-          if (done()) break;
-          next = full ? await play(trial.sets, trial, { hold: true, full }) : await forward(trial, kept, undefined, 0, aside);
-          if (next && beyond(next.score, trial.score)) break;
-          next = null;
-        }
-        if (!next) break;
+        const next = await forward(trial, kept, undefined, 0, aside);
+        if (!next || !beyond(next.score, trial.score)) break;
         trial = next;
       }
       if (better(trial.score, best.score)) best = trial;

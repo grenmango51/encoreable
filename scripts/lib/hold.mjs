@@ -249,7 +249,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const two = keyed[k][0], before = keyed.slice(0, k).map(([x]) => x).filter((x, i) => (guessed.has(two) ? guessed.get(two).includes(x) : !keyed[i][2] && !guessed.has(x))), one = before.at(-1);
         if (!one) continue;
         naturals.after.set(two, before);
-        naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed));
+        // Where the slower goes first a Speed can count as less than nothing.
+        naturals.gaps.set(`${here}|${holderOf(one).fullname}|${holderOf(two).fullname}`, Math.log(one.speed / two.speed) * Math.sign(one.speed));
       }
     }
   };
@@ -296,9 +297,12 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     const causeOf = line => /\[from\] (?:[a-z]+: )?([^|]+)/.exec(line)?.[1];
     const caused = (line, by) => by && by.effect?.name !== causeOf(line) && list.some(y => y.effect && y.effect.name === causeOf(line) && line.includes(`${holderOf(y)}`));
     const about = (line, mon, by) => !caused(line, by) && (line.includes(`|${mon}`) || (outside(line) || others(line, by)) && line.includes(`|[of] ${mon}`));
-    // The status beside its HP is not what the line is about.
-    const says = (line, name) => line.replace(/(\|\d+(?:\/\d+)?[a-z]?) [a-z]+(?=\||$)/, '$1').includes(name);
-    const first = (mon, name, by) => { const at = name ? lines.findIndex(line => about(line, mon, by) && says(line, name)) : -1; return at < 0 ? Infinity : at; };
+    // The status beside its HP is not what the line is about, and one name can end in another (Toxic Spikes).
+    const says = (line, name) => line.replace(/(\|\d+(?:\/\d+)?[a-z]?) [a-z]+(?=\||$)/, '$1').split(/\||: |\] |\[/).some(part => part.startsWith(name));
+    // Where both it names have that effect, either can have done it to the other (Frisk). A status that is cured did not do that.
+    const unsaid = (line, by) => by?.effect?.effectType === 'Status' && line.startsWith('|-curestatus|') ||
+      by && by.effect?.name === causeOf(line) && [/^\|[^|]*\|([^|]*)/, /\|\[of\] ([^|]*)/].map(whose => whose.exec(line)?.[1]).every((name, i, two) => name !== two[1 - i] && list.some(y => y.effect === by.effect && `${holderOf(y)}` === name));
+    const first = (mon, name, by) => { const at = name ? lines.findIndex(line => about(line, mon, by) && says(line, name) && !unsaid(line, by)) : -1; return at < 0 ? Infinity : at; };
     if (comparator || list.every(x => x.getAbility)) {
       if (list.some(mon => first(mon, this.effect?.name) < Infinity)) {
         // Where one gives to somebody else nobody was asked before.
