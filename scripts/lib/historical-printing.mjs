@@ -8,7 +8,7 @@
  * rule prints those the way they were.
  */
 import { createRequire } from 'module';
-import { printEnergyLast } from './older-logs.mjs';
+import { delayedTarget, printEnergyLast } from './older-logs.mjs';
 
 const { Dex, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -91,6 +91,38 @@ function silentDelay(battle) {
 Dex.data.Rulesets[toID(SILENT_DELAY)] = {
   effectType: 'Rule', name: SILENT_DELAY, desc: 'Omits the delayed attack hint for an already fainted target',
   onBegin() { silentDelay(this); },
+};
+
+// Before 7bb2fd186 the empty slot could resolve first. If the
+// opposite attack now ends the battle first, ask the pending slot's
+// callback for its hint, without playing a hit or moving a faint.
+export const LAST_DELAY = 'Last Delay Mod';
+export function lastDelay(lines, date) {
+  return date < Date.UTC(2025, 0, 28, 22, 51, 17) && lines.includes('|gametype|singles') &&
+    lines.includes('|gen|9') && lines.some((line, i) => line.endsWith(FAINTED_TARGET) &&
+      delayedTarget(lines[i + 1], Dex) &&
+      lines.slice(i + 2).find(l => /^\|(?:turn|win|tie)\b/.test(l))?.startsWith('|win|'));
+}
+function lastHint(battle) {
+  const { win } = battle;
+  battle.win = function (...args) {
+    if (!this.ended && this.effect?.id === 'futuremove' && this.event.id === 'End') {
+      for (const side of this.sides) {
+        const pending = side.slotConditions[0]?.[this.effect.id], target = side.active[0];
+        if (!target?.fainted || !pending || pending === this.effectState || pending.endingTurn !== this.effectState.endingTurn) continue;
+        const earlier = Object.create(this);
+        earlier.log = [];
+        earlier.effectState = pending;
+        this.effect.onEnd.call(earlier, target);
+        if (earlier.log.length === 1 && earlier.log[0].endsWith(FAINTED_TARGET)) this.log.push(earlier.log[0]);
+      }
+    }
+    return win.apply(this, args);
+  };
+}
+Dex.data.Rulesets[toID(LAST_DELAY)] = {
+  effectType: 'Rule', name: LAST_DELAY, desc: 'Prints the missed delayed attack alongside a simultaneous winning hit',
+  onBegin() { lastHint(this); },
 };
 
 // Before efe494857 Showdown announced a redirection on release only.
@@ -317,6 +349,7 @@ export function printAsBefore(battle) {
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
   if (battle.ruleTable.has(toID(SILENT_DELAY))) silentDelay(battle);
+  if (battle.ruleTable.has(toID(LAST_DELAY))) lastHint(battle);
   if (battle.ruleTable.has(toID(SILENT_CHARGE))) silentCharge(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);
