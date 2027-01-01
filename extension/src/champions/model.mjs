@@ -786,6 +786,11 @@ export function interpret(format, events, layout, teams = ['', '']) {
   // For a repeated numerator, prefer the maximum most often visible for
   // this Pokémon across the recording. Only select a pair actually read.
   const maxima = new Map();
+  const partials = new Map();
+  const partialKey = h => [h.side, h.species, h.value].join('/');
+  for (const h of hp)
+    if (h.opening && h.value.endsWith('/?')) partials.set(partialKey(h), 1 + (partials.get(partialKey(h)) || 0));
+  const repeatsOf = group => partials.get(partialKey(group[0])) || 0;
   const maxKey = h => [h.side, h.species, h.value.split('/')[1]].join('/');
   for (const h of hp) if (h.value.includes('/')) maxima.set(maxKey(h), (maxima.get(maxKey(h)) || 0) + 1);
   const support = group => maxima.get(maxKey(group[0])) || 0;
@@ -811,6 +816,9 @@ export function interpret(format, events, layout, teams = ['', '']) {
         total(b) - total(a) ||
         support(b) - support(a) ||
         b.length - a.length ||
+        // If two partial numerators tie, prefer a reading reproduced
+        // independently at another decision. Keep both for review.
+        repeatsOf(b) - repeatsOf(a) ||
         (a[0].bySlot && b[0].bySlot ? a[0].time - b[0].time : b.at(-1).time - a.at(-1).time),
     );
     const h = chosen.at(-1);

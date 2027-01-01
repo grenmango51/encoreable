@@ -876,6 +876,70 @@ export function simulate(options) {
       }
     }
   }
+  if (variants >= 96 && best.differences.length && best.evidence.missed.size) {
+    // A secondary effect can change an HP display after the move and
+    // cause a different replacement request. Some simulator draws are
+    // discrete samples without a chance threshold in the trace.
+    const before = best;
+    const divergence = trial => Number(/^Turn (\d+)/.exec(trial.differences[0])?.[1]) || Infinity;
+    let left = 64;
+    let suffixes = 48,
+      retargets = 48;
+    for (const d of before.trace) {
+      if (!left || !before.evidence.missed.has(d.mark) || d.chance || d.from < 2 || d.to !== -1) continue;
+      for (const value of [d.from - 1, 0])
+        if (left && value !== d.value) {
+          left--;
+          const prefix = Object.fromEntries(Object.entries(before.pins).filter(([i]) => Number(i) < d.i));
+          const tried = attempt(before.sides, before.variant, { ...prefix, [d.i]: value }, before.offsets);
+          // Keep the repaired prefix even when its later draw indices
+          // changed and the complete replay temporarily scores worse.
+          if (suffixes && d.i < 96 && divergence(tried) > divergence(before) && tried.differences.length) {
+            const pins = Object.fromEntries(
+              tried.trace.filter(x => x.i <= d.i && x.from >= 1 && x.to === -1).map(x => [x.i, x.value]),
+            );
+            const unresolved = () =>
+              best.differences.length || (options.winner != null && best.evidence.outcome !== options.winner);
+            for (let j = 1; j <= 24 && suffixes && unresolved(); j++, suffixes--) {
+              const next = attempt(before.sides, j, pins, before.offsets);
+              const issue = divergence(next);
+              if (!retargets || !Number.isFinite(issue) || issue <= divergence(before)) continue;
+              // A new occupant can make a previously guessed target wrong.
+              // Only reconsider choices absent from the source.
+              for (const guess of next.guesses) {
+                if (!guess.key.startsWith(issue + '/') || !guess.key.endsWith('/target')) continue;
+                for (let i = 0; i < guess.count && retargets; i++) {
+                  if (i === guess.start) continue;
+                  retargets--;
+                  attempt(before.sides, j, pins, { ...before.offsets, [guess.key]: i });
+                }
+              }
+            }
+          }
+        }
+    }
+    if (before !== best) {
+      fitChoices();
+      // The corrected continuation has its own accuracy and critical
+      // draws. Recheck them against the HP, faint and result observations.
+      for (let pass = 0; pass < 2; pass++) {
+        const start = best;
+        for (const draw of start.trace) {
+          if (!left || !draw.chance || !(draw.chanceNum > 0 && draw.chanceNum < draw.from)) continue;
+          if (!start.evidence.chanceTurns.has(draw.mark) && !start.evidence.missed.has(draw.mark)) continue;
+          left--;
+          attempt(
+            start.sides,
+            start.variant,
+            { ...start.pins, [draw.i]: draw.value < draw.chanceNum ? draw.chanceNum : 0 },
+            start.offsets,
+          );
+        }
+        if (start === best) break;
+      }
+      fitRolls(96);
+    }
+  }
   mid = compareEndpoints(best);
   // Release redundant pins, including an outcome or draw that disappeared
   // when a later trial changed the earlier history.

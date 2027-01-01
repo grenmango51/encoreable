@@ -97,6 +97,28 @@ export async function run({ dist, headful }) {
     ],
   );
   assert.ok(cropped.hp[0].bySlot);
+  const tie = interpret(
+    format,
+    [
+      message(1, 'Go! Heatran and Greninja!'),
+      { kind: 'decision', time: 2 },
+      hud(2, 0, 0, '???', '18/'),
+      hud(3, 0, 0, '???', '196/'),
+      message(7, 'Greninja used Protect!'),
+      { kind: 'decision', time: 10 },
+      hud(10, 0, 0, '???', '196/'),
+    ],
+    'auto',
+  );
+  assert.deepEqual(
+    tie.hp.map(h => [h.value, h.opening]),
+    [
+      ['18/?', false],
+      ['196/?', true],
+      ['196/?', true],
+    ],
+  );
+  assert.ok(tie.hp[0].alternative);
   const broadcast = interpret(
     format,
     [hud(0, 0, 0, 'Registeel', '59%'), hud(0, 1, 1, 'Espathra', '100%')],
