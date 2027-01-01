@@ -282,11 +282,11 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const ended = at < 0 ? lines.findIndex(line => stops(line, '|-end|') && own(line)) : at;
         return ended < 0 ? Infinity : ended;
       }, (x) => {
-        // What never shows comes after all that does where the battle was over by then. Else something stopped it without a word
-        // (Sky Drop), whenever that was. The action of one that is down already says nothing either, nor does one that need not show (Pursuit).
+        // What never shows comes after all that does where the battle was over by then, or a faint ended the turn (Gen 3). Else
+        // something stopped it without a word (Sky Drop), whenever that was. The action of one that is down already says nothing either, nor does one that need not show (Pursuit).
         if (holderOf(x).fainted || /^(?:beforeTurn|priorityCharge)Move$/.test(x.choice)) return Infinity;
         const mon = holderOf(x), slot = `${mon.getSlot()}: `, at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|-damage|${mon}|0`) || /^\|(?:drag|switch)\|/.test(line) && line.split('|')[2].startsWith(slot));
-        return at >= 0 ? at : lines.some(line => /^\|(?:win|tie)\b/.test(line)) ? lines.length : Infinity;
+        return at >= 0 ? at : lines.some(line => /^\|(?:win|tie|faint)\b/.test(line)) ? lines.length : Infinity;
       });
       return;
     }
