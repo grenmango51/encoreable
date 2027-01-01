@@ -8813,7 +8813,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const conditionName = want[1] === '-activate' ? want[3]?.replace(/^move: /, '') :
         ['-damage', '-heal'].includes(want[1]) && (got[1] !== want[1] || got[2] !== want[2]) && tagsOf(diff.expected).from;
       const effect = conditionName && validator.dex.conditions.get(conditionName);
-      const affected = (effect?.onSwitchIn || effect?.effectType === 'Terrain' && effect.onResidual) && shownBy(want[2]);
+      const affected = (effect?.onSwitchIn || effect?.effectType === 'Terrain') && shownBy(want[2]);
       const immune = got[1] === '-immune' && got[2] === want[2] && want[1] !== got[1] && shownBy(got[2]);
       const move = immune ? turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|')[3] : want[3];
       const target = affected || immune;
