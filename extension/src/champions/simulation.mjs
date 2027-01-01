@@ -275,6 +275,12 @@ function run(format, prepared, variant, hints, layout, pins = {}) {
       if (actual.length > moves.length) issues.push('extra move');
       if (issues.length) differences.push('Turn ' + t + ' • check ' + issues.join(', '));
       completed = t;
+      // Only a visible concession plus its result can terminate the
+      // simulation this way. A clip ending by itself proves neither.
+      if (t === end && prepared.concession && !b.ended) {
+        b.forceWin(prepared.concession);
+        notes.push('Forfeit read in the video. Player ' + prepared.concession[1] + ' wins.');
+      }
       last = { inputLog: [...b.inputLog], turns: b.turn, log: view(), debug: b.getDebugLog() };
     }
     return { ...last, notes, differences, matched, completed, trace };
@@ -286,6 +292,7 @@ function run(format, prepared, variant, hints, layout, pins = {}) {
 export function simulate(options) {
   const { format, teams, order, timeline, hints, date, hp, layout } = options;
   const p = prepare(format, teams, order, timeline, hints, date, hp);
+  if (options.forfeit && [0, 1].includes(options.winner)) p.concession = 'p' + (options.winner + 1);
   const variants = Math.max(1, Math.min(384, Number(options.attempts) || 8));
   let best;
   const attempt = (sides, variant, pins = {}) => {
@@ -391,11 +398,13 @@ export function simulate(options) {
   // With the best legal teams fixed, ask Showdown about other faces of
   // draws in the mismatching turns. Retain a pin only after replaying the
   // whole sequence. No arithmetic prediction of damage or turn order.
-  function fitRolls(budget) {
+  function fitRolls(budget, earlier = false) {
     options.onProgress?.('Checking HP readings against simulated rolls…');
-    for (const draw of best.trace) {
-      if (!budget || !best.evidence.cost) break;
-      if (!best.evidence.missed.has(draw.mark) || draw.from !== ROLLS || draw.to !== -1 || draw.chance) continue;
+    const draws = earlier ? [...best.trace].reverse() : best.trace;
+    for (const draw of draws) {
+      if (!budget || !best.evidence.missed.size) break;
+      if (draw.from !== ROLLS || draw.to !== -1 || draw.chance) continue;
+      if (earlier ? draw.mark >= Math.max(...best.evidence.missed) : !best.evidence.missed.has(draw.mark)) continue;
       const before = best;
       for (const value of new Set([
         0,
@@ -406,7 +415,7 @@ export function simulate(options) {
         if (value === draw.value || !budget) continue;
         budget--;
         attempt(before.sides, before.variant, { ...before.pins, [draw.i]: value });
-        if (!best.evidence.missed.has(draw.mark)) break;
+        if (earlier ? !best.evidence.missed.size : !best.evidence.missed.has(draw.mark)) break;
       }
     }
   }
@@ -446,6 +455,9 @@ export function simulate(options) {
       if (start !== best) fitRolls(60);
     }
   }
+  // Two earlier results can print the same percentage and diverge much
+  // later. Revisit earlier rolls even when that turn appeared to match.
+  if (variants >= 384 && best.evidence.missed.size) fitRolls(variants, true);
   // Release redundant pins, including an outcome or draw that disappeared
   // when a later trial changed the earlier history.
   for (const key of Object.keys(best.pins)) {
@@ -478,6 +490,7 @@ export function simulate(options) {
         completed,
         attempts: variants,
         pinnedDraws: Object.keys(best.pins).length,
+        observedForfeit: Boolean(options.forfeit),
         observedWinner: options.winner ?? null,
         simulatedWinner: best.evidence.outcome ?? null,
         checkedHP: best.evidence.checked,

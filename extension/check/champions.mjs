@@ -87,6 +87,8 @@ export async function run({ dist, headful }) {
       message(2, 'Go! Charizard and Garchomp!'),
       hud(6, 0, 0, 'Charizard', '100%'),
       hud(6, 1, 1, 'Kingambit', '100%'),
+      hud(6.7, 1, 0, 'Dragonite', '90%'),
+      hud(8, 1, 0, 'Dragonite', '90%'),
       message(15, 'Charizard used Heat Wave!'),
     ],
     'broadcast',
@@ -116,12 +118,14 @@ export async function run({ dist, headful }) {
       { kind: 'decision', time: 22 },
       message(24, 'Registeel, came back!'),
       message(26, 'Go! Dragonite!'),
+      message(27, 'The battle has ended due to a forfeit.'),
       message(29, 'You defeated Pat!'),
     ],
     'phone',
     teams,
   );
   assert.equal(cues.winner, 0);
+  assert.equal(cues.forfeit, true);
   assert.equal(cues.critical[0].species, 'Espathra');
   assert.match(cues.timeline, /2 \| P1 \| Registeel \| switch \| Dragonite/);
   const switched = interpret(
@@ -138,6 +142,11 @@ export async function run({ dist, headful }) {
   assert.match(switched.timeline, /2 \| P2 \| Incineroar \| switch \| Rillaboom/);
   const options = { ...v, format, teams, date: '2026-12-11', attempts: 2 };
   const { recording } = simulate(options);
+  assert.ok(!recording.inputLog.some(line => line.startsWith('>force')));
+  const concession = simulate({ ...options, forfeit: cues.forfeit, winner: cues.winner }).recording;
+  assert.equal(concession.inputLog.at(-1), '>forcewin p1');
+  assert.equal(concession.champions.simulatedWinner, 0);
+  assert.ok(!simulate({ ...options, winner: 0 }).recording.inputLog.some(line => line.startsWith('>force')));
   assert.equal(recording.champions.completed, 1);
   assert.equal(recording.champions.count, 3);
   assert.ok(Number.isInteger(recording.champions.matchedHP));

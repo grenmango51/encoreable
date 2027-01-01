@@ -141,7 +141,8 @@ export function interpret(format, events, layout, teams = ['', '']) {
     turn = 1,
     boundary = false,
     lastMove,
-    winner;
+    winner,
+    forfeit = false;
   function see(side, species, slot) {
     const map = hints[side];
     if (!map.has(species)) map.set(species, blank(species));
@@ -240,7 +241,8 @@ export function interpret(format, events, layout, teams = ['', '']) {
     } else if (e.kind === 'message') {
       const text = e.text.trim().replace(/[!.]+$/, '');
       let m;
-      if (!broadcast && /^You defeated /i.test(text)) winner = 0;
+      if (/battle (?:has )?ended due to a forfeit/i.test(text)) forfeit = true;
+      else if (!broadcast && /^You defeated /i.test(text)) winner = 0;
       else if (!broadcast && /^You [lf]ost to /i.test(text)) winner = 1;
       else if ((m = /^(.+?) knocked off (?:the [ao]pposing )?(.+?)[’']s (.+)$/i.exec(text))) {
         const species = subject(m[2]).species,
@@ -342,6 +344,22 @@ export function interpret(format, events, layout, teams = ['', '']) {
         h.opening = true;
       }
     }
+    // The scanner suppresses unchanged fields independently. A reading
+    // can lag the other three by a second, even with a fully visible HUD.
+    // Accept a missing card only if it repeats in the same decision gap.
+    const windows = visible.filter(h => h.opening && h.turn === t);
+    const missing = new Map();
+    for (const h of visible) {
+      if (windows.some(w => w.species === h.species && w.side === h.side)) continue;
+      if (!windows.some(w => Math.abs(h.time - w.time) <= 2.1)) continue;
+      const k = [h.side, h.species, h.value].join('/');
+      const prior = missing.get(k);
+      if (!prior) missing.set(k, h);
+      else if (h.time - prior.time >= 1) {
+        prior.opening = h.opening = true;
+        prior.turn = h.turn = t;
+      }
+    }
   }
   // A single blurred frame just before the turn shouldn't replace a
   // stable reading. Keep every observation, including suppressed votes.
@@ -421,6 +439,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
   return {
     faints,
     winner,
+    forfeit,
     hpWarnings,
     critical,
     times: rows.map(r => r.time),
