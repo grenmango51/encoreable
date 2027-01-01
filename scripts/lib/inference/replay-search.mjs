@@ -4005,10 +4005,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const played = changed.length && await test(sets, trial, 'speeds', base);
           // The Speed needed for closing effects or replacements
           // can put a hidden choice ahead of the move that stopped it.
-          if (played && (closing || switching && over) && base === best && played.score[0] === diff.turn && played.score[1] < diff.index) {
+          if (played && base === best && behind(played)) {
             const stop = difference(played), actors = actorsOf(stop);
-            if (actors.length && await tryLowerPriority(played, actors[1], stop.actual.split('|'))) return;
-            if (actors.length && stop.actual.startsWith('|cant|') &&
+            if (actors.length && (closing || switching && over) && stop.turn === diff.turn &&
+                await tryLowerPriority(played, actors[1], stop.actual.split('|'))) return;
+            // A stopped action can also need an earlier priority to
+            // keep its place when fitting the end of a later turn.
+            if (actors.length && (closing || switching && over || atClose(diff, turns)) &&
+                (stop.actual.startsWith('|cant|') || stop.expected.startsWith('|cant|')) &&
                 await tryStopped(played, [stop.expected, stop.actual].map(l => l.split('|')), actors)) return;
           }
           return played && { trial: played, moved: [...new Set([...moved, ...changed])], both: changed.length > 1, disturbed };
