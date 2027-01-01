@@ -421,20 +421,21 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   };
   /** What this Pokemon was as the first of these turns began, which can be other than its set says. */
   const now = (side, i) => steps[0].state.sides.flatMap(side => side.pokemon)[steps[0].places.indexOf(`${side}:${i}`)];
-  /** Of these abilities one under which its item does something, where under its own Showdown passes it over (Klutz). */
-  const freeing = (side, i, abilities) => {
+  /** Of these abilities one under which its item does something, where under its own Showdown passes it over (Klutz), or the other way round. */
+  const turning = (side, i, abilities) => {
     const step = abilities.length > 1 && steps.findLast(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.isActive);
     if (!step) return;
     const battle = reopen(step), mon = battle.sides.flatMap(side => side.pokemon)[step.places.indexOf(`${side}:${i}`)];
     const passes = ability => { if (ability) swapped(battle, mon, 'ability', ability); return mon.ignoringItem(); };
-    try { return passes() ? abilities.find(ability => !passes(ability)) : undefined; } finally { battle.destroy(); }
+    const own = passes();
+    try { return abilities.find(ability => passes(ability) !== own); } finally { battle.destroy(); }
   };
   /** Whether something that began on these turns puts another move in the place of the one it chose. */
   const overridden = (side, i) => {
     const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
-  return { start, first, last, steps: steps.length, wanted, asked, dice, whose, play, offers, now, freeing, overridden };
+  return { start, first, last, steps: steps.length, wanted, asked, dice, whose, play, offers, now, turning, overridden };
 }
 
 /** Where the lines of a battle part from the replay's, which come by turn, in more than HP. */

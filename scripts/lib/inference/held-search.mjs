@@ -74,7 +74,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       if (asked.size && items.length && now.item === toID(set.item)) {
         // Some effects only look at what it holds, and then print that.
         const printed = set.item && d.actual.includes(`|${set.item}`) && d.actual.split('|').some(x => again.whose(x) === pid);
-        const freed = !held.includes(`${pid}:ability`) && now.ability === toID(set.ability) && again.freeing(side, i, abilities);
+        const other = !held.includes(`${pid}:ability`) && now.ability === toID(set.ability) && again.turning(side, i, abilities);
         const own = Math.min(since('item', set.item), asked.get('#item:*') ?? Infinity, printed ? soonest : Infinity), likes = new Set();
         // Then the replay names the one to have.
         const told = printed ? items.find(item => item && item !== set.item && d.expected.split('|').includes(item)) : undefined;
@@ -85,8 +85,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           const kind = workings(dex.items.get(item));
           const late = likes.has(kind) && !asked.has(`#item:${toID(item)}`);
           offer('item', Math.min(at, own), item, undefined, late);
-          // Its ability can keep every item from doing a thing.
-          if (freed && !held.includes(`${pid}:item`)) free.push({ step: Math.min(at, own), late, changes: [{ side, i, field: 'ability', value: freed }, { side, i, field: 'item', value: item }] });
+          // Its ability can keep every item from doing a thing, all the time or for as long as nothing suppresses it.
+          if (other && !held.includes(`${pid}:item`)) free.push({ step: Math.min(at, own), late, changes: [{ side, i, field: 'ability', value: other }, { side, i, field: 'item', value: item }] });
           likes.add(kind);
         }
       }
@@ -475,7 +475,11 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         for (const { first, others: [other, ...rest] } of hits.ranks.filter(rank => rank.decides && rank.slot === slot)) {
           const nature = [...validator.dex.natures.all()].find(({ plus, minus }) => plus === other.stat && minus === first.stat)?.name;
           const evs = invested({ ...set, evs: { ...set.evs, [first.stat]: 0 } }, other.stat, training.cap);
-          if (!rest.length) offer('evs', { evs, ...(!options.sets[s][i].nature && nature && { nature }) }, 1);
+          if (rest.length) continue;
+          const patch = { evs, ...(!options.sets[s][i].nature && nature && { nature }) };
+          offer('evs', patch, 1);
+          // A boost on the one can take all there is between the two.
+          if (training.evs) offer('evs', { ...patch, ivs: { ...set.ivs, [first.stat]: training.ivsOf(set, first.stat)[0] } }, 1);
         }
       }
       // The power of some hits goes by Speeds, and what others take by HP: which way is for Showdown to say.

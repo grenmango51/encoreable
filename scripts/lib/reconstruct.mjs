@@ -1263,6 +1263,39 @@ function priorityRange(battle, sideId, slotIndex, moveid, plan) {
   return [lo, hi, now];
 }
 
+// In the absence of an order clue the bench is in permutation order.
+// Read just the requested digit. With twelve on a team, even one
+// choice of members would otherwise allocate almost 40 million rows.
+function benchOrders(known, chosen) {
+  const members = [...known, ...chosen];
+  const ways = [1];
+  for (let i = 1; i <= members.length; i++) ways.push(i * ways[i - 1]);
+  return {
+    length: ways[members.length],
+    at(index) {
+      const left = members.slice(), back = [];
+      while (left.length) {
+        const block = ways[left.length - 1];
+        back.push(...left.splice(Math.floor(index / block), 1));
+        index %= block;
+      }
+      return { back, chosen, ends: [] };
+    },
+    // Where the one of this name stands.
+    named(name) {
+      const parts = name.split(','), from = parts.indexOf('') + 1, left = members.slice();
+      let index = 0;
+      for (const one of parts.slice(from, parts.indexOf('', from))) {
+        const at = left.indexOf(Number(one));
+        if (at < 0) return -1;
+        left.splice(at, 1);
+        index += at * ways[left.length];
+      }
+      return left.length ? -1 : index;
+    },
+  };
+}
+
 // The orders a side's bench can stand in, the likeliest first.
 function previewOrders(bench, leads, sideId, state, beatUps) {
   // Illusion copies the last Pokemon brought that has not fainted, so one it
@@ -1287,6 +1320,13 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
   const known = seen.slice(leads);
   const room = Math.max(0, state.sizes[sideId] - last.length - front.length);
   const pool = bench.map((_, i) => i).filter(i => !seen.includes(i) && !last.includes(i));
+  const need = Math.max(0, room - known.length);
+  const cures = state.rawLines?.some(line => line.startsWith(`|-curestatus|${sideId}: `));
+  const partyHits = state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up');
+  const disguised = state.sheets?.[sideId]?.members?.some(m => m.illusion) && state.unmaskedLines;
+  if (!last.length && !cures && !partyHits && !disguised && (!need || need >= pool.length)) {
+    return { options: benchOrders(known, need ? pool : []), front };
+  }
   const options = [];
   const seenOrders = new Set();
   const addOrder = (back, chosen, ends) => {
@@ -1296,7 +1336,7 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     options.push({ back, chosen, ends });
   };
   const lastOrders = permutations(last.slice().reverse());
-  for (const chosen of combinations(pool, Math.max(0, room - known.length))) {
+  for (const chosen of combinations(pool, need)) {
     for (const back of permutations([...known, ...chosen])) {
       for (const ends of lastOrders) addOrder(back, chosen, ends);
     }
@@ -1305,23 +1345,23 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     }
   }
   // So does a cure of the whole team, which names them in the order they stand in.
-  if (options.length > 1 && state.rawLines?.some(line => line.startsWith(`|-curestatus|${sideId}: `))) {
+  if (options.length > 1 && cures) {
     const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
   // And the hits of a Beat Up, each as strong as the one it goes by.
-  const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  const hits = options.length > 1 && partyHits && beatUps();
   if (hits) {
-    const { strengths, defence, screen } = hits;
+    const { strengths, scale, screen } = hits;
     const off = new Map(options.map(opt => {
       const order = [...front, ...opt.back, ...opt.ends];
-      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, defence, screen)];
+      return [opt, beatUpOff(order.map(at => bench[at]), order.map(at => strengths[at]), state.unmaskedLines, sideId, scale, screen)];
     }));
     options.sort((a, b) => off.get(a) - off.get(b));
   }
   // Prefer a party that can show the later disguises. The hit
   // estimates still order the parties within each group.
-  if (state.sheets?.[sideId]?.members?.some(m => m.illusion) && state.unmaskedLines) {
+  if (disguised) {
     const fits = [];
     const rest = [];
     for (const opt of options) {
@@ -1350,28 +1390,28 @@ function choiceFor(side, plan, state, notes) {
     const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
       const { battle } = side, attack = battle.dex.moves.get('Beat Up'), { basePowerCallback } = attack;
       const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
-      // A change of Defence between hits can make a weaker party
-      // member look stronger. Compare them on one scale for ordering.
+      // The simulator can read a different Attack or Defence on a
+      // critical hit. Compare the party members on one scale for ordering.
       const values = new Map();
-      const defence = (who, stage, critical) => {
+      const scale = (who, stat, stage, critical) => {
         if (!stage) return 1;
-        const key = `${who}|${stage}|${critical}`;
+        const key = `${who}|${stat}|${stage}|${critical}`;
         if (!values.has(key)) {
           const mon = battle.getSide(identSide(who)).pokemon.find(p => p.name === identName(who));
           values.set(key, mon ? askedDry(battle, () => {
-            if (!critical) return mon.calculateStat('def', stage);
-            // Ask which boost the simulator actually reads on a
-            // critical hit. Keep the preview Pokemon unchanged.
-            const source = side.pokemon[0], target = Object.create(mon);
-            target.boosts = { ...mon.boosts, def: stage };
+            if (!critical) return mon.calculateStat(stat, stage);
+            const asked = Object.create(mon);
+            asked.boosts = { ...mon.boosts, [stat]: stage };
+            const source = stat === 'atk' ? asked : side.pokemon[0];
+            const target = stat === 'def' ? asked : Object.create(side.foe.pokemon[0]);
             let value;
-            target.calculateStat = (...args) => (value = mon.calculateStat(...args));
+            asked.calculateStat = (...args) => (value = mon.calculateStat(...args));
             const move = battle.dex.getActiveMove(attack.id);
             move.willCrit = true;
             move.allies = [source];
             battle.actions.getDamage(source, target, move);
-            return value ?? mon.calculateStat('def', stage);
-          }) / mon.storedStats.def : 1);
+            return value ?? mon.calculateStat(stat, stage);
+          }) / mon.storedStats[stat] : 1);
         }
         return values.get(key);
       };
@@ -1395,9 +1435,9 @@ function choiceFor(side, plan, state, notes) {
         scales.set(name, scale(true) / scale(false));
         return scales.get(name);
       };
-      return { strengths, defence, screen };
+      return { strengths, scale, screen };
     });
-    const { back, chosen, ends } = options.length > 1 ? state.pick(options, x => `team ${[...x.chosen, '', ...x.back, '', ...x.ends]}`, true, sideId) : options[0];
+    const { back, chosen, ends } = options.length > 1 ? state.pick(options, x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`, true, sideId) : options.at(0);
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
     }
@@ -3891,12 +3931,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       // is the number of what was chosen where none goes first.
       place: 1,
       pick(options, nameOf, hidden, key, spec) {
-        const which = `${this.guard}|${key}`, told = picks?.[k]?.[which], known = told === undefined ? -1 : options.findIndex(x => `${nameOf(x)} `.startsWith(`${told} `));
-        const list = known > 0 ? [options[known], ...options.toSpliced(known, 1)] : options;
-        const one = list[this.nextVariantDigit(list.length, hidden, spec ? key : null, spec ? list.map(spec) : null)];
-        if (known >= 0 || one !== list[0]) (picked[k] ??= {})[which] = nameOf(one);
-        plain[k] = (plain[k] || 0) + this.place * options.indexOf(one);
-        this.place *= options.length;
+        const which = `${this.guard}|${key}`, told = picks?.[k]?.[which], { length } = options;
+        const known = told === undefined ? -1 : options.named ? options.named(told) : options.findIndex(x => `${nameOf(x)} `.startsWith(`${told} `));
+        const place = digit => (digit > known ? digit : digit ? digit - 1 : known);
+        const at = place(this.nextVariantDigit(length, hidden, spec ? key : null, spec ? options.map((_, i) => spec(options[place(i)])) : null));
+        const one = options.at(at);
+        if (known >= 0 || at) (picked[k] ??= {})[which] = nameOf(one);
+        plain[k] = (plain[k] || 0) + this.place * at;
+        this.place *= length;
         return one;
       },
       nextVariantDigit(radix, hidden = false, slotKey = null, specOpts = null) {

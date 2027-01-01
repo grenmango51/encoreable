@@ -561,7 +561,8 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
     // owners. Offer it to each validator, never require both to learn it.
     const possible = boxes.assumedMoves || [];
     const filler = new Set([...(boxes.standIns || []), ...possible].map(toID));
-    const moves = set.moves.filter(m => !filler.has(toID(m))).map(name => {
+    const alternatives = [];
+    const moves = set.moves.filter(m => !filler.has(toID(m))).map((name, at) => {
       const move = dex.moves.get(name);
       // Some distinct Showdown moves share one public ID. A typed
       // variant from usage is just a first guess for this slot.
@@ -569,8 +570,9 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
       const preferred = prior?.moves.find(m => dex.moves.get(m).id === move.id);
       // With no preferred one, the type that perfect IVs give goes first of those its hits allow.
       const first = preferred ? dex.moves.get(preferred).type : dex.getHiddenPower({ hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }).type;
-      const [best] = variantsByHits(dex, unmasked, side, set.name || species.name, move)
+      const [best, ...rest] = variantsByHits(dex, unmasked, side, set.name || species.name, move)
         .sort((a, b) => b.fits - a.fits || (b.type === first) - (a.type === first));
+      for (const variant of rest) alternatives.push({ at, name: variant.name });
       return best && best.type !== first ? best.name : preferred ? dex.moves.get(preferred).name : name;
     });
     if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
@@ -602,13 +604,19 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
           ...set, item: dex.items.get(item).name || '', ability: dex.abilities.get(ability).name, moves: [...moves],
           ...(teraType?.exists ? { teraType: teraType.name } : {}),
         };
-        if (moves.length && !legal(candidate, moves)) continue;
+        // A type suggested by the hit may fail the validator's IV
+        // requirements. Try other variants of the same public move.
+        if (moves.length && !legal(candidate, moves)) {
+          const other = alternatives.find(({ at, name }) => legal(candidate, moves.with(at, name)));
+          if (!other) continue;
+          candidate.moves[other.at] = other.name;
+        }
         const bases = zOptions.filter(o => toID(o.item) === toID(item)).map(o => toID(o.move));
         if (bases.length && !moves.some(m => bases.includes(toID(m)))) {
           // With only the powered move shown, its usual base can be
           // chosen for its ordinary effect. Keep the same category
           // but try a stronger legal base first.
-          let base = guesses.find(m => bases.includes(m.id) && legal(candidate, [...moves, m.name]));
+          let base = guesses.find(m => bases.includes(m.id) && legal(candidate, [...candidate.moves, m.name]));
           if (!moves.length && base?.zMove?.basePower) for (const move of guesses) {
             if (move.category === base.category && move.zMove?.basePower > base.zMove.basePower &&
                 bases.includes(move.id) && legal(candidate, [move.name])) base = move;
