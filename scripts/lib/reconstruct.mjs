@@ -7524,6 +7524,7 @@ async function reconstructOnce({
     if (looseTurns.has(segment) && segment.some(looseStart)) return true;
     const order = delayedTurns.get(segment);
     if (!order) return false;
+    if (order.unknownSpeed) return true;
     const printed = battleLines(onChannel(run.rawLog.slice(run.starts[k], run.starts[k + 1]), channel));
     return order(printed) !== observedTurns.get(segment);
   });
