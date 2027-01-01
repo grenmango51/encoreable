@@ -1047,8 +1047,18 @@ function givenFirst(lines) {
 const HELD_ALONE = Date.UTC(2026, 10, 25);
 function bitten(lines) {
   if (!playedBefore(lines, HELD_ALONE)) return lines;
-  const told = new Map(), earlier = new Map();
+  const told = new Map(), earlier = new Map(), joined = new Set();
   for (const [i, line] of lines.entries()) {
+    // A rejoined pair stays together even if the original foe
+    // leaves. Follow both occupied slots until either one leaves.
+    if (joined.size && /^\|(?:switch|drag|faint|replace|swap)\|/.test(line)) {
+      const [, kind, who, to] = line.split('|'), slot = who.slice(0, 3), other = slot.slice(0, 2) + 'abcd'[to];
+      for (const pair of joined) {
+        if (kind === 'swap') {
+          for (const [k, at] of pair.entries()) pair[k] = at === slot ? other : at === other ? slot : at;
+        } else if (pair.includes(slot)) joined.delete(pair);
+      }
+    }
     if (!/^\|move\|[^|]*\|Jaw Lock\|/.test(line)) continue;
     const [, , user, , target] = line.split('|');
     const held = [];
@@ -1062,6 +1072,8 @@ function bitten(lines) {
     if (held.length !== 1) continue;
     const [at] = held;
     told.set(at, []);
+    const pair = [user.slice(0, 3), target?.slice(0, 3)];
+    if ([...joined].some(held => held.some(slot => pair.includes(slot)))) continue;
     // Two single announcements can become a pair. A user once
     // held alone can now bind a second foe. Conversely, if only the
     // foe was held, the original partner must have left between hits.
@@ -1074,9 +1086,14 @@ function bitten(lines) {
     const changed = foe && previous.target === target && between.find(l => l.startsWith(`|-terastallize|${target}|`));
     if (foe ? previous.target === target && !changed : previous.target !== target) continue;
     if (!foe && !between.some(l => ENTERED.test(l) || l.startsWith('|faint|'))) continue;
-    if (between.some(l => l !== changed && (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
+    // The second foe can enter the other slot after the first hit.
+    // Only the user carried a hold across that entrance.
+    const arrival = foe && previous.target?.slice(0, 3) !== target?.slice(0, 3) &&
+      between.findLast(l => ENTERED.test(l) && l.split('|')[2] === target);
+    if (between.some(l => l !== changed && l !== arrival && (EVOLVED.test(l) || /^\|(?:switch|drag|replace|swap|faint|-formechange)\|/.test(l) ||
         /\|(?:typechange|typeadd|trapped)(?:\||$)/.test(l)) && [user, target].includes(l.split('|')[2]))) continue;
     earlier.delete(user);
+    joined.add(pair);
     told.set(at, foe ? [lines[previous.at], lines[at]] : [lines[at], lines[previous.at]]);
   }
   return told.size ? lines.flatMap((line, i) => told.get(i) || [line]) : lines;
