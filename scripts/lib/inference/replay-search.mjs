@@ -3477,8 +3477,25 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // An ability can restore the missing announcement
       // too early. Keep it while fitting the order of the effects.
-      if (d.turn === diff.turn && d.index < diff.index && d.actual === diff.expected &&
-          d.actual?.startsWith('|-') && await tryOrder(trial)) return true;
+      if (d.turn === diff.turn && d.index < diff.index && d.actual === diff.expected && d.actual?.startsWith('|-')) {
+        // At upkeep, fit the simulator's Speeds after any boosts
+        // before trying other spreads that undo the preceding hits.
+        if (closing(d)) {
+          const model = new Battle({ formatid }), blocked = new Set();
+          const moved = [`${slot.side}:${slot.i}:ability`];
+          try {
+            await inPlace(model, { trial, moved, blocked });
+            // A third actor may need another item to keep the order
+            // it had against one of the two on an earlier turn.
+            const pair = [d.expected, d.actual].map(line => pacedBy(holderOf(line), d, turns, slots));
+            for (const rival of blocked) {
+              if (further() || done()) break;
+              if (!pair.includes(rival)) await tryRival(model, { trial, moved, rival });
+            }
+          } finally { model.destroy(); }
+        }
+        if (further() || await tryOrder(trial)) return true;
+      }
       // Restoring priority can put this user ahead of a stopped
       // action, or make its own earlier flinch appear too soon.
       if (actors[1] === slot && priority(trial.sets[slot.s][slot.i]) &&
@@ -3846,7 +3863,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       return false;
     };
-    const fitOrder = async (model, { trial: base, moved, tie = false, keep }) => {
+    const fitOrder = async (model, { trial: base, moved, tie = false, keep, blocked = crossed }) => {
       const speedOf = set => model.statModify(model.dex.species.get(set.species).baseStats, { ...set, ivs: { spe: set.ivs?.spe ?? training.ivCap } }, 'spe');
       const known = new Map(), pairs = [], formes = new Set();
       // Another item can put an earlier turn out of order. The hits
@@ -3930,7 +3947,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             orderedSpeeds(pairs.map(x => ({ ...x, strict: false })), known, true, held);
           let { sets } = base;
           const changed = [], disturbed = [];
-          if (!speeds && !held) for (const slot of known.keys()) crossed.add(slot);
+          if (!speeds && !held) for (const slot of known.keys()) blocked.add(slot);
           for (const [slot, { value, v, set: { nature, ivs } }] of speeds || []) {
             const set = base.sets[slot.s][slot.i];
             if (value === known.get(slot).now && (!formes.has(slot) || set.nature === nature)) continue;
