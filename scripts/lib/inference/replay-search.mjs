@@ -21,7 +21,7 @@ import { withDice } from '../rng-control.mjs';
 import { printAsBefore } from '../historical-printing.mjs';
 import { evidencePass } from './evidence.mjs';
 import { count } from './census.mjs';
-import { coveredHistory, fitHits, fitSharedHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
+import { comparedCategory, coveredHistory, fitHits, fitSharedHits, fittingRolls, readCalculation, readHits, rollsFor, spareMove, wished } from './hit-fit.mjs';
 
 const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -2052,9 +2052,7 @@ export function typedSpread(battle, set, name, training, free, toggle = []) {
   return best?.patch;
 }
 
-// The spread with the most or the least of one stat that leaves the others as
-// they are.
-function heldEnd(battle, set, stat, most, natures, training, free) {
+function sampledStats(battle, set, stat, natures, training) {
   set = training.settled?.(set) ?? set;
   const { baseStats } = battle.dex.species.get(set.species);
   const values = new Set();
@@ -2064,6 +2062,13 @@ function heldEnd(battle, set, stat, most, natures, training, free) {
       values.add(battle.statModify(baseStats, { ...set, nature, evs, ivs: { [stat]: iv } }, stat));
     }
   }
+  return values;
+}
+
+// The spread with the most or the least of one stat that leaves the others as
+// they are.
+function heldEnd(battle, set, stat, most, natures, training, free) {
+  const values = sampledStats(battle, set, stat, natures, training);
   for (const wanted of [...values].sort((a, b) => most ? b - a : a - b)) {
     const patch = heldSpread(battle, set, stat, wanted, natures, training, free);
     if (patch) return patch;
@@ -5098,6 +5103,32 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         reads ??= await inspectStats(best);
         const model = new Battle({ formatid });
         try {
+          // The same pair can show opposite animations on successive
+          // hits. Ask Showdown where the earlier comparison draws a
+          // die, changing only a stat its damage didn't read.
+          const original = model.dex.moves.get(want[3]);
+          if (comparesAttacks(original) && turns.slice(0, diff.turn).some(turn => turn?.includes(diff.actual))) {
+            const { hits } = await hitsOf(best, diff);
+            const prior = hits.findLast(h => h.choice?.move.name === want[3] &&
+              turns[h.turn].slice(0, h.index).findLast(opensMoveAct) === diff.actual);
+            for (const read of prior?.choice.reads || []) {
+              const { slot, stat, by } = read;
+              if (!slot || slot.pinned || by !== 1 || [prior.raises, prior.against].some(r => r?.slot === slot && r.stat === stat)) continue;
+              const { choice } = prior, set = best.sets[slot.s][slot.i];
+              const natures = options.sets[slot.s][slot.i].nature ? [set.nature] : model.dex.natures.all().map(n => n.name);
+              const values = sampledStats(model, set, stat, natures, training);
+              const free = unread(slot, diff);
+              for (let v = Math.min(...values), last = Math.max(...values); v <= last; v++) {
+                const mon = owner => ({ level: choice.level, getStat: s => {
+                  const input = choice.reads.find(x => x.slot === owner && x.stat === s);
+                  return input === read ? v : input.value;
+                } });
+                if (comparedCategory(original, mon(prior.source), mon(prior.target)) !== null) continue;
+                const patch = heldSpread(model, set, stat, v, natures, training, free);
+                if (patch && (done() || await tryChange(slot, patch))) return true;
+              }
+            }
+          }
           const lowered = [], tied = [];
           // Neither participant alone may be enough. Pair changes that
           // reach the same comparison without disturbing earlier hits.
