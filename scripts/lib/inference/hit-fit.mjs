@@ -1432,6 +1432,8 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
   }
   // A shared HP change ties the rolls that led to it on both sides.
   const shows = (hp, max, room) => !room || hp / max >= room[0] - 1e-9 && hp / max <= room[1] + 1e-9;
+  // What finished one off says how little it had left.
+  const prints = (line, hp) => { const max = maxOf(line); return shows(hp, max, line.shown) && !(line.most && hp > line.most(max)); };
   const paid = (line, who) => line.who === who && line.step && line.kind === '-damage' && !line.hit && !line.shared;
   const paired = new Map();
   for (const [i, line] of lines.entries()) {
@@ -1495,7 +1497,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
       const [die] = change, max = maxOf(to), faces = die ? die.count ?? ROLLS : 1;
       known.set(hp, Array.from({ length: faces }, (_, face) => span(to, face, hp)).some(([least, most]) => {
         if ((!to.now || to.shown?.[1] === 0) && hp + least <= 0) return true;
-        for (let by = least; by <= most; by++) if (hp + by > 0 && shows(Math.min(max, hp + by), max, to.shown) && leads(to, Math.min(max, hp + by))) return true;
+        for (let by = least; by <= most; by++) if (hp + by > 0 && prints(to, Math.min(max, hp + by)) && leads(to, Math.min(max, hp + by))) return true;
       }) || false);
     }
     return known.get(hp);
@@ -1504,7 +1506,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
     if (met.has(line)) continue;
     const k = all.indexOf(line.who), { last, now } = line, next = new Map(), max = maxOf(line), room = line.shown;
     const add = (hp, changes, from, die, face, others) => {
-      if (!shows(hp, max, room) || !leads(line, hp)) return;
+      if (!prints(line, hp) || !leads(line, hp)) return;
       const hps = from ? from.hps.slice() : all.map(() => null);
       hps[k] = hp;
       for (const [i, hp] of others || []) hps[i] = hp;
@@ -1533,7 +1535,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
       const whole = maxOf(pair.other);
       for (const [one, two] of pair.amounts(state.hps[k], state.hps[other])) {
         const left = Math.max(0, Math.min(two, whole));
-        if (one != null && shows(left, whole, pair.other.shown)) add(Math.min(one, max), changes, state, die, face, [[other, left]]);
+        if (one != null && prints(pair.other, left)) add(Math.min(one, max), changes, state, die, face, [[other, left]]);
       }
     });
     // Under a proposed spread, the final hit may need another roll
