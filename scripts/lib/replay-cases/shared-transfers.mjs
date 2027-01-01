@@ -47,20 +47,28 @@ export const battles = [
 export default async ({ played, searchReplay }) => {
   // Here the typed move must stay. Neither changing investment alone
   // nor trying each allowed IV at zero investment reaches every maximum.
-  const { teams, lead, choices } = shared('gen3ou', 192, 120, 208);
-  const user = teams[0][0];
-  user.moves.push('Hidden Power Flying');
-  user.evs.hp = 12;
-  user.ivs = { hp: 10, atk: 30, def: 30, spa: 30, spd: 30 };
-  const game = played('gen3ou', teams, lead, choices, 2, '1,2,3,36422');
-  const sets = structuredClone(game.sets);
-  for (const set of sets.flat()) set.level ??= 100;
-  sets[0][0].evs.hp = 248;
-  delete sets[0][0].ivs;
-  const { built } = await searchReplay({ ...game, sets, known: [false, true], maxTrials: 6 });
-  assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
-  const { channels, players, errors } = await playInput(built.inputLog);
-  assert.deepEqual(errors, []);
-  assert(Teams.unpack(players[0].team)[0].moves.includes('Hidden Power Flying'));
-  assert(verifiedReplay(game.observed, channels[2], true, channels[-1]).match);
+  for (const [hp, other, donor, spend, iv, seed] of [
+    [192, 120, 208, 12, 10, 36422],
+    // The donor's team is known. Its exact loss can guide the next
+    // two recipients even though the search cannot edit the donor.
+    [8, 8, 252, 4, 0, 36401],
+  ]) {
+    const { teams, lead, choices } = shared('gen3ou', hp, other, donor);
+    const user = teams[0][0];
+    user.moves.push('Hidden Power Flying');
+    user.evs.hp = spend;
+    user.ivs = { hp: iv, atk: 30, def: 30, spa: 30, spd: 30 };
+    const game = played('gen3ou', teams, lead, choices, 2, '1,2,3,' + seed);
+    const sets = structuredClone(game.sets);
+    for (const set of sets.flat()) set.level ??= 100;
+    sets[0][0].evs.hp = 248;
+    delete sets[0][0].ivs;
+    const { built } = await searchReplay({ ...game, sets, known: [false, true], maxTrials: 6 });
+    assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
+    const { channels, players, errors } = await playInput(built.inputLog);
+    assert.deepEqual(errors, []);
+    assert.equal(players[1].team, Teams.pack(game.sets[1]));
+    assert(Teams.unpack(players[0].team)[0].moves.includes('Hidden Power Flying'));
+    assert(verifiedReplay(game.observed, channels[2], true, channels[-1]).match);
+  }
 };

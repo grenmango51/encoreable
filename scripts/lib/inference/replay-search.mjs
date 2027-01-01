@@ -2958,12 +2958,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const source = drained(turn[i - 1], line);
     if (!source) continue;
     const by = shownBy(source), to = shownBy(line.split('|')[2]);
-    if (!by || !to || by === to) continue;
-    if (!recipients.has(by)) recipients.set(by, new Set());
-    recipients.get(by).add(to);
-  }
-  for (const [by, group] of recipients) {
-    if (group.size > 1) for (const slot of [by, ...group]) sharedTransfers.add(slot);
+    if (!to || by === to) continue;
+    const key = `${identSide(source)} ${identName(source)}`;
+    if (!recipients.has(key)) recipients.set(key, new Set());
+    const group = recipients.get(key).add(to);
+    if (group.size > 1) {
+      if (by) sharedTransfers.add(by);
+      for (const slot of group) sharedTransfers.add(slot);
+    }
   }
   const pairedEffect = turns.some(turn => turn.some(l => l.startsWith('|-activate|') && l.includes('|[of] ')));
   const sharedHP = turns.some(turn => turn.some(line => line.startsWith('|-sethp|') ||
@@ -8258,19 +8260,21 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     const solvePaired = async (start, cover) => {
       if (!Number.isFinite(start.score[2])) return;
       const read = await hitsOf(start, diff);
-      const transfers = read.lines.filter(line => line.transfer && !line.delayed && line.slot && line.gift?.slot && line.gift.step);
+      const transfers = read.lines.filter(line => line.transfer && !line.delayed && line.slot && line.gift?.step &&
+        (line.gift.slot || pairedEarly && known[Number(line.gift.who[1]) - 1]));
       if (!transfers.length) return;
       const recipient = shownBy(want[2]), from = drained(turns[diff.turn][diff.index - 1], diff.expected);
       const donor = from && shownBy(from);
       const model = new Battle({ formatid }), found = [];
       const nearer = (a, b) => (a.wrong - b.wrong || a.off - b.off) <= 0 ? a : b;
       try {
-        for (const [by, gains] of Map.groupBy(transfers, line => line.gift.slot)) {
+        for (const [key, gains] of Map.groupBy(transfers, line => line.gift.who)) {
+          const { gift } = gains.at(-1), by = gift.slot;
           const getters = new Set(gains.map(line => line.slot));
-          if (pairedEarly) for (const slot of recipients.get(by) || []) getters.add(slot);
-          if (![by, ...getters].some(slot => slot === recipient || slot === donor)) continue;
+          if (pairedEarly) for (const slot of recipients.get(key) || []) getters.add(slot);
+          if (![by, ...getters].some(slot => slot && (slot === recipient || slot === donor))) continue;
           if (![...getters].some(to => !to.pinned && !to.max)) continue;
-          const { gift } = gains.at(-1), portion = gift.stay.steps[gift.step - 1];
+          const portion = gift.stay.steps[gift.step - 1];
           if (!portion) continue;
           // If the recipient made the Substitute that paid for a
           // return hit, score both directions at the same maxima.
@@ -8279,8 +8283,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           const returned = cover && ((before, line) => before === turns[diff.turn][diff.index - 1] &&
             tagsOf(line).from === tagsOf(diff.expected).from &&
             { who: backTo.who, shares: hp => cover.remainder.sharesOf(cover.remainder.size(hp)) });
+          // A supplied team has no editable slot. Its simulator maximum
+          // is the only donor option for this fit.
           const fields = [];
           for (const slot of [by, ...getters]) {
+            if (!slot) {
+              fields.push([{ max: gift.max, off: 0, check: () => 0 }]);
+              continue;
+            }
             const set = training.settled(start.sets[slot.s][slot.i]), species = bodyIn(model, slot, set);
             const now = hpAt(model, species, set, set.evs.hp);
             const values = [{ max: now }, ...slot.max || slot.pinned ? [] : hpChoices(model, start, slot)];
@@ -8303,7 +8313,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           // A share in the opposite direction can separate donor maxima
           // giving the same amount. Keep the high end as well when it does.
           const back = read.hits.some(hit => hit.target === by && getters.has(hit.given?.slot));
-          const gifts = new Map(), key = `${by.side} ${by.name}`;
+          const gifts = new Map();
           const missed = read.missedHP(key);
           for (const one of theirs) {
             const loss = portion(one.max), amount = Math.abs(Array.isArray(loss) ? loss[0] : loss);
