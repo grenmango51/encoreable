@@ -4,7 +4,7 @@
  * S4 in the browser: each saved Bo3 replay in `recordings/showdown/full-sheets/`
  * is rebuilt twice from the same inputs - the replay page and the `alt` fixture
  * teams - once by `npm run reconstruct` in Node and once by the extension's
- * Worker on the live play.pokemonshowdown.com, probe threads and all. Both must
+ * Worker on the live play.pokemonshowdown.com. Both must
  * MATCH, and the two input logs must
  * be the same bytes.
  *
@@ -15,7 +15,7 @@
  * store beside game 1, has to open combined with it.
  *
  * A public open-sheet replay with no supplied team is inferred in both
- * runtimes. This also compares a single thread with the browser's pool.
+ * runtimes.
  *
  * Then the ways in: a recording is imported into the extension's store and
  * exported back byte for byte, opened at a turn from the recordings page, and
@@ -70,7 +70,6 @@ async function s4(page, root) {
     const browser = await page.evaluate(`encoreable.call('reconstructReplay', {
       source: { name: ${JSON.stringify(path.basename(file))}, html: ${JSON.stringify(html)} },
       teams: [{ text: ${JSON.stringify(TEAM_SETS.alt.p1)} }, { text: ${JSON.stringify(TEAM_SETS.alt.p2)} }],
-      threads: navigator.hardwareConcurrency,
     })`);
     const r = browser.report;
     const sameLog = JSON.stringify(browser.recording.inputLog) === JSON.stringify(node.data.inputLog);
@@ -89,9 +88,9 @@ async function s4(page, root) {
 async function openSpectator(page, root, id) {
   const file = path.join(root, 'recordings', 'showdown', 'others-open', id + '.json');
   const { log } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const node = nodeReconstruct(root, file, ['--infer', 'both', '--threads', '1']).data;
+  const node = nodeReconstruct(root, file, ['--infer', 'both']).data;
   const browser = await page.evaluate(`encoreable.call('reconstructReplay', {
-    source: ${JSON.stringify({ name: id, log, replay: id })}, infer: 'both', threads: navigator.hardwareConcurrency,
+    source: ${JSON.stringify({ name: id, log, replay: id })}, infer: 'both',
   })`);
   const rec = browser.recording;
   const knowledge = data => JSON.stringify(data.inference.pokemon.map(p => [p.id, p.knowledge]));
@@ -135,7 +134,7 @@ async function bestOfSet(chrome, page, root) {
     const node = nodeReconstruct(root, file, ['--infer', 'p2']);
     const browser = await page.evaluate(`encoreable.call('reconstructReplay', {
       source: { name: ${JSON.stringify(path.basename(file))}, html: ${JSON.stringify(fs.readFileSync(file, 'utf8'))} },
-      teams: [{ text: ${JSON.stringify(TEAM_SETS.alt.p1)} }, null], infer: 'p2', threads: navigator.hardwareConcurrency,
+      teams: [{ text: ${JSON.stringify(TEAM_SETS.alt.p1)} }, null], infer: 'p2',
     })`);
     const rec = browser.recording;
     const sameSearch = rec.inference.rounds === node.data.inference.rounds &&

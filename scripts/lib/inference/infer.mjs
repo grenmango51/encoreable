@@ -51,14 +51,13 @@ const { Battle, BattleStream, Dex, TeamValidator, Teams, toID } = require('pokem
 const { extractChannelMessages } = require('pokemon-showdown/dist/sim/battle.js');
 
 // What an inference costs, the same on every machine: every event the
-// simulator dispatches, in every battle this thread plays - rebuilds, probes,
-// evidence passes, dry damage rows - and those of the starts run ahead on other
-// threads that the inference took (`charge`). Time goes where the simulator
+// simulator dispatches, in every battle it plays - rebuilds, probes,
+// evidence passes, dry damage rows. Time goes where the simulator
 // runs, and a count of it cannot hide work inside a probe or a pass the way the
 // counts of probes and passes can. `npm run score` compares it with the
 // baseline. The thread's CPU seconds go with it, which differ from machine to
 // machine and are never compared.
-const METER = { events: 0, cpu: 0 };
+const METER = { events: 0 };
 {
   const proto = require('pokemon-showdown').Battle.prototype;
   for (const name of ['runEvent', 'singleEvent', 'fieldEvent']) {
@@ -74,17 +73,11 @@ const threadCpu = () => {
   const used = globalThis.process?.threadCpuUsage?.();
   return used ? (used.user + used.system) / 1e6 : null;
 };
-const meter = () => ({ events: METER.events, cpu: threadCpu(), foreign: METER.cpu });
+const meter = () => ({ events: METER.events, cpu: threadCpu() });
 const since = (from) => {
   const cpu = threadCpu();
-  return { events: METER.events - from.events, cpu: cpu === null || from.cpu === null ? null : cpu - from.cpu + METER.cpu - from.foreign };
+  return { events: METER.events - from.events, cpu: cpu === null || from.cpu === null ? null : cpu - from.cpu };
 };
-
-/** A start that ran on another thread and was taken: its cost is the inference's that took it. */
-export function charge(res) {
-  METER.events += res?.work?.events || 0;
-  METER.cpu += res?.cpu || 0;
-}
 
 /** Switch-ins that could each be the Illusion user, up to which every reading of them is inferred. */
 const MAX_READINGS = 3;
@@ -3995,6 +3988,7 @@ async function inferClosed(options) {
     }
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
+    options.onProgress?.('closed sheet: trying each unseen item and ability');
     const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
       formatid, dex, built: built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
       eventCap: stage2aEventCap,
@@ -4972,8 +4966,7 @@ const OTHER_READING_TRIALS = 96;
  * @returns the surviving spreads per Pokemon, the events that removed the rest and the play; `work`,
  *          what it spent with what every other reading of an Illusion spent added in: `rebuilds`, the
  *          teams the search played, `probes`, the runs of the battle those took, `passes`, every
- *          evidence pass. With no deadline two runs give the same counts for any number of threads and
- *          on any machine. `stop`, why it ended (`complete`, `searches`, `trialTeams`, `impossible`),
+ *          evidence pass. With no deadline two runs give the same counts on any machine. `stop`, why it ended (`complete`, `searches`, `trialTeams`, `impossible`),
  *          and `limits`, every limit that cut a search short on the way.
  */
 async function readPlay(options) {
@@ -4993,6 +4986,7 @@ async function readPlay(options) {
   const evidencePass = options => readEvidence({ ...options, disguiseCandidates });
   const playback = options.playback || await (readings && !forced?.length ? searchReadings(options) : searchReplay(options));
   const { built, picks } = playback;
+  onProgress('evidence: reading what each line proves');
   Object.assign(work, playback.work, { rounds: 1 + (playback.work.rounds || 0) });
   const settle = async (inputLog, knowledge, cache, record, beforeTurn) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
@@ -5854,8 +5848,7 @@ export function combineGames(game, others) {
 
 /**
  * `inferOnce` with what it cost: `work.events`, every event the simulator
- * dispatched for it, and `cpu`, its threads' CPU seconds (null where the
- * runtime cannot say), the starts it took from other threads included.
+ * dispatched for it, and `cpu`, its CPU seconds (null where the runtime cannot say).
  */
 let inferring = 0;
 export async function inferSpreads(options) {

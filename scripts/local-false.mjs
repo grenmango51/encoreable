@@ -197,7 +197,7 @@ async function inferCase(id, view) {
   const usage = usageSpreads()?.spreads || null;
   const inf = await inferSpreads({
     formatid, sets, known, playerNames: players.map(p => p.name), observed, channel,
-    sampleSeed: 1, threads: 1, usage,
+    sampleSeed: 1, usage,
     truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
   });
   return { inputLog, observed, formatid, players, truth, known, inf };

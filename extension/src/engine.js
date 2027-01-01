@@ -50,12 +50,7 @@ const INFER_MS = 180000;
 // Start an open sheet where the scorer and the Node replay reader start it.
 // The table only orders guesses. Keep it out of saved recordings and use the
 // same order when the player pins a spread and runs the inference again.
-function searchOptions(sets, threads) {
-  const open = sets.every(team => team.every(set => set.nature && !set.boxes));
-  // Every probe worker loads its own simulator. Short open-sheet searches
-  // often finish before a large pool is ready, especially on cold startup.
-  return { usage: usage.spreads, threads: open ? Math.min(threads ?? globalThis.navigator?.hardwareConcurrency ?? 4, 4) : threads };
-}
+const searchOptions = { usage: usage.spreads };
 
 const blankRequest = () => ({ rqid: 0, request: '', isWait: 'cantUndo', choice: '' });
 
@@ -428,7 +423,7 @@ function packTeam(team) {
  * @param teams   `[p1, p2]`, each `{ packed }`, `{ text }` or null - a team may sit on either side
  * @param infer   null, 'p1', 'p2' or 'both': whose Stat Points are worked out from the replay
  */
-export async function reconstructReplay({ source: input, teams = [null, null], explicitSides = false, infer = null, sampleSeed = 1, maxProbes = 4000, threads, onProgress } = {}) {
+export async function reconstructReplay({ source: input, teams = [null, null], explicitSides = false, infer = null, sampleSeed = 1, maxProbes = 4000, onProgress } = {}) {
   const name = String(input.name || 'replay').replace(/[\\/]/g, '_').replace(/(\.html)?$/i, '.html');
   const file = `/sources/${name}`;
   fs.writeFileSync(file, input.html ?? replayPage(input.log));
@@ -476,12 +471,8 @@ export async function reconstructReplay({ source: input, teams = [null, null], e
         formatid: source.formatid, sets, known: [supplied(0), supplied(1)], playerNames: source.players,
         observed, channel, sampleSeed, battleDate: source.battleDate, usageFormat: source.usageFormat,
       };
-      inference = await inferSpreads({ ...inferenceSource, onProgress, ...searchOptions(sets, threads), maxProbes, deadline: started + INFER_MS, sources: true });
+      inference = await inferSpreads({ ...inferenceSource, onProgress, ...searchOptions, maxProbes, deadline: started + INFER_MS, sources: true });
       built = inference.built;
-      if (inference.complete && !readOffLog.some(Boolean)) {
-        const { subs, variants, turns } = built.pins;
-        inferenceSource.pinDice = { subs, variants, turns: Object.fromEntries(Object.keys(subs).map(i => [i, turns[i]])) };
-      }
       packedTeams = playerOptionsFromInputLog(built.inputLog).map(p => p.team);
     } else {
       built = await rebuildTeams({
@@ -809,7 +800,7 @@ function editedTeam(text, original, formatid, side, replaceable) {
   return Teams.pack(team);
 }
 
-export async function conditionReplay(inference, { id, evs, text }, { threads = 2, maxProbes = 4000 } = {}) {
+export async function conditionReplay(inference, { id, evs, text }, { maxProbes = 4000 } = {}) {
   const { source } = inference;
   const entry = inference.pokemon.find(p => p.id === id);
   if (!source || !entry?.knowledge) throw new Error('This analysis has no replay inputs for that Pokémon.');
@@ -867,7 +858,7 @@ export async function conditionReplay(inference, { id, evs, text }, { threads = 
       return m.nature && !m.boxes && !couldDisguise(dex, m) && (source.known[s] || (p?.knowledge && legalSpread(p.used)));
     })) ? originals : null;
   const result = await inferSpreads({
-    ...source, sets, ...searchOptions(sets, threads), pinStart, pin, maxProbes, deadline: started + INFER_MS,
+    ...source, sets, ...searchOptions, pinStart, pin, maxProbes, deadline: started + INFER_MS,
   });
   if (!result.complete) {
     if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {
@@ -1486,7 +1477,7 @@ export async function draftSuggest(context, teams, id, locks, autocomplete = fal
   // The condition must describe this exact hypothesis. Do not infer a
   // conflict about an edited item or ability from the original equipment.
   if (!originalBounds(ctx, teams) || source.sets.some(team => team.some(set => set.boxes))) return {};
-  const pinned = await inferSpreads({ ...source, usage: usage.spreads, threads: 1, maxProbes: 600,
+  const pinned = await inferSpreads({ ...source, usage: usage.spreads, maxProbes: 600,
     pin: { id, evs: { ...current.evs, nature: current.nature } }, sources: true });
   if (!pinned.complete || !sameSpread(slot(pinned.picks, id), current.evs)) return {};
   const dependencies = [];

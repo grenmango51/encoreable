@@ -141,7 +141,7 @@ function unresolvedRequires(files) {
 // ------------------------------------------------------------------- esbuild
 
 const NODE_BUILTINS = {
-  fs: 'fs', path: 'path', crypto: 'crypto', util: 'util', os: 'os', module: 'module', worker_threads: 'worker_threads',
+  fs: 'fs', path: 'path', crypto: 'crypto', util: 'util', os: 'os', module: 'module',
 };
 
 function extensionPlugin(files) {
@@ -163,7 +163,7 @@ function extensionPlugin(files) {
         }
         return undefined;
       });
-      build.onResolve({ filter: /^(node:)?(fs|path|crypto|util|os|module|worker_threads)$/ }, (args) => {
+      build.onResolve({ filter: /^(node:)?(fs|path|crypto|util|os|module)$/ }, (args) => {
         const name = NODE_BUILTINS[args.path.replace(/^node:/, '')];
         return { path: path.join(SRC, 'node', `${name}.js`) };
       });

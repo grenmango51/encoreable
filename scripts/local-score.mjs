@@ -356,7 +356,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, c
     const inferenceStart = performance.now();
     const inf = await inferSpreads({
       formatid, sets, known, playerNames: players.map(p => p.name), observed: replayed.channels[channel], channel,
-      sampleSeed: 1, threads: 1, budgetScale: budget, usage, battleDate, usageFormat,
+      sampleSeed: 1, budgetScale: budget, usage, battleDate, usageFormat,
       truth: Object.fromEntries(truth.flatMap((team, s) => (known[s] ? [] : team.map((set, i) => [`p${s + 1}:${i}`, set.evs || {}])))),
       ...(trace ? { onProgress: m => fs.writeSync(2, `[${id} ${view}] ${m}\n`) } : {}),
     });
@@ -457,7 +457,7 @@ async function runCase(id, view, { budget = 1, trace = false, mimicDir = null, c
     if (drawn && inf.complete) {
       const proof = await certifyRanges(inf, {
         formatid, sets, known, battleDate, usageFormat, playerNames: players.map(p => p.name),
-        observed: replayed.channels[channel], channel, sampleSeed: 1, threads: 1, outside: true,
+        observed: replayed.channels[channel], channel, sampleSeed: 1, outside: true,
       });
       const ends = Object.values(proof).flatMap(stats => Object.values(stats).flatMap(c => [c.min, c.max]));
       certified = {

@@ -1285,7 +1285,7 @@ async function inferWorld(template, run) {
   })];
   try {
     const inf = await inferSpreads({
-      formatid: FORMAT, sets, known: [true, false], playerNames: ['Known', 'Hidden'], observed: run.ch1, channel: 1, threads: 1,
+      formatid: FORMAT, sets, known: [true, false], playerNames: ['Known', 'Hidden'], observed: run.ch1, channel: 1,
     });
     const p = inf.pokemon.find(x => x.id === `p2:${template.probeIndex || 0}`);
     const diff = inf.built.report.diffs[0];
@@ -1490,7 +1490,7 @@ async function hazardOf(template, run) {
   const read = setsFromLog(observed, 'p2', FORMAT, { standIn: true, channel: 1 });
   try {
     const inf = await inferSpreads({
-      formatid: FORMAT, sets: [template.p1, read.sets], known: [true, false], playerNames: ['Known', 'Hidden'], observed, channel: 1, threads: 1,
+      formatid: FORMAT, sets: [template.p1, read.sets], known: [true, false], playerNames: ['Known', 'Hidden'], observed, channel: 1,
     });
     const p = inf.pokemon.find(x => x.id === 'p2:0');
     const cutting = inf.events.filter(e => e.cuts.some(c => c.id === 'p2:0'));
@@ -2489,7 +2489,7 @@ async function fuzzOne(n, teams, cap, { detail = false } = {}) {
   try {
     inf = await inferSpreads({
       formatid: FORMAT, sets: [recipe.sides[0], recipe.sides[1].map(({ evs, ...set }) => set)], known: [true, false],
-      playerNames: ['Known', 'Hidden'], observed: played.ch1, channel: 1, threads: 1,
+      playerNames: ['Known', 'Hidden'], observed: played.ch1, channel: 1,
     });
   } catch (err) {
     result.error = { stage: 'inference', message: err.message, stack: String(err.stack || '').split('\n').slice(0, 4).join(' | ') };
@@ -2512,7 +2512,7 @@ async function fuzzOne(n, teams, cap, { detail = false } = {}) {
     try {
       const truth = await inferSpreads({
         formatid: FORMAT, sets: recipe.sides, known: [true, true],
-        playerNames: ['Known', 'Hidden'], observed: played.ch1, channel: 1, threads: 1,
+        playerNames: ['Known', 'Hidden'], observed: played.ch1, channel: 1,
       });
       const d = truth.built.report.diffs[0];
       result.truth = {

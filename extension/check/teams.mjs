@@ -44,28 +44,28 @@ export async function run({ root, dist, headful }) {
       const m=await encoreable.call('teamEditor',1), results=[];
       for(const [from,to] of [['EVs: 24 HP','EVs: 24-32 HP'],['Modest Nature','Unknown Nature'],['EVs: 24 HP','EVs: 33 HP'],['EVs: 24 HP','IVs: 0 Atk\\nEVs: 24 HP']]) {
         const teams=m.teams.slice(); teams[0]=teams[0].replace(from,to);
-        try {await encoreable.call('editTeams',1,teams,m.token,{threads:1,maxProbes:1});results.push(false)}catch(e){results.push(true)}
+        try {await encoreable.call('editTeams',1,teams,m.token,{maxProbes:1});results.push(false)}catch(e){results.push(true)}
       }
-      const same=await encoreable.call('editTeams',1,m.teams,m.token,{threads:1,maxProbes:1});
+      const same=await encoreable.call('editTeams',1,m.teams,m.token,{maxProbes:1});
       if(same.ok) await encoreable.call('close',same.opened.key);
       const whitespace=[];
       for(const value of ['EVs: 24  HP','EVs:24 HP','EVs:\\t24\\tHP']) {
         const teams=m.teams.slice();teams[0]=teams[0].replace('EVs: 24 HP',value);
-        const r=await encoreable.call('editTeams',1,teams,m.token,{threads:1,maxProbes:1});
+        const r=await encoreable.call('editTeams',1,teams,m.token,{maxProbes:1});
         whitespace.push(r.ok&&!r.changed);
         if(r.ok) await encoreable.call('close',r.opened.key);
       }
       const ballTeams=m.teams.slice();ballTeams[0]=ballTeams[0].replace('Ability: Blaze','Pokeball: Ultra Ball\\nAbility: Blaze');
-      const withBall=await encoreable.call('editTeams',1,ballTeams,m.token,{threads:1,maxProbes:1});
+      const withBall=await encoreable.call('editTeams',1,ballTeams,m.token,{maxProbes:1});
       const ballModel=withBall.ok&&await encoreable.call('teamEditor',withBall.opened.key);
-      const ballAgain=ballModel&&await encoreable.call('editTeams',withBall.opened.key,ballModel.teams,ballModel.token,{threads:1,maxProbes:1});
+      const ballAgain=ballModel&&await encoreable.call('editTeams',withBall.opened.key,ballModel.teams,ballModel.token,{maxProbes:1});
       const ball=ballModel&&ballModel.teams[0].includes('Pokeball: Ultra Ball')&&ballAgain.ok&&!ballAgain.changed;
       if(withBall.ok) await encoreable.call('close',withBall.opened.key);
       if(ballAgain?.ok) await encoreable.call('close',ballAgain.opened.key);
       const bad=m.teams.slice(); bad[0]=bad[0].replace('- Dragon Claw','- Dragon Tail');
-      const failed=await encoreable.call('editTeams',1,bad,m.token,{threads:1,maxProbes:1});
+      const failed=await encoreable.call('editTeams',1,bad,m.token,{maxProbes:1});
       const other=await encoreable.call('open',m.token);
-      const pending=encoreable.call('editTeams',other.key,bad,other.inputLog,{threads:1,maxProbes:1})
+      const pending=encoreable.call('editTeams',other.key,bad,other.inputLog,{maxProbes:1})
         .then(()=>false,err=>err.message.includes('battle advanced'));
       await encoreable.call('close',other.key);
       return {stale:await pending,guard:results.every(Boolean),same:same.ok&&!same.changed,whitespace:whitespace.every(Boolean),ball,failed:!failed.ok&&failed.message.includes('does not rule out'),original:(await encoreable.exportLog(${source.n})).inputLog};

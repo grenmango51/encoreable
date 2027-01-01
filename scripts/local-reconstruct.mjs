@@ -70,7 +70,7 @@
  * numbers, with their totals, and this run's counts replace them.
  *
  * Flags: --from <file> --rung s1|s2|s3 --all --saved --sheets open|closed --teams <fixture> --infer p1|p2|both
- *        --all-spent --certify --outside --with <file> --sample <n> --max-probes <n> --threads <n> --out <file>
+ *        --all-spent --certify --outside --with <file> --sample <n> --max-probes <n> --out <file>
  *        --counts <file> --dry-run --verbose
  */
 
@@ -293,7 +293,7 @@ function setReport(read, truth, formatid, side, inference, gradeLog) {
 // -------------------------------------------------------------- one run
 
 async function runOne({
-  file, rung: requestedRung, teamsKey, teamSet, sampleSeed, maxProbes, threads, write, outDir, infer, allSpent, showEvents, certify, outside,
+  file, rung: requestedRung, teamsKey, teamSet, sampleSeed, maxProbes, write, outDir, infer, allSpent, showEvents, certify, outside,
   closed = false, withFiles = [], imports = null, source = loadSource(file),
 }) {
   let rung = requestedRung;
@@ -448,7 +448,6 @@ async function runOne({
     inference = await inferSpreads({
       ...inferenceSource,
       maxProbes,
-      threads,
       usage: usageSpreads()?.spreads || null,
       onProgress: chatty,
       sources: showEvents,
@@ -582,7 +581,7 @@ async function runOne({
     return '  REAL SPREAD ELIMINATED';
   };
   if (inference && certify) {
-    certified = await certifyRanges(inference, { ...inferenceSource, threads, outside, onProgress: chatty });
+    certified = await certifyRanges(inference, { ...inferenceSource, outside, onProgress: chatty });
   }
   if (inference) {
     say(`     ${inference.training?.evs ? 'EVs and IVs' : 'Stat Points'} of ${inferred.join(' and ')} inferred in ${inference.rounds} round(s), ` +
@@ -852,7 +851,6 @@ async function main() {
   const rung = (opt('--rung', 's1') || 's1').toLowerCase();
   const sampleSeed = Number(opt('--sample', '1'));
   const maxProbes = Number(opt('--max-probes', '4000'));
-  const threads = opt('--threads') ? Number(opt('--threads')) : undefined;
   const write = !flag('--dry-run');
   const outDir = path.join(ROOT, 'recordings', 'reconstructed');
   const imports = {};
@@ -910,7 +908,7 @@ async function main() {
     if (job) say(`## ${job.label}  (${job.teamsKey} is p${job.infer === 'p1' ? 2 : 1}, ${job.infer} inferred)`);
     try {
       results.push(await runOne({
-        file, source: single, rung, teamsKey: job?.teamsKey || teamsKey, teamSet: job?.teamSet, imports: importing ? imports : null, sampleSeed, maxProbes, threads,
+        file, source: single, rung, teamsKey: job?.teamsKey || teamsKey, teamSet: job?.teamSet, imports: importing ? imports : null, sampleSeed, maxProbes,
         write: write && !many,
         outDir,
         infer: job?.infer || infer,

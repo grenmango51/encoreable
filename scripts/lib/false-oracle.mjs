@@ -2176,7 +2176,7 @@ async function closedOracleView(battle, teams, { battleDate, usageFormat, check,
   const known = [channel === 1, channel === 2];
   const sets = teams.map((team, s) => known[s] ? team : read);
   const inf = await inferSpreads({
-    formatid, sets, known, playerNames: names, observed, channel, battleDate, sampleSeed: 1, threads: 1,
+    formatid, sets, known, playerNames: names, observed, channel, battleDate, sampleSeed: 1,
     usage: usageSpreads()?.spreads || null, ...(usageFormat ? { usageFormat } : {}),
   });
   const inferenceMs = Date.now() - started;
@@ -2430,7 +2430,7 @@ export async function* oracleCases({ only = null, audit = false, verifyPruning =
     const usage = Object.fromEntries(teams.flatMap((team, s) => known[s] ? [] : team.map(set => [
       set.species, [[set.nature, STAT_IDS.map(stat => set.evs[stat] || 0).join('/'), 1]],
     ])));
-    const options = { formatid, sets, known, playerNames, observed, channel, threads: 1, usage };
+    const options = { formatid, sets, known, playerNames, observed, channel, usage };
     const start = process.cpuUsage();
     const inf = await inferSpreads(options);
     const cpu = process.cpuUsage(start);
@@ -2657,7 +2657,7 @@ async function probeFuzzFixture(fixture, prefixes = null) {
   const usage = Object.fromEntries(teams.flatMap((team, s) => known[s] ? [] : team.map(set => [
     set.species, [[set.nature, STAT_IDS.map(stat => set.evs?.[stat] || 0).join('/'), 1]],
   ])));
-  const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, threads: 1, usage });
+  const inf = await inferSpreads({ formatid, sets, known, playerNames: names, observed, channel, usage });
   if (simulatorLoadCount()) return setupFailure();
   const joints = indexJoints(inf.joints);
   const checks = [verifyFixtureChoices(fixture, packed, observed)];

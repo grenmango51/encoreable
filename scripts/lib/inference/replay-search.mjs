@@ -735,6 +735,7 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
     built.held = hold;
     work.rebuilds++;
     work.probes += built.report.attempts;
+    onProgress(`team ${work.rebuilds}${hold ? ', held to the replay' : ''}: ${built.report.complete ? 'plays to the end' : `stopped on turn ${built.report.diffs[0]?.turn}`}`);
     return { sets, built, score: score(built, channel), sampleSeed };
   };
   const fullHps = new Map();
