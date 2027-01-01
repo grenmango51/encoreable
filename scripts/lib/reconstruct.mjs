@@ -40,7 +40,7 @@ import { shownAbilities } from './inference/usage.mjs';
 import { broughtForward, hpAt, poweredBase, trainingFor } from './replay-teams.mjs';
 import { delayedOrder, delayedTarget } from './older-logs.mjs';
 import { printAsBefore } from './historical-printing.mjs';
-import { beforeStart, holdTo } from './hold.mjs';
+import { beforeStart, holdTo, shownAt } from './hold.mjs';
 
 export { heldHit };
 
@@ -2318,6 +2318,32 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
     while (end < wantHard.length && !ACTION_START.has(wantHard[end].split('|')[1])) end++;
     return { wantHard, exactUpTo, from: gotHard.length, end };
   }
+
+  // Two actions that only a draw puts in order were drawn in the order they show. Every sort
+  // of the queue draws again, so what an earlier one said of them no longer counts.
+  const { speedSort } = battle, ordered = new Map();
+  battle.speedSort = function (list, ...by) {
+    const from = st.draws;
+    speedSort.call(this, list, ...by);
+    if (list !== this.queue.list || at.k !== turn || st.dry || st.draws === from) return;
+    for (const x of list) { out.delete(ordered.get(x)); ordered.delete(x); }
+    const now = standing(), lines = now?.wantHard.slice(now.from), faces = new Map(st.trace.slice(-(st.draws - from)).map(d => [d.i, d.value]));
+    for (let s = 0, end = 1, i = from; now && s < list.length; i += end - s - 1, s = end++) {
+      while (end < list.length && !this.comparePriority(list[s], list[end])) end++;
+      const group = list.slice(s, end), shown = new Map(group.map(x => [x, shownAt(this.dex, x, lines)])), shows = x => shown.get(x) < Infinity;
+      const first = group.filter(shows).sort((a, b) => shown.get(a) - shown.get(b)), want = group.map(x => (shows(x) ? first.shift() : x));
+      // The shuffle puts one after another in its place, so undone it gives the order it began with.
+      for (let k = group.length - 2; k >= 0; k--) { const face = faces.get(i + k) - s; [group[k], group[face]] = [group[face], group[k]]; }
+      for (let k = 0; k < group.length - 1; k++) {
+        const face = group.indexOf(want[k]);
+        if (face + s !== faces.get(i + k)) {
+          out.set(i + k, { reps: [face + s], groups: new Map(), wrong: true, shifts: true });
+          ordered.set(want[k], i + k);
+        }
+        [group[k], group[face]] = [group[face], group[k]];
+      }
+    }
+  };
 
   /**
    * Where the observed turn stands when a hit starts: whether the hit's target

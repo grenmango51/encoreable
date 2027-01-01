@@ -344,6 +344,11 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const found = pairOf(first, second);
           if (found) sorted.push(Object.assign(found, { acts: [first, second] }));
         }
+        // Two that nothing tells apart come in an order drawn for them, whether or not the replay shows it.
+        for (let i = 1; i < list.length; i++) {
+          const found = !(by[0] || this.comparePriority)(list[i - 1], list[i]) && pairOf(list[i - 1], list[i]);
+          if (found) sorted.push(Object.assign(found, { acts: [list[i - 1], list[i]], drawn: true }));
+        }
       };
       // What an effect deals or heals, before it is cut to a whole number. Some take a share
       // that was cut already a number of times (Toxic).
@@ -1176,9 +1181,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const keep = entry => {
       const { turn, at, pair: [fast, slow] } = entry;
       if (turn === lastTurn && indexOf(turn, at) > lastIndex) return;
-      const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join(), was = paces.get(key);
+      const key = [fast, slow].map(({ slot, species, value }) => `${slot?.side}:${slot?.i}:${species}:${slot ? '' : value}`).join() + (entry.drawn ? '|drawn' : ''), was = paces.get(key);
       const tighter = was ? slow.by / fast.by - was.slow.by / was.fast.by : 1;
-      if (tighter > 0) paces.set(key, { fast, slow, key, turn, firm: entry.firm });
+      if (tighter > 0) paces.set(key, { fast, slow, key, turn, firm: entry.firm, drawn: entry.drawn });
       else if (!tighter) was.firm ||= entry.firm;
     };
     for (const entry of sorted) if (!entry.redone) keep(entry);
@@ -1862,18 +1867,18 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   const wornOf = part => { let force = 0; for (const [state, by] of part.worn) force += by[state.worn]; return force; };
   // Two that go by the same Speed (Transform), or whose sets are known, are in one order whatever is solved.
   const stuck = [];
-  for (const { fast, slow, turn, firm } of paces || []) {
+  for (const { fast, slow, turn, firm, drawn } of paces || []) {
     if (fast.slot && fast.slot === slow.slot && fast.species === slow.species) {
-      if (fast.by < slow.by - 1e-9) stuck.push({ order: [fast.who, slow.who], turn });
+      if (!drawn && fast.by < slow.by - 1e-9) stuck.push({ order: [fast.who, slow.who], turn });
       continue;
     }
-    const part = { wrong: 0, turn, firm, between: [fast.who, slow.who], pace: [fast, slow].map(({ slot, by, value, species }) => {
+    const part = { wrong: 0, turn, firm, drawn, between: [fast.who, slow.who], pace: [fast, slow].map(({ slot, by, value, species }) => {
       const state = states.get(slot);
       return state ? { state, stat: 'spe', by, table: tableOf(state, 'spe', species) } : { speed: by * value };
     }) };
     part.ends = part.pace.filter(end => end.state);
     if (part.ends.length) parts.push(part);
-    else if (part.pace[0].speed < part.pace[1].speed - 1e-9) stuck.push({ order: part.between, turn });
+    else if (!drawn && part.pace[0].speed < part.pace[1].speed - 1e-9) stuck.push({ order: part.between, turn });
     for (const { state } of part.ends) state.hits.push(part);
   }
   // A move can read both participants before choosing its category.
@@ -2400,8 +2405,11 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     }
     if (part.pace) {
       const [fast, slow] = part.pace.map(speedOf);
-      part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : part.firm && slow > fast - 1e-6 ? 1e-3 : 0;
-      return part.wrong && part.wrong + 0.03;
+      const even = Math.abs(slow - fast) <= 1e-6;
+      part.wrong = part.drawn ? 0 : even ? part.firm ? 1e-3 : 0 : slow > fast ? Math.log(slow / fast) : 0;
+      // A tie can give this order too, but only by a draw. What reads the play afterwards would have to
+      // allow for the other outcome, so two that can be a point apart are, also where no line shows it.
+      return part.wrong ? part.wrong + 0.03 : even ? 0.002 : 0;
     }
     if (part.sums) {
       const [first, other] = part.sums.map(sum => sum.reduce((all, { state, table, by, value }) => all + (value ?? by * Math.round(Math.exp(table(state.evs, state.nature)))), 0));

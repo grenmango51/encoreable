@@ -14,6 +14,21 @@ const { extractChannelMessages } = createRequire(import.meta.url)('pokemon-showd
 // The line that shows an action as it is taken.
 const SHOWS = [[/switch$/, /^\|switch\|/], [/^terastallize$/, /^\|-terastallize\|/], [/^megaEvo/, /^\|-(?:mega|burst)\|/], [/^runDynamax$/, /^\|-start\|[^|]*\|(?:Dyna|Giganta)max/], [/^(?:beforeTurn|priorityCharge)Move$/, /^\|-singleturn\|/], [/^move$/, /^\|(?:move|cant)\|/]];
 const SOFT = /^\|(?:tier|rated|rule|showteam|teampreview)\b/;
+/** Where the lines of a turn show an action of its queue, which for a switch is that of the one going out. */
+export function shownAt(dex, action, lines) {
+  const mon = holderOf(action), [out, shows] = SHOWS.find(([choice]) => choice.test(action.choice)) || [];
+  if (!mon || !shows) return Infinity;
+  const slot = `|${mon.getSlot()}: `;
+  // One in disguise can drop it before it acts.
+  const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
+  // What comes before a move can stop it without a word of it (confusion, Bide).
+  const stops = (line, kind) => action.choice === 'move' && line.startsWith(kind) && dex.conditions.get(line.split('|')[3]?.replace(/^move: /, '')).onBeforeMove;
+  const own = line => whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name));
+  const at = lines.findIndex(line => (shows.test(line) || stops(line, '|-activate|')) && !/\[from\](?! ?lockedmove)/.test(line) && own(line));
+  // A Bide that comes to nothing shows only its end.
+  const ended = at < 0 ? lines.findIndex(line => stops(line, '|-end|') && own(line)) : at;
+  return ended < 0 ? Infinity : ended;
+}
 const ACTIONS = /^(?:move|beforeTurnMove|priorityChargeMove|switch|instaswitch|megaEvo.?|terastallize|runDynamax)$/;
 const holderOf = x => [x, x.pokemon, x.effectHolder].find(mon => mon?.getActionSpeed);
 const alike = (a, b) => (a.order || 0) === (b.order || 0) && (a.priority || 0) === (b.priority || 0);
@@ -269,19 +284,7 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     const until = (lines, ends) => { const at = lines.findIndex(line => ends.test(line)); return at < 0 ? lines : lines.slice(0, at); };
     const lines = until(ahead(), list === this.queue.list ? /^\|turn\|/ : working ? /^\|(?:move|cant|switch|drag|turn|upkeep|-damage)\b/ : /^\|(?:move|cant|switch|drag|turn|upkeep)\b/);
     if (list === this.queue.list) {
-      // A switch is that of the one going out.
-      place(list, (a, b) => alike(a, b) && ACTIONS.test(a.choice) && ACTIONS.test(b.choice), (x) => {
-        const mon = holderOf(x), [out, shows] = SHOWS.find(([choice]) => choice.test(x.choice)), slot = `|${mon.getSlot()}: `;
-        // One in disguise can drop it before it acts.
-        const real = lines.find(line => line.startsWith(`|replace${slot}`)), whose = out.test('switch') ? [slot] : [`|${mon}|`, ...real ? [`|${real.split('|')[2]}|`] : []];
-        // What comes before a move can stop it without a word of it (confusion, Bide).
-        const stops = (line, kind) => x.choice === 'move' && line.startsWith(kind) && this.dex.conditions.get(line.split('|')[3]?.replace(/^move: /, '')).onBeforeMove;
-        const own = line => whose.some(name => line.replace(/^\|[^|]*/, '').startsWith(name));
-        const at = lines.findIndex(line => (shows.test(line) || stops(line, '|-activate|')) && !/\[from\](?! ?lockedmove)/.test(line) && own(line));
-        // A Bide that comes to nothing shows only its end.
-        const ended = at < 0 ? lines.findIndex(line => stops(line, '|-end|') && own(line)) : at;
-        return ended < 0 ? Infinity : ended;
-      }, (x) => {
+      place(list, (a, b) => alike(a, b) && ACTIONS.test(a.choice) && ACTIONS.test(b.choice), x => shownAt(this.dex, x, lines), (x) => {
         // What never shows comes after all that does where the battle was over by then, or a faint ended the turn (Gen 3). Else
         // something stopped it without a word (Sky Drop), whenever that was. The action of one that is down already says nothing either, nor does one that need not show (Pursuit).
         if (holderOf(x).fainted || /^(?:beforeTurn|priorityCharge)Move$/.test(x.choice)) return Infinity;

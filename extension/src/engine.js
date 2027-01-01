@@ -800,7 +800,7 @@ function editedTeam(text, original, formatid, side, replaceable) {
   return Teams.pack(team);
 }
 
-export async function conditionReplay(inference, { id, evs, text }, { maxProbes = 4000 } = {}) {
+export async function conditionReplay(inference, { id, evs, text }, { maxTrials } = {}) {
   const { source } = inference;
   const entry = inference.pokemon.find(p => p.id === id);
   if (!source || !entry?.knowledge) throw new Error('This analysis has no replay inputs for that Pokémon.');
@@ -852,13 +852,13 @@ export async function conditionReplay(inference, { id, evs, text }, { maxProbes 
   if (training.evs && text === undefined) pin.seeds = evSeeds(entry.knowledge, evs, entry.used.nature, entry.usedIVs);
   const originals = new Map(inference.pokemon.map(p => [p.id, p]));
   const dex = Dex.forFormat(formatid);
-  const pinStart = !training.evs && text === undefined && maxProbes > 0 && inference.complete && !inference.combined &&
+  const pinStart = !training.evs && text === undefined && inference.complete && !inference.combined &&
     sets.every((team, s) => team.every((m, i) => {
       const p = originals.get(`p${s + 1}:${i}`);
       return m.nature && !m.boxes && !couldDisguise(dex, m) && (source.known[s] || (p?.knowledge && legalSpread(p.used)));
     })) ? originals : null;
   const result = await inferSpreads({
-    ...source, sets, ...searchOptions, pinStart, pin, maxProbes, deadline: started + INFER_MS,
+    ...source, sets, ...searchOptions, pinStart, pin, maxTrials, deadline: started + INFER_MS,
   });
   if (!result.complete) {
     if (result.stop === 'impossible' && result.pokemon.some(p => !p.spreads)) {
