@@ -1964,7 +1964,7 @@ export function heldSpread(battle, set, stat, wanted, natures, training, free, r
     { ...set, nature, evs: { ...set.evs, [s]: v }, ivs: { [s]: iv } }, s);
   const own = s => set.ivs?.[s] ?? training.ivCap;
   const used = category => (set.moves || []).some(m => battle.dex.moves.get(m).category === category);
-  const held = STAT_IDS.filter(s => s === stat || !free?.has(s) &&
+  const held = STAT_IDS.filter(s => s === stat || free?.size === 0 || !free?.has(s) &&
     (s !== 'atk' && s !== 'spa' || used(s === 'atk' ? 'Physical' : 'Special')));
   const others = held.filter(s => s !== stat);
   const goals = new Map(others.map(s => [s, value(s, set.nature, set.evs[s], own(s))]));
@@ -3735,8 +3735,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const [, kind, who, name] = line.split('|');
         if (kind === 'move') [by, move] = [who, validator.dex.moves.get(name)];
         if (kind === '-damage' && tagsOf(line).from === 'confusion' && its(who)) for (const s of ['atk', 'def']) free.delete(s);
-        // It was shown to be its best one (Protosynthesis).
-        if (kind === '-start' && its(who)) free.delete(/^(?:protosynthesis|quarkdrive)(\w+)/.exec(name)?.[1]);
+        // The comparison read even the attacks the holder never
+        // used. A new nature can put either above the named stat.
+        if (kind === '-start' && its(who) && /^(?:protosynthesis|quarkdrive)(?:atk|def|spa|spd)$/.test(name)) free.clear();
         // What a Substitute costs is no hit.
         if (kind !== '-damage' || !move || move.category === 'Status' || tagsOf(line).from) continue;
         const physical = move.category === 'Physical';
