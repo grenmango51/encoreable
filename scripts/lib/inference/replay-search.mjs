@@ -3528,6 +3528,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // ability of the departing Pokemon at the very same line.
       if (trial && want[1] === 'switch' && got[1] === 'switch' && level(trial.score, best.score)) trial = await sparedByAbility(trial);
       else if (patch.item !== undefined && !patch.ability && !other) trial = await sparedByAbility(trial, base);
+      // A possible donor can lose the item on an earlier hit if the
+      // earlier attacker was guessed empty. Keep the donor and try
+      // occupying the slot where that same item now shows up.
+      if (patch.item && trial && trial.score[0] < diff.turn && validator.dex.items.get(patch.item).onHit &&
+          tagsOf(String(diff.expected)).from === 'item: ' + patch.item) {
+        const { actual } = difference(trial);
+        if (actual?.startsWith('|-damage|') && tagsOf(actual).from === 'item: ' + patch.item &&
+            await occupy(trial, shownBy(actual.split('|')[2]), true)) return true;
+      }
       // A replacement item can put an earlier HP line back at a
       // mismatch we already solved by redrawing. Give the changed
       // team the same opportunity before changing its investments.
@@ -8408,6 +8417,22 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // before a later residual. The recipient may be on the bench.
       const residual = want[1] === '-damage' && named && source.from !== tagsOf(String(diff.actual)).from &&
         !!validator.dex.items.get(named).onHit;
+      if (residual) {
+        // The item may have passed on a hit before either participant
+        // switched. Try its possible donors even on the bench. An
+        // ability that spared the donor earlier can change the hit.
+        const holder = shownBy(want[2]);
+        for (const by of slots) {
+          const set = best.sets[by.s][by.i];
+          if (by === holder || by.pinned || !set.boxes?.assumedItems?.includes(named) || !by.items.includes(named)) continue;
+          if (await tryChange(by, { item: named })) break experiments;
+          for (const ability of by.abilities) {
+            if (ability === set.ability || !validator.dex.abilities.get(ability).onDamage || done()) continue;
+            const again = withEquipment(best, [by], { item: named, ability });
+            if (await refitChanged(again, { near: true })) break experiments;
+          }
+        }
+      }
       const recipients = missing || residual ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
       for (const slot of recipients) if (await occupy(best, slot, keep || residual)) break experiments;
       // A one-turn priority roll can reverse both moves and residuals.
