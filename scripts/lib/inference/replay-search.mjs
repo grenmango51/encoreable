@@ -5498,15 +5498,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // With the ability, that can still leave this line to be put right by another change.
         const trial = !done() && await test([first, ...second ? [second] : []].reduce((sets, { slot, patch }) => replace(sets, slot, patch), base.sets), furtherOf(base, prior));
         if (trial && better(trial.score, next.score)) next = trial;
-        else if (trial) noteTurned(slots.find(x => x.side === side && x.name === identName(by[2])), trial, { ability: holder.ability });
+        else if (trial && by !== want) noteTurned(shownBy(by[2]), trial, { ability: holder.ability });
         return further();
       };
       // One that the log tells of a little later is only in the wrong place.
       if (by !== want) return !isLater(d) && without(told);
-      if (base !== best) return false;
       const named = want[4] && !want[4].startsWith('[') ? toID(want[4]) : '';
       // It names one of several: a guess that it would have named instead is none of them.
       if (named && got[2] === want[2] && tells(got) && await without(m => toID(String(told(named, m)?.[3])) !== named)) return true;
+      if (base !== best) return false;
       for (const slot of foes) {
         if (of && !(slot.side === identSide(of) && slot.name === identName(of))) continue;
         const set = best.sets[slot.s][slot.i], own = required(slot), others = set.moves.filter(m => !own.includes(m)).slice(0, 3 - own.length);
@@ -7173,6 +7173,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const actual = d.actual || '';
       const [, kind, who, name] = actual.split('|');
       const tags = tagsOf(actual);
+      // A different ability or protection from hazards can expose
+      // the right announcement, now naming a guessed move instead.
+      if (base !== best && kind === '-activate' && actual !== diff.actual &&
+          tags.of && d.expected?.startsWith(`|-activate|${who}|${name}|`) && await tryForeseen(base, best)) return true;
       const effect = kind === '-activate' ? name : tags.from;
       // A copy names the acquired ability first. The copier's own
       // ability is the one to retry if the announcement is absent.
