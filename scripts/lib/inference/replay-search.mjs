@@ -2118,6 +2118,7 @@ function connectedHistory(read, diff) {
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
   const residual = later || fixedDamage(end, read.hits) || !!end.gains?.read || end.step && (!!end.last?.gains?.read ||
     ['switch', 'drag'].includes(end.kind) && end.by > 0 ||
+    end.last?.hit && (end.last.turn < end.turn || end.last.last?.kind === '-heal') ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Hits on one target can need different inputs, from two attackers
@@ -2325,6 +2326,8 @@ function historyChoices(model, read, start, { end, history, residual, mixed }, {
 // edit. Only a validated team played through the log can advance us.
 async function fitHistory({ end, partner, lines, roots, related, tied, moreDonors, later, mixed, diff }, start, choices, { replace, training, fit, reach, done }) {
   const queue = [], seen = new Set();
+  console.error('FITTING',end.turn,end.index,lines.map(l=>[l.turn,l.index,l.slot?.name,l.max,l.now,l.kind,l.step,l.shared?'shared':l.left?'left':''].join(' ')).join('|'));
+  console.error('SETS',JSON.stringify(start.sets.map(side=>side.map(({species,ability,item,nature,ivs,evs})=>({species,ability,item,nature,ivs,evs})))));
   // Fit every recipient of one total together. When a share of
   // the hit returns to the donor, even one recipient ties both maxima.
   const returns = end.step && partner?.equal?.who === end.who;
@@ -2341,6 +2344,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
       const { slot, stat } = field;
       if (tied && !failed && slot !== end.slot && slot !== partner?.slot) continue;
       const all = field.domain ??= choices(field);
+      if(!failed) console.error('DOMAIN',slot.name,stat,all.length,field.first?.length);
       const donor = recipients && !failed && slot === source.slot && stat === 'hp';
       let patches;
       if (donor && returns) patches = all.toReversed();
@@ -2401,6 +2405,7 @@ async function fitHistory({ end, partner, lines, roots, related, tied, moreDonor
         let stop;
         const walk = { lines, jointRolls: true, conflict: line => { stop = line; } };
         const trial = await fit(walk, both);
+        if (seen.size<18 || seen.size%16===0 || trial) console.error('PATH',seen.size,path.map(f=>f.slot.name+f.stat),stop?.who,stop?.turn,stop?.index,trial?.score);
         if (trial) {
           plays++;
           if (reach(trial)) return true;
