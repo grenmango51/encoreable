@@ -8,7 +8,7 @@
  * rule prints those the way they were.
  */
 import { createRequire } from 'module';
-import { printEnergyLast } from './older-logs.mjs';
+import { delayedTarget, printEnergyLast } from './older-logs.mjs';
 
 const { Dex, toID } = createRequire(import.meta.url)('pokemon-showdown');
 
@@ -91,6 +91,38 @@ function silentDelay(battle) {
 Dex.data.Rulesets[toID(SILENT_DELAY)] = {
   effectType: 'Rule', name: SILENT_DELAY, desc: 'Omits the delayed attack hint for an already fainted target',
   onBegin() { silentDelay(this); },
+};
+
+// Before 7bb2fd186 the empty slot could resolve first. If the
+// opposite attack now ends the battle first, ask the pending slot's
+// callback for its hint, without playing a hit or moving a faint.
+export const LAST_DELAY = 'Last Delay Mod';
+export function lastDelay(lines, date) {
+  return date < Date.UTC(2025, 0, 28, 22, 51, 17) && lines.includes('|gametype|singles') &&
+    lines.includes('|gen|9') && lines.some((line, i) => line.endsWith(FAINTED_TARGET) &&
+      delayedTarget(lines[i + 1], Dex) &&
+      lines.slice(i + 2).find(l => /^\|(?:turn|win|tie)\b/.test(l))?.startsWith('|win|'));
+}
+function lastHint(battle) {
+  const { win } = battle;
+  battle.win = function (...args) {
+    if (!this.ended && this.effect?.id === 'futuremove' && this.event.id === 'End') {
+      for (const side of this.sides) {
+        const pending = side.slotConditions[0]?.[this.effect.id], target = side.active[0];
+        if (!target?.fainted || !pending || pending === this.effectState || pending.endingTurn !== this.effectState.endingTurn) continue;
+        const earlier = Object.create(this);
+        earlier.log = [];
+        earlier.effectState = pending;
+        this.effect.onEnd.call(earlier, target);
+        if (earlier.log.length === 1 && earlier.log[0].endsWith(FAINTED_TARGET)) this.log.push(earlier.log[0]);
+      }
+    }
+    return win.apply(this, args);
+  };
+}
+Dex.data.Rulesets[toID(LAST_DELAY)] = {
+  effectType: 'Rule', name: LAST_DELAY, desc: 'Prints the missed delayed attack alongside a simultaneous winning hit',
+  onBegin() { lastHint(this); },
 };
 
 // Before efe494857 Showdown announced a redirection on release only.
@@ -224,6 +256,51 @@ Dex.data.Rulesets[toID(BENCHED_NAME)] = {
   onBegin() { benchName(this); },
 };
 
+// Before 7bb2fd186 a rule and a terrain could tie on SetStatus.
+// If both refuse the very same status, print the rule's explanation
+// in a replay that showed it. Keep the terrain's real result.
+export const CLAUSE_FIRST = 'Clause First Mod';
+export function clauseFirst(lines, date) {
+  if (!(date < Date.UTC(2025, 0, 28, 22, 51, 17)) || !lines.includes('|-message|Sleep Clause Mod activated.')) return false;
+  let terrain;
+  for (const line of lines) {
+    if (/^\|-field(?:start|end)\|/.test(line)) {
+      const [, kind, name] = line.split('|');
+      const effect = Dex.conditions.get(name.replace(/^move: /, ''));
+      if (effect.effectType === 'Terrain') terrain = kind === '-fieldstart' && effect.onSetStatus;
+    }
+    if (terrain && line === '|-message|Sleep Clause Mod activated.') return true;
+  }
+  return false;
+}
+function printClause(battle) {
+  const { findEventHandlers } = battle;
+  battle.findEventHandlers = function (target, event, ...rest) {
+    const handlers = findEventHandlers.call(this, target, event, ...rest);
+    if (event !== 'SetStatus') return handlers;
+    const clause = handlers.find(h => h.effect.id === 'sleepclausemod');
+    const terrain = handlers.find(h => h.effect.effectType === 'Terrain');
+    if (clause && terrain) {
+      const { callback } = terrain;
+      terrain.callback = function (...args) {
+        const at = this.log.length;
+        const result = callback.apply(this, args);
+        if (result === false) {
+          const earlier = Object.create(this);
+          earlier.log = [];
+          if (clause.callback.apply(earlier, args) === false) this.log.splice(at, this.log.length - at, ...earlier.log);
+        }
+        return result;
+      };
+    }
+    return handlers;
+  };
+}
+Dex.data.Rulesets[toID(CLAUSE_FIRST)] = {
+  effectType: 'Rule', name: CLAUSE_FIRST, desc: 'Shows a sleep clause refusal before a terrain refusal',
+  onBegin() { printClause(this); },
+};
+
 export const DELAYED_ENERGY = 'Delayed Energy Mod';
 function delayEnergy(battle) {
   const { fieldEvent } = battle;
@@ -279,21 +356,38 @@ export const earlierHint = (lines, date) => date < Date.UTC(2026, 10, 24, 18, 37
       lines[i + 1]?.startsWith('|-fail|') && lines.includes('|gametype|doubles')) &&
     traps(Dex.moves.get(line.split('|')[3])));
 
+// Before acd02f8ef the immunity hint was hidden under Illusion
+// and printed even if the status itself would have failed.
+export const DISGUISED_HINT = 'Disguised Hint Mod';
+export const disguisedHint = (lines, date) => date < Date.UTC(2024, 0, 3, 5, 49, 13) &&
+  lines.includes('|gen|9') && lines.includes('|gametype|singles') && lines.some((line, i) => line.startsWith('|-immune|') &&
+    (lines[i - 1]?.startsWith('|-hint|') && lines[i - 1].includes('Prankster') ||
+     lines[i - 1]?.startsWith('|move|') && Dex.moves.get(lines[i - 1].split('|')[3]).category === 'Status'));
+
 function earlyHint(battle) {
+  const hidden = battle.ruleTable.has(toID(DISGUISED_HINT));
   const { hitStepTryImmunity } = battle.actions;
   battle.actions.hitStepTryImmunity = function (targets, pokemon, move) {
     const at = battle.log.length;
     const result = hitStepTryImmunity.apply(this, arguments);
-    if (targets.length === 1 && battle.log.length === at + 1 && battle.log[at].startsWith('|-immune|') && traps(move)) {
+    if (targets.length !== 1 || battle.log.length === at || !battle.log.at(-1)?.startsWith('|-immune|')) return result;
+    const trap = traps(move) && battle.ruleTable.has(toID(EARLY_HINT));
+    if (hidden && targets[0].illusion) {
+      if (battle.log.length === at + 2 && battle.log[at].startsWith('|-hint|') && battle.log[at].includes('Prankster')) battle.log.splice(at, 1);
+      return result;
+    }
+    const status = hidden && move.status && move.pranksterBoosted && !move.onTryImmunity;
+    if (battle.log.length === at + 1 && (trap || status)) {
       const earlier = Object.create(battle);
       earlier.log = [];
-      const [passed] = hitStepTryImmunity.call({ battle: earlier, dex: this.dex }, targets, pokemon, { ...move, onTryImmunity: undefined });
+      const [passed] = hitStepTryImmunity.call({ battle: earlier, dex: this.dex }, targets, pokemon,
+        { ...move, onTryImmunity: undefined, ...status ? { status: undefined } : {} });
       const [hint, immune] = earlier.log;
       if (hint?.startsWith('|-hint|') && immune === battle.log[at]) battle.log.splice(at, 0, hint);
       // When the ordinary check passed, the trap used to fail without
       // naming a target. With just one foe the reader restores its name.
       // With two, leave the choice open and print the old failure.
-      if (passed && pokemon.foes().length > 1 && battle.log[battle.lastMoveLine]?.startsWith('|move|')) {
+      if (trap && passed && pokemon.foes().length > 1 && battle.log[battle.lastMoveLine]?.startsWith('|move|')) {
         battle.log.pop();
         battle.attrLastMove('[still]');
         battle.add('-fail', pokemon);
@@ -303,6 +397,11 @@ function earlyHint(battle) {
   };
 }
 
+Dex.data.Rulesets[toID(DISGUISED_HINT)] = {
+  effectType: 'Rule', name: DISGUISED_HINT, desc: 'Shows the immunity hint only outside a disguise',
+  onBegin() { if (!this.ruleTable.has(toID(EARLY_HINT))) earlyHint(this); },
+};
+
 Dex.data.Rulesets[toID(EARLY_HINT)] = {
   effectType: 'Rule', name: EARLY_HINT, desc: 'Prints the earlier immunity hint or unnamed failure on a trapping move',
   onBegin() { earlyHint(this); },
@@ -310,13 +409,15 @@ Dex.data.Rulesets[toID(EARLY_HINT)] = {
 
 /** A battle restored from its state never begins, and neither does one without a second side: give it the rule again. */
 export function printAsBefore(battle) {
+  if (battle.ruleTable.has(toID(CLAUSE_FIRST))) printClause(battle);
   if (battle.ruleTable.has(toID(EXIT_NAME))) exitName(battle);
   if (battle.ruleTable.has(toID(BENCHED_NAME))) benchName(battle);
   if (battle.ruleTable.has(toID(SECOND_IMMUNITY))) showSecond(battle);
-  if (battle.ruleTable.has(toID(EARLY_HINT))) earlyHint(battle);
+  if (battle.ruleTable.has(toID(EARLY_HINT)) || battle.ruleTable.has(toID(DISGUISED_HINT))) earlyHint(battle);
   if (battle.ruleTable.has(toID(DELAYED_ENERGY))) delayEnergy(battle);
   if (battle.ruleTable.has(toID(SILENT_FLASH))) silentFlash(battle);
   if (battle.ruleTable.has(toID(SILENT_DELAY))) silentDelay(battle);
+  if (battle.ruleTable.has(toID(LAST_DELAY))) lastHint(battle);
   if (battle.ruleTable.has(toID(SILENT_CHARGE))) silentCharge(battle);
   if (battle.ruleTable.has(toID(SILENT_GUARD))) silentGuard(battle);
   if (battle.ruleTable.has(toID(ROUNDED_DOWN))) roundDown(battle);

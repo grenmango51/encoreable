@@ -160,7 +160,19 @@ function announced(lines) {
     }
     const hit = typeOnly && /^\|-(?:resisted|supereffective|crit)\|(.+)$/.exec(line)?.[1];
     if (hit) {
-      const next = i + (lines[i + 1] === `|-crit|${hit}` ? 2 : 1);
+      let next = i + (lines[i + 1] === `|-crit|${hit}` ? 2 : 1);
+      // A spread hit announces criticals before applying damage to
+      // any target. The first target's HP can precede the absorption.
+      if (lines[next]?.startsWith('|-damage|')) {
+        let at = i - 1;
+        while (at >= 0 && !NEXT_ACTION.test(lines[at])) at--;
+        const spread = lines[at]?.split('|[spread] ')[1]?.split(',') || [];
+        const position = spread.indexOf(hit.slice(0, 3));
+        for (let k = 0; k < position; k++) {
+          if (!lines[next]?.startsWith(`|-damage|${spread[k]}: `) || lines[next].split('|').length !== 4) break;
+          next++;
+        }
+      }
       const prefix = `|-activate|${hit}|ability: `;
       if (lines[next]?.startsWith(prefix) && lines[next + 1]?.startsWith(`|-damage|${hit}|`)) {
         const ability = Dex.abilities.get(lines[next].slice(prefix.length));
@@ -1253,8 +1265,22 @@ export function delayedOrder(header, lines) {
     return { who, end: afterFaint(end + 1, who) };
   }
   const pairs = [];
-  let hitEnd;
+  let hitEnd, restarted = false;
   for (let i = 0; i < lines.length; i++) {
+    // Before 7bb2fd186 Trace waited for Update after suppression
+    // ended. An ally's field therefore appeared first at any Speed.
+    if (!singles && !grouped && /^\|-end\|[^|]+\|ability: Neutralizing Gas$/.test(lines[i]) &&
+        /^\|-(?:fieldstart|weather)\|[^|]+\|\[from\] ability: [^|]+\|\[of\] /.test(lines[i + 1])) {
+      const field = lines[i + 1].split('|[of] ')[1], copy = lines[i + 2];
+      const [, who, ability] = COPIED.exec(copy) || [];
+      if (who && who !== field && who.slice(0, 2) === field.slice(0, 2) &&
+          copy.includes('|[from] ability: Trace|') && !Dex.abilities.get(ability).onStart) {
+        pairs.push([i + 1, i + 2, i + 3]);
+        restarted = true;
+        i += 2;
+        continue;
+      }
+    }
     if (immediate && lines[i].startsWith('|-enditem|')) {
       const a = boostItem(i), b = a && boostItem(a.end);
       if (b && a.who !== b.who && a.item !== b.item && lines.slice(0, i).findLast(l => OVER.test(l))?.startsWith('|move|')) {
@@ -1300,7 +1326,7 @@ export function delayedOrder(header, lines) {
     i = b.end - 1;
   }
   if (!pairs.length) return;
-  return printed => {
+  const align = printed => {
     let aligned = lines;
     for (const [i, mid, end] of pairs) {
       if (printed[i] !== lines[mid]) continue;
@@ -1309,6 +1335,8 @@ export function delayedOrder(header, lines) {
     }
     return aligned;
   };
+  align.unknownSpeed = restarted;
+  return align;
 }
 
 // Of several that came in at once, each had all its effects before the next one until 28
