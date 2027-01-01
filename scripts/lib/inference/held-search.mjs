@@ -29,7 +29,7 @@ const traitsOf = ({ type, flags }) => [type, ...Object.keys(flags)];
 const beyond = (one, other) => one[0] > other[0] || one[0] === other[0] && one[1] > other[1];
 
 /**
- * `play(sets, from, { hold, again, walk })` plays these sets from the dice and choices of
+ * `play(sets, from, { hold, again })` plays these sets from the dice and choices of
  * another trial, held or not. The rest is what the search knows of the replay.
  */
 export function heldSearch({ options, slots, training, validator, turns, visible, difference, channel, halves, work, done, replace, unsaid, unread, typed, fullHp, play }) {
@@ -281,7 +281,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         if (field === 'nature') keep = slot;
       }
       const built = telling(choosing(base.built, picks), earlier);
-      const trial = await play(sets, { ...base, built }, { hold: true, again: earlier.length > 0, walk: sets === base.sets });
+      const trial = await play(sets, { ...base, built }, { hold: true, again: earlier.length > 0 });
       return trial && { trial, sets, keep };
     };
     const whose = ({ changes }) => changes.map(x => `${x.side}${x.i}${x.field}`).join();

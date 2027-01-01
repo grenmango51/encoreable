@@ -42,7 +42,7 @@ export const readOff = game => sides.map(side => setsFromLog(game.observed, side
 export const parting = async options => {
   const packedTeams = hypotheses(options).teams.map((team, s) => Teams.pack(checkedTeam(options.formatid, team, sides[s], { trial: true })));
   const { report } = await reconstruct({ ...options, packedTeams, guessed: sides.filter((_, s) => !options.known[s]),
-    maxProbes: 96, maxVariants: 4 });
+    maxProbes: 96 });
   assert(!report.complete, 'the guess is not wrong');
   return report.diffs[0];
 };

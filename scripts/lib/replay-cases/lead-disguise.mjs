@@ -17,6 +17,6 @@ export default async ({ played }) => {
   assert.deepEqual(enters.map(l => l.split('|')[2]), ['p2a: Zoroark', 'p2a: Slowbro', 'p2a: Dragonite', 'p2a: Slowbro']);
   assert(game.observed.findIndex(l => l.includes('|Neutralizing Gas')) > game.observed.indexOf(enters[0]));
   assert(game.observed.some(l => l.startsWith('|replace|p2a: Zoroark|')));
-  const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), maxVariants: 1 });
+  const { report } = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)) });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };

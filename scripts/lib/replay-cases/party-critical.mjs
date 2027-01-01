@@ -14,7 +14,7 @@ export default async ({ played }) => {
     [{ species: 'Lucario', ability: 'Inner Focus', moves: ['Iron Defense'], evs: { spe: 252 }, nature: 'Timid' }],
   ], ['team 132', 'team 1'], [['move 1', 'move 1']], 0, '1,2,3,48');
   assert(game.observed.includes('|-crit|p2a: Lucario'));
-  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)), maxVariants: 1 });
+  const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   assert(built.inputLog.includes('>p1 team 1, 3, 2'));
 };

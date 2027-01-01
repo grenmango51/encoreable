@@ -708,11 +708,10 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
   });
   /**
    * Plays these teams with the dice and choices of another trial, as far as those go, and draws what is
-   * still open. Only `again` lets it play the same teams twice and `walk` goes through more of the
-   * choices that nothing showed. With `hold` the battle is held to the replay in what only the
-   * spreads decide (`hold.mjs`). Such a one never is the answer.
+   * still open. Only `again` lets it play the same teams twice. With `hold` the battle is held to the
+   * replay in what only the spreads decide (`hold.mjs`). Such a one never is the answer.
    */
-  const play = async (sets, base, { hold = false, again = false, walk = false } = {}) => {
+  const play = async (sets, base, { hold = false, again = false } = {}) => {
     const packedTeams = sets.map(pack);
     if (packedTeams.some(x => !x)) {
       if (!base) sets.forEach((team, s) => checkedTeam(formatid, team, `p${s + 1}`, { noStart: !known[s] }));
@@ -730,7 +729,7 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
     const built = await reconstruct({
       formatid, observed, channel, packedTeams, playerNames, seed: base?.built.seed ?? options.seed, seedPlan: base?.built.reseeds ?? options.seedPlan, sampleSeed, deadline, forced, hold, picks, pins: pins && { ...pins, variants: [] },
       guessed: known.flatMap((k, s) => k ? [] : [`p${s + 1}`]),
-      maxProbes: Math.min(hold ? 96 : 384, maxProbes), maxVariants: walk ? 96 : 4,
+      maxProbes: Math.min(hold ? 96 : 384, maxProbes),
     });
     built.held = hold;
     work.rebuilds++;

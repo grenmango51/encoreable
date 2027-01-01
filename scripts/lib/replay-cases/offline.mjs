@@ -9,7 +9,7 @@ export default async ({ played }) => {
   const game = played('gen9ou', [team, team], ['team 1', 'team 1'], [['move 1', 'move 1']], 0);
   // server/users.ts forfeits an offline player while the simulator waits for choices.
   game.observed.push('|player|p1|', '|-message|A lost by being offline too long.', '|win|B');
-  const built = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)), maxVariants: 1 });
+  const built = await reconstruct({ ...game, packedTeams: game.sets.map(t => Teams.pack(t)) });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   assert(built.inputLog.includes('>forcelose p1'));
 };

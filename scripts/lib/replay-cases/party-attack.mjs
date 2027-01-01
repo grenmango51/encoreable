@@ -17,6 +17,6 @@ export default async ({ played }) => {
   ], ['team 12345', 'team 1'], [['move 1', 'move 1']], 0, '1,2,3,20');
   assert(game.observed.includes('|-unboost|p1a: Weavile|atk|1'));
   assert(game.observed.includes('|-crit|p2a: Staraptor'));
-  const first = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)), maxVariants: 1 });
+  const first = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
   assert(first.report.complete, JSON.stringify(first.report.diffs[0]));
 };

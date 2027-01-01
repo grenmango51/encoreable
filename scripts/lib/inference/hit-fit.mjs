@@ -1105,8 +1105,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (!sum || !line.shown || line.shown[1] === 1) continue;
       const losses = lines.filter(x => x.hit && sum.dealt.includes(x.hit));
       if (losses.length !== sum.dealt.length || losses.reduce((n, x) => n + (x.last?.now ?? 0) - x.now, 0) !== sum.totalDamage) continue;
-      // One of them can have a set that is known, and then only this maximum.
-      if (![line, ...losses].some(x => x.slot) || ![line, ...losses].every(x => x.last?.shown && x.shown && x.last.max === x.max)) continue;
+      if (![line, ...losses].every(x => x.last?.shown && x.shown && x.last.max === x.max)) continue;
       // Hits on one target in a row took what lies between the HP before the first and after the last.
       const group = [line, ...losses.filter(x => !losses.some(next => next.last === x))];
       const changes = group.map((x, i) => {
@@ -1129,7 +1128,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const gain = k => [step(lost.reduce((n, loss) => n + loss[k], 0))].flat().map(Math.abs);
         return Math.max(0, Math.min(...gain(0)) - high, low - Math.max(...gain(1))) / maxima[0];
       };
-      splits.push(Object.assign(group, { shortfall, key: `${line.turn}|${line.index}` }));
+      // One of them can have a set that is known, and then only this maximum. With every set known the rolls still have to suit.
+      if (group.some(x => x.slot)) splits.push(Object.assign(group, { shortfall, key: `${line.turn}|${line.index}` }));
       line.pays = { losses, step };
     }
     // Over several Pokemon an effect adds them up (Download), which says nothing of one alone.

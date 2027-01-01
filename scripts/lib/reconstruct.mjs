@@ -1685,7 +1685,7 @@ function onChannel(raw, channel) {
 // ------------------------------------------------- HP displays and dry runs
 
 /** Combinations of a turn's invisible choices walked, per turn. */
-const MAX_VARIANTS = 256;
+const MAX_VARIANTS = 96;
 
 /** A damage roll has sixteen faces; face 0 is full damage. */
 export const ROLLS = 16;
@@ -2290,7 +2290,8 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
     // The move in flight has not had its `[spread]`, `[miss]` or `[still]`
     // appended yet (`attrLastMove`), so its line is only a prefix of the one
     // it will become. A spread move whose random display target has not been
-    // flipped yet differs only in that slot while it is in flight.
+    // flipped yet differs only in that slot while it is in flight. `[still]` takes
+    // the target out of the line.
     let moving = -1;
     for (let i = gotHard.length - 1; i >= 0 && moving < 0; i--) if (/^\|(move|-anim)\|/.test(gotHard[i])) moving = i;
     for (let i = 0; i < gotHard.length; i++) {
@@ -2304,7 +2305,8 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
             head = parts.join('|');
           }
         }
-        if (head === wantHard[i] || (i === moving && String(wantHard[i]).startsWith(`${head}|`))) continue;
+        const unmoved = head.split('|', 4).join('|') + '||[still]';
+        if (head === wantHard[i] || (i === moving && (String(wantHard[i]).startsWith(`${head}|`) || wantHard[i] === unmoved))) continue;
       }
       return null;
     }
@@ -2530,6 +2532,12 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
         const holder = battle.effectState?.target;
         const victim = holder === battle.event.target ? battle.event.source : battle.event.target;
         hitRolls.push({ i: st.draws, n, d, eff: battle.effect, holder, victim });
+      } else if (at.k === turn && (battle.event?.id === 'StallMove' || battle.event?.id === 'Restart')) {
+        // Whether another Protect in a row holds shows in the line behind the move.
+        const i = st.draws, now = standing(), held = now && !(now.wantHard[now.from] || '').startsWith(`|-fail|${battle.event.target}`);
+        const result = origChance.call(this, n, d), entry = now && chanceEntry({ i, n, d }, held);
+        if (entry) out.set(i, entry);
+        return result;
       } else if (at.k === turn && battle.event?.id === 'BeforeMove') {
         const ord = st.draws;
         const now = standing();
@@ -3398,7 +3406,7 @@ async function playThrough(options) {
   }
 }
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, maxVariants = Infinity, subs, channel, state0, dex, stopAt, steer = null, snaps = null, from = null, tally, guessed = null, hold = false, picks = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, subs, channel, state0, dex, stopAt, steer = null, snaps = null, from = null, tally, guessed = null, hold = false, picks = null }) {
   tally.plays++;
   // The header is written in two halves. `>start` builds the battle and nothing
   // else; `>player` builds the teams, and a set that does not state a gender
@@ -3725,7 +3733,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     widths[k] = state.variantWidth;
     // Only a turn with more variants than the search walks needs the unseen
     // choices first; every variant of any other turn is walked anyway.
-    if (radices && radices[k] == null && state.unseenWidth > 1 && state.variantWidth > maxVariants) radices[k] = state.unseenWidth;
+    if (radices && radices[k] == null && state.unseenWidth > 1 && state.variantWidth > MAX_VARIANTS) radices[k] = state.unseenWidth;
     if (state.invisible && !hidden.includes(k)) hidden.push(k);
     const slice = battle.log.slice(logAt);
     logAt = battle.log.length;
@@ -3964,14 +3972,14 @@ const outranks = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] >
  * Settle the turn `t` that `run` went wrong on: the choices the replay does not show (`choices`, by
  * number) and the dice.
  *
- * Every choice is played once under the dice as drawn, and the one that gets furthest is kept: the
- * move of a Pokemon that flinched or fainted sorts where the replay has it or does not. `steerDice`
- * then reads off the replay what most dice of the turn have to show, and those that show something
- * else are put right at once. Where that gets no further, each die is tried alone, and then two
- * changes together: another choice or another face of a die, and a die looked for in the play that
- * gives. A flinch can hide the paralysis behind it, a hit can need the one before it to leave other
- * HP, and a move only shows where it sorts once a flinch stops it. The first change that prints more
- * of the turn is kept, and the search goes on from there, for at most `budget` plays.
+ * `steerDice` reads off the replay what most dice of the turn have to show, and those that show
+ * something else are put right at once. Where that is not the end of the turn, every other choice is
+ * played like that, and the one that gets furthest is kept: the move of a Pokemon that flinched or
+ * fainted sorts where the replay has it or does not. Then each die is tried alone, and two changes
+ * together: another choice or another face of a die, and a die looked for in the play that gives. A
+ * flinch can hide the paralysis behind it, a hit can need the one before it to leave other HP, and a
+ * move only shows where it sorts once a flinch stops it. The first change that prints more of the
+ * turn is kept, and the search goes on from there, for at most `budget` plays.
  *
  * `subs` is the answer so far, by the place of each die in the battle, and is added to. The rolls for
  * a Quick Claw that decide who goes first on this turn were thrown before it, and count as its own.
@@ -3981,7 +3989,9 @@ async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget
   // The plays made under the choice that is kept, by die and face.
   const seen = new Map();
   let plays = 0;
-  const spent = () => plays >= budget || Date.now() >= common.deadline;
+  const late = () => Date.now() >= common.deadline, spent = () => plays >= budget || late();
+  // No die makes the simulator take a choice that it refused.
+  const passed = ({ score }) => score[0] === Infinity, refused = ({ score }) => score[0] < 0 || score[1] === -1;
   const play = async (dice, steer = null, choice = variants[t]) => {
     plays++;
     const kept = variants[t];
@@ -4001,18 +4011,25 @@ async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget
   // Rolls that leave the same HP play out alike, and each counts where one is picked.
   const alike = (run, i, v) => run.steer.get(i)?.groups.get(v) || [v];
   const pick = faces => faces[sample.pick(faces.length)];
-  const lines = run => scoreOf(run, t)[0];
+
+  // The dice that the replay shows to be wrong, as they have to be.
+  const putRight = now => {
+    const told = d => now.steer.get(d.i);
+    // A hit put in or taken out moves the dice behind it, so those wait.
+    const wrong = open(now).filter(d => told(d)?.wrong && told(d).reps.length), shift = wrong.find(d => told(d).shifts);
+    const fixes = shift ? wrong.filter(d => d.i <= shift.i || told(shift).accuracy && told(d).accuracy) : wrong;
+    return Object.fromEntries(fixes.map(d => [d.i, pick(told(d).reps.flatMap(v => alike(now, d.i, v)))]));
+  };
 
   async function further(now, score) {
-    const dice = open(now), told = d => now.steer.get(d.i);
-    // A hit put in or taken out moves the dice behind it, so those wait.
-    const wrong = dice.filter(d => told(d)?.wrong && told(d).reps.length), shift = wrong.find(d => told(d).shifts);
-    const fixes = shift ? wrong.filter(d => d.i <= shift.i || told(shift).accuracy && told(d).accuracy) : wrong;
-    if (fixes.length > 1) {
-      const all = Object.fromEntries(fixes.map(d => [d.i, pick(told(d).reps.flatMap(v => alike(now, d.i, v)))]));
-      if (lines(await play(all)) > score[0]) return { dice: all };
-    }
-    const ways = [];
+    const dice = open(now), ways = [];
+    // What gets more of the line right is kept where nothing prints more of the turn, such as the
+    // order of two effects behind a wrong HP figure: it tells what the figure is about.
+    let near = { score };
+    const passes = (way, got) => {
+      if (outranks(got, near.score)) near = { ...way, score: got };
+      return got[0] > score[0];
+    };
     for (const d of dice) {
       let best = score[0], faces = [];
       for (const v of facesOf(d, now.steer)) {
@@ -4022,10 +4039,10 @@ async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget
           const run = await play({ [d.i]: v });
           seen.set(key, { run, score: scoreOf(run, t) });
         }
-        const got = seen.get(key).score;
+        const got = seen.get(key).score, way = { dice: { [d.i]: v }, after: d.i, score: got };
         if (got[0] > best) { best = got[0]; faces = []; }
-        if (got[0] > score[0] && got[0] === best) faces.push(...alike(now, d.i, v));
-        ways.push({ dice: { [d.i]: v }, after: d.i, score: got });
+        if (passes(way, got) && got[0] === best) faces.push(...alike(now, d.i, v));
+        ways.push(way);
       }
       if (faces.length) return { dice: { [d.i]: pick(faces) } };
     }
@@ -4034,43 +4051,62 @@ async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget
     for (const way of [...choices.filter(v => v !== variants[t]).map(choice => ({ choice })), ...ways]) {
       if (spent()) break;
       const first = await play(way.dice, t, way.choice);
-      if (lines(first) > score[0]) return way;
+      if (passes(way, scoreOf(first, t))) return way;
       for (const d of open(first)) {
         // A damage roll the replay says nothing of is no way out of a line that shows no HP.
         if (d.i <= way.after || !hp && !first.steer.has(d.i) && !d.chance && d.hi - d.lo + 1 === ROLLS) continue;
         for (const v of facesOf(d, first.steer)) {
           if (spent()) break;
-          if (lines(await play({ ...way.dice, [d.i]: v }, null, way.choice)) > score[0]) return { ...way, dice: { ...way.dice, [d.i]: pick(alike(first, d.i, v)) } };
+          const both = { ...way, dice: { ...way.dice, [d.i]: pick(alike(first, d.i, v)) } };
+          if (passes(both, scoreOf(await play({ ...way.dice, [d.i]: v }, null, way.choice), t))) return both;
         }
       }
     }
-    // Nothing prints more of the turn. What gets more of the line right is kept, such as the order of
-    // two effects behind a wrong HP figure: it tells what the figure is about.
-    return ways.length && outranks(ways[0].score, score) ? ways[0] : null;
+    return near.score === score ? null : near;
   }
 
-  let best = { score: scoreOf(run, t), choice: variants[t] };
-  for (const choice of choices) {
-    if (choice === variants[t] || best.score[0] === Infinity) continue;
-    const score = scoreOf(await play({}, null, choice), t);
-    if (outranks(score, best.score)) best = { score, choice };
-  }
-  variants[t] = best.choice;
-  plays = 0;
-  for (;;) {
-    const now = await play({}, t), score = scoreOf(now, t);
-    // No die makes the simulator take a choice that it refused.
-    if (score[0] === Infinity || score[0] < 0 || score[1] === -1 || spent()) break;
-    const found = await further(now, score);
-    if (!found) break;
-    for (const [i, v] of Object.entries(found.dice || {})) { subs[i] = v; subTurn[i] = t; }
-    if (found.choice !== undefined) { variants[t] = found.choice; seen.clear(); }
+  // One choice, with its dice put right until none is left to. The number of hits alone need not
+  // print more: the dice behind it wait for it.
+  const straight = async (choice, dice = {}) => {
+    for (let best = null; ;) {
+      const run = await play(dice, t, choice), score = scoreOf(run, t);
+      if (best && outranks(best.score, score)) return best;
+      best = { run, score, choice, dice };
+      const fixes = passed(best) || refused(best) || late() ? {} : putRight(run);
+      if (Object.keys(fixes).every(i => i in dice)) return best;
+      dice = { ...dice, ...fixes };
+    }
+  };
+  const keep = ({ dice = {}, choice }) => {
+    for (const [i, v] of Object.entries(dice)) { subs[i] = v; subTurn[i] = t; }
+    if (choice !== undefined && choice !== variants[t]) { variants[t] = choice; seen.clear(); }
     // A play is not made again while every die changed since was thrown after the line it stopped on.
     for (const [key, rec] of seen) {
       rec.stops ??= stopsAt(common, rec.run, t);
       rec.thrown ??= new Map([...early, ...rec.run.trace].map(d => [String(d.i), d.at]));
-      if (Object.keys(found.dice).some(i => rec.thrown.get(i) < rec.stops)) seen.delete(key);
+      if (Object.keys(dice).some(i => rec.thrown.get(i) < rec.stops)) seen.delete(key);
     }
+  };
+  // The dice before the line that a choice stops on are right under every other one. What a team shows
+  // of itself before anything is chosen goes by none.
+  let unwalked = choices.length > 1, now = await straight(variants[t]);
+  for (;;) {
+    if (unwalked && !passed(now) && !/^\|poke\|/.test(now.run.diffs[0].expected)) {
+      unwalked = false;
+      const kept = now;
+      for (const choice of choices) {
+        if (passed(now) || late()) break;
+        const other = choice !== kept.choice && await straight(choice, kept.dice);
+        if (other && outranks(other.score, now.score)) now = other;
+      }
+      plays = 0;
+    }
+    keep(now);
+    if (passed(now) || refused(now) || spent()) break;
+    const found = await further(now.run, now.score);
+    if (!found) break;
+    keep(found);
+    now = await straight(variants[t]);
   }
   count('turns searched');
   count('plays to settle a turn', plays);
@@ -4155,7 +4191,6 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
  * @param picks        what another trial chose where the replay says nothing
  * @param hold         whether the battle is held to the replay (`hold.mjs`)
  * @param maxProbes    how many plays may go into the dice of one turn
- * @param maxVariants  how many of a turn's unseen choices are walked
  * @param deadline     a time from Date.now() past which no turn is searched further
  * @returns the input log and the log it prints, the dice it pins, every die its
  *          last run threw as the RNG engine's trace rows (`dice`: `i`, `from`,
@@ -4179,7 +4214,7 @@ export async function reconstruct(options) {
 
 async function reconstructOnce({
   formatid, packedTeams, guessed = null, playerNames, observed, forced = null, channel = -1, seed = null, seedPlan = null, sampleSeed = 1,
-  pins = null, picks = null, hold = false, maxProbes = 4000, maxVariants = MAX_VARIANTS, deadline = Infinity, onProgress = () => {},
+  pins = null, picks = null, hold = false, maxProbes = 4000, deadline = Infinity, onProgress = () => {},
 }) {
   const dex = Dex.forFormat(formatid);
   forced = new Set(forced || []);
@@ -4214,17 +4249,17 @@ async function reconstructOnce({
   }
   const common = {
     header, segments, plans, reseeds, variants, channel, state0, dex, formatid, deadline,
-    guessed, hold, picks, snaps: new Map(), tally: { plays: 0 }, radices: {}, maxVariants,
+    guessed, hold, picks, snaps: new Map(), tally: { plays: 0 }, radices: {},
   };
 
-  // Every variant walked on a turn: up to `maxVariants`, and when unseen
+  // Every variant walked on a turn: up to `MAX_VARIANTS`, and when unseen
   // choices fill the low digits (`radices`), each visible target choice at
   // one low digit too, so unseen moves never starve a target.
   const choicesOf = (all, unseen) => {
-    const w = Math.min(all, maxVariants);
+    const w = Math.min(all, MAX_VARIANTS);
     const out = [...Array(w).keys()];
     if (unseen > 1) {
-      for (let v = 0; v < all && out.length < w + maxVariants; v += unseen) {
+      for (let v = 0; v < all && out.length < w + MAX_VARIANTS; v += unseen) {
         if (v >= w) out.push(v);
       }
     }

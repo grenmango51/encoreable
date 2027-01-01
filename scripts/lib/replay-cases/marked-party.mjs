@@ -19,7 +19,7 @@ export default async ({ played }) => {
       [{ species, ability, moves: ['Calm Mind'], evs: { hp: 252, def } }],
     ], ['team ' + order, 'team 1'], [['move 1', 'move 1']], 0, '1,2,3,' + seed);
     assert(game.observed.includes(`|-damage|p2a: ${species}|${mark}`));
-    const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)), maxVariants: 1 });
+    const built = await reconstruct({ ...game, packedTeams: game.sets.map(team => Teams.pack(team)) });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
 };

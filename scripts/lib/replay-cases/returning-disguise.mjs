@@ -34,7 +34,7 @@ export default async ({ played }) => {
 
   for (const game of [tera, hurt]) {
     const packedTeams = game.sets.map(t => Teams.pack(t));
-    const { report } = await reconstruct({ ...game, packedTeams, maxVariants: 1 });
+    const { report } = await reconstruct({ ...game, packedTeams });
     assert(report.complete, JSON.stringify(report.diffs[0]));
   }
 };

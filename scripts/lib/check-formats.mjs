@@ -1273,7 +1273,7 @@ if (mine()) {
   assert.deepEqual(boxes[0].shownMoves, moves);
   clearCensus();
   const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams,
-    playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 1 });
+    playerNames: ['A', 'B'], sampleSeed: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   assert(takeCensus().counts['called move samples read'] > 0);
   const fresh = await playInput(built.inputLog);
@@ -1338,7 +1338,7 @@ if (mine()) {
     const end = channels[0].findLastIndex(l => /^\|(?:win\||tie)/.test(l));
     const observed = [...channels[0].slice(0, end), ...said, ...channels[0].slice(end), '|hidelines|unlink|b'];
     const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: [team, team],
-      playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 1 });
+      playerNames: ['A', 'B'], sampleSeed: 1 });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
     assert(built.inputLog.includes(order));
   }
@@ -1755,7 +1755,7 @@ if (mine()) {
   game.destroy();
   assert(observed.some(line => line.includes('|p2: Pelipper|[notarget]')));
   const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams,
-    playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 1 });
+    playerNames: ['A', 'B'], sampleSeed: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs));
   const fresh = await playInput(built.inputLog);
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match);
@@ -1791,10 +1791,10 @@ if (mine()) {
   const choices = Teams.unpack(packed[1]);
   choices[1].moves.unshift('Focus Punch');
   const retry = { formatid, packedTeams: [packed[0], Teams.pack(choices)], observed: view, channel: 1,
-    playerNames: ['A', 'B'], sampleSeed: 1, maxVariants: 16 };
+    playerNames: ['A', 'B'], sampleSeed: 1 };
   const initial = await reconstruct(retry);
   assert(initial.report.complete && initial.pins.variants[1] > 0);
-  const carried = await reconstruct({ ...retry, maxVariants: 1, maxProbes: 1, pins: { ...initial.pins, variants: [] }, picks: initial.picks });
+  const carried = await reconstruct({ ...retry, maxProbes: 1, pins: { ...initial.pins, variants: [] }, picks: initial.picks });
   assert(carried.report.complete, JSON.stringify(carried.report.diffs));
   assert.deepEqual(carried.inputLog, initial.inputLog);
   console.log('PASS: a fainted partner keeps its side and a hidden choice can wait behind a knockout.');
@@ -1813,7 +1813,7 @@ if (mine()) {
   assert.equal(observed.filter(line => /^\|-damage\|.*\[partiallytrapped\]/.test(line)).length, 5);
   for (let sampleSeed = 1; sampleSeed <= 4; sampleSeed++) {
     const { report } = await rebuildTeams({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed,
-      maxProbes: 96, maxVariants: 8 });
+      maxProbes: 96 });
     assert(report.complete, JSON.stringify(report.diffs));
   }
   console.log('PASS: a trap that ended too early is drawn again where it began.');
@@ -1921,7 +1921,7 @@ if (mine()) {
     mistaken[3].item = 'Choice Specs';
     const options = {
       formatid, channel: 0, playerNames: ['A', 'B'], observed,
-      packedTeams: [Teams.pack(checkedTeam(formatid, mistaken, 'p1')), team], guessed: sides, maxVariants: 4, maxProbes: 32,
+      packedTeams: [Teams.pack(checkedTeam(formatid, mistaken, 'p1')), team], guessed: sides, maxProbes: 32,
     };
     assert.deepEqual((await reconstruct(options)).report.diffs[0].refused, ['p1:3']);
   }
@@ -2210,7 +2210,7 @@ if (mine()) {
   const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
   battle.destroy();
   const options = { formatid: svDoubles, packedTeams, observed, channel: 0, playerNames: ['A', 'B'],
-    sampleSeed: 1, guessed: sides, maxVariants: 8,
+    sampleSeed: 1, guessed: sides,
     maxProbes: 100 };
   const full = await reconstruct(options);
   assert(full.report.complete);
@@ -2264,7 +2264,7 @@ if (mine()) {
   battle.destroy();
   assert(observed.includes('|cant|p2a: Bronzong|move: Taunt|Trick Room'), observed.join('\n'));
   const built = await reconstruct({ formatid: 'gen9ou', observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
-    sampleSeed: 1, maxVariants: 1 });
+    sampleSeed: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 }
 
@@ -2284,7 +2284,7 @@ if (mine()) {
   battle.destroy();
   assert(observed.some(line => /^\|-hitcount\|p2a: Dondozo\|6/.test(line)), observed.join('\n'));
   const built = await reconstruct({ formatid: svDoubles, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'],
-    sampleSeed: 1, maxVariants: 1 });
+    sampleSeed: 1 });
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
 }
 
@@ -2727,7 +2727,7 @@ if (mine()) {
     // The line says which way the draw went, whatever dice the rebuild starts from.
     for (const sampleSeed of [1, 2, 3]) {
       const direct = await reconstruct({ formatid: adv, observed, channel: 0, packedTeams: teams.map(team => Teams.pack(team)), playerNames: ['A', 'B'],
-        sampleSeed, maxProbes: 64, maxVariants: 1 });
+        sampleSeed, maxProbes: 64 });
       assert(direct.report.complete, `seed ${sampleSeed} ${JSON.stringify(direct.report.diffs[0])}`);
     }
     for (const [i, team] of teams.entries()) for (const [j, set] of team.entries()) {
@@ -3586,7 +3586,7 @@ if (mine()) {
     const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
     battle.destroy();
     const options = { formatid: adv, playerNames: ['A', 'B'], sampleSeed: 1, observed, channel: 0, maxProbes: 32 };
-    const initial = await reconstruct({ ...options, packedTeams: sets.map(t => Teams.pack(t)), maxVariants: 4 });
+    const initial = await reconstruct({ ...options, packedTeams: sets.map(t => Teams.pack(t)) });
     assert.equal(initial.report.diffs[0].turn, turn);
     assert(initial.report.diffs[0].expected.startsWith('|-heal|'));
     const { built } = await searchReplay({ ...options, known: [true, true], sets });
@@ -3740,7 +3740,7 @@ if (mine()) {
     battle.destroy();
     assert(observed.includes(`|-activate|p1b: ${drawer}|ability: ${ability}`));
     const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1,
-      maxProbes: 24, maxVariants: 1 });
+      maxProbes: 24 });
     assert(built.report.complete, JSON.stringify(built.report.diffs[0]));
   }
   console.log('PASS: a move drawn in by an ability was chosen for another target.');
@@ -4241,7 +4241,7 @@ if (mine()) {
       ['team 123456', 'team 123456'], [['move 2, move 1', 'move 1, move 1'], ['move 1 1, move 1', 'move 2, move 1']], 0);
     const weak = checkedTeam(game.formatid, bird(0).map(set => ({ nature: 'Serious', item: '', ...set })), 'p1');
     const built = await reconstruct({ formatid: game.formatid, observed: game.observed, channel: 0, playerNames: ['A', 'B'], packedTeams: [weak, game.sets[1]].map(team => Teams.pack(team)),
-      sampleSeed: 23, maxProbes: 96, maxVariants: 4 });
+      sampleSeed: 23, maxProbes: 96 });
     const [{ expected, actual }] = built.report.diffs;
     assert.deepEqual([expected, actual.split('|', 3).join('|')], ['|-enditem|p2a: Flamigo|Focus Sash', '|-damage|p2a: Flamigo']);
   }
@@ -5224,7 +5224,7 @@ if (mine()) {
   let built;
   for (let round = 0; round < 12 && !built?.report.complete; round++) {
     built = await reconstruct({ formatid, observed, channel: 0, packedTeams: bare.map(team => Teams.pack(team)), playerNames: played.players.map(p => p.name),
-      sampleSeed: 1, maxProbes: 96, maxVariants: 8,
+      sampleSeed: 1, maxProbes: 96,
       pins: built && { ...built.pins, variants: [] }, picks: built?.picks });
   }
   assert(built.report.complete, JSON.stringify(built.report.diffs[0]));

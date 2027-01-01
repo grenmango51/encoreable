@@ -20,6 +20,6 @@ export default async ({ played }) => {
   const observed = game.observed.filter(l => !l.startsWith('|teamsize|'));
   observed.splice(observed.indexOf('|clearpoke'), 0, '|teamsize|p1|4', '|teamsize|p2|3');
   const packedTeams = game.sets.map(t => Teams.pack(t));
-  const { report } = await reconstruct({ ...game, observed, packedTeams, maxVariants: 1 });
+  const { report } = await reconstruct({ ...game, observed, packedTeams });
   assert(report.complete, JSON.stringify(report.diffs[0]));
 };
