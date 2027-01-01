@@ -3740,13 +3740,13 @@ async function inferClosed(options) {
 
   // A legal completion of the hidden equipment with which the whole battle plays again, or as much of
   // it as can be, under each reading of who came in where a Pokemon could have been the Illusion user.
-  const playback = await searchReadings(options, { priorityPools: !expandedFormat(formatid) });
+  let playback = await searchReadings(options, { priorityPools: !expandedFormat(formatid) });
   if (!playback) {
     // Say why there is none.
     for (const [s, team] of options.sets.entries()) if (!known?.[s]) checkedTeam(formatid, guessTeam(formatid, team, options.battleDate), `p${s + 1}`, { noStart: true });
     throw Object.assign(new Error('No legal starting team found.'), { noStart: true });
   }
-  const currentSets = cloneTeamsWithBoxes(playback.sets);
+  let currentSets = cloneTeamsWithBoxes(playback.sets);
   const fielded = [];
   for (const [s, team] of currentSets.entries()) {
     if (known?.[s] || !team.some(x => x?.boxes)) continue;
@@ -3769,6 +3769,25 @@ async function inferClosed(options) {
   // team holds outside the usage cut is possible, whatever its share: the item
   // it held, and of the few abilities a species has, every one. The log says
   // nothing about what a Pokemon that stayed on the bench holds.
+  // The search takes whatever mends a line, so what people do run is first tried in its place.
+  const rare = (teams, s, i) => ['ability', 'item'].filter(field => teams[s][i].boxes?.[field] === 'assumed' &&
+    !available(s, i, field, teams).some(x => toID(x) === toID(teams[s][i][field])));
+  const rareIn = teams => fielded.reduce((n, { s, i }) => n + rare(teams, s, i).length, 0);
+  for (const { s, i } of usage && playback.playedWith && playback.built.report.complete ? fielded : []) {
+    for (const field of rare(currentSets, s, i)) {
+      const shares = closedUsageShares(usage, dex, options.sets[s][i], field) || {}, { item, ability } = currentSets[s][i];
+      const usual = available(s, i, field, currentSets).sort((a, b) => (shares[toID(b)] ?? 0) - (shares[toID(a)] ?? 0));
+      let own = null;
+      for (const value of usual) {
+        own = await playback.playedWith(`p${s + 1}`, i, { item, ability, [field]: value }, CLASS_PLAY, sets => rareIn(sets) < rareIn(currentSets));
+        if (own) break;
+      }
+      count(`closed rare ${field} ${own ? 'not needed' : 'needed'}`);
+      if (!own) continue;
+      playback = { ...playback, ...own };
+      currentSets = cloneTeamsWithBoxes(own.sets);
+    }
+  }
   const beyond = new Set();
   const candidatesFor = (s, i, field, teams = currentSets) => available(s, i, field, teams, beyond.size
     ? value => beyond.has(`${s}:${i}:${field}`) || beyond.has(`${s}:${i}:${field}:${toID(value)}`) : null);

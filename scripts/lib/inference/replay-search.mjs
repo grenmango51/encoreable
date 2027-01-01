@@ -650,11 +650,14 @@ export async function searchReplay(options, { priorityPools = false, opening = f
     }
   };
   // The battle played once more with this item and ability in one hidden place, on from the best play. None where so few teams find none.
-  const playedWith = async (side, i, gear, limits) => {
+  // What `keep` takes is the best play from then on, and nothing else is given.
+  const playedWith = async (side, i, gear, limits, keep) => {
     const given = { ...options, ...limits, sets: options.sets.map((team, s) => (side !== `p${s + 1}` ? team : team.map((set, k) => (k !== i ? set :
       Object.defineProperty({ ...set, ...gear }, 'boxes', { value: { ...set.boxes, item: 'read', ability: 'read' } }))))) };
-    const { sets, built } = await searchFrom(given, { ...hypotheses(given), valid: new Map() }, { ...best.resume, gear: { side, i, patch: gear } });
-    return built.report.complete ? { sets, built } : null;
+    const trial = await searchFrom(given, { ...hypotheses(given), valid: new Map() }, { ...best.resume, gear: { side, i, patch: gear } });
+    if (!trial.built.report.complete || keep && !keep(trial.sets)) return null;
+    if (keep) best = trial;
+    return { sets: trial.sets, picks: trial.picks, built: trial.built };
   };
   const outcome = () => ({ sets: best.sets, picks: best.picks, built: best.built, work, capped, playedWith });
   // Go on to the end, or until what is best says to stop.
