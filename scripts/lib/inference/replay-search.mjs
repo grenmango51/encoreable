@@ -5553,9 +5553,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const immune = want[1] === '-immune' && want[2] === got[2] && got[1] === '-damage' &&
         tagsOf(d.expected).from === `ability: ${set.ability}` && set.item;
       if (!activated && !redirected && !immune && (!hurt && !effect || same)) return false;
-      // The replay shows the same effect on this entrant a little later.
-      // Let the order search place it instead of hiding it with an item.
+      // A partner removes the hazard or the replay shows the effect
+      // later. Try the order before hiding the effect with an item.
       if (arriving(d)) {
+        if (want[1] === '-sideend') return false;
         const later = turns[d.turn].indexOf(d.actual, d.index + 1);
         if (later >= 0 && turns[d.turn].slice(d.index, later).every(l => l.startsWith('|-'))) return false;
       }
@@ -8370,7 +8371,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // The second effect can be silent if it ran first, before the
       // other changed the field. Try the order of the two in the log.
       const previous = before.at(-1);
-      const lines = String(d.actual).startsWith('|-') && isLater(d) ? [d.expected, d.actual]
+      // An entrant that removes a side condition can prevent the
+      // other entrant's effect altogether, leaving no later line.
+      const lines = String(d.actual).startsWith('|-') && (d.expected.startsWith('|-sideend|') || isLater(d)) ? [d.expected, d.actual]
         : previous?.split('|')[1] === d.expected.split('|')[1] && [previous, d.expected];
       if (lines) {
         const [first, second] = lines.map(holderOf);
