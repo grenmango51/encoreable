@@ -439,8 +439,18 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             // the holder's investment. Keep the observed input for a
             // trial rather than replacing it on an unrelated HP edit.
             const stored = this.storedStats[stat];
-            const owner = mon.transformed && copied.has(mon) ? copied.get(mon) :
-              stored === b.statModify(this.species.baseStats, this.set, stat) ? slot : null;
+            const natural = b.statModify(this.species.baseStats, this.set, stat);
+            let owner = mon.transformed && copied.has(mon) ? copied.get(mon) : stored === natural ? slot : null;
+            // A pair of stored stats can trade places. Try the other
+            // investment when the simulator shows both halves of a swap.
+            if (!owner && !mon.transformed) {
+              const other = Object.keys(this.storedStats).filter(s => this.storedStats[s] === natural &&
+                b.statModify(this.species.baseStats, this.set, s) === stored);
+              if (other.length === 1) {
+                owner = slot;
+                stat = other[0];
+              }
+            }
             asker.reads.push({ slot: owner, written: owner === null ? slot : undefined, stat, value: stored, species: this.species.name,
               made: [{ value, made: value, apply: x => x }] });
           }
