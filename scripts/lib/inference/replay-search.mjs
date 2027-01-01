@@ -6853,7 +6853,9 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (readable(trial)) undone.push(step);
         // Hiding the announcement can expose a different order at
         // that very line, or change one earlier in the replay.
-        else if (actorsOf(other).length) {
+        // Removing a guessed item can leave two real end-of-turn
+        // effects in the wrong order. Keep the empty slot for the retry.
+        else if (actorsOf(other).length || !value && closing(other)) {
           if (base === best && level(base.score, trial.score) && other.expected.startsWith('|cant|') &&
               await tryOrder(trial)) return true;
           const earlier = await placed(step);
