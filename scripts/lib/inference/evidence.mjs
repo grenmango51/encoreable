@@ -9910,7 +9910,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }, prep.pokemon);
     return (assign, read, assignments, start = null, verifyTarget = null) => {
-      const test = !batch && (training || original.stored) ? {} : null;
+      const test = batch ? null : {};
       const result = run(assign, read, assignments, start, test, verifyTarget);
       if (!test?.check) return result;
       // Changing equipment may make the original draw miss. Accept
@@ -9919,7 +9919,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       const other = run(assign, read, assignments, start, { flip: true, expectMiss: result !== miss }, verifyTarget);
       if ((result === miss) === (other === miss)) throw UNRESOLVED_DRY;
       if (result !== miss) return result;
-      count('EV prepared hits after a missed draw');
+      count('prepared hits after a missed draw');
       return other;
     };
   }
