@@ -9699,7 +9699,7 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
         };
         undo.push(override(battle.prng, 'randomChance', accurate));
       }
-      const missed = () => draw === afterChance &&
+      const missed = () => (test ? draw === afterChance : !batch) &&
         battle.log.slice(prep.logAt).some(l => l.startsWith('|-miss|'));
       if (test) {
         const chance = battle.prng.randomChance;
@@ -9910,9 +9910,14 @@ function attachInference(battle, { view, prefix, channel, knowledge, cache, simC
       }
     }, prep.pokemon);
     return (assign, read, assignments, start = null, verifyTarget = null) => {
-      const test = batch ? null : {};
-      const result = run(assign, read, assignments, start, test, verifyTarget);
-      if (!test?.check) return result;
+      let test = !batch && (training || original.stored) ? {} : null;
+      let result = run(assign, read, assignments, start, test, verifyTarget);
+      // Elsewhere the other outcome is asked for only where this one is a miss.
+      if (!test && result === miss) result = run(assign, read, assignments, start, test = {}, verifyTarget);
+      if (!test?.check) {
+        if (result === miss) throw UNRESOLVED_DRY;
+        return result;
+      }
       // Changing equipment may make the original draw miss. Accept
       // either orientation only after the simulator has supplied
       // exactly one observed hit and one completed miss.

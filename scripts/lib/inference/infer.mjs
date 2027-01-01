@@ -3769,7 +3769,8 @@ async function inferClosed(options) {
   // team holds outside the usage cut is possible, whatever its share: the item
   // it held, and of the few abilities a species has, every one. The log says
   // nothing about what a Pokemon that stayed on the bench holds.
-  // The search takes whatever mends a line, so what people do run is first tried in its place.
+  // The search takes whatever mends a line, so what people do run is first tried in its place: one with which the
+  // battle plays as it is, and then one that needs other spreads or dice.
   const rare = (teams, s, i) => ['ability', 'item'].filter(field => teams[s][i].boxes?.[field] === 'assumed' &&
     !available(s, i, field, teams).some(x => toID(x) === toID(teams[s][i][field])));
   const rareIn = teams => fielded.reduce((n, { s, i }) => n + rare(teams, s, i).length, 0);
@@ -3778,9 +3779,8 @@ async function inferClosed(options) {
       const shares = closedUsageShares(usage, dex, options.sets[s][i], field) || {}, { item, ability } = currentSets[s][i];
       const usual = available(s, i, field, currentSets).sort((a, b) => (shares[toID(b)] ?? 0) - (shares[toID(a)] ?? 0));
       let own = null;
-      for (const value of usual) {
-        own = await playback.playedWith(`p${s + 1}`, i, { item, ability, [field]: value }, CLASS_PLAY, sets => rareIn(sets) < rareIn(currentSets));
-        if (own) break;
+      for (const limits of [{ maxTrials: 1 }, CLASS_PLAY]) for (const value of own ? [] : usual) {
+        own ||= await playback.playedWith(`p${s + 1}`, i, { item, ability, [field]: value }, limits, sets => rareIn(sets) < rareIn(currentSets));
       }
       count(`closed rare ${field} ${own ? 'not needed' : 'needed'}`);
       if (!own) continue;

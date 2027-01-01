@@ -650,7 +650,7 @@ export async function searchReplay(options, { priorityPools = false, opening = f
     }
   };
   // The battle played once more with this item and ability in one hidden place, on from the best play. None where so few teams find none.
-  // What `keep` takes is the best play from then on, and nothing else is given.
+  // With one team to try it has to play as it is. What `keep` takes is the best play from then on, and nothing else is given.
   const playedWith = async (side, i, gear, limits, keep) => {
     const given = { ...options, ...limits, sets: options.sets.map((team, s) => (side !== `p${s + 1}` ? team : team.map((set, k) => (k !== i ? set :
       Object.defineProperty({ ...set, ...gear }, 'boxes', { value: { ...set.boxes, item: 'read', ability: 'read' } }))))) };
@@ -796,7 +796,7 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
   if (!best) best = await play(teams, options.from, { hold: true });
   else if (best.gear) {
     const { side, i, patch } = best.gear, sets = replace(best.sets, slots.find(slot => slot.side === side && slot.i === i), patch);
-    best = await play(sets, best, { hold: true, again: true });
+    best = await play(sets, best, { hold: maxTrials > 1, again: true });
     if (!best) return { sets, built: { report: {} } };
   }
   // The stats of this Pokemon that nothing shown before this line can have used.
