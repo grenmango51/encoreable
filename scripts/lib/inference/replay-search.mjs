@@ -8924,8 +8924,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // recovery. Try removing it before changing the order.
       const extraHeal = got[1] === '-heal' && (want[1] !== '-heal' || want[2] !== got[2]);
       if (/^item: /.test(cause) && (giver && giver !== got[2] || extraHeal) && await tryAnnouncement(best)) break experiments;
-      // The same for what an ability did there: few have more than two others.
-      if (/^ability: /.test(cause)) {
+      // A guessed damage item can charge the attacker before an ally
+      // acts. Refit the hit with the quieter items Showdown checked.
+      const cost = got[1] === '-damage' && /^item: /.test(cause) && !giver &&
+        want[1] === '-activate' && got[2] !== want[2];
+      if (cost || /^ability: /.test(cause)) {
         // A silent alternative may change a hit before the first
         // entrance on which the guessed ability announced itself.
         const earlier = [];
