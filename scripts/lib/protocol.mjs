@@ -53,9 +53,10 @@ const RNG_MESSAGE = /^\|-message\|#rng /;
  * `forfeitPlayer`, and `/forfeit` in `server/chat-commands/core.ts`): since
  * upstream's late-2026 wording, `forfeited the series` in a best-of and `was made
  * to forfeit` for a forfeit the player did not type. The simulator only sees the
- * `>forcelose` that follows, and prints the `|win|`.
+ * `>forcelose` that follows, and prints the `|win|`. Bans and tournament
+ * disqualifications pass their reasons from room-game.ts and tournaments/index.ts.
  */
-const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|lost by being offline too long|forfeited by changing their name|lost by having an inappropriate name))\.$/;
+const FORFEIT_MESSAGE = /^\|-message\|(?:All players are inactive|.+ (?:forfeited|forfeited the series|was made to forfeit|lost due to inactivity|lost by being offline too long|forfeited by changing their name|lost by having an inappropriate name|lost by being banned|was disqualified from the tournament))\.$/;
 
 /**
  * Wording that differs between simulator versions for the same event. Upstream
