@@ -5974,6 +5974,19 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       } finally { model.destroy(); }
     };
     const combinedHeal = (read, d) => read.splits.some(group => group.shortfall && group.key === `${d.turn}|${d.index}`);
+    // Use the defence Showdown read on this hit. The item is a
+    // suggestion until the whole battle replays with it.
+    const defenceItems = ({ slot, stat }, sets = best.sets) => {
+      const key = 'onModify' + validator.dex.stats.shortNames[stat];
+      return validator.dex.items.all().filter(item => item[key] && canHold(validator, sets[slot.s][slot.i], item));
+    };
+    const refitDefence = async (defence, maxima) => {
+      const { slot } = defence;
+      for (const item of defenceItems(defence)) {
+        if (item.name === best.sets[slot.s][slot.i].item) continue;
+        if (done() || await refitHeld([slot], item.name, { maxima })) return true;
+      }
+    };
     // A single shared roll can demand more HP on the target than
     // earlier hits would allow with their attacker's guessed gear.
     // Keep the new maximum while refitting those hits. The other
@@ -5987,12 +6000,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // with an item on the defence Showdown read, then refit both.
       const defence = end.shared.hit.reads[1];
       if (end.shared.sign > 0 && change < 0 && target.items.length && defence?.slot === target) {
-        const key = 'onModify' + validator.dex.stats.shortNames[defence.stat], set = best.sets[target.s][target.i];
         const maxima = new Map([[target, 0], [user, training.cap]]);
-        for (const item of validator.dex.items.all()) {
-          if (!item[key] || item.name === set.item || !canHold(validator, set, item)) continue;
-          if (done() || await refitHeld([target], item.name, { maxima })) return true;
-        }
+        if (await refitDefence(defence, maxima)) return true;
       }
       if (!(end.shared.sign * change > 0)) return false;
       const previous = read.hits.filter(h => h.target === target && h.source && h.source !== user && h.turn < end.turn)
@@ -6212,7 +6221,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (line.kind === '-heal' && donorOf(line) && line.slot !== end.slot) holders.add(line.slot);
       }
       const guessed = [...holders].filter(slot => guessedHeal(slot, best.sets));
-      if (guessed.length && !done() && await refitHeld(guessed, '')) return true;
+      if (guessed.length && !done()) {
+        if (await refitHeld(guessed, '')) return true;
+        // A smaller maximum can fit the drain without the item but
+        // take too much damage on the recipient's own earlier hit.
+        for (const slot of guessed) {
+          const earlier = history.findLast(line => line.hit?.reads[1]?.slot === slot);
+          if (earlier && await refitDefence(earlier.hit.reads[1])) return true;
+        }
+      }
       // The first disagreement can be a later residual on either end
       // of the transfer, even when the giver is no longer active.
       if (!retriedRolls && !done() && (end.gains || end.meets || end.gift || moreDonors || end.step ||
@@ -7617,10 +7634,8 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         holder !== slot && holder?.items?.length && !holder.pinned &&
         lines.find(l => l.hit && l.hit.source !== last.source && l.hit.reads[1]?.slot === holder);
       if (earlier) {
-        const key = 'onModify' + validator.dex.stats.shortNames[earlier.hit.reads[1].stat];
         const bare = replace(start.sets, slot, { item: '' });
-        for (const item of validator.dex.items.all()) {
-          if (!item[key] || !canHold(validator, bare[holder.s][holder.i], item)) continue;
+        for (const item of defenceItems(earlier.hit.reads[1], bare)) {
           const patch = { item: item.name };
           const again = withEquipment(withEquipment(start, [slot], { item: '' }), [holder], patch);
           const other = await readHits(again, slots, turns, channel, difference(start));
