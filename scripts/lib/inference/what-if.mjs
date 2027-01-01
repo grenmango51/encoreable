@@ -413,13 +413,13 @@ export async function turnsAgain(trial, turns, first, last, channel) {
         if (taken === undefined) return { at: -1, odd, refused: others.length > 0 };
         if (others.length) said.push([given[n], `>${side} ${taken}`]);
       }
-      // The trial never came to say who comes in for one that leaves behind the line. The replay shows it.
+      // The trial never came to say who comes in for one that leaves behind the line, or whom one brings back. The replay shows it.
       while (!battle.ended && battle.turn <= last && battle.requestState === 'switch') {
-        const { at, line } = so(), coming = wanted.slice(at, at + 4).filter(line => line.startsWith('|switch|'));
+        const { at, line } = so(), coming = wanted.slice(at, at + 4).filter(line => /^\|switch\||^\|-heal\|p[12]: /.test(line));
         // What the one that leaves says on its way out (Regenerator) comes first.
         if (line !== undefined && !past || !coming.length) break;
         const made = battle.sides.filter(side => side.activeRequest?.forceSwitch).every(side => battle.choose(side.id, side.activeRequest.forceSwitch.map((must, k) => {
-          const shown = must && coming.find(line => line.startsWith(`|switch|${side.id}${'abcd'[k]}: `)), next = shown && whose(shown.split('|')[2]);
+          const shown = must && coming.find(line => line.startsWith(`|switch|${side.id}${'abcd'[k]}: `) || line.startsWith(`|-heal|${side.id}: `)), next = shown && whose(shown.split('|')[2]);
           return next ? `switch ${side.pokemon.findIndex(mon => party.get(mon) === next) + 1}` : 'pass';
         }).join(', ')));
         if (!made || so().at === at) break;
