@@ -1284,6 +1284,27 @@ function priorityRange(battle, sideId, slotIndex, moveid, plan) {
   return [lo, hi, now];
 }
 
+// In the absence of an order clue the bench is in permutation order.
+// Read just the requested digit. With twelve on a team, even one
+// choice of members would otherwise allocate almost 40 million rows.
+function benchOrders(known, chosen) {
+  const members = [...known, ...chosen];
+  const ways = [1];
+  for (let i = 1; i <= members.length; i++) ways.push(i * ways[i - 1]);
+  return {
+    length: ways[members.length],
+    at(index) {
+      const left = members.slice(), back = [];
+      while (left.length) {
+        const block = ways[left.length - 1];
+        back.push(...left.splice(Math.floor(index / block), 1));
+        index %= block;
+      }
+      return { back, chosen, ends: [] };
+    },
+  };
+}
+
 // Enumerate the bench once for the same preview. The selected
 // digit and its notes still belong to each separate play.
 function previewOrders(bench, leads, sideId, state, beatUps) {
@@ -1312,6 +1333,15 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
   const known = seen.slice(leads);
   const room = Math.max(0, state.sizes[sideId] - last.length - front.length);
   const pool = bench.map((_, i) => i).filter(i => !seen.includes(i) && !last.includes(i));
+  const need = Math.max(0, room - known.length);
+  const cures = state.rawLines?.some(line => line.startsWith(`|-curestatus|${sideId}: `));
+  const partyHits = state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up');
+  const disguised = state.sheets?.[sideId]?.members?.some(m => m.illusion) && state.unmaskedLines;
+  if (!last.length && !cures && !partyHits && !disguised && (!need || need >= pool.length)) {
+    const result = { options: benchOrders(known, need ? pool : []), front };
+    state.previews?.set(key, result);
+    return result;
+  }
   const options = [];
   const seenOrders = new Set();
   const addOrder = (back, chosen, ends) => {
@@ -1321,7 +1351,7 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     options.push({ back, chosen, ends });
   };
   const lastOrders = permutations(last.slice().reverse());
-  for (const chosen of combinations(pool, Math.max(0, room - known.length))) {
+  for (const chosen of combinations(pool, need)) {
     for (const back of permutations([...known, ...chosen])) {
       for (const ends of lastOrders) addOrder(back, chosen, ends);
     }
@@ -1330,12 +1360,12 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     }
   }
   // So does a cure of the whole team, which names them in the order they stand in.
-  if (options.length > 1 && state.rawLines?.some(line => line.startsWith(`|-curestatus|${sideId}: `))) {
+  if (options.length > 1 && cures) {
     const fits = opt => curedInOrder([...front, ...opt.back, ...opt.ends].map(at => bench[at]), state.unmaskedLines, sideId);
     options.sort((a, b) => Number(fits(b)) - Number(fits(a)));
   }
   // And the hits of a Beat Up, each as strong as the one it goes by.
-  const hits = options.length > 1 && state.rawLines?.some(line => line.startsWith(`|move|${sideId}`) && line.split('|')[3] === 'Beat Up') && beatUps();
+  const hits = options.length > 1 && partyHits && beatUps();
   if (hits) {
     const { strengths, scale, screen } = hits;
     const off = new Map(options.map(opt => {
@@ -1346,7 +1376,7 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
   }
   // Prefer a party that can show the later disguises. The hit
   // estimates still order the parties within each group.
-  if (state.sheets?.[sideId]?.members?.some(m => m.illusion) && state.unmaskedLines) {
+  if (disguised) {
     const fits = [];
     const rest = [];
     for (const opt of options) {
@@ -1424,7 +1454,7 @@ function choiceFor(side, plan, state, notes) {
       };
       return { strengths, scale, screen };
     });
-    const { back, chosen, ends } = options.length > 1 ? options[state.nextVariantDigit(options.length, true)] : options[0];
+    const { back, chosen, ends } = options.at(options.length > 1 ? state.nextVariantDigit(options.length, true) : 0);
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
     }
