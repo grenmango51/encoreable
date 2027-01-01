@@ -189,6 +189,34 @@ export async function run({ dist, headful }) {
     )[0],
     null,
   );
+  const noisy = interpret(
+    format,
+    [
+      message(1, 'Aegislash used King’s Shield!'),
+      {
+        ...message(3, 'The opposing Rillaboom used High Hoepowet!'),
+        confidence: 61,
+        alternatives: [{ text: 'The opposmg Rillaboom led High Horsepower!', confidence: 36 }],
+      },
+      message(7, 'The opposing Golisopodlsed Leech Life!'),
+    ],
+    'phone',
+  );
+  assert.match(noisy.timeline, /King's Shield/);
+  assert.match(noisy.timeline, /Rillaboom \| High Horsepower/);
+  assert.match(noisy.timeline, /Golisopod \| Leech Life/);
+  const twoHits = interpret(
+    format,
+    [
+      message(1, 'Gengar used Shadow Ball!'),
+      hud(2, 1, 1, 'Dragonite', '93%'),
+      hud(3, 1, 1, 'Dragonite', '76%'),
+      message(4, 'The opposing Dragonite is buffeted by the sandstorm!'),
+      hud(5, 1, 1, 'Dragonite', '70%'),
+    ],
+    'auto',
+  );
+  assert.equal(twoHits.endpoints[0].value, '76%');
   const landed = interpret(
     format,
     [

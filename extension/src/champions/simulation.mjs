@@ -52,7 +52,15 @@ function choose(side, actions, variant, mega, notes, guesses, offsets) {
     const switched = target && actions.opposing.find(a => a.move === 'switch' && toID(a.target) === toID(target));
     const previous = switched ? side.foe.active.findIndex(m => matches(m, switched.actor)) : -1;
     const aim = pos >= 0 ? pos + 1 : previous >= 0 ? previous + 1 : ally >= 0 ? -ally - 1 : 0;
-    const locs = [...new Set([aim, 0, 1 + (variant % 2), 2 - (variant % 2), -1, -2])];
+    // A replacement may enter after this choice but before its attack.
+    // Ask Showdown about each slot, including a target absent at choice time.
+    const options = [aim, 0, 1 + (variant % 2), 2 - (variant % 2), -1, -2];
+    if (action && !aim && side.foe.active.length > 1) {
+      const targetKey = key + '/target';
+      guesses.push({ key: targetKey, count: 3, start: offsets[targetKey] || 0 });
+      if (offsets[targetKey]) options.unshift(offsets[targetKey]);
+    }
+    const locs = [...new Set(options)];
     const evolve = action?.mega || (!action && mega.some(name => matches(mon, name)) && req.active[index].canMegaEvo);
     return moves.flatMap(m => locs.map(loc => 'move ' + m.id + (loc ? ' ' + loc : '') + (evolve ? ' mega' : '')));
   });
@@ -661,11 +669,11 @@ export function simulate(options) {
   }
   // The missing choices do not have to take the same menu position on
   // every turn. A legal selection can be interrupted before it is shown.
-  if (variants >= 24 && best.differences.length) {
+  if (variants >= 24 && (best.differences.length || best.alignment.includes(null))) {
     let left = Math.min(variants, 64);
     for (const { key, count, start } of best.guesses) {
       const base = best;
-      for (let i = 0; i < count && left && best.differences.length; i++) {
+      for (let i = 0; i < count && left && (best.differences.length || best.alignment.includes(null)); i++) {
         if (i === start) continue;
         left--;
         attempt(base.sides, base.variant, base.pins, { ...base.offsets, [key]: i });

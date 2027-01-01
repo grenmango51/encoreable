@@ -189,7 +189,7 @@ export function interpret(format, events, layout, teams = ['', '']) {
       const used = /^(.+?) used (.+)$/i.exec(text);
       if (used) {
         const { species } = subject(used[1]);
-        const words = used[2].split(/[^a-zA-Z0-9é -]| [A-Z]{1,2} [A-Z] /)[0].trim();
+        const words = used[2].split(/[^a-zA-Z0-9é'’ -]| [A-Z]{1,2} [A-Z] /)[0].trim();
         let move = find('moves', words);
         if (!move && species && words.length >= 5) {
           // The verb and actor may survive in one threshold and the name
@@ -863,6 +863,22 @@ export function prepare(format, teams, order, timeline, hints, date, hp = []) {
           if (choices.length) Object.assign(s, { evs: choices[0].evs, nature: choices[0].nature || s.nature });
         }
         if (!seeds[i].evs) {
+          // When usage supplies no examples, avoid always filling Attack
+          // and Defense on a special attacker just because they sort first.
+          // Propose both training priorities and let the simulator grade them.
+          if (!alternatives[side][i]?.length) {
+            const guesses = [];
+            for (const focus of ['spa', 'atk']) {
+              for (const plus of [focus, 'spe']) {
+                const minus = focus === 'atk' ? 'spa' : 'atk';
+                const nature =
+                  seeds[i].nature || dex.natures.all().find(n => n.plus === plus && n.minus === minus)?.name;
+                const evs = withHP({ [focus]: training.cap, spe: training.cap }, preferred ?? s.evs.hp ?? 0, training);
+                guesses.push({ evs, nature });
+              }
+            }
+            alternatives[side][i] = guesses;
+          }
           // Usage can have no fast (or no slow) sample for a rare species.
           // Let Showdown test both ends with the HP investment preserved.
           speedTrials[side][i] = [training.cap, 0].map(spe => {
