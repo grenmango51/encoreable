@@ -508,19 +508,26 @@ function recoverChargeTargets(plans) {
  * redirection. A lock can carry that choice over several turns.
  */
 function recoverRepeatedTargets(plans, segments) {
-  const last = new Map();
+  const last = new Map(), vacant = new Set();
   for (const [t, lines] of segments.entries()) {
     const instructed = new Set();
     for (const line of lines) {
       const [, kind, who, what, target] = line.split('|');
       if (kind === '-singleturn' && what === 'move: Instruct') instructed.add(who);
       if (['switch', 'drag', 'cant'].includes(kind)) instructed.delete(who);
-      if (['switch', 'drag'].includes(kind)) last.delete(who);
+      if (kind === 'faint') vacant.add(who?.slice(0, 3));
+      if (['switch', 'drag'].includes(kind)) {
+        vacant.delete(who?.slice(0, 3));
+        last.delete(who);
+      }
       if (kind !== 'move') continue;
       const action = Object.values(plans[t].actions).flat().find(x => x?.user === who && x.moveid === toID(what) && x.target === target);
       const before = last.get(who);
       if (!instructed.delete(who) && tagsOf(line).from !== 'lockedmove') last.set(who, action);
-      else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') && target.slice(0, 3) !== before.target?.slice(0, 3)) {
+      // A repeat can land elsewhere simply because the first hit
+      // knocked its target out. Keep the original target in that case.
+      else if (before?.needsTarget && before.moveid === toID(what) && target?.includes(': ') &&
+          !vacant.has(before.target?.slice(0, 3)) && target.slice(0, 3) !== before.target?.slice(0, 3)) {
         Object.assign(before, { aimed: target, landsOn: t });
       }
     }
