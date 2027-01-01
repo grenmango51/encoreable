@@ -5711,9 +5711,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const stopped = base === best && want[1] === '-activate' && want[3]?.startsWith('move: ') &&
         validator.dex.moves.get(want[3].slice(6)).condition?.onTryHit;
       const reaction = held || stopped || reacts(source) || triggered && validator.dex.abilities.get(triggered).onDamagingHit;
-      if (!reaction && !flinch && (base === best || !possibleSecondary(got, d))) return false;
+      // A modifier can suppress a stat change on the attacker
+      // itself as well as on the target. Refit the hit with it.
+      const lastMove = base === best && !tags.from && ['-boost', '-unboost'].includes(got[1]) &&
+        turns[d.turn].slice(0, d.index).findLast(opensMoveAct)?.split('|');
+      const stat = lastMove?.[1] === 'move' && validator.dex.moves.get(lastMove[3]).secondaries?.some(s =>
+        (lastMove[2] === got[2] ? s.self : s)?.boosts?.[got[3]]);
+      if (!reaction && !flinch && !stat && (base === best || !possibleSecondary(got, d))) return false;
       const others = [], target = held ? shown.of : stopped ? want[2] : reaction && tags.of || got[2];
-      const hits = hitsBeforeEffect(target, d);
+      const hits = stat ? [lastMove] : hitsBeforeEffect(target, d);
       const last = stopped && turns[d.turn][d.index - 1]?.split('|');
       if (last?.[1] === 'move' && last[4] === target) hits.push(last);
       for (const move of hits) {
