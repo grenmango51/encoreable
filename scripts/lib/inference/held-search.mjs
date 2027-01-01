@@ -208,9 +208,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const starts = other => /^\|-(?:weather|fieldstart|sidestart|start|status)\|/.test(other) && !other.includes('[upkeep]') &&
       (names.length ? names.some(name => other.includes(name)) : line.startsWith('|-weather|') && other.startsWith('|-weather|') && !other.includes('|none'));
     // Both sides can have the same, and what one Pokemon began can end on another (Future Sight).
-    const whose = line => line.split('|')[2].replace(/^(p[12])[a-d]/, '$1'), own = last(other => starts(other) && /^p[12]: /.test(whose(line)) && whose(other) === whose(line));
+    const whose = line => line.split('|')[2].replace(/^(p[12])[a-d]/, '$1'), own = starts => last(other => starts(other) && /^p[12]: /.test(whose(line)) && whose(other) === whose(line));
     // Some print one line as they begin and on every turn after it (a trap), and no other.
-    return [own, last(starts), last(other => /^\|-activate\|/.test(other) && names.some(name => other.includes(name)))].find(turn => turn >= 0) ?? -1;
+    const activated = other => /^\|-activate\|/.test(other) && names.some(name => other.includes(name));
+    return [starts, activated].flatMap(begins => [own(begins), last(begins)]).find(turn => turn >= 0) ?? -1;
   };
   // The turn on which the one this line is about came in, if that is not long ago.
   const enteredAt = d => {
