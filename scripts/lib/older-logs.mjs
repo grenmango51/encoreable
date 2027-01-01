@@ -1167,7 +1167,8 @@ function returned(lines) {
       const shown = `|-activate|${who}|ability: Zero to Hero`;
       // The first return starts the ability after entry damage.
       while (lines[i + 1]?.startsWith(`|-damage|${who}|`) && !lines[i + 1].includes('|0 fnt')) out.push(lines[++i]);
-      if (!lines.includes(shown) && /^(?:\|$|\|(?:move|cant|turn|upkeep|win|tie)\|?)/.test(lines[i + 1])) out.push(shown);
+      const next = lines[i + 1];
+      if (!lines.includes(shown) && OVER.test(next) && !ENTERED.test(next)) out.push(shown);
     }
   }
   return out;
