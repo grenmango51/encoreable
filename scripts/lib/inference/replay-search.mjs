@@ -6779,6 +6779,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // but the move it had used before. Without that item its hits can need another one.
     const tryUnlocked = async (base = best) => {
       const diff = difference(base), got = String(diff.actual).split('|');
+      // A lock on a prior choice can let the target switch
+      // before the attacker has a chance to intercept it.
+      if (got[1] === 'switch' && diff.expected?.startsWith('|-activate|')) {
+        const name = diff.expected.split('|')[3]?.replace(/^move: /, '');
+        const hit = turns[diff.turn].slice(diff.index + 1).find(l => l.startsWith('|move|'))?.split('|');
+        const by = hit && hit[3] === name && validator.dex.moves.get(name).beforeTurnCallback && shownBy(hit[2]);
+        return by && !by.pinned && by.items.length && validator.dex.items.get(base.sets[by.s][by.i].item).isChoice &&
+          tryChange(by, { item: '' }, base);
+      }
       // A choice can announce itself on the departing target before
       // its user is stopped. Try releasing the opposing user's lock.
       const triggered = got[1] === '-activate' && diff.expected?.startsWith('|switch|');
