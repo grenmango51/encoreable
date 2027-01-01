@@ -5020,6 +5020,23 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // Guesses on the bench can supply a move when the replay found none.
     // Ask the callback about one move at a time, then replay the whole team.
     const tryBench = async () => {
+      // A tied verdict can compare the starting sets of both
+      // teams, even those never sent out. Try an item and move
+      // shown together by the opponent on an unseen teammate.
+      if (want[1] === '-message' && got[1] === '-message' && turns[diff.turn].includes('|tie')) {
+        for (const slot of slots) {
+          const set = best.sets[slot.s][slot.i];
+          if (slot.pinned || !slot.items.length || set.boxes?.entered !== false || set.boxes.shownMoves?.length) continue;
+          for (const foe of best.sets[1 - slot.s]) {
+            if (!foe.item || foe.boxes?.item === 'assumed') continue;
+            for (const move of foe.boxes?.shownMoves || foe.moves) {
+              const patch = { moves: [move], item: foe.item };
+              if (done() || legalSet(validator, { ...set, ...patch }) && await tryChange(slot, patch)) return true;
+            }
+          }
+        }
+        return false;
+      }
       const caller = want[1] === 'move' && tagsOf(diff.expected).from?.replace(/^move: /, '');
       if (!caller && !failedOnlyIn(want, got)) return false;
       const { dex } = validator, { onHit } = dex.moves.get(caller || want[3]);
