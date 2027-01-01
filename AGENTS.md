@@ -46,8 +46,9 @@ Random battles and Gen 9 VGC are out of scope.
 
 ## Every session
 
-- `git pull` first. Work on `main` or a short branch merged into it, and push what you finish:
-  the owner works from several devices.
+- `git pull` first. Use `main` as the trunk. Push finished work to it or use a short branch
+  based on `origin/main`. On the home server, `encore submit` queues a team branch for
+  checks and a direct fast-forward of the tested batch to `main`.
 - Node 22.18+ (`C:\Program Files\nodejs` on the Windows laptop), then `npm install` once.
   After a pin change use `npm ci`. Move the old `runtime/` aside, reprovision with
   `node scripts/provision-local-server.mjs`, and copy its logs back.
@@ -276,6 +277,8 @@ first recipient and a new investment for the second.
 A different knockout can change the lines that follow that hit.
 For a recovery by a move, private trials can run the same callback
 used for evidence on the recipient after its earlier hit.
+The shared `solveHistory` search fits connected HP changes together.
+Its proposals still need a replay from the beginning.
 For repeated recoveries, try the same spread with the earlier damage
 rolls that led to that HP. When two recipients share an attacker,
 try its investment with earlier rolls for both. Recalculate entry
