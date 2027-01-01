@@ -232,6 +232,11 @@ export function verifiedReplay(observed, replayed, details = false, full = repla
   } }) };
 }
 
+function leftSlot(lines, index, slot) {
+  return lines.slice(index + 1).some(l => l.startsWith('|swap|') ||
+    /^\|(?:switch|drag|replace|faint)\|/.test(l) && l.split('|')[2].startsWith(slot));
+}
+
 /**
  * What the players did in one turn, as far as a replay can show it.
  *
@@ -4218,10 +4223,14 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     // reproduced, whatever the simulator is still waiting for.
     const divergence = lines => {
       const found = firstDivergence(wantHard, lines);
-      if (!found && plans[k].dragged) for (const { slot, actor, line } of plans[k].dragged) {
+      // Even if a later line differs, the matching entrance may have
+      // drawn the wrong teammate. Resolve that draw before fitting HP.
+      if (plans[k].dragged) for (const { slot, actor, line } of plans[k].dragged) {
+        const index = wantHard.indexOf(line);
+        if (index < 0 || found && (found.index <= index || leftSlot(lines, index, slot))) continue;
         const chosen = battle.getSide(identSide(slot)).active[identSlot(slot)];
         if (chosen && chosen.name !== identName(actor)) {
-          return { index: wantHard.indexOf(line), expected: actor, actual: slot + ': ' + chosen.name };
+          return { index, expected: actor, actual: slot + ': ' + chosen.name };
         }
       }
       const announced = abilityTurns.get(segments[k]);
@@ -5983,8 +5992,7 @@ function readTurns({ formatid, packedTeams, channel, guessed, forced, observed, 
       if (!line.startsWith('|drag|')) continue;
       const slot = line.split('|')[2].slice(0, 3);
       if (revealed[k][i] === line && !(planned && unmasked.disguises[identSide(slot)]?.length)) continue;
-      if (turn.slice(i + 1).some(l => l.startsWith('|swap|') ||
-          /^\|(?:switch|drag|replace|faint)\|/.test(l) && l.split('|')[2].startsWith(slot))) continue;
+      if (leftSlot(turn, i, slot)) continue;
       (fullPlans[k].dragged ||= []).push({ slot, actor: revealed[k][i].split('|')[2], line });
     }
   }

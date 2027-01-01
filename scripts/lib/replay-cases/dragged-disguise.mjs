@@ -7,8 +7,8 @@ const { Teams } = createRequire(import.meta.url)('pokemon-showdown');
 export default async ({ played, searchReplay }) => {
   // Both possible draws print Decidueye. The next turn reveals
   // who was dragged in, after the search has left the draw behind.
-  const drag = follow => played('gen9ou', [
-    [{ species: 'Hippowdon', ability: 'Sand Force', moves: ['Roar', follow] }],
+  const drag = (follow, ability = 'Sand Force') => played('gen9ou', [
+    [{ species: 'Hippowdon', ability, moves: ['Roar', follow] }],
     [{ species: 'Hawlucha', ability: 'Unburden', moves: ['Swords Dance'] },
       { species: 'Zoroark-Hisui', ability: 'Illusion', moves: ['Nasty Plot'] },
       { species: 'Decidueye', ability: 'Long Reach', moves: ['Leaf Blade'] }],
@@ -19,6 +19,15 @@ export default async ({ played, searchReplay }) => {
   const packedTeams = game.sets.map(t => Teams.pack(t));
   const { report } = await reconstruct({ ...game, packedTeams, maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0 });
   assert(report.complete, JSON.stringify(report.diffs[0]));
+
+  // The actual teammate matches further into the turn, but its
+  // heal hides the earlier item on the revealed Illusion user.
+  const sand = drag('Crunch', 'Sand Stream');
+  sand.sets[1][1].item = 'Air Balloon';
+  sand.sets[1][2].item = 'Leftovers';
+  const guessed = await reconstruct({ ...sand, packedTeams: sand.sets.map(t => Teams.pack(t)),
+    maxVariants: 1, maxBacktracks: 0, maxDieBacktracks: 0, fixedReadings: true, stopAtMismatch: true });
+  assert.equal(guessed.report.diffs[0].actual, '|-item|p2a: Decidueye|Air Balloon');
 
   // Even with no public replacement, this trial assigned the next
   // move to the disguised Pokémon. Its draw must agree with the plan.
