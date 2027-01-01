@@ -423,8 +423,8 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   const now = (side, i) => steps[0].state.sides.flatMap(side => side.pokemon)[steps[0].places.indexOf(`${side}:${i}`)];
   /** Of these abilities one under which its item does something, where under its own Showdown passes it over (Klutz). */
   const freeing = (side, i, abilities) => {
-    const step = steps.findLast(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)].isActive);
-    if (!step || abilities.length < 2) return;
+    const step = abilities.length > 1 && steps.findLast(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.isActive);
+    if (!step) return;
     const battle = reopen(step), mon = battle.sides.flatMap(side => side.pokemon)[step.places.indexOf(`${side}:${i}`)];
     const passes = ability => { if (ability) swapped(battle, mon, 'ability', ability); return mon.ignoringItem(); };
     try { return passes() ? abilities.find(ability => !passes(ability)) : undefined; } finally { battle.destroy(); }
