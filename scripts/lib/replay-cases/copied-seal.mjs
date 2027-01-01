@@ -12,3 +12,11 @@ export const battles = [{
   guess: ([, [landorus]]) => { Object.assign(landorus, { moves: ['Stealth Rock', 'Protect', 'Earth Power', 'U-turn'] }).boxes.standIns = ['Earth Power', 'U-turn']; },
   most: 20,
 }];
+
+// A move can be accepted at the start of the turn, then stopped
+// by the moves the opponent copied before it ran.
+battles.push({
+  ...battles[0],
+  choices: [battles[0].choices[0], ['move 2 1, move 2', 'move 1, move 2 1'], ['', 'pass, switch 3']],
+  maxTrials: 5,
+});

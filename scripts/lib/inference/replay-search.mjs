@@ -3003,17 +3003,20 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     return base.built.pins?.variants?.[d.turn] ||
       ordered && (silent || lines.some(l => still.includes(l.split('|')[2])));
   };
-  // Whose moves one has as a turn begins: those of the Pokemon it transformed into, or its own.
-  const copiedBy = (slot, turn) => {
+  // A move refused at selection sees the moves held at the start
+  // of the turn. One stopped in play can see a later transformation.
+  const copiedBy = (slot, turn, index) => {
+    const before = turns.slice(0, turn).flat();
+    if (index > 0) before.push(...turns[turn].slice(0, index));
     const is = (who, x) => identSide(who) === x.side && identName(who) === x.name;
-    const [, kind, , into] = (turns.slice(0, turn).flat().findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2], slot)) || '').split('|');
+    const [, kind, , into] = (before.findLast(line => /^\|(?:switch|drag|-transform)\|/.test(line) && is(line.split('|')[2], slot)) || '').split('|');
     return kind === '-transform' && slots.find(x => is(into, x)) || slot;
   };
   // The guessed moves that can get a choice refused: those beside the move it showed (Last
   // Resort), unless its item holds it to another one, and that same move guessed for a foe
   // that knows Imprison, or for the one that foe turned into.
   const refusedFor = trial => {
-    const { turn, actual, refused = [] } = difference(trial), [, kind, who, effect, stopped] = String(actual).split('|');
+    const { turn, index, actual, refused = [] } = difference(trial), [, kind, who, effect, stopped] = String(actual).split('|');
     // One left with nothing but Struggle was refused it as well, and so was one whose choice
     // came to nothing in battle.
     const struggled = (kind === '-activate' && effect === 'move: Struggle' || kind === 'cant' && effect.startsWith('move: ') && stopped) && slots.find(x => x.side === identSide(who) && x.name === identName(who));
@@ -3031,7 +3034,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const edits = [];
       for (const x of slots) {
         if (x.side === slot.side || !trial.sets[x.s][x.i].moves.some(m => validator.dex.moves.get(m).condition?.onFoeDisableMove)) continue;
-        const owner = copiedBy(x, turn);
+        const owner = copiedBy(x, turn, kind === 'cant' ? index : 0);
         if (!owner || owner === slot || owner.pinned) continue;
         const set = trial.sets[owner.s][owner.i], guessed = set.boxes?.standIns || [];
         const moves = set.moves.filter(m => !guessed.includes(m) || !shown.includes(m));
