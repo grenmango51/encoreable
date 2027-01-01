@@ -1893,9 +1893,13 @@ function thrown(lines) {
     if (eats && prior?.startsWith(`|-enditem|${eater}|`) &&
         prior.endsWith('|[eat]') && lines[i + 1] === prior.replace('|[eat]', '|[weaken]')) {
       let j = i - 2;
-      while (/^\|-(?:supereffective|resisted|crit)\|/.test(lines[j])) j--;
-      const [, kind, source, , target] = lines[j]?.split('|') || [];
-      if (kind === 'move' && source !== eater && target === eater) return `${line}|[of] ${source}`;
+      while (/^\|-(?:supereffective|resisted|crit|immune|miss)\|/.test(lines[j])) j--;
+      // A spread move names just one of the slots it hit.
+      const [, kind, source, , target, ...tags] = lines[j]?.split('|') || [];
+      const spread = tags.find(tag => tag.startsWith('[spread] '))?.slice(9).split(',');
+      if (kind === 'move' && source !== eater && (target === eater || spread?.includes(eater.slice(0, 3)))) {
+        return `${line}|[of] ${source}`;
+      }
     }
     const berry = item || eats && prior?.split('|')[2] === eater &&
       /\|\[from\] item: ([^|]* Berry)(?:\||$)/.exec(prior)?.[1];
