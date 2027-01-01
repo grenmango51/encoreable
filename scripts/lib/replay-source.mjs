@@ -2221,7 +2221,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       // other is told it got nothing. Keep what each gave at the exchange.
       trick = { [sKey]: mine, [oKey]: theirs };
     }
-    if (kind === '-mega') nameItem(holding(sKey), p[4]);
+    // This field names the forme's required item. A blank field
+    // leaves the starting item open.
+    if (kind === '-mega' && p[4]) nameItem(holding(sKey), p[4]);
     // A Berry says when it is eaten. One that waits for a later move (Micle Berry) ends
     // once more under its name, also where somebody else's was thrown at this one.
     const waited = kind === '-enditem' && p.length === 4 && dex.items.get(p[3]);
