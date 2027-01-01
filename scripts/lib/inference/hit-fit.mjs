@@ -1000,6 +1000,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return max => {
           if (!cache.has(max)) {
             const before = wholes(x.last, max), after = x.shown[1] ? wholes(x, max) : [0, 0];
+            // The heal follows the recipient's actual HP. Use its last
+            // replayed position inside the printed interval as a guide.
+            if (!i && before) {
+              const hp = Math.max(before[0], Math.min(before[1], Math.round(x.last.now * max / x.last.max)));
+              before[0] = before[1] = hp;
+            }
             cache.set(max, before && after && between(before, after));
           }
           return cache.get(max);
