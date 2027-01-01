@@ -11,5 +11,5 @@ export default async ({ played, searchReplay, bench, spare }) => {
   assert(game.observed.includes('|faint|p1a: Rillaboom'));
   const { built } = await searchReplay({ ...game, known: [true, false], maxTrials: 1 });
   assert(built.report.complete);
-  assert.equal(built.report.variantsUsed, 0);
+  assert(!Object.values(built.pins.variants || {}).some(Boolean));
 };

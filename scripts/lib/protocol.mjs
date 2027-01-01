@@ -641,12 +641,3 @@ export function firstDivergence(a, b) {
   }
   return null;
 }
-
-/** Every position where two line arrays disagree. */
-export function allDivergences(a, b) {
-  const rows = [];
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if (a[i] !== b[i]) rows.push({ index: i, before: a[i], after: b[i] });
-  }
-  return rows;
-}

@@ -14,7 +14,7 @@ import { decode, readAudit, unitRows } from './replay-batches.mjs';
 import { collectHistory, collectPanel, corpusRows, gzipRows, hash, historyBlocks, historyStatus, readRows, replayIndex, splitPanel } from './replay-corpus.mjs';
 import { createRequire } from 'node:module';
 import examples from '../fixtures/replay-examples.js';
-import { inferSpreads, inferenceRecord, searchReadings } from './inference/infer.mjs';
+import { inferSpreads, inferenceRecord, searchReadings, rebuildTeams } from './inference/infer.mjs';
 import { evidencePass } from './inference/evidence.mjs';
 import { containsSpread, freshKnowledge, fullEvs, intersectKnowledge } from './inference/knowledge.mjs';
 import { REPLAY_FORMATS, expandedFormat, replayFormat, replayFormatId } from './formats.mjs';
@@ -23,7 +23,7 @@ import { PLANT_DATE, plantOf, plantRecipe } from './replay-plants.mjs';
 import { playFuzz } from './fuzz.mjs';
 import { clearCensus, takeCensus } from './inference/census.mjs';
 import { heldSpread, searchReplay, typedSpread } from './inference/replay-search.mjs';
-import { acceptsEVs, evKnowledge, evProposals, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
+import { acceptsEVs, evKnowledge, evReach, evSeeds, evSummary, evValues, moveEV } from './inference/evs.mjs';
 import { closedPlayerView, closedUsageFor, formatAbilities, formatGuesses, requiredItems } from './inference/usage.mjs';
 import { alignedTeam, channelOf, chosenMovesMissing, crossCheckLog, formatFromTier, formatWhenPlayed, loadSource, maxHpFromLog, replaySource, setsFromLog, settledEntrances, teamEvidence, teamsForSides, unreplayableChoices } from './replay-source.mjs';
 import { inTodaysLines } from './older-logs.mjs';
@@ -1670,7 +1670,7 @@ if (mine()) {
     const observed = extractChannelMessages(game.log.join('\n'), [0])[0];
     game.destroy();
     assert(observed.includes('|-activate|p2a: Snorlax|confusion') && observed.some(line => line.endsWith('[from] confusion')) === itself);
-    const built = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1 });
+    const built = await rebuildTeams({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed: 1 });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
   }
   console.log('PASS: whether a confused Pokémon acts is read the way its generation rolls it.');
@@ -1812,7 +1812,7 @@ if (mine()) {
   game.destroy();
   assert.equal(observed.filter(line => /^\|-damage\|.*\[partiallytrapped\]/.test(line)).length, 5);
   for (let sampleSeed = 1; sampleSeed <= 4; sampleSeed++) {
-    const { report } = await reconstruct({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed,
+    const { report } = await rebuildTeams({ formatid, observed, channel: 0, packedTeams: teams, playerNames: ['A', 'B'], sampleSeed,
       maxProbes: 96, maxVariants: 8 });
     assert(report.complete, JSON.stringify(report.diffs));
   }
@@ -2185,48 +2185,6 @@ const duoReplay = await reconstruct({
 });
 assert(duoReplay.report.complete, JSON.stringify(duoReplay.report.diffs));
 assert.equal(duoReplay.inputLog.filter(l => /, move protect terastallize$/.test(l)).length, 2);
-
-// Two spread attacks followed by an item recovery. The proposed HP
-// edit needs an earlier roll to keep both printed damage lines.
-if (mine()) {
-  const teams = [
-    [
-      { species: 'Magnezone', ability: 'Magnet Pull', item: 'Air Balloon', nature: 'Timid',
-        evs: { hp: 7, atk: 59, def: 102, spa: 53, spd: 71, spe: 17 }, moves: ['Electroweb'] },
-      { species: 'Gouging Fire', ability: 'Protosynthesis', item: 'Life Orb', nature: 'Bold',
-        evs: { hp: 96, atk: 48, def: 73, spa: 49, spd: 30, spe: 96 }, moves: ['Breaking Swipe'] },
-    ], [
-      { species: 'Araquanid', ability: 'Water Absorb', item: 'Sitrus Berry', nature: 'Hasty', gender: 'F',
-        evs: { hp: 25, atk: 4, def: 61, spa: 4, spd: 14, spe: 48 }, moves: ['Sticky Web'] },
-      { species: 'Blissey', ability: 'Natural Cure', nature: 'Bold',
-        evs: { hp: 252, def: 252, spe: 4 }, moves: ['Calm Mind'] },
-    ],
-  ].map((team, i) => checkedTeam(svDoubles, team, sides[i]));
-  const battle = new Battle({ formatid: svDoubles, seed: '1,2,3,4',
-    p1: { name: 'A', team: Teams.pack(teams[0]) }, p2: { name: 'B', team: Teams.pack(teams[1]) } });
-  battle.makeChoices('team 12', 'team 12');
-  battle.makeChoices('move 1, move 1', 'move 1, move 1');
-  const built = { inputLog: battle.inputLog.slice(), rawLog: battle.log.slice() };
-  battle.destroy();
-  const observed = extractChannelMessages(built.rawLog.join('\n'), [1])[1];
-  const actual = '|-heal|p2a: Araquanid|61/100|[from] item: Sitrus Berry';
-  const expected = actual.replace('61/100', '60/100');
-  assert(observed.includes(actual));
-  assert.equal(observed.filter(l => l.startsWith('|-damage|p2a: Araquanid|')).length, 2);
-  const edits = await evProposals({ sets: teams, built }, {}, { s: 1, i: 0, side: 'p2' },
-    { turn: 1, actual, expected }, observed, 1, trainingFor(svDoubles));
-  const edit = edits.find(e => e.rolls?.length);
-  assert(edit);
-  const [victim, ally] = teams[1];
-  const set = { ...victim, nature: edit.nature, evs: { ...victim.evs, hp: edit.hp, [edit.stat]: edit.v } };
-  const input = built.inputLog.slice();
-  const team = Teams.pack(checkedTeam(svDoubles, [set, ally], 'p2'));
-  input[input.findIndex(l => l.startsWith('>player p2 '))] = '>player p2 ' + JSON.stringify({ name: 'B', team });
-  input.splice(1, 0, atLine(Object.fromEntries(edit.rolls)));
-  const fresh = await playInput(input);
-  assert(!fresh.errors.length && verifiedReplay(observed.map(l => l === actual ? expected : l), fresh.channels[1]).match);
-  console.log('PASS: a new recovery keeps both spread hits under the proposed investments and rolls.');
-}
 
 // A forced move has no target in this request. Showdown accepts
 // the slot, but reading the serialized move name can require a target.
@@ -2726,7 +2684,7 @@ assert.deepEqual(attacker.moves, []);
 assert(attacker.boxes.zOptions.some(o => o.move === 'Dragon Claw'));
 assert.equal(dancer.item, 'Normalium Z');
 assert.deepEqual(dancer.moves, ['Swords Dance']);
-const zBuilt = await reconstruct({
+const zBuilt = await rebuildTeams({
   formatid: nd, playerNames: ['A', 'B'], packedTeams: zTeams, observed: zLog, channel: 0,
 });
 assert(zBuilt.report.complete, JSON.stringify(zBuilt.report.diffs));
@@ -3065,7 +3023,7 @@ if (mine()) {
     for (let t = 0; t < 14; t++) battle.makeChoices(...[0, 1].map(s => `move ${[1, 2, 1, t % 4 === s ? 3 : 4][(t * 7 + s * 3 + n) % 4]}`));
     const observed = extractChannelMessages(battle.log.join('\n'), [0])[0];
     battle.destroy();
-    const built = await reconstruct({ formatid: 'gen9ou', observed, channel: 0, packedTeams, playerNames: ['A', 'B'] });
+    const built = await rebuildTeams({ formatid: 'gen9ou', observed, channel: 0, packedTeams, playerNames: ['A', 'B'] });
     assert(built.report.complete, JSON.stringify(built.report.diffs));
     const fresh = await playInput(built.inputLog);
     assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[0]).match, `seed ${n}`);
@@ -3459,49 +3417,6 @@ if (mine()) {
   console.log('PASS: a transfer between opponents can refit an earlier hit and replay both HP displays.');
 }
 
-// Fit three hits on the same recipient across entry
-// damage and a delayed recovery from a teammate.
-if (mine()) {
-  const play = (hp, def) => {
-    const sets = [
-      [{ species: 'Snorlax', ability: 'Thick Fat', nature: 'Serious', evs: { hp, def }, moves: ['Amnesia'] },
-        { species: 'Vaporeon', ability: 'Water Absorb', nature: 'Bold', evs: { hp: 204, def: 252 }, moves: ['Wish'] }],
-      [{ species: 'Skarmory', ability: 'Keen Eye', nature: 'Adamant', evs: { hp: 252, atk: 252, spe: 4 },
-        moves: ['Drill Peck', 'Spikes'] }],
-    ].map((team, i) => Teams.unpack(Teams.pack(checkedTeam(adv, team, sides[i]))));
-    const game = new Battle({ formatid: adv, seed: '1,2,3,4',
-      p1: { name: 'A', team: Teams.pack(sets[0]) }, p2: { name: 'B', team: Teams.pack(sets[1]) } });
-    for (const [left, right] of [['move 1', 'move 1'], ['move 1', 'move 2'], ['move 1', 'move 1'],
-      ['switch 2', 'move 2'], ['move 1', 'move 2'], ['switch 2', 'move 1']]) game.makeChoices(left, right);
-    const built = { inputLog: game.inputLog.slice(), rawLog: game.log.slice() };
-    game.destroy();
-    const observed = extractChannelMessages(built.rawLog.join('\n'), [0])[0];
-    const heal = observed.find(l => l.startsWith('|-heal|p1a: Snorlax|'));
-    return { sets, built, observed, heal };
-  };
-  const trial = play(192, 252), real = play(80, 212);
-  assert(real.observed.some(l => l.startsWith('|-damage|p1a: Snorlax|') && l.endsWith('[from] Spikes')));
-  assert(trial.heal && real.heal?.endsWith('[wisher] Vaporeon') && trial.heal !== real.heal);
-  // Only the percentages in the previous trial are supplied. The
-  // new commands must reproduce the whole observed public history.
-  const previousLog = real.built.rawLog.map(l => l === real.heal ? trial.heal : l);
-  const [edit] = await evProposals(trial, {}, { s: 0, i: 0, side: 'p1' },
-    { turn: 6, actual: trial.heal, expected: real.heal }, trial.observed, 0, trainingFor(adv), { previousLog });
-  assert(edit);
-  assert.equal(edit.stat, 'def');
-  assert.equal(edit.rolls.length, 3);
-  const [recipient, ally] = trial.sets[0];
-  assert.notEqual(edit.hp, recipient.evs.hp);
-  const changed = { ...recipient, nature: edit.nature, evs: { ...recipient.evs, hp: edit.hp, def: edit.v } };
-  const input = trial.built.inputLog.slice();
-  const team = Teams.pack(checkedTeam(adv, [changed, ally], 'p1'));
-  input[input.findIndex(l => l.startsWith('>player p1 '))] = '>player p1 ' + JSON.stringify({ name: 'A', team });
-  input.splice(1, 0, atLine(Object.fromEntries(edit.rolls)));
-  const fresh = await playInput(input);
-  assert(!fresh.errors.length && verifiedReplay(real.observed, fresh.channels[0]).match);
-  console.log('PASS: an investment and its earlier rolls reproduce entry damage and a delayed recovery.');
-}
-
 // A change of ability affects hits from two attackers. The first
 // case needs earlier rolls, the second has recoil after a burn,
 // and the third needs a different item on the earlier attacker.
@@ -3711,8 +3626,7 @@ if (mine()) {
   assert(!fresh.errors.length && verifiedReplay(observed, fresh.channels[2]).match);
   console.log('PASS: an IV change preserves the other IVs supplied by the validator.');
 }
-// A private proposal may use the simulator's HP immediately after
-// a shared change. That HP stays out of the evidence.
+// The HP a shared change left is not known, whatever the rebuild stands on.
 if (mine()) {
   const play = (def, hp = 248) => {
     const sets = [
@@ -3729,36 +3643,22 @@ if (mine()) {
     const hit = observed.find(line => line.startsWith('|-damage|p1a: Weezing|'));
     return { sets, built, observed, hit };
   };
-  const trial = play(252), real = play(48);
-  assert(trial.observed.some(l => l.startsWith('|-sethp|p1a: Weezing|')));
-  assert(trial.hit && real.hit && trial.hit !== real.hit);
-  const [edit] = await evProposals(trial, {}, { s: 0, i: 0, side: 'p1' },
-    { turn: 1, actual: trial.hit, expected: real.hit }, trial.observed, 0, trainingFor(adv));
-  const [recipient] = trial.sets[0];
-  assert.equal(edit.hp, recipient.evs.hp);
-  assert.equal(edit.stat, 'def');
-  const changed = { ...recipient, nature: edit.nature, evs: { ...recipient.evs, def: edit.v } };
-  const input = trial.built.inputLog.slice();
-  const team = Teams.pack(checkedTeam(adv, [changed], 'p1'));
-  input[input.findIndex(l => l.startsWith('>player p1 '))] = '>player p1 ' + JSON.stringify({ name: 'A', team });
-  input.splice(1, 0, atLine(Object.fromEntries(edit.rolls)));
-  const fresh = await playInput(input);
-  assert(!fresh.errors.length && verifiedReplay(real.observed, fresh.channels[0]).match);
+  const real = play(48);
+  assert(real.hit && real.observed.some(l => l.startsWith('|-sethp|p1a: Weezing|')));
   const [planted] = real.sets[0];
   const inf = await inferSpreads({ formatid: adv, observed: real.observed, channel: 0,
     sets: [[{ ...planted, nature: '', evs: fullEvs({}) }], real.sets[1]], known: [false, true],
     playerNames: ['A', 'B'], sampleSeed: 1, battleDate: '2026-12-19' });
   assert(inf.complete, JSON.stringify(inf.built.report.diffs));
   assert(inf.events.some(e => e.damage));
-  // These identical displays come from different exact HP. Keep both
-  // even when the private proposal started from just one of them.
+  // These identical displays come from different exact HP. Keep both.
   const other = play(48, 220);
   assert(verifiedReplay(real.observed, other.observed).match);
   const privateHP = game => game.built.rawLog.find(l => l.startsWith('|-sethp|p1a: Weezing|'));
   assert.notEqual(privateHP(real), privateHP(other));
   const kept = inf.pokemon.find(p => p.id === 'p1:0');
-  for (const set of [planted, changed, other.sets[0][0]]) assert(kept.contains(set.evs, set.nature, set.ivs));
-  console.log('PASS: the hit after a shared HP change guides a fresh trial.');
+  for (const set of [planted, other.sets[0][0]]) assert(kept.contains(set.evs, set.nature, set.ivs));
+  console.log('PASS: the hit after a shared HP change keeps every spread behind it.');
 }
 // Two pairs of maxima can print the same shared HP and then disagree on the next
 // hit. The solver moves both maxima together, keeping the shared lines.
@@ -6324,7 +6224,7 @@ if (mine()) {
     sampleSeed: 1, maxTrials: 2, maxProbes: 32,
   });
   assert(replay.built.report.complete, JSON.stringify(replay.built.report.diffs));
-  assert(replay.work.dieBacktracks <= 1);
+  assert(replay.work.rebuilds <= 2);
 }
 
 // Rated metadata is absent from the simulator. The guarded candidates

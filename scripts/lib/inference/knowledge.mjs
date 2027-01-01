@@ -2117,35 +2117,6 @@ function closestPaired(kn, prev) {
 
 export const sameSpread = (a, b) => STAT_IDS.every(s => a[s] === b[s]);
 
-
-/**
- * Where to aim the next guess. The nearest survivor to a guess the evidence
- * just removed sits on the edge of what survives, where the next observation
- * is most likely to cut again - so a stat the evidence has narrowed aims at the
- * middle of its range, except a zero stat where zero still survives (whose top
- * end the 66-point budget alone can trim), and a stat nothing has touched keeps
- * the old value.
- */
-export function aimFor(kn, prev, q = 0.5) {
-  const seen = { hp: new Uint8Array(SPAN), def: new Uint8Array(SPAN), spd: new Uint8Array(SPAN) };
-  for (let k = 0; k < KEYS; k++) {
-    if (!kn.keys[k]) continue;
-    seen.hp[KEY_HP[k]] = 1;
-    seen.def[KEY_DEF[k]] = 1;
-    seen.spd[KEY_SPD[k]] = 1;
-  }
-  const aim = {};
-  for (const s of STAT_IDS) {
-    const mask = FLAT.includes(s) ? kn.dom[s] : seen[s];
-    const values = aliveOf(mask);
-    const at = (values.length - 1) * q;
-    const i = q < 0.5 ? Math.floor(at) : q > 0.5 ? Math.ceil(at) : Math.round(at);
-    const keepZero = prev[s] === 0 && mask[0] === 1 && q === 0.5;
-    aim[s] = values.length && values.length < SPAN && !keepZero ? values[i] : prev[s];
-  }
-  return aim;
-}
-
 // ------------------------------------------------------------ one spread
 
 export function legalSpread(evs, spent = false) {

@@ -81,8 +81,11 @@ export async function solve({ formatid, teams, lead, choices, channel = 0, seed,
     const { ability, nature, evs, moves } = game.sets[s][i];
     return Object.assign(set, { ability, nature, evs, moves });
   }));
+  // A hidden side starts from the spreads people run: a guess of other ones is what the search begins with.
+  const spreads = () => sets.map(team => team.map(({ evs, nature }) => JSON.stringify({ ...evs, nature }))), was = spreads();
   guess?.(sets);
-  const { built, work } = await searchReplay({ ...game, sets, known: [known, known], maxTrials });
+  const pinStart = new Map(spreads().flatMap((team, s) => team.flatMap((used, i) => used === was[s][i] ? [] : [[`p${s + 1}:${i}`, { used: JSON.parse(used) }]])));
+  const { built, work } = await searchReplay({ ...game, sets, known: [known, known], maxTrials, pinStart });
   assert(built.report.complete && work.rebuilds <= most && work.probes <= probes,
     `${JSON.stringify(built.report.diffs[0])} ${work.rebuilds} ${work.probes}`);
   return work;

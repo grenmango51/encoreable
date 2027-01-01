@@ -9,7 +9,6 @@ import { baseFormat, expandedFormat } from '../formats.mjs';
 import { battleLines, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
-import { effectMatchesLooked } from './equipment.mjs';
 import { checkedTeam, guessTeam, hpAt, hpGuess, ivsLeftOpen, legalIvs, legalSet, trainingFor, variantsByHits } from '../replay-teams.mjs';
 import { broughtSpecies, formatAbilities, formatGuesses, requiredItems, usualSpreads } from './usage.mjs';
 import { STAT_IDS, defaultSpread, fullEvs } from './knowledge.mjs';
@@ -554,22 +553,9 @@ export function hypotheses({ formatid, known, sets, observed, battleDate, pin, p
     // Matching the printed maximum may spend the last EV, so check
     // the actual opening spread after any IV and investment edits.
     if (training.evs && !pinned) legalStart(current, set, guesses, training);
-    // Rank further items by what the simulator asked about near the
-    // mismatch. An untried item is still in the evidence domain.
-    const extraItems = (queries, like = null) => {
-      if (!queries || !items.length) return [];
-      const recent = [...queries.values()].reverse().map(events => !like ? events :
-        new Set([...events].filter(event => effectMatchesLooked(dex, 'item', like, new Set([event])))));
-      return dex.items.all().filter(item => item.exists && !items.includes(item.name) && (!item.megaStone || item.megaStone[species.baseSpecies])
-        && canHold(current, set, item))
-        .map(item => ({ item, rank: recent.findIndex(events => effectMatchesLooked(dex, 'item', item.id, events)) }))
-        .filter(x => x.rank !== -1)
-        .sort((a, b) => a.rank - b.rank || (popular.get(b.item.id) || 0) - (popular.get(a.item.id) || 0))
-        .map(x => x.item.name);
-    };
     const variants = moveVariants(dex, set, prior, variantLines, side);
     const working = abilities.filter(ability => !asLead(formatid, { ...set, ability, item: 'Leftovers' }, p => p.ignoringItem()));
-    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, extraItems, variants, working });
+    slots.push({ s, i, name, side, items, abilities, guesses, pinned, max, variants, working });
     // A forced move late in a stay may reveal an item needed for
     // earlier damage. Try the lock before fitting those hits.
     if (!pinned && items.length && !clause && struggled.some(who => identSide(who) === side && identName(who) === name)) {
