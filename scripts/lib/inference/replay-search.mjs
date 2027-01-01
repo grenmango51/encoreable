@@ -7948,6 +7948,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (better(played.score, next.score)) next = played;
           if (further()) return played;
           if (readable(played)) return solveHits(played);
+          // The ability that fitted the hits can expose an earlier
+          // secondary. Keep the fit while trying protection from an item.
+          const holder = shownBy(String(difference(played).actual).split('|')[2]);
+          if (holder && played.sets[holder.s][holder.i].ability !== start.sets[holder.s][holder.i].ability &&
+              await trySparing(played, [], start)) return next;
           // Fitting the hits can cost one of the two its Speed item.
           // Try restoring that order through the other holder instead.
           const pair = actorsOf(difference(played));
