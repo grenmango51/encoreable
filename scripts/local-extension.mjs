@@ -31,6 +31,7 @@
  */
 
 import fs from 'fs';
+import { gunzipSync } from 'node:zlib';
 import path from 'path';
 import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
@@ -55,7 +56,7 @@ const BUNDLED_MODS = [
   'gen8bdsp', 'gen8legends',
 ];
 
-const CHECKS = ['sim', 'room', 'entry', 'rng', 'teams', 'pin', 'formats', 'package'];
+const CHECKS = ['sim', 'room', 'entry', 'rng', 'teams', 'pin', 'formats', 'champions', 'package'];
 
 const argv = process.argv.slice(2);
 const flag = name => argv.includes(name);
@@ -194,6 +195,8 @@ export function bundleOptions(files = embeddedFiles()) {
 // ---------------------------------------------------------------------- build
 
 const ENTRIES = [
+  { in: 'champions/importer.js', out: 'champions.js' },
+  { in: 'champions/worker.js', out: 'ocr-worker.js' },
   { in: 'worker.js', out: 'sim-worker.js' },
   { in: 'room.js', out: 'room.js' },
   { in: 'bridge.js', out: 'bridge.js' },
@@ -209,6 +212,9 @@ const ENTRIES = [
  * whole, so their MIT notices travel with them.
  */
 const STATIC = [
+  { from: path.join(SRC,'champions/importer.html'), to: 'champions.html' },
+  ...['tesseract-core-simd-lstm.js','tesseract-core-simd-lstm.wasm'].map(to=>({from:path.join(packageDir('tesseract.js-core'),to),to})),
+  { from: path.join(packageDir('tesseract.js-core'),'LICENSE'), to:'licenses/tesseract.txt' },
   ...[16,32,48,128].map(size => ({ from: path.join(EXT, 'icons', size + '.png'), to: 'icons/' + size + '.png' })),
   { from: path.join(EXT, 'manifest.json'), to: 'manifest.json' },
   { from: path.join(SRC, 'recordings.html'), to: 'recordings.html' },
@@ -241,6 +247,8 @@ export async function build({ quiet = false } = {}) {
     if (!quiet) console.warn(`  warning: ${w.text}${w.location ? ` (${path.relative(ROOT, w.location.file)}:${w.location.line})` : ''}`);
   }
 
+  const lang = path.join(packageDir('@tesseract.js-data/eng'), '4.0.0_best_int/eng.traineddata.gz');
+  fs.writeFileSync(path.join(DIST,'eng.traineddata'),gunzipSync(fs.readFileSync(lang)));
   for (const f of STATIC) {
     if (!fs.existsSync(f.from)) throw new Error(`missing ${path.relative(ROOT, f.from)}`);
     fs.mkdirSync(path.dirname(path.join(DIST, f.to)), { recursive: true });

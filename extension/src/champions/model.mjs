@@ -1,0 +1,384 @@
+import prior from '../../../scripts/fixtures/usage-spreads.json' with {type:'json'};
+import {createRequire} from 'module';
+import {guessTeam, checkedTeam, hpGuess} from '../../../scripts/lib/replay-teams.mjs';
+import {formatGuesses, usualSpreads} from '../../../scripts/lib/inference/usage.mjs';
+const {Battle,Teams,TeamValidator,toID} = createRequire(import.meta.url)('pokemon-showdown');
+
+export const formats = ['gen9championsvgc2026regmd','gen9championsbssregmd','gen9championsvgc2026regmdbo3','gen9championsvgc2026regmc','gen9championsvgc2026regmbbo3'];
+const stats = ['hp','atk','def','spa','spd','spe'];
+
+function distance(a,b) {
+  const d=Array.from({length:b.length+1},(_,i)=>i);
+  for (let i=1;i<=a.length;i++) {
+    let prev=d[0]++;
+    for (let j=1;j<=b.length;j++) {
+      const was=d[j];
+      d[j]=Math.min(was+1,d[j-1]+1,prev+(a[i-1]!==b[j-1]));
+      prev=was;
+    }
+  }
+  return d.at(-1);
+}
+
+export function dictionary(format) {
+  if (!formats.includes(format)) throw new Error('Choose a supported Champions format.');
+  const validator=TeamValidator.get(format), dex=validator.dex;
+  const lists={},cache=new Map();
+  function find(type,value) {
+    const id=toID(value), key=type+':'+id;
+    if (!id || id.length>36) return '';
+    if (cache.has(key)) return cache.get(key);
+    const list=lists[type] ??= dex[type].all().filter(x=>!x.isNonstandard && !x.battleOnly);
+    let best=Math.min(3,Math.floor(id.length*.32)), name='';
+    for (const x of list) {
+      if (Math.abs(id.length-x.id.length)>best) continue;
+      const n=distance(id,x.id);
+      if (n<best || (!name && n===best)) {
+        name=x.name; best=n;
+        if (!n) break;
+      }
+    }
+    cache.set(key,name);
+    return name;
+  }
+  return {find,dex,validator};
+}
+
+function blank(species) {
+  return {species,name:species,level:50,item:'',ability:'',moves:[],nature:''};
+}
+
+export function cardsToTeam(format,cards) {
+  const {find,dex}=dictionary(format);
+  const moves=cards.find(c=>!c.stats), points=cards.find(c=>c.stats);
+  const warnings=[], sets=[];
+  for (const [i,row] of (moves || points).slots.entries()) {
+    const species=find('species',row.species.text);
+    if (!species) {warnings.push('Check species in slot '+(i+1));continue;}
+    const set=blank(species);
+    set.gender=row.gender;
+    const field=(type,source)=>{
+      const name=find(type,source.text);
+      if (!name || toID(name)!==toID(source.text)) warnings.push(species+' • '+type+' “'+source.text+'” → '+(name || 'unread'));
+      return name;
+    };
+    if (moves) {
+      set.ability=field('abilities',row.ability);
+      set.item=field('items',row.item);
+      set.moves=row.moves.map(m=>field('moves',m)).filter(Boolean);
+      const forms=dex.species.all().filter(s=>!s.isNonstandard && !s.battleOnly &&
+        s.baseSpecies===dex.species.get(species).baseSpecies && Object.values(s.abilities).includes(set.ability) &&
+        (!s.gender || !set.gender || s.gender===set.gender));
+      if (forms.length===1 && forms[0].name!==species) {
+        set.name=set.species=forms[0].name;
+        warnings.push(species+' • check form '+set.species);
+      }
+    }
+    const match=points?.slots.filter(p=>find('species',p.species.text)===species);
+    if (match?.length===1) {
+      const ps=match[0].points;
+      const plus=stats[ps.findIndex(p=>p.sign===1)], minus=stats[ps.findIndex(p=>p.sign===-1)];
+      set.nature=dex.natures.all().find(n=>plus && minus && n.plus===plus && n.minus===minus)?.name || '';
+      if (!set.nature) warnings.push(species+' • check nature');
+      set.evs={};
+      for (const [j,p] of ps.entries()) {
+        const printed=/^\d{1,2}$/.test(p.text) && +p.text<=32;
+        if (!printed || Math.abs(+p.text-p.gauge)>1) warnings.push(species+' • check '+stats[j]+' ('+(p.text || 'unread')+', gauge ≈ '+p.gauge+')');
+        set.evs[stats[j]]=printed ? +p.text : p.gauge;
+      }
+    } else if (points) warnings.push(species+' • could not match stats');
+    sets.push(set);
+  }
+  return {text:Teams.export(sets),warnings};
+}
+
+export function interpret(format,events,layout,teams=['','']) {
+  const {find,dex}=dictionary(format), broadcast=layout==='broadcast';
+  const hints=[new Map(),new Map()], active=[[],[]], order=[[],[]], warnings=new Set();
+  const rows=[], hp=[], faints=[], shown=[], withdrawn=[], pendingMega=new Set(), targets=[];
+  let lastDecision=-Infinity, lastAction, turn=1, boundary=false, lastMove, lastEntrance=-Infinity;
+  function see(side,species,slot) {
+    const map=hints[side];
+    if (!map.has(species)) map.set(species,blank(species));
+    if (slot!==undefined) {
+      active[side][slot]=species;
+      if (!order[side].includes(species)) order[side].push(species);
+    }
+    return map.get(species);
+  }
+  function subject(text) {
+    const opposing=/^(?:the )?[ao]pposing /i;
+    const species=find('species',text.replace(opposing,'').replace(/ the .*/i,'').replace(/[’']s$/i,''));
+    const side=opposing.test(text)?1:0;
+    return {species,side};
+  }
+  function row(e,side,species,move,target='') {
+    const key=[side,species,move].join();
+    if (rows.some(x=>x.key===key && e.time-x.time<3)) return;
+    if (lastAction && broadcast && e.time-lastAction.time>28) boundary=true;
+    if (boundary || rows.some(x=>x.turn===turn && x.side===side && x.species===species && x.move!=='replace')) {
+      if (!boundary) warnings.add('Check turn boundary at '+e.time+'s');
+      turn++; boundary=false;
+    }
+    const action={key,time:e.time,turn,side,species,move,target};
+    rows.push(action);lastAction=action;
+    return action;
+  }
+  for (const e of events) {
+    if (e.kind==='moves') {
+      const species=find('species',e.owner);
+      if (species) {
+        const choices=e.moves.map(x=>find('moves',x.text)).filter(Boolean);
+        if (choices.length===4) see(0,species).menu=choices;
+      }
+    } else if (e.kind==='preview') {
+      if (shown.length || order[0].length) continue;
+      const slots=e.slots.filter(s=>find('species',s.species.text));
+      if (slots.length<3) continue;
+      for (const s of slots) {
+        const species=find('species',s.species.text);
+        shown.push(species);
+        see(0,species).item=find('items',s.item.text);
+      }
+    } else if (e.kind==='decision') {
+      lastDecision=e.time;
+      if (rows.length) boundary=true;
+      lastMove=null;
+    } else if (e.kind==='target') {
+      const move=find('moves',e.text);
+      if (move) targets.push({...e,move});
+    } else if (e.kind==='hp') {
+      const species=find('species',e.owner);
+      if (!species || !e.text || (!broadcast && !order[e.side].length && e.time<lastEntrance+2)) continue;
+      const digits=e.text.replace(/\s/g,'');
+      const percent=broadcast || e.side===1;
+      const m=percent ? /^(\d{1,3})%?$/.exec(digits) : /^(\d{1,3})\/?([12]\d\d)$/.exec(digits);
+      if (!m || (percent ? +m[1]>100 : +m[1]>+m[2])) continue;
+      see(e.side,species,e.slot);
+      const value=percent ? +m[1]+'%' : +m[1]+'/'+m[2];
+      hp.push({time:e.time,side:e.side,species,value,turn:turn+Number(boundary),opening:e.time-lastDecision<1.6});
+      if (lastMove && dex.moves.get(lastMove.move).target!=='self' && e.time-lastMove.time<=8 && lastMove.side!==e.side) {
+        lastMove.targets.add(species);
+        lastMove.target=lastMove.targets.size===1 ? species : '';
+      }
+    } else if (e.kind==='effect') {
+      const species=subject(e.owner).species;
+      if (!species) continue;
+      const hint=see(e.side,species);
+      const item=find('items',e.text), ability=find('abilities',e.text);
+      if (ability && !hint.ability) hint.ability=ability;
+      else if (item && !hint.item) hint.item=item;
+    } else if (e.kind==='message') {
+      const text=e.text.trim().replace(/[!.]+$/,'');
+      let m;
+      if ((m=/^(.+?) knocked off (?:the [ao]pposing )?(.+?)[’']s (.+)$/i.exec(text))) {
+        const species=subject(m[2]).species,item=find('items',m[3]);
+        if (species && item) see(1-subject(m[1]).side,species).item=item;
+      } else if ((m=/^(.*) sent out (.+)$|^Go[lI]?[!, ]+(.+)$/i.exec(text))) {
+        const side=m[3]?0:broadcast && !order[0].length && !withdrawn[1]?0:1;
+        const names=(m[2]||m[3]).split(/ and /i).map(x=>subject(x).species).filter(Boolean);
+        if (!names.length) {warnings.add('Check entrance at '+e.time+'s');continue;}
+        lastEntrance=e.time;
+        for (const [i,name] of names.entries()) {
+          if (active[side].includes(name)) continue;
+          const out=withdrawn[side];
+          if (out && !order[side].includes(out)) see(side,out,active[side][0]?1:0);
+          const slot=out?active[side].indexOf(out):active[side].indexOf(null);
+          if (rows.length || out) {
+            if (out) row(e,side,out,'switch',name);
+            else rows.push({time:e.time,side,turn,move:'replace',species:name,target:''});
+          }
+          see(side,name,slot>=0?slot:i);
+          withdrawn[side]=null;
+        }
+        lastMove=null;
+      } else if ((m=/^(?:.* withdrew (.+)|(.+?), (?:come back|switch out|that's enough).*)$/i.exec(text))) {
+        const side=m[1]?1:0;
+        withdrawn[side]=subject(m[1]||m[2]).species;
+      } else if ((m=/^(.+?) (?:has Mega Evolved|is reacting)/i.exec(text))) {
+        const [owner,item]=m[1].split(/[’']s /);
+        const {species,side}=subject(owner);
+        if (species) {
+          pendingMega.add(side+species);
+          if (item) see(side,species).item=find('items',item);
+        }
+      } else if ((m=/^(.+?) used (.+)$/i.exec(text))) {
+        const {species,side}=subject(m[1]), move=find('moves',m[2]);
+        if (!species || !move) {warnings.add('Check move at '+e.time+'s • '+e.text);continue;}
+        const hint=see(side,species);
+        if (!hint.moves.includes(move)) hint.moves.push(move);
+        const action=row(e,side,species,move);
+        if (!action) continue;
+        action.mega=pendingMega.delete(side+species);
+        action.targets=new Set();
+        const aim=targets.findLast(t=>t.move===move && t.time>e.time-45 && !side && active[0][t.slot]===species);
+        if (aim) action.target=active[aim.side][aim.position] || '';
+        lastMove=action;
+      } else if ((m=/^(.+?) fainted/i.exec(text))) {
+        const {species,side}=subject(m[1]);
+        const slot=active[side].indexOf(species);
+        if (slot>=0) active[side][slot]=null;
+        if (species) faints.push({side,species,turn});
+        if (species && lastMove && lastMove.side!==side && !lastMove.target && !lastMove.targets.size) lastMove.target=species;
+      } else if (/buffeted|restored|lost some|subsided/i.test(text)) lastMove=null;
+    }
+  }
+  const lines=rows.map(r=>[r.turn,'P'+(r.side+1),r.species,r.move+(r.mega?' +mega':''),r.target].join(' | ').trim());
+  for (let side=0;side<2;side++) {
+    const known=Teams.import(teams[side] || '') || [];
+    if (!order[side].length && known.length) warnings.add('Check P'+(side+1)+' leads. Using team order.');
+    if (known.length && !order[side].length) order[side]=known.slice(0,format.includes('bss')?3:4).map(s=>s.species);
+  }
+  if (broadcast) warnings.add('Broadcast turn boundaries and player sides need review.');
+  for (const id of pendingMega) {
+    const species=id.slice(1), side=Number(id[0]);
+    const hint=hints[side].get(species);
+    if (hint) hint.mega=true;
+  }
+  return {faints,timeline:lines.join('\n'),order:order.map(a=>a.join(', ')),hints:hints.map(m=>[...m.values()]),hp,warnings:[...warnings]};
+}
+
+export function prepare(format,teams,order,timeline,hints,date,hp=[]) {
+  const {dex,validator}=dictionary(format);
+  if (timeline.length>40000 || teams.some(t=>t.length>40000)) throw new Error('Use one battle per import.');
+  const alternatives=[[],[]];
+  const snapshot=formatGuesses(format,date);
+  const spreads=snapshot?.spreads || (!date && format.includes('vgc')?prior.spreads:undefined);
+  const actions=timeline.split('\n').filter(x=>x.trim()).map((line,i)=>{
+    const [n,p,actor,choice='',target='']=line.split('|').map(v=>v.trim());
+    const side=['P1','P2'].indexOf(p?.toUpperCase());
+    const move=choice.replace(/\s*\+mega$/i,'');
+    if (!/^[1-9]\d?$/.test(n) || side<0 || !actor || !(['switch','replace'].includes(move) || dex.moves.get(move).exists))
+      throw new Error('Check action line '+(i+1)+' • '+line);
+    return {turn:+n,side,actor,move,target,mega:move!==choice};
+  });
+  for (const [i,a] of actions.entries()) {
+    if (i && a.turn<actions[i-1].turn) throw new Error('Place actions in turn order.');
+    if (!a.target && actions.some(b=>b.turn===a.turn+1 && b.side===a.side && b.actor===a.actor && b.move===a.move && b.target)) {
+      a.later=actions.find(b=>b.turn===a.turn+1 && b.side===a.side && b.actor===a.actor && b.move===a.move && b.target).target;
+    }
+  }
+  const warnings=[], picked=validator.ruleTable.pickedTeamSize;
+  if (/regm[bc]/.test(format) || date && date<'2026-12-02') warnings.push('Older footage may use different rules or balance values. This uses the bundled simulator.');
+  const selected=[];
+  const calculator=new Battle({formatid:format});
+  try {
+  const sides=teams.map((text,side)=>{
+    const supplied=Teams.import(text.trim()) || [];
+    const key=x=>toID(dex.species.get(x).baseSpecies || x);
+    const chosen=order[side].split(',').map(x=>x.trim()).filter(Boolean);
+    const names=[...new Set([...chosen,...actions.filter(a=>a.side===side).flatMap(a=>a.move==='switch'?[a.actor,a.target]:[a.actor])])];
+    const roster=new Map();
+    for (const species of names) {
+      if (!dex.species.get(species).exists) throw new Error('Check P'+(side+1)+' species “'+species+'”');
+      roster.set(key(species),blank(dex.species.get(species).name));
+    }
+    if (!names.length) for (const s of supplied.slice(0,picked)) names.push(s.species);
+    if (roster.size>picked) throw new Error('P'+(side+1)+' has too many participants. Check the names and bring order.');
+    for (const h of hints[side]) if (roster.has(key(h.species)) || !supplied.length && roster.size<6) roster.set(key(h.species),{...h,moves:[]});
+    for (const s of supplied) {
+      if (!dex.species.get(s.species).exists) throw new Error('Check team species “'+s.species+'”');
+      roster.set(key(s.species),{...blank(s.species),...s});
+    }
+    if (roster.size<(validator.format.gameType==='doubles'?2:1)) throw new Error('Add the leads for P'+(side+1)+'.');
+    const incomplete=[];
+    const seeds=[...roster.values()].map(s=>{
+      const read=supplied.some(t=>key(t.species)===key(s.species));
+      const moves=actions.filter(a=>a.side===side && key(a.actor)===key(s.species) && !['switch','replace'].includes(a.move)).map(a=>a.move);
+      if (!s.moves.length) s.moves=[...new Set(moves)];
+      if (s.mega) warnings.push(s.species+' • Mega Evolution seen without an executed move');
+      if (read && s.moves.length && s.ability && s.nature && s.evs && s.item) s.complete=true;
+      if (!read || !s.nature || !s.evs || !s.moves.length) incomplete.push(s.species);
+      return {...s,boxes:{ability:s.ability?'read':'assumed',item:s.item?'read':'assumed',nature:s.nature?'read':'unknown'}};
+    });
+    for (const seed of seeds) {
+      if (!seed.menu) continue;
+      const proposal={...seed,moves:seed.menu};
+      if (seed.moves.every(m=>seed.menu.includes(m)) && guessTeam(format,[proposal],date,{trial:true})[0]) seed.moves=seed.menu;
+      else warnings.push(seed.species+' • ignored conflicting move menu');
+    }
+    const remaining=validator.ruleTable.minTeamSize-seeds.length;
+    if (remaining>0) {
+      warnings.push('P'+(side+1)+' • added '+remaining+' unseen team members');
+      const pool=Object.keys(spreads || {}).sort((a,b)=>spreads[b][0][2]-spreads[a][0][2]).concat(dex.species.all().map(s=>s.name));
+      for (const name of pool) {
+        if (seeds.length>=validator.ruleTable.minTeamSize) break;
+        const sp=dex.species.get(name);
+        if (sp.isNonstandard || sp.battleOnly || seeds.some(s=>key(s.species)===key(name))) continue;
+        const seed={...blank(name),name:'Unseen '+(seeds.length+1),boxes:{item:'assumed',ability:'assumed'}};
+        if (guessTeam(format,[seed],date,{trial:true})[0]) seeds.push(seed);
+      }
+    }
+    let team;
+    try {
+      team=guessTeam(format,seeds,date);
+    } catch (error) {
+      // A popup can be a copied ability or a transferred item. Keep the
+      // reading in the draft and relax only automatic equipment guesses.
+      let changed=false;
+      for (const seed of seeds) {
+        if (supplied.some(s=>key(s.species)===key(seed.species)) || (!seed.item && !seed.ability)) continue;
+        if (guessTeam(format,[seed],date,{trial:true})[0]) continue;
+        warnings.push(seed.species+' • check item or ability');
+        seed.item=seed.ability='';
+        seed.boxes.item=seed.boxes.ability='assumed';
+        changed=true;
+      }
+      if (!changed) throw error;
+      team=guessTeam(format,seeds,date);
+    }
+    if (incomplete.length) warnings.push('P'+(side+1)+' • filled missing set details for '+incomplete.join(', '));
+    for (const [i,s] of team.entries()) {
+      if (seeds[i].complete) {team[i]=seeds[i];continue;}
+      const candidates=usualSpreads(spreads,dex,s).slice(0,40);
+      const spread=candidates[0];
+      if (!s.nature) s.nature=spread?.nature || 'Serious';
+      if (!s.evs || !Object.values(s.evs).some(Boolean)) s.evs=spread?.evs || {hp:1};
+      let preferred;
+      const readings=hp.filter(h=>h.side===side && h.species===s.species && h.value.includes('/'));
+      if (!seeds[i].evs && readings.length) {
+        const counts=new Map();
+        for (const r of readings) {
+          const max=Number(r.value.split('/')[1]), points=hpGuess(calculator,s,max);
+          if (points!==undefined) counts.set(points,(counts.get(points)||0)+1);
+        }
+        const best=[...counts].sort((a,b)=>b[1]-a[1])[0];
+        if (best) {
+          preferred=best[0];
+          const next={...s.evs,hp:best[0]};
+          let excess=best[0]-(s.evs.hp||0);
+          for (const stat of stats.slice(1)) {
+            const cut=Math.min(Math.max(0,excess),next[stat] || 0);
+            if (cut) {next[stat]-=cut;excess-=cut;}
+          }
+          if (Object.values(next).some(Boolean)) s.evs=next;
+        }
+      }
+      if (!seeds[i].evs && candidates.length) {
+        const choices=candidates.filter(c=>preferred===undefined || c.evs.hp===preferred);
+        // Keep the observed maximum HP in every alternative, even when
+        // there is only one matching spread in the usage snapshot.
+        const existing=choices.length;
+        if (preferred!==undefined && existing<6) for (const c of candidates) {
+          if (c.evs.hp===preferred) continue;
+          const evs={...c.evs,hp:preferred};
+          let excess=preferred-c.evs.hp;
+          for (const stat of stats.slice(1)) {
+            const cut=Math.min(Math.max(0,excess),evs[stat]);
+            evs[stat]-=cut;excess-=cut;
+          }
+          choices.push({...c,evs});
+        }
+        alternatives[side][i]=choices;
+        if (choices.length) Object.assign(s,{evs:choices[0].evs,nature:choices[0].nature||s.nature});
+      }
+    }
+    const valid=checkedTeam(format,team,'P'+(side+1));
+    const indices=[...new Set([...names.map(x=>valid.findIndex(s=>key(s.species)===key(x))),...valid.keys()])].slice(0,picked);
+    if (indices.includes(-1)) throw new Error('Check team order for P'+(side+1));
+    selected.push(indices.map(i=>i+1).join(''));
+    return valid;
+  });
+  return {sides,selected,actions,warnings,alternatives};
+  } finally {calculator.destroy();}
+}

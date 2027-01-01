@@ -38,7 +38,7 @@ if (!fs.existsSync(path.join(client,'js/battledata.js'))) {
 }
 fs.rmSync(out,{force:true,recursive:true});
 const copy = (from,to) => fs.cpSync(from,path.join(out,to),{recursive:true,dereference:true});
-for (const name of ['icons','privacy.html','sim-worker.js','rng-panel.js','recordings.js','licenses']) copy('extension/dist/'+name,name);
+for (const name of ['icons','privacy.html','champions.html','champions.js','ocr-worker.js','tesseract-core-simd-lstm.js','tesseract-core-simd-lstm.wasm','eng.traineddata','sim-worker.js','rng-panel.js','recordings.js','licenses']) copy('extension/dist/'+name,name);
 for (const name of ['worlds-2026-game-3.log.json','_headers','battle.css','config.js','globals.js']) copy('website/'+name,name);
 copy(root+'/LICENSE','licenses/showdown-client.txt');
 const style = ['battle','oldclient','sim-types','utilichart','font-awesome'].map(s=>'style/'+s+'.css');

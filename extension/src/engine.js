@@ -13,6 +13,8 @@
  * The page (`room.js`) turns what comes back into frames for the client.
  */
 
+import { cardsToTeam, interpret } from './champions/model.mjs';
+import { simulate } from './champions/simulation.mjs';
 import { checkLog } from './analysis-file.js';
 import { simRequire, SIM_ENTRY, RNG_COMMAND } from './cjs.js';
 import fs from './node/fs.js';
@@ -1075,7 +1077,20 @@ export async function editTeams(key, texts, token, { threads = 2, maxProbes = 40
   return { ok: true, changed, opened };
 }
 
+async function championsBattle(options) {
+  const {recording,log}=simulate(options);
+  checkLog(recording.inputLog);
+  const replay=await resimulateViews(recording.inputLog);
+  const channel=options.layout==='broadcast'?0:1;
+  const played=replay.channels[channel];
+  if (firstDivergence(battleLines(log),battleLines(played))) {
+    throw new Error('The saved choices do not play back consistently. Check targets and switches.');
+  }
+  return {recording,log:played};
+}
+
 export const methods = {
+  championsBattle, cardsToTeam, interpret,
   workspaceView, workspacePlay, resim, open, branch, choose, undo, forfeit, view, exportLog, close, reconstructReplay, rngCommand,
   combineSet, spreadPanel, spreadMove, spreadPanelClose,
   teamEditor, editTeams, conditionReplay, draftModel, draftImport, draftExport, draftCheck, draftScan, draftSuggest, applyDraft,

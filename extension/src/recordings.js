@@ -89,7 +89,7 @@ async function render() {
     const reach = r.verifiedOpening ?? (r.complete === false ? r.verifiedThroughTurn : r.turns);
     const kind = document.createElement('span');
     kind.className = 'tag';
-    kind.textContent = r.analysis ? 'Analysis' : r.reconstructed
+    kind.textContent = r.analysis ? 'Analysis' : r.champions ? 'Video simulation' : r.reconstructed
       ? (r.complete ? 'rebuilt from a replay' : reach ? `verified to the start of turn ${reach}` : 'no verified opening')
       : 'recorded';
     const players = cell(r.players.filter(Boolean).join(' vs. '));

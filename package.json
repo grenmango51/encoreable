@@ -26,6 +26,8 @@
     "postinstall": "node node_modules/pokemon-showdown/build"
   },
   "dependencies": {
-    "pokemon-showdown": "github:smogon/pokemon-showdown#92cb81761aa1b00f6d1a5f9d768f4168fa5404b2"
+    "@tesseract.js-data/eng": "1.0.0",
+    "pokemon-showdown": "github:smogon/pokemon-showdown#92cb81761aa1b00f6d1a5f9d768f4168fa5404b2",
+    "tesseract.js-core": "7.0.0"
   }
 }

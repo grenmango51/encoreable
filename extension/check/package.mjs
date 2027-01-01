@@ -53,7 +53,11 @@ function staticChecks(dist) {
   }
   for (const r of referenced) if (!files.includes(r)) problems.push(`manifest or page references ${r}, which is not in the package`);
 
-  const wrongKind = files.filter(f => !ALLOWED_EXT.has(path.extname(f)) && !(icons.has(f) && /^icons\/(16|32|48|128)\.png$/.test(f)));
+  const ocr = ['tesseract-core-simd-lstm.wasm','eng.traineddata'];
+  for (const f of [...ocr,'ocr-worker.js','tesseract-core-simd-lstm.js','champions.html','licenses/tesseract.txt']) {
+    if (!files.includes(f)) problems.push('Missing OCR resource '+f);
+  }
+  const wrongKind = files.filter(f => !ocr.includes(f) && !ALLOWED_EXT.has(path.extname(f)) && !(icons.has(f) && /^icons\/(16|32|48|128)\.png$/.test(f)));
   for (const f of wrongKind) problems.push(`${f}: unexpected file in extension package`);
 
   const REMOTE_CODE = /(importScripts|import\s*\(|new\s+Worker\s*\(|\.src\s*=|appendChild\([^)]*script)\s*['"`]?\s*https?:\/\//;

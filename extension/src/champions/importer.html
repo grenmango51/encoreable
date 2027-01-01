@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="icons/32.png">
+<title>Import Pokémon Champions · Encoreable</title>
+<style>
+:root{color-scheme:light;--bg:#f4f6fa;--fg:#192944;--quiet:#52637d;--line:#d6deea;--card:white;--blue:#2456b4;--soft:#eaf1ff;--warning:#884619}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#131922;--fg:#ecf0f9;--quiet:#b0bbcf;--line:#384254;--card:#1d2634;--blue:#94bcff;--soft:#223657;--warning:#ffd195}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1160px;margin:auto;padding:26px 20px 70px}
+h1,h2,p{margin:0 0 12px}h1{font-size:clamp(23px,3vw,32px);letter-spacing:-.03em}h2{font-size:18px}p,small,summary{color:var(--quiet)}
+nav,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+nav{justify-content:space-between;margin-bottom:16px}
+a,summary{color:var(--blue)}summary{cursor:pointer;font-weight:600}
+.grid{display:grid;grid-template-columns:1.04fr 1fr;gap:16px;align-items:start}
+section{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:0 0 16px}
+label{display:grid;gap:4px;font-size:14px;font-weight:550;min-width:0}
+input,textarea,button,select,.file{max-width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8px 11px}
+input[type=number]{width:8em}input[type=file]{font-size:14px}
+textarea{width:100%;resize:vertical;font:13px/1.55 ui-monospace,monospace}
+button,.file{display:inline-block;cursor:pointer;font-size:14px;font-weight:600}
+button:hover,.file:hover{border-color:var(--blue)}
+.primary{background:#265bc1;border-color:#265bc1;color:white}
+button:disabled,.file:has(:disabled){opacity:.5;cursor:default}
+.file{position:relative;overflow:hidden}.file input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}.file:focus-within{outline:2px solid var(--blue)}
+video{width:100%;border-radius:8px;display:block;margin:14px 0;background:#111a2b;aspect-ratio:16/9;max-height:47vh}
+.bar,details,progress{margin-top:12px}progress{width:100%;height:9px;accent-color:var(--blue)}
+.tag{font-size:13px;padding:4px 10px;color:var(--blue);background:var(--soft);border-radius:20px}
+#status{position:sticky;bottom:8px;white-space:pre-wrap;background:var(--soft);border-radius:9px;padding:12px;color:var(--fg);max-height:30vh;overflow:auto}
+#status:empty,[hidden]{display:none!important}.warning,#status.error{color:var(--warning);white-space:pre-line;overflow-wrap:anywhere}
+#evidence{max-height:330px;overflow:auto}#evidence button{display:block;width:100%;border:0;border-bottom:1px solid var(--line);text-align:left;font-weight:400;border-radius:0}
+#evidence button:hover{background:var(--soft)}.bar label:has(input[type=text]){flex:1}
+pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;overflow:auto;background:var(--bg);border-radius:8px}
+@media(max-width:800px){.grid{display:block}main{padding:16px 10px}section{padding:14px}}
+</style>
+</head>
+<body><main>
+<nav><a id="home" href="/">← Encoreable recordings</a><span class="tag">Experimental · English</span></nav>
+<h1>Import Pokémon Champions</h1>
+<p>Turn a battle video into a playable simulation. Video and screenshots stay on this device.</p>
+<div class="grid">
+<div>
+<section>
+<h2>1 &nbsp; Choose a battle</h2>
+<p>Use one continuous game, starting before the leads appear. Trim a stream using the start and end times below.</p>
+<input aria-label="Battle video" id="file" type="file" accept="video/*">
+<video id="video" muted controls playsinline preload="auto"></video>
+<div class="bar">
+<label>View<select id="layout"><option value="auto">Player · auto</option><option value="phone">Player · wide phone</option><option value="switch">Player · 16:9</option><option value="broadcast">Tournament broadcast</option></select></label>
+<label>Format<select id="format"><option value="gen9championsvgc2026regmd">VGC M-D</option><option value="gen9championsvgc2026regmdbo3">VGC M-D · Bo3</option><option value="gen9championsbssregmd">Singles M-D</option><option value="gen9championsvgc2026regmc">VGC M-C</option><option value="gen9championsvgc2026regmbbo3">VGC M-B · Bo3</option></select></label>
+<label>Battle date<input type="date" id="date"></label>
+</div>
+<div class="bar">
+<label>Start (s)<input id="start" type="number" step="0.1" min="0" value="0"></label>
+<label>End (s)<input id="end" type="number" step="0.1" min="0"></label>
+<label>Samples per second<select id="rate"><option>1</option><option selected>2</option><option>4</option></select></label>
+</div>
+<details><summary>Crop a stream layout</summary>
+<p>Enter the gameplay rectangle in original video pixels. Leave empty for the full frame.</p>
+<div class="bar"><label>X<input type="number" id="x" min="0"></label><label>Y<input type="number" id="y" min="0"></label><label>Width<input type="number" id="w" min="1"></label><label>Height<input type="number" id="h" min="1"></label></div>
+</details>
+<div class="bar"><button id="scan" class="primary" disabled>Scan video</button><button id="stop" hidden>Stop and review</button><small id="progress"></small></div>
+<progress id="meter" value="0" max="1" hidden></progress>
+</section>
+<section>
+<h2>2 &nbsp; Add team details</h2>
+<p>Optional. Choose the moves and Stat Points screenshots from the team summary, or paste a Showdown team. Check each reading before playing.</p>
+<div id="teams"></div>
+</section>
+</div>
+<div>
+<section>
+<h2>3 &nbsp; Review the battle</h2>
+<p>Check leads, replacements and targets. A highlighted target or an HP change can suggest who was attacked.</p>
+<details id="readings"><summary id="readCount">Frame readings</summary><div id="evidence"></div></details>
+<div class="bar"><button id="derive" disabled>Rebuild from readings</button><button id="download" disabled>Save draft</button><label class="file">Load draft<input id="load" type="file" accept=".json"></label></div>
+<p class="warning" id="warnings"></p>
+<label>Player 1 · leads first, then reserves<input id="order0" type="text" placeholder="First lead, second lead, …"></label>
+<label>Player 2 · leads first, then reserves<input id="order1" type="text" placeholder="First lead, second lead, …"></label>
+<br>
+<label>Turn | Side | Pokémon | Move | Target
+<textarea id="timeline" spellcheck="false" rows="11" placeholder="1 | P1 | Kangaskhan | Fake Out +mega | Espathra"></textarea></label>
+<small>Use “switch” with the incoming Pokémon as the target. For a forced replacement, enter the new Pokémon and “replace”. Leave unknown targets blank.</small>
+<div class="bar"><label>Simulation attempts<select id="attempts"><option>8</option><option selected>24</option><option>96</option></select></label><button id="build" class="primary">Simulate battle</button><button id="cancel" hidden>Cancel</button></div>
+</section>
+<section id="result" hidden>
+<h2>4 &nbsp; Check the simulation</h2>
+<p id="summary"></p>
+<p>Hidden sets, missed actions and rolls are guesses. Even a matching move sequence can have different HP and outcomes. Only simulated turns are playable.</p>
+<p class="warning" id="issues"></p>
+<details><summary>Simulated teams</summary><pre id="sets"></pre></details>
+<details><summary>Simulated Showdown log</summary><pre id="log"></pre></details>
+<div class="bar"><button class="primary" id="play">Save and play</button><button id="export">Download recording</button></div>
+</section>
+</div></div>
+<div id="status" role="status" aria-live="polite"></div>
+</main><script src="champions.js"></script></body></html>
