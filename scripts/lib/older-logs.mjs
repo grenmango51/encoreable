@@ -1260,9 +1260,19 @@ export function delayedOrder(header, lines) {
     if (!who || !Dex.moves.get(move).flags.futuremove) return;
     if (lines[i + 1] === `|-immune|${who}`) return { who, end: i + 2 };
     let end = from(lines, i + 1, line => /^\|-(?:resisted|supereffective|crit)\|/.test(line) && line.split('|')[2] === who);
-    if (lines[end] === `|-activate|${who}|move: Substitute|[damage]`) return { who, end: end + 1 };
-    if (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]')) return;
-    return { who, end: afterFaint(end + 1, who) };
+    const sub = lines[end] === `|-activate|${who}|move: Substitute|[damage]` || lines[end] === `|-end|${who}|Substitute`;
+    if (!sub && (!lines[end]?.startsWith(`|-damage|${who}|`) || lines[end].includes('|[from]'))) return;
+    // A hit can announce the target's ability and consume its item
+    // before the other slot resolves, even behind a substitute.
+    const event = sub ? 'onAfterSubDamage' : 'onDamagingHit';
+    end = from(lines, end + 1, line => {
+      const [, kind, holder, name, attack, source] = line.split('|');
+      if (holder !== who) return false;
+      if (kind === '-enditem') return !attack && Dex.items.get(name)[event];
+      return kind === '-start' && attack === move && source?.startsWith('[from] ability: ') &&
+        Dex.abilities.get(source.slice('[from] ability: '.length))[event];
+    });
+    return { who, end: afterFaint(end, who) };
   }
   const pairs = [];
   let hitEnd, restarted = false;
