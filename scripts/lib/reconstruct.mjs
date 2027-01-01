@@ -1337,7 +1337,7 @@ function previewOrders(bench, team, leads, sideId, state, beatUps) {
     }
     options.splice(0, options.length, ...fits, ...rest);
   }
-  return { options, front };
+  return { options, front, weighed: Boolean(hits) };
 }
 
 // When two teammates have the same nickname, prefer the details
@@ -1365,7 +1365,8 @@ function choiceFor(side, plan, state, notes) {
 
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
-    const { options, front } = previewOrders(bench, request.side.pokemon, side.active.length, sideId, state, () => {
+    // The same in every play of a trial.
+    const { options, front, weighed } = state.orders[sideId] ||= previewOrders(bench, request.side.pokemon, side.active.length, sideId, state, () => {
       const { battle } = side, attack = battle.dex.moves.get('Beat Up'), { basePowerCallback } = attack;
       const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
       // The simulator can read a different Attack or Defence on a
@@ -1415,7 +1416,10 @@ function choiceFor(side, plan, state, notes) {
       };
       return { strengths, scale, screen };
     });
-    const { back, chosen, ends } = options.length > 1 ? state.pick(options, x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`, true, sideId) : options.at(0);
+    const nameOf = x => `${[...x.chosen, '', ...x.back, '', ...x.ends]}`;
+    // The hits of a Beat Up only say about which order it was, so the next ones stay at hand.
+    if (weighed) state.orders[sideId].next = [`${state.guard}|${sideId}`, options.slice(0, 12).map(nameOf)];
+    const { back, chosen, ends } = options.length > 1 ? state.pick(options, nameOf, true, sideId) : options.at(0);
     if (state.sizes[sideId] < bench.length) {
       for (const i of chosen) notes.push(`${sideId} brought a Pokemon that never appeared - assumed ${bench[i]}`);
     }
@@ -3620,6 +3624,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
       sheets: state0.sheets,
       rawLines: state0.rawLines,
       unmaskedLines: state0.unmaskedLines,
+      orders: state0.orders ||= {},
       forced: { p1: [...plans[k].forced.p1], p2: [...plans[k].forced.p2] },
       unsatisfied: null,
       selfSwitchLast: selfSwitchLast(dex),
@@ -4003,6 +4008,8 @@ async function settleTurn(t, run, choosing, common, subs, subTurn, sample, budge
     return Object.fromEntries(fixes.map(d => [d.i, pick(told(d).reps.flatMap(v => alike(now, d.i, v)))]));
   };
 
+  // What the other choices came to, until anything else changes.
+  let tried = [];
   async function further(now, score) {
     const dice = open(now), ways = [];
     // What gets more of the line right is kept where nothing prints more of the turn, such as the
@@ -4030,9 +4037,9 @@ async function settleTurn(t, run, choosing, common, subs, subTurn, sample, budge
     }
     ways.sort((a, b) => (outranks(b.score, a.score) ? 1 : outranks(a.score, b.score) ? -1 : 0));
     const hp = HP_FIELD[String(now.diffs[0].expected).split('|')[1]] === 3;
-    for (const way of [...others(now, variants[t]).map(choice => ({ choice })), ...ways]) {
+    for (const way of [...tried.length ? tried : others(now, variants[t]).map(choice => ({ choice })), ...ways]) {
       if (spent()) break;
-      const first = await play(way.dice, t, way.choice);
+      const first = way.run || await play(way.dice, t, way.choice);
       if (passes(way, scoreOf(first, t))) return way;
       for (const d of open(first)) {
         // A damage roll the replay says nothing of is no way out of a line that shows no HP.
@@ -4078,10 +4085,12 @@ async function settleTurn(t, run, choosing, common, subs, subTurn, sample, budge
     // shows of itself before anything is chosen goes by none.
     if (!walked.has(now.choice) && !/^\|poke\|/.test(now.run.diffs[0].expected)) {
       walked.add(now.choice);
+      tried = [];
       const kept = now, before = plays;
       for (const choice of others(now.run, now.choice)) {
         if (passed(now) || late()) break;
         const other = await straight(choice, kept.dice);
+        tried.push(other);
         if (outranks(other.score, now.score)) now = other;
       }
       plays = before;
@@ -4092,6 +4101,7 @@ async function settleTurn(t, run, choosing, common, subs, subTurn, sample, budge
     const found = await further(now.run, now.score);
     if (!found) break;
     keep(found);
+    tried = [];
     now = await straight(variants[t]);
   }
   count('turns searched');
@@ -4302,6 +4312,8 @@ async function reconstructOnce({
       drawsSeen: run.trace.length,
       diffs: run.diffs,
       open: run.open,
+      parties: Object.values(state0.orders || {}).flatMap(({ next: [which, names] = ['', []] }) =>
+        names.filter(name => name !== (run.picked[0]?.[which] ?? names[0])).map(name => ({ [which]: name }))),
       notes: [...new Set(run.notes)],
       hidden: (run.hidden || []).filter(k => k <= (run.badTurn ?? Infinity)),
       ended: run.ended,

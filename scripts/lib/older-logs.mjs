@@ -343,7 +343,9 @@ function paidLast(lines) {
       out[at + 1].endsWith('|[from] item: ' + line.split('|')[3]) && Dex.items.get(line.split('|')[3]).onUpdate;
     let end = from(out, own, (line, at) => of(line) !== user && !after(line) && (
       at > own && HANDED_ON.exec(line)?.[1] === of(out[at - 1]) ||
-      /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) || used(line, at) ||
+      /^\|-enditem\|.*\|\[eat\]/.test(line) || used(line, at) ||
+      // One that was not used up heals at the end of the turn (Black Sludge).
+      /^\|-heal\|.*\|\[from\] item: /.test(line) && out[at - 1].startsWith(`|-enditem|${of(line)}|${line.split('|[from] item: ')[1]}`) ||
       line === `|-start|${of(line)}|confusion` && at >= own + 2 &&
         out[at - 1].startsWith(`|-heal|${of(line)}|`) && eaten(of(line), at - 1) ||
       /^\|-(?:un)?boost\|/.test(line) && eaten(of(line), at)

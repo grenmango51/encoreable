@@ -139,7 +139,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         within = true;
         const rolled = randomizer.call(this, amount);
         within = false;
-        if (current && amount > 0) Object.assign(current, { roll: rolled / amount, rolled, base: amount, rolledAt: at });
+        // Of nothing left every roll makes nothing, and Showdown 1 in the end.
+        if (current) Object.assign(current, { roll: amount > 0 ? rolled / amount : 1, rolled, base: amount, rolledAt: at });
         if (current?.own && Math.floor(raw) + 2 === amount) Object.assign(current, { raw, steps: [] });
         return rolled;
       };

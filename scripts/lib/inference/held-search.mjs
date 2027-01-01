@@ -203,6 +203,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const last = starts => visible.slice(0, before).findLastIndex(lines => lines.some(starts));
     // One goes on with a move that it began on the last turn it chose it.
     if (/^\|move\|.*\[from\] ?lockedmove/.test(line)) return last(other => other.startsWith(line.split('|', 4).join('|')) && !/\[from\]/.test(other));
+    // One that it tires of ends with a line that does not name it.
+    if (/^\|-start\|[^|]*\|confusion\|\[fatigue\]/.test(line)) return last(other => other.startsWith(`|move|${line.split('|')[2]}|`) && !/\[from\]/.test(other));
     if (!/^\|(?:-(?:weather|fieldend|sideend|end|activate|curestatus)|cant)\|/.test(line)) return -1;
     const names = line.split('|').slice(2).map(name => name.replace(/^(?:move|ability|item): /, '')).filter(name => name && !/^(?:none|\[.*|p[12][a-d]?: .*)$/.test(name));
     const starts = other => /^\|-(?:weather|fieldstart|sidestart|start|status)\|/.test(other) && !other.includes('[upkeep]') &&
@@ -590,17 +592,22 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const { hits, patches } = least;
         trial = least.trial;
         count('held trials solved');
-        const { pins, dice } = trial.built, rolled = patches => {
-          const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
-          return { sets, rolls: pins && rollsFor(model, hits, dice, sets, trial.sets, training) };
+        const rolled = ({ trial, hits, patches }) => {
+          const { pins, dice } = trial.built, sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
+          return { trial, sets, rolls: pins && rollsFor(model, hits, dice, sets, trial.sets, training) };
         };
-        let { sets, rolls } = rolled(patches);
+        let { sets, rolls } = rolled(least);
+        const other = reading => { const next = !rolls && !amiss(reading.patches) && rolled(reading); if (next?.rolls) ({ trial, sets, rolls } = next); };
         // Every line can fit by itself where no rolls lead through them all. Other spreads that fit as well can have some.
-        for (let seed = 2; pins && !rolls && !amiss(patches) && seed < 10; seed++) {
-          const other = fit(hits, trial.sets, [[seed % 3 > 0, seed]]), next = !amiss(other) && rolled(other);
-          if (next?.rolls) ({ sets, rolls } = next);
+        const torn = trial.built.pins && !amiss(patches);
+        for (let seed = 2; torn && !rolls && seed < 10; seed++) other({ trial, hits, patches: fit(hits, trial.sets, [[seed % 3 > 0, seed]]) });
+        // So can a party in another order, where a move went by the one it stands in (Beat Up).
+        for (const order of torn && trial.built.report.parties || []) {
+          if (rolls || done()) break;
+          const again = await play(trial.sets, { ...trial, built: choosing(trial.built, { 0: order }) }, { hold: true, again: true });
+          if (again && !beyond(trial.score, again.score)) other(await reading(again));
         }
-        const from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
+        const { pins } = trial.built, from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
         const played = await play(sets, from, { again: true });
         const won = played && (!real || better(played.score, real.score));
         if (won) real = played;
