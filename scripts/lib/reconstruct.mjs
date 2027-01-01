@@ -131,18 +131,20 @@ export function splitTurns(lines) {
   return segments;
 }
 
-// An inserted release can trade places with a heal, and an inserted
+const looseStart = line => /^\|-start\|[^|]+\|ability: [^|]+\|\[unplaced\]$/.test(line);
+
+// An inserted release or restart can trade places with a heal, and a
 // preparation with a thaw. Both lines still have to match in full.
 function placeInsertions(want, got) {
   let placed = want;
   for (let i = 1; i < want.length; i++) {
-    const release = want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]');
-    if (!release && !want[i].endsWith('|frz|[msg]|[unplaced]')) continue;
+    const byHeal = want[i].endsWith('|[partiallytrapped]|[silent]|[unplaced]') || looseStart(want[i]);
+    if (!byHeal && !want[i].endsWith('|frz|[msg]|[unplaced]')) continue;
     if (placed === want) placed = want.slice();
     const end = want[i].slice(0, -'|[unplaced]'.length);
     placed[i] = end;
     const before = want[i - 1];
-    if (got[i - 1] === end && (release ? before.startsWith('|-heal|') : before.endsWith('|[premajor]'))) {
+    if (got[i - 1] === end && (byHeal ? before.startsWith('|-heal|') : before.endsWith('|[premajor]'))) {
       placed[i - 1] = end;
       placed[i] = before;
     }
@@ -7517,6 +7519,9 @@ async function reconstructOnce({
     if (entry) last.entry = entry;
   }
   const reorderedSlots = complete && segments.findIndex((segment, k) => {
+    // The old log never gave this order, even when the inserted
+    // announcement already matches. Do not infer Speed from it.
+    if (looseTurns.has(segment) && segment.some(looseStart)) return true;
     const order = delayedTurns.get(segment);
     if (!order) return false;
     const printed = battleLines(onChannel(run.rawLog.slice(run.starts[k], run.starts[k + 1]), channel));

@@ -1848,6 +1848,12 @@ function stirred(lines) {
   return lines.flatMap((line, i) => {
     const who = /^\|faint\|(.+)$/.exec(line)?.[1];
     if (!who || lines[i + 1] !== `|-end|${who}|Slow Start|[silent]`) return [line];
+    // Before 3d4f34e78 the second faint's silent end told us
+    // nothing about the order of its restart and an ally heal.
+    if (/^\|-heal\|[^|]+\|[^|]+\|\[from\] ability: [^|]+\|\[of\] [^|]+$/.test(lines[i - 1]) &&
+        /^\|-end\|[^|]*\|ability: Neutralizing Gas$/.test(lines[i - 2])) {
+      return [`|-start|${who}|ability: Slow Start|[unplaced]`, line];
+    }
     // Other abilities can announce their return before this one.
     let at = i - 1;
     while (/^\|-ability\|[^|]+\|[^|]+$/.test(lines[at]) ||
