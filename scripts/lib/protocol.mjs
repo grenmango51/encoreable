@@ -274,7 +274,7 @@ export function heldBefore(lines, index) {
  * they stand in, each as strong as `strengths` says. Rolls spread by 5%, and a whole
  * percentage leaves a small hit much less exact.
  */
-export function beatUpOff(names, strengths, lines, side, defence = () => 1, screen = () => 1) {
+export function beatUpOff(names, strengths, lines, side, scale = () => 1, screen = () => 1) {
   const changes = new Map();
   let ours = new Set(), theirs = new Set();
   const strong = new Map(names.map((name, i) => [name, strengths[i]])), party = names.slice(), unfit = new Set(), left = new Map();
@@ -301,12 +301,14 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1, scre
     if (kind === '-sideend') (of === side ? ours : theirs).delete(what);
     const enters = kind === 'switch' || kind === 'drag', now = of === side && slot ? 'abcd'.indexOf(slot) : -1;
     if (enters || kind === '-clearboost') changes.delete(who);
-    if (what === 'def' && kind === '-setboost') changes.set(who, Number(hp));
-    if (what === 'def' && (kind === '-boost' || kind === '-unboost')) {
-      changes.set(who, (changes.get(who) || 0) + (kind === '-boost' ? Number(hp) : -Number(hp)));
+    if ((what === 'atk' || what === 'def') && ['-setboost', '-boost', '-unboost'].includes(kind)) {
+      if (!changes.has(who)) changes.set(who, { atk: 0, def: 0 });
+      const stats = changes.get(who);
+      if (kind === '-setboost') stats[what] = Number(hp);
+      else stats[what] += kind === '-boost' ? Number(hp) : -Number(hp);
     }
     if (kind === 'move' && of === side && what === 'Beat Up') {
-      use = { target: hp, hits: [], times: 1, able: party.filter(one => one === name || !unfit.has(one)) };
+      use = { source: who, target: hp, hits: [], times: 1, able: party.filter(one => one === name || !unfit.has(one)) };
     } else if (use && kind === '-crit' && who === use.target) {
       use.times = critical;
       for (const effect of theirs) use.times *= screen(effect);
@@ -320,7 +322,8 @@ export function beatUpOff(names, strengths, lines, side, defence = () => 1, scre
       if (use && who === use.target && kind === '-damage' && !line.includes('|[from]')) {
         const strength = strong.get(use.able.shift());
         if (has && strength && !heldBefore(lines, i)) {
-          const by = use.times * strength / defence(who, changes.get(who) || 0, use.times !== 1);
+          const relative = (mon, stat) => scale(mon, stat, changes.get(mon)?.[stat], use.times !== 1);
+          const by = use.times * strength * relative(use.source, 'atk') / relative(who, 'def');
           use.hits.push({ lost: left.get(who) - share, by, exact: max === 100 ? 0.4 : 40 / max, full: left.get(who) === 100 });
         }
         use.times = 1;
