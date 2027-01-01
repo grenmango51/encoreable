@@ -261,6 +261,21 @@ export async function run({ dist, headful }) {
     '|-start|p2a: Golisopod|perish3',
   ];
   assert.deepEqual(alignEffects(log, followup.effects), [1, 2, 3, 4, 6]);
+  const guarded = interpret(
+    format,
+    [
+      message(1, 'The opposing Golisopod used Leech Life!'),
+      message(3, 'Primarina protected itseflll'),
+      message(6, 'Heatran used Heat Wave!'),
+      message(8, "It's super effective on the opposing Lucario and Sinistcha!"),
+    ],
+    'phone',
+  );
+  assert.match(guarded.timeline, /Leech Life \| Primarina/);
+  assert.deepEqual(
+    guarded.effects.slice(-2).map(e => e.alternatives[0].side),
+    [1, 1],
+  );
   const twoHits = interpret(
     format,
     [

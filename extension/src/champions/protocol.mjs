@@ -154,7 +154,7 @@ function parse(rule, match, subject, find) {
     if (['pokemon', 'source', 'target'].includes(key)) {
       const names = raw.split(/ and | or /).map(s => subject(s));
       // Shared prefixes in e.g. "the opposing X or Y".
-      if (names[0].side === 1 && raw.includes(' or ')) for (const n of names) n.side = 1;
+      if (names[0].side === 1 && names.length > 1) for (const n of names) n.side = 1;
       if (names.some(n => !n.species)) return [];
       if (key === 'pokemon') actors = names;
       else result[key] = names[0];
@@ -184,7 +184,7 @@ export function readMessage(text, subject, find) {
   if (text.length > 200) return [];
   const normalized = clean(text)
     .replace(/\b(fell|rose|itself|fainted)[li]$/, '$1')
-    .replace(/\bprotected itseli$/, 'protected itself');
+    .replace(/\bprotected itse[flit]{2,5}$/, 'protected itself');
   const groups = new Map();
   for (const word of new Set(normalized.split(' ')))
     for (const rule of index.get(word) || []) {
