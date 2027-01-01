@@ -5726,18 +5726,24 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A modifier of the move's priority can also change which
       // targets it reaches. An immunity may start with a hint.
       if (base === best && [want, got].some(parts => parts[1] === '-immune' || parts[1] === '-hint')) {
-        const [, kind, who, name] = (turns[d.turn]?.[d.index - 1] || '').split('|');
+        const [, kind, who, name, foe] = (turns[d.turn]?.[d.index - 1] || '').split('|');
         const by = kind === 'move' && shownBy(who);
         if (by && !by.pinned && by.abilities.length) {
           const move = validator.dex.moves.get(name), set = base.sets[by.s][by.i];
-          // A simple ability change gets its own order refit in
-          // swaps. Speed alone cannot undo a guessed priority item.
-          if (by.items.length && validator.dex.items.get(set.item).onFractionalPriority) {
-            for (const ability of by.abilities) {
-              if (placeOf(move, { ability }) === placeOf(move, set)) continue;
-              if (await tryChange(by, { ability, item: '' })) return true;
-              const [fast] = extremes(by, set, 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
-              if (fast && await tryChange(by, { ability, item: '', ...fast })) return true;
+          const target = foe && shownBy(foe);
+          for (const ability of by.abilities) {
+            if (placeOf(move, { ability }) === placeOf(move, set)) continue;
+            // Losing priority can put the target's previous move first
+            // if a guessed item locked it into repeating that choice.
+            if (target && !target.pinned && target.items.length && validator.dex.items.get(base.sets[target.s][target.i].item).isChoice &&
+                await tryChange(by, { ability }, base, { slot: target, patch: { item: '' } })) return true;
+            if (!by.items.length) continue;
+            // Even the fastest spread can need a different item.
+            const first = validator.dex.items.get(set.item).onFractionalPriority ? '' : set.item;
+            const [fast] = extremes(by, set, 'spe', validator.dex, options.sets[by.s][by.i].nature, training);
+            for (const item of [first, ...paceChanges(by, 1, base.sets).map(x => x[1])]) {
+              if (await tryChange(by, { ability, item })) return true;
+              if (fast && await tryChange(by, { ability, item, ...fast })) return true;
             }
           }
         }
