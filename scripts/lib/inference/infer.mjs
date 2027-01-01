@@ -10183,6 +10183,13 @@ export async function inferSpreads(options) {
       if (!res?.complete || res.pokemon.some(p => !p.spreads || !p.contains(p.used))) res = null;
       options = { ...options, pinStart: null };
     }
+    // With open sheets only spreads are hidden. The search finds those with which the whole battle plays
+    // again, and the inference reads that one play. Where it finds none, the rounds of guesses go on.
+    if (!res && !options.playback && !options.pin && !options.deferSharedAttacks && options.sets.every(team => team.every(set => set.nature && !set.boxes))) {
+      const trial = await searchReplay(options), { complete } = trial.built.report;
+      count(complete ? 'open sheets rebuilt by the search' : 'open sheets the search left to the rounds');
+      if (complete) options = { ...options, playback: trial, forced: trial.built.forced };
+    }
     res ??= expandedFormat(options.formatid) && trainingFor(options.formatid).evs
       ? await inferClosed(options, {}) : await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
