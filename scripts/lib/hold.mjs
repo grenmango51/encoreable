@@ -282,10 +282,11 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
         const ended = at < 0 ? lines.findIndex(line => stops(line, '|-end|') && own(line)) : at;
         return ended < 0 ? Infinity : ended;
       }, (x) => {
-        // What never shows comes after all that does, but the action of one that is down already says nothing, nor does one that need not show (Pursuit).
+        // What never shows comes after all that does where the battle was over by then. Else something stopped it without a word
+        // (Sky Drop), whenever that was. The action of one that is down already says nothing either, nor does one that need not show (Pursuit).
         if (holderOf(x).fainted || /^(?:beforeTurn|priorityCharge)Move$/.test(x.choice)) return Infinity;
         const mon = holderOf(x), slot = `${mon.getSlot()}: `, at = lines.findIndex(line => line === `|faint|${mon}` || line.startsWith(`|-damage|${mon}|0`) || /^\|(?:drag|switch)\|/.test(line) && line.split('|')[2].startsWith(slot));
-        return at < 0 ? lines.length : at;
+        return at >= 0 ? at : lines.some(line => /^\|(?:win|tie)\b/.test(line)) ? lines.length : Infinity;
       });
       return;
     }
@@ -354,7 +355,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       guessed.clear();
       place(list, alike, x => {
         const at = own(x), twin = at < Infinity ? undefined : same(x), by = at < Infinity ? at : twin ? twin[0] + 0.5 : beside(x);
-        if (twin) guessed.set(x, [twin[1]]);
+        // A hazard can have nothing for one that comes in, whoever was first.
+        if (twin) guessed.set(x, x.state?.target?.pokemon ? [] : [twin[1]]);
         if (by < Infinity || !holderOf(x)) return by;
         const all = answers(x), peers = list.filter(y => y !== x && y.effect && y.effect === x.effect).map(y => answers(y).map(shape));
         const alike = peers.length && !list.some(y => y.effect && y.effect === x.effect && own(y) < Infinity) ? all.find(at => peers.every(shapes => shapes.includes(shape(at)))) : undefined;

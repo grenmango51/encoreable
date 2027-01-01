@@ -633,12 +633,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // What finished its user was asked for before it was cut to the HP left.
         const lost = !line.now && portions.get(line.at - 1);
         if (lost) line.by = -Math.round(lost.share * (lost.times || 1) * max);
-        if (!dealt.now || dealt.held) line.left = dealt;
-        else {
-          // A recoil goes by all that a move dealt, also where it hit more than once (Parental Bond).
-          const before = moved < 0 && !line.reversed ? hits.filter(x => x !== dealt.hit && x.used === dealt.hit?.used && x.at < dealt.hit.at) : [];
-          line.shared = { dealt, hit: dealt.hit, before, part: Math.abs(line.by) / tookBy(dealt.hit), sign: Math.sign(line.by) };
-        }
+        // A recoil goes by all that a move dealt, also where it hit more than once (Parental Bond).
+        const before = moved < 0 && !line.reversed ? hits.filter(x => x !== dealt.hit && x.used === dealt.hit?.used && x.at < dealt.hit.at) : [];
+        if (dealt.now && !dealt.held) line.shared = { dealt, hit: dealt.hit, before, part: Math.abs(line.by) / tookBy(dealt.hit), sign: Math.sign(line.by) };
+        else if (!before.length) line.left = dealt;
       }
       // What Leech Seed takes from one Pokemon is a share of that one's maximum, and
       // the other gains as much. Such a line says how many times the one is the other,

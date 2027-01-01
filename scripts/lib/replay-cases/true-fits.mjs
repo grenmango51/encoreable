@@ -87,6 +87,15 @@ const BATTLES = [
   { why: 'A burn that somebody cured has shown nothing of when its own turn is', formatid: 'gen9doublesou', seeds: ['1,2,3,4', '1,2,3,5'], choices: Array(6).fill(['move 1, move 1', 'move 1, move 1']),
     teams: [[{ species: 'Mew', ability: 'Synchronize', item: 'Flame Orb', evs: { spe: 252 }, moves: ['Calm Mind'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind'] }],
       [{ species: 'Snorlax', ability: 'Thick Fat', item: 'Flame Orb', evs: { hp: 252 }, moves: ['Curse'] }, { species: 'Blissey', ability: 'Healer', moves: ['Calm Mind'] }]] },
+  { why: 'A recoil goes by all that a move dealt, also where its second strike finished the other', formatid: 'gen9championsdoublesou', full: true, seeds: ['1,2,3,4', '4,3,2,1'], choices: [['move 1 1 mega, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Kangaskhan', ability: 'Scrappy', item: 'Kangaskhanite', nature: 'Adamant', evs: { atk: 32 }, moves: ['Double-Edge'] }, { species: 'Umbreon', ability: 'Inner Focus', evs: { hp: 32 }, moves: ['Calm Mind'] }],
+      [{ species: 'Salamence', ability: 'Intimidate', evs: { spa: 32 }, moves: ['Dragon Dance'] }, { species: 'Milotic', ability: 'Marvel Scale', evs: { hp: 32 }, moves: ['Recover'] }]] },
+  { why: 'A hazard passes some by, whoever came in first', formatid: 'gen9doublesou', choices: [['move 1, move 1', 'move 1, move 1'], ['move 2, move 1', 'move 2, move 2'], ['switch 3, switch 4', ''], ['move 1, move 1', 'move 2, move 2']],
+    teams: [[{ species: 'Electrode', ability: 'Static', evs: { atk: 252 }, moves: ['Rain Dance', 'Explosion'] }, { species: 'Sunkern', level: 1, ability: 'Chlorophyll', moves: ['Growth'] }, { species: 'Pelipper', ability: 'Drizzle', moves: ['Roost'] }, { species: 'Amoonguss', ability: 'Effect Spore', moves: ['Growth'] }],
+      [{ species: 'Glimmora', ability: 'Corrosion', evs: { spe: 252 }, moves: ['Toxic Spikes', 'Spiky Shield'] }, { species: 'Umbreon', ability: 'Inner Focus', moves: ['Calm Mind', 'Protect'] }]] },
+  { why: 'One that is held in the air says nothing when its turn comes', formatid: 'gen9championsnationaldex', full: true, choices: [['move 1', 'move 2'], ['switch 2', 'move 1'], ['move 1', 'move 1']],
+    teams: [[{ species: 'Umbreon', ability: 'Inner Focus', evs: { hp: 32 }, moves: ['Calm Mind'] }, { species: 'Aerodactyl', ability: 'Pressure', nature: 'Jolly', evs: { spe: 32 }, moves: ['Fly'] }],
+      [{ species: 'Tapu Koko', ability: 'Electric Surge', evs: { atk: 32 }, moves: ['Sky Drop', 'Wild Charge'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {

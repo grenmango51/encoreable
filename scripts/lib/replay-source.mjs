@@ -265,7 +265,7 @@ export function formatWhenPlayed(formatid, lines, id = '', uploadtime) {
   const flash = formatid.startsWith('gen9champions') && flashWasSilent(lines, Date.parse(battleDateOf(lines))) &&
     lines.some(line => line.startsWith('|poke|') &&
       Object.values(Dex.forFormat(formatid).species.get(parseDetails(line.split('|')[3]).species).abilities).includes('Flash Fire'));
-  if (!expandedFormat(formatid)) return withPreviewed(flash ? `${formatid}@@@${toID(SILENT_FLASH)}` : formatid, lines);
+  if (!expandedFormat(formatid)) return flash ? `${formatid}@@@${toID(SILENT_FLASH)}` : formatid;
   const dex = Dex.forFormat(formatid), rules = dex.formats.getRuleTable(dex.formats.get(formatid));
   // A tournament can have a preview where the format has none. It says how many of them can come along.
   const picked = Number(/^\|teampreview\|(\d+)$/.exec(lines.find(line => line.startsWith('|teampreview')) || '')?.[1]);
