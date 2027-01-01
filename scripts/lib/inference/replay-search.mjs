@@ -68,8 +68,7 @@ function searchContext(observed, unmasked) {
   const unlike = trial => {
     let d = trial.built.report.diffs[0];
     const seen = d.expected;
-    if (d.behind) d = { ...d, actual: d.behind };
-    else if (d.hit) d = { ...d, ...d.hit };
+    if (d.hit) d = { ...d, ...d.hit };
     if (turns === visible || d.index < 0 || !d.expected || visible[d.turn]?.[d.index] !== seen) return d;
     const expected = d.expected === seen ? turns[d.turn][d.index] : heldHit(turns[d.turn], d.index) || d.expected;
     // The trial's line can be about another one in disguise than the line expected.
