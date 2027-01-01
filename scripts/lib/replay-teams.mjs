@@ -594,6 +594,11 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
     ]).filter(item => couldHold(item) && !boxes.barredItems?.includes(dex.items.get(item).name));
+    // An effect ending on its usual turn suggests starting without
+    // the extender. It could have been suppressed, so keep it legal.
+    if (boxes.unextended?.includes(toID(items[0])) && !boxes.assumedItems?.includes(items[0])) {
+      items.sort((a, b) => Number(!!a) - Number(!!b));
+    }
     const otherForme = otherFormeMoves(dex, formatid, species.id);
     const guesses = unique([...possible, ...(prior?.moves || []), ...(boxes.standIns || []), boxes.fallbackMove,
       ...(replayMovePool(dex, formatid, species.id) || [])].filter(Boolean))
