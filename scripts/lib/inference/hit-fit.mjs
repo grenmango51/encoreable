@@ -117,7 +117,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
   const modelOf = mon => mon.transformed && copied.get(mon) || { slot: owners.get(mon), set: mon.set };
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
-  const choices = new WeakMap(), entered = [], rested = new Map();
+  const choices = new Map(), entered = [], rested = new Map();
   // What each hit and heal would have done, where the replay's HP took its place.
   let hooked = false, naturals = new Map(), portion = null, raised = null, current = null, asked = null, read = null, cut = NaN, within = false, low = 1, printed = new Map();
   try {
@@ -473,7 +473,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             if (!compared.has(key)) compared.set(key, { turn: b.turn, at: b.log.length, event: b.event.id, read: [] });
             const stats = compared.get(key).read;
             if (b.event.id === 'ModifyMove' && b.effect === b.activeMove && stats.some(x => x.slot !== slot)) {
-              choices.set(b.activeMove, stats);
+              choices.set(b.activeMove, { move: b.activeMove, level: b.event.target.level, user: modelOf(b.event.target).slot, reads: stats, turn: b.turn, at: b.log.length });
             }
             stats.push({ slot: modelOf(mon).slot, stat, value,
               by: value / this.storedStats[stat], species: this.species.name });
@@ -899,7 +899,6 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // The trial needed a survival effect. In the replay the
         // target lived through that same hit without one.
         held: line.held === 'here' && is[1] > 0,
-        ...(choices.has(hit.used) && { choice: { move: hit.used, level: hit.source.level, reads: choices.get(hit.used) } }),
         asks: asksOf(hit), minds: [...hit.hps || []].map(mon => owners.get(mon)).filter(Boolean), tuned: hit.tuned === hit.source, fond: hit.fond === hit.source && hit.used, powered: hit.used?.isZ && hit.used, raises, against, paced: pacedBy(hit), top: spans ? Math.max(...spans) : hit.faces ? Math.max(...hit.faces) : hit.amount / (hit.roll || 1),
         low: spans ? Math.min(...spans) / Math.max(...spans) : hit.faces ? Math.min(...hit.faces) / Math.max(...hit.faces) : hit.roll ? low : 1, flex,
         // A knockout only says that the hit took no less than was left. Showdown
@@ -1183,7 +1182,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // One that came to nothing (the battle was over) names none.
     const says = entry => entry.event === 'ModifyMove' || toldAt(entry) || naturals.other?.has(entry.at);
     const ranks = [...alone.filter(entry => settled(entry) && says(entry)).map(entry => ({ ...rankOf(entry, namedOf(entry)), decides: entry.event === 'ModifyMove' })).filter(rank => rank.others.length),
-      ...added.filter(settled).map(entry => sumOf(entry, Boolean(naturals.other?.has(entry.at))))];
+      ...added.filter(settled).map(entry => sumOf(entry, Boolean(naturals.other?.has(entry.at)))),
+      // A move that goes by the stats of both shows its kind in its own line, before it hits anyone.
+      ...[...choices.values()].filter(entry => settled(entry) || entry.turn === lastTurn && log[entry.at] === turns[lastTurn]?.[lastIndex] && indexOf(lastTurn, entry.at) === lastIndex).map(choice => ({ choice }))];
     // The one time that asks the most of each two.
     const paces = new Map();
     const keep = entry => {
@@ -1894,9 +1895,9 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // A move can read both participants before choosing its category.
   // Keep the category of the fitted hit. Where the two stats tie Showdown draws it, which
   // can shift the draws that follow, so prefer a fit without a new draw.
-  for (const { choice, raises, against } of hits) {
-    if (!choice || !raises || !against || raises.slot === against.slot) continue;
-    const { level, move, reads } = choice, original = model.dex.moves.get(move.id);
+  for (const { choice } of ranks) {
+    if (!choice) continue;
+    const { level, move, user, reads } = choice, original = model.dex.moves.get(move.id);
     const ends = [];
     const mon = slot => {
       const stats = new Map();
@@ -1911,7 +1912,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
       return { level, getStat: stat => stats.get(stat)() };
     };
     // It compares the target it was used on, and another can have drawn the move in since.
-    const source = mon(raises.slot), target = mon(reads.find(({ slot }) => slot !== raises.slot)?.slot || against.slot);
+    const source = mon(user), target = mon(reads.find(({ slot }) => slot !== user).slot);
     const matches = () => {
       let tied = false;
       const used = { category: original.category, flags: {} };
@@ -1936,7 +1937,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     for (const state of new Set(part.ends.map(end => end.state))) state.hits.push(part);
   }
   // An effect can have compared stats that no hit used.
-  const told = ranks.filter(rank => !rank.sums).flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
+  const told = ranks.filter(rank => rank.first).flatMap(({ slot, first, others }) => { const state = stateOf(slot); return state ? [first, ...others].map(({ stat }) => ({ state, stat })) : []; });
   if (!states.size) return Object.assign([], { unfit: 0, unpaced: stuck.length, wrong: stuck, short: 0, fewest: 0, still: true });
   const all = [...states.values()];
   for (const state of all) {
