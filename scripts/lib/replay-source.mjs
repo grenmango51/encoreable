@@ -1594,7 +1594,20 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const p = line.split('|');
     if (!['switch', 'drag', 'replace'].includes(p[1])) continue;
     const who = identOf(p[2]);
-    if (!who || who.side !== side || byName.has(who.name)) continue;
+    if (!who || who.side !== side) continue;
+    if (byName.has(who.name)) {
+      // Regional formes can both use the species' default nickname.
+      // Keep their keys separate only for distinct, visible preview
+      // entries, without a disguise or a change of forme.
+      const first = byName.get(who.name), { species } = parseDetails(p[3]);
+      if (first.species === species || hiddenRoster || masks.length) continue;
+      const distinct = form => dex.species.get(form).baseSpecies === who.name && mons.filter(m => m.species === form).length === 1;
+      if (!distinct(first.species) || !distinct(species) || !mons.some(m => !m.name && m.species === species) ||
+          mons.some(m => canHave(m, 'Illusion')) || lines.some(l => /^\|(?:replace|detailschange|-formechange|-transform|swap)\|/.test(l))) continue;
+      const key = who.name + '\0' + species;
+      printed.set(key, who.name);
+      who.name = key;
+    }
     // With no team preview the simulator immediately sends out the
     // first member. Keep first sightings in order, led by that switch.
     if (hiddenRoster) mons.push(member(p[3]));
@@ -1649,6 +1662,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   const printedKey = who => (who ? `${who.side} ${who.name}` : null);
   const keyOf = who => {
     const key = printedKey(who), active = who && standing.get(who.slot);
+    if (active && printed.size && who.side === side && printed.get(active.slice(3)) === who.name) return active;
     return key && shownKeys.get(active) === key ? active : key;
   };
   const monOf = key => (key && key.startsWith(`${side} `) ? byName.get((shownKeys.get(key) || key).slice(3)) || null : null);
@@ -1988,6 +2002,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     const who = identOf(p[2]);
     const entering = ['switch', 'drag', 'replace'].includes(kind);
     let sKey = entering ? printedKey(who) : keyOf(who);
+    if (entering && printed.size && who?.side === side) {
+      const alias = who.name + '\0' + parseDetails(p[3]).species;
+      if (printed.has(alias)) sKey = side + ' ' + alias;
+    }
     const stay = unsettledByAt.get(idx);
     if (stay && ([...standing].some(([slot, key]) => slot !== who.slot && key === sKey) ||
       unmasked.slice(idx + 1, stay.end).some(l => {
@@ -2221,7 +2239,9 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       // other is told it got nothing. Keep what each gave at the exchange.
       trick = { [sKey]: mine, [oKey]: theirs };
     }
-    if (kind === '-mega') nameItem(holding(sKey), p[4]);
+    // This field names the forme's required item. A blank field
+    // leaves the starting item open.
+    if (kind === '-mega' && p[4]) nameItem(holding(sKey), p[4]);
     // A Berry says when it is eaten. One that waits for a later move (Micle Berry) ends
     // once more under its name, also where somebody else's was thrown at this one.
     const waited = kind === '-enditem' && p.length === 4 && dex.items.get(p[3]);

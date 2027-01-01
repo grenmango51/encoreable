@@ -614,7 +614,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const { start, wanted } = again, line = wanted[start.at] ?? '', isAct = line => /^\|(?:move|switch|cant)\|/.test(line), acts = isAct(line) && again.whose(line.split('|')[2]);
   const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) };
   const aboutOf = line => (line?.match(/p[12][a-d]?: [^|]+/g) || []).map(again.whose);
-  const found = [], near = [], sooner = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [];
+  const found = [], near = [], sooner = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [], likewise = new Map();
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1];
   // The furthest that a play with these changes gets. A die nobody threw before can also fall another
@@ -666,6 +666,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       if (!did && alone && changes[0].field === 'die') idle.push({ changes, step });
       return;
     }
+    if (seen === met && changes.length === 1) likewise.set(to.line, [...likewise.get(to.line) || [], { changes, step }]);
     if (seen.has(to.line)) return;
     seen.add(to.line);
     // One that gives itself away there explains nothing, unless somebody else was first with the like.
@@ -767,6 +768,16 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     pair();
   }
   limit = Infinity;
+  // What one change uncovered can have been uncovered by another, of somebody or something else.
+  for (const { changes } of found.slice(0, 6)) for (const same of changes.length === 2 ? likewise.values() : []) {
+    const by = same.find(x => changes.includes(x.changes[0])), kinds = new Set([by && who(by.changes[0]) + by.changes[0].field]);
+    for (const other of by ? same : []) {
+      const [x] = other.changes, kind = who(x) + x.field, rest = changes.filter(x => x !== by.changes[0]);
+      if (kinds.has(kind) || kinds.size > 4 || clash(other.changes, rest)) continue;
+      kinds.add(kind);
+      ask([...other.changes, ...rest], other.step);
+    }
+  }
   // One that uncovered another need have no part in it.
   for (const [k, to] of found.slice(0, 40).entries()) for (const x of to.changes) {
     const less = found[k].changes.length > 1 && attempt(found[k].changes.filter(y => y !== x), 0, [], to.other);

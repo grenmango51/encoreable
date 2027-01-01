@@ -307,7 +307,7 @@ export function completeRoster(formatid, seen, size, date, gaps = []) {
   return team;
 }
 
-function rejectedPreview(validator, set, lines, side) {
+function rejectedPreview(validator, set, lines, side, megaMove) {
   const { dex } = validator;
   const species = dex.species.get(set.species);
   if (!species.exists) return;
@@ -340,10 +340,10 @@ function rejectedPreview(validator, set, lines, side) {
   }
   // A base species is sometimes allowed with one of its items. Require
   // the actual form change or check even the tier tags of the forms it can take.
-  const evolution = set.boxes.item === 'read' && lines.find(line => {
+  const evolution = (megaMove || set.boxes.item === 'read') && lines.find(line => {
     const [, kind, who, name, item] = line.split('|');
     return kind === '-mega' && who.slice(0, 2) === side && dex.species.get(name).id === species.id &&
-      toID(item) === toID(set.item);
+      (megaMove ? !item : toID(item) === toID(set.item));
   });
   // A separately named preview forme does not supply the base
   // species' tier just because it requires an item. Only allow
@@ -353,7 +353,7 @@ function rejectedPreview(validator, set, lines, side) {
   let first;
   for (const form of formesShownAs(dex, species.name)) {
     for (const ability of Object.values(form.abilities)) {
-      const candidate = { species: form.name, name: species.name, ability, item: evolution ? set.item : '', moves: [] };
+      const candidate = { species: form.name, name: species.name, ability, item: evolution && !megaMove ? set.item : '', moves: megaMove ? [megaMove] : [] };
       const { tierSpecies } = validator.getValidationSpecies(candidate);
       if (evolution && !tierSpecies.isMega) return;
       for (const tier of evolution ? [tierSpecies] : [tierSpecies, ...related]) {
@@ -575,7 +575,16 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
       for (const variant of rest) alternatives.push({ at, name: variant.name });
       return best && best.type !== first ? best.name : preferred ? dex.moves.get(preferred).name : name;
     });
-    if (species.requiredMove && !moves.some(m => toID(m) === toID(species.requiredMove))) moves.push(species.requiredMove);
+    // A Mega Evolution can require a move even when it never ran.
+    // Ask the validator about that forme with the same move present.
+    const megaMove = species.otherFormes?.map(name => dex.species.get(name)).find(form => form.isMega && form.requiredMove &&
+      lines.some((line, i) => {
+        if (!line.startsWith(`|detailschange|${side}`)) return false;
+        const [, , who, details] = line.split('|');
+        return details?.split(',')[0] === form.name && lines[i + 1] === `|-mega|${who}|${species.name}|`;
+      }))?.requiredMove;
+    const required = species.requiredMove || megaMove;
+    if (required && !moves.some(m => toID(m) === toID(required))) moves.push(required);
     const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
     const allowed = formatAbilities(validator, set);
     const abilities = boxes.ability !== 'assumed' ? [set.ability] : abilitiesByStatus(formatid, { ...set, name: set.name || species.name }, unique([
@@ -673,7 +682,7 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
     if (retry || trial) return null;
     // A failed starting guess by itself cannot establish a rules conflict.
     // Ask about the public preview separately, with no guess supplied.
-    const conflict = rejectedPreview(validator, set, lines, side) || rejectedChoice(validator, set) ||
+    const conflict = rejectedPreview(validator, set, lines, side, megaMove) || rejectedChoice(validator, set) ||
       // One that showed no move is asked about with each it could have.
       rejectedShown(validator, set, sets.filter(x => canHide(dex, x)).length > 1, without => abilities.some(ability => (moves.length ? [moves] : guesses.map(m => [m.name])).some(shown => !without.validateSet(copySet({
         ...set, ability, item: boxes.item === 'read' ? set.item : '', moves: [...shown], nature: 'Serious', evs: { hp: 1 },

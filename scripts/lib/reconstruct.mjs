@@ -268,7 +268,7 @@ function planSegment(segment, dex, readAnnouncements) {
   const cutoff = firstAction < 0 ? segment.length : firstAction;
 
   const plan = {
-    switches: { p1: [], p2: [] },   // [slotIndex] -> species name
+    switches: { p1: [], p2: [] },   // [slotIndex] -> entrance
     actions: { p1: [], p2: [] },    // [slotIndex] -> { moveid, target, mega }
     hints: { p1: [], p2: [] },
     forced: { p1: [], p2: [] },     // in log order
@@ -398,12 +398,12 @@ function planSegment(segment, dex, readAnnouncements) {
       const chosen = !left[side]?.has(orig) ||
         dex.gen < 5 && plan.leaving.has(`${side}:${orig}`) && !plan.switches[side][slot];
       const sent = ejected.delete(parts[2].slice(0, 3));
-      if (i < cutoff && !tagsOf(line).from && !sent && chosen) plan.switches[side][slot] = name;
+      if (i < cutoff && !tagsOf(line).from && !sent && chosen) plan.switches[side][slot] = { name, details: parts[3] };
       else {
         if (left[side] && orig >= 0 && !left[side].has(orig) && !plan.actions[side][orig]) {
           plan.order.push({ side, slot: orig, kind: 'faint' });
         }
-        plan.forced[side].push({ slot, name });
+        plan.forced[side].push({ slot, name, details: parts[3] });
       }
       if (left[side] && orig >= 0) left[side].add(orig);
       continue;
@@ -1297,7 +1297,8 @@ function benchOrders(known, chosen) {
 }
 
 // The orders a side's bench can stand in, the likeliest first.
-function previewOrders(bench, leads, sideId, state, beatUps) {
+function previewOrders(bench, team, leads, sideId, state, beatUps) {
+  const duplicate = new Set(bench).size < bench.length;
   // Illusion copies the last Pokemon brought that has not fainted, so one it
   // was shown as goes last - unless it led. Shown as two, the second stood
   // before the first, which had fainted - or a switch moved them: their order
@@ -1308,7 +1309,11 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
     .filter(at => at >= 0);
   const seen = [];
   for (const name of state.reveal[sideId]) {
-    const at = bench.indexOf(name);
+    let at = bench.indexOf(name);
+    if (duplicate && at >= 0 && bench.lastIndexOf(name) !== at) {
+      const first = state.unmaskedLines.find(l => l.startsWith('|switch|' + sideId) && identName(l.split('|')[2]) === name);
+      if (first) at = switchIndex(team, { name, details: first.split('|')[3] }, () => true);
+    }
     if (at >= 0 && !seen.includes(at) && !last.includes(at)) seen.push(at);
   }
   // The leads are the first seen. Who else was brought, and in what order
@@ -1374,6 +1379,18 @@ function previewOrders(bench, leads, sideId, state, beatUps) {
   return { options, front };
 }
 
+// When two teammates have the same nickname, prefer the details
+// Showdown printed on entry. A disguise can still need the name alone.
+function switchIndex(team, entry, eligible) {
+  let first = -1;
+  for (const [i, p] of team.entries()) {
+    if (identName(p.ident) !== entry.name || !eligible(p, i)) continue;
+    if (p.details === entry.details) return i;
+    if (first < 0) first = i;
+  }
+  return first;
+}
+
 /**
  * The choice string for one side's current request.
  *
@@ -1387,7 +1404,7 @@ function choiceFor(side, plan, state, notes) {
 
   if (request.teamPreview) {
     const bench = request.side.pokemon.map(p => identName(p.ident));
-    const { options, front } = previewOrders(bench, side.active.length, sideId, state, () => {
+    const { options, front } = previewOrders(bench, request.side.pokemon, side.active.length, sideId, state, () => {
       const { battle } = side, attack = battle.dex.moves.get('Beat Up'), { basePowerCallback } = attack;
       const strengths = side.pokemon.map(mon => basePowerCallback?.call(battle, mon, mon, { allies: [mon] }));
       // The simulator can read a different Attack or Defence on a
@@ -1477,8 +1494,8 @@ function choiceFor(side, plan, state, notes) {
         return 'pass';
       }
       const entry = queue[at];
-      const to = pokemon.findIndex((p, idx) => !used.has(idx) && identName(p.ident) === entry.name
-        && (reviving ? p.condition.endsWith(' fnt') : !p.active && !p.condition.endsWith(' fnt')));
+      const to = switchIndex(pokemon, entry, (p, idx) => !used.has(idx) &&
+        (reviving ? p.condition.endsWith(' fnt') : !p.active && !p.condition.endsWith(' fnt')));
       if (to < 0) {
         // When both an unfainted pivot (Emergency Exit, Eject Pack) and a
         // fainted slot must switch at once with fewer bench Pokemon left than
@@ -1528,7 +1545,7 @@ function choiceFor(side, plan, state, notes) {
 
     const wantedSwitch = plan.switches[sideId][i];
     if (wantedSwitch) {
-      const at = request.side.pokemon.map(p => identName(p.ident)).indexOf(wantedSwitch);
+      const at = switchIndex(request.side.pokemon, wantedSwitch, p => !p.active);
       if (at >= 0) return `switch ${at + 1}`;
     }
 
@@ -1537,7 +1554,7 @@ function choiceFor(side, plan, state, notes) {
     // in for it, and nothing after depends on who that was.
     if (!action && plan.leaving.has(`${sideId}:${i}`)) {
       const at = request.side.pokemon.findIndex(p => !p.active && !p.condition.endsWith(' fnt') &&
-        !Object.values(plan.switches[sideId]).includes(identName(p.ident)));
+        !plan.switches[sideId].some(entry => entry?.name === identName(p.ident)));
       if (at >= 0) return `switch ${at + 1}`;
     }
     const transform = action?.zMove ? ' zmove'

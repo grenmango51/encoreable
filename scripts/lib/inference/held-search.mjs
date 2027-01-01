@@ -62,7 +62,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const offer = (field, step, value, choice, late) => {
         if (step < Infinity && !held.includes(`${pid}:${field}`)) free.push({ step, late, changes: [{ side, i, field, value, choice }] });
       };
-      const since = (field, value) => Math.min(...!value ? [] : named && field === 'item' ? [asked.get(`#${field}:${toID(value)}`) ?? Infinity] :
+      const since = (field, value) => Math.min(...!value ? [] : named && field === 'item' && !d.expected.endsWith(`[from] item: ${value}`) ? [asked.get(`#${field}:${toID(value)}`) ?? Infinity] :
         [...asked].filter(([event]) => effectMatchesLooked(dex, field, value, new Set([event]), { direct: true })).map(([, step]) => step));
       // Its few abilities are all worth asking about: a move can read one without its handlers.
       const soonest = named ? Infinity : Math.min(...asked.values());
@@ -231,6 +231,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     }
     return left;
   };
+  // The turn before this one on which the holder of an item that acts here was last there: it can have been given it then.
+  const givenAt = d => {
+    const [, who] = /^\|[^|]*\|(p[12][a-d]?: [^|]+)\|.*\[from\] item: /.exec(d.expected) || [];
+    const turn = who ? visible.slice(0, d.turn).findLastIndex(lines => lines.some(line => line.split('|').includes(who))) : -1;
+    return turn < 0 ? undefined : turn;
+  };
   // The turn on which the one that has no PP left here, or should have none, first used a move.
   const spentAt = d => {
     const line = [d.expected, d.actual].find(line => /^\|cant\|[^|]*\|nopp\||^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(line)), name = line?.split('|')[2];
@@ -254,44 +260,8 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       return heldSpread(model, set, 'spe', speed, [nature], training, unread(slot, d)) || { nature };
     } finally { model.destroy(); }
   };
-  /**
-   * Another trial that gets past the line this one stops at, or the furthest there is. Asks the
-   * simulator which other hidden thing would have printed that line. What the change undoes before
-   * it is mended from there in turn. `kept` names the fields that brought it here, which stay, and
-   * `aside` gets a play of each other change that would do as well.
-   */
-  const forward = async (base, kept = [], goal = base.score, depth = 0, aside) => {
-    // The replay can stop short of what the trial prints.
-    const { expected = '', actual = '', ...at } = difference(base), d = { ...at, expected, actual };
-    let far = base;
-    const passed = trial => {
-      if (trial && better(trial.score, far.score)) far = trial;
-      return trial && beyond(trial.score, goal);
-    };
-    if (base.built.report.complete || done()) return far;
-    let found = [], all = [], unasked = [], here;
-    // Showdown refused a choice, or what was chosen in its place then played: ask which change has it offered.
-    for (const first of d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets)]) : []) {
-      if (found.length || first === undefined) continue;
-      const again = await turnsAgain(base, visible, first, d.turn, channel);
-      if (!again) continue;
-      const lines = visible[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||
-        lines.find(line => line.startsWith(`|switch|${pid.slice(0, 2)}`)) || '');
-      const wants = new Map(shown.map((line, k) => { const [, kind, , what, move] = line.split('|'); return [d.refused[k], kind === 'move' ? toID(what) : kind === 'cant' ? toID(move) : '']; }));
-      const answer = offering(again, asked => freeInputs(base, { ...d, expected: shown[0], actual: '' }, again, asked, kept), wants);
-      found = answer.found;
-      work.probes += answer.plays;
-    }
-    for (const first of new Set(d.index < 0 ? [] : [leftAt(d) ?? d.turn, spentAt(d), begunAt(d), enteredAt(d)].map(turn => turn && Math.max(turn, begins)))) {
-      if (found.length || first === undefined) continue;
-      const again = await turnsAgain(base, visible, first, d.turn, channel);
-      if (again?.start.at !== visible.slice(first, d.turn).flat().length + d.index) continue;
-      const answer = explaining(again, asked => freeInputs(base, d, again, asked, kept, first < d.turn));
-      ({ found, all = [], unasked = [] } = answer);
-      here = again;
-      work.probes += answer.plays;
-      count('turns asked again', answer.plays);
-    }
+  /** Plays the changes that would do on a line, the best first, until one gets past the goal (`passed`). */
+  const attempts = async (base, d, { found, all = [], unasked = [], here }, { kept, goal, depth, aside, passed }) => {
     const made = [], tried = found.slice(0, depth ? 3 : 6), seen = new Set(tried);
     // What a change undoes before this line is mended from there.
     const follow = async ({ trial, moved }) => depth < 2 && passed(await forward(trial, [...kept, ...moved], goal, depth + 1));
@@ -318,15 +288,15 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         // The others that would do go aside, for where this one leads nowhere.
         const others = new Map(tried.slice(k + 1).filter(x => whose(x) !== whose(one)).map(x => [whose(x), x]).toReversed());
         aside?.push(...[...others.values()].map(other => async () => (await change(other))?.trial));
-        return far;
+        return true;
       }
       // A guess of moves can be what makes a choice impossible with it.
       const stuck = difference(trial).refused?.map(pid => slots.find(x => `${x.side}:${x.i}` === pid)).find(x => x && sets[x.s][x.i].boxes?.standIns?.length);
       const moves = stuck && withoutFillers(sets[stuck.s][stuck.i]);
-      if (moves && !done() && passed(await play(replace(sets, stuck, { moves }), base, { hold: true }))) return far;
+      if (moves && !done() && passed(await play(replace(sets, stuck, { moves }), base, { hold: true }))) return true;
       made.push({ trial, keep, ordered, moved: changes.filter(x => x.side).map(({ side, i, field }) => `${side}:${i}:${field}`) });
       // One nature that does it is as good as another.
-      if (keep && await follow(made.pop())) return far;
+      if (keep && await follow(made.pop())) return true;
       // It can have had a part in an earlier turn. Of the others that would do here, take
       // those that play that turn as well as what they replace.
       const { turn } = trial.score[0] < d.turn ? difference(trial) : d;
@@ -339,7 +309,48 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       work.probes += all.length + unasked.length;
       for (const other of others) { seen.add(other); tried.push(other); }
     }
-    for (const step of made.sort((a, b) => b.ordered - a.ordered || (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) if (await follow(step)) return far;
+    for (const step of made.sort((a, b) => b.ordered - a.ordered || (better(a.trial.score, b.trial.score) ? -1 : 1)).slice(0, depth ? 2 : 5)) if (await follow(step)) return true;
+    return false;
+  };
+  /**
+   * Another trial that gets past the line this one stops at, or the furthest there is. Asks the
+   * simulator which other hidden thing would have printed that line. What the change undoes before
+   * it is mended from there in turn. `kept` names the fields that brought it here, which stay, and
+   * `aside` gets a play of each other change that would do as well.
+   */
+  const forward = async (base, kept = [], goal = base.score, depth = 0, aside) => {
+    // The replay can stop short of what the trial prints.
+    const { expected = '', actual = '', ...at } = difference(base), d = { ...at, expected, actual };
+    let far = base;
+    const passed = trial => {
+      if (trial && better(trial.score, far.score)) far = trial;
+      return trial && beyond(trial.score, goal);
+    };
+    if (base.built.report.complete || done()) return far;
+    // Showdown refused a choice, or what was chosen in its place then played: ask which change has it offered.
+    const ways = [...d.refused?.length ? new Set([d.turn, copiedAt(d, base.sets)]) : []].map(first => async () => {
+      const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
+      if (!again) return;
+      const lines = visible[d.turn] || [], shown = d.refused.map(pid => lines.find(line => /^\|(?:move|cant)\|/.test(line) && again.whose(line.split('|')[2]) === pid) ||
+        lines.find(line => line.startsWith(`|switch|${pid.slice(0, 2)}`)) || '');
+      const wants = new Map(shown.map((line, k) => { const [, kind, , what, move] = line.split('|'); return [d.refused[k], kind === 'move' ? toID(what) : kind === 'cant' ? toID(move) : '']; }));
+      return offering(again, asked => freeInputs(base, { ...d, expected: shown[0], actual: '' }, again, asked, kept), wants);
+    });
+    const asks = [leftAt(d) ?? d.turn, spentAt(d), begunAt(d), enteredAt(d), givenAt(d)].map(turn => turn && Math.max(turn, begins));
+    for (const first of new Set(d.index < 0 ? [] : asks)) ways.push(async () => {
+      const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
+      if (!again || again.start.at !== visible.slice(first, d.turn).flat().length + d.index) return;
+      const answer = explaining(again, asked => freeInputs(base, d, again, asked, kept, first < d.turn));
+      count('turns asked again', answer.plays);
+      return { ...answer, here: again };
+    });
+    // Where what would do on this turn leads nowhere, something can have been different before it.
+    for (const ask of ways) {
+      const answer = !done() && await ask();
+      if (!answer) continue;
+      work.probes += answer.plays;
+      if (answer.found.length && await attempts(base, d, answer, { kept, goal, depth, aside, passed })) break;
+    }
     return far;
   };
   /** Goes on from a held trial as far as items, abilities, moves, choices and dice lead. */
