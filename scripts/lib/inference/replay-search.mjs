@@ -4086,7 +4086,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           if (ability !== set.ability && await tryChange(slot, { moves: required, ability }, base)) return true;
         }
       }
+      // Changing the priority of a stopped choice can also replace
+      // the guessed base of a later powered hit. Try keeping it first.
+      const powered = set.boxes?.zOptions && set.moves.find(m => optional.includes(m) &&
+        set.boxes.zOptions.some(o => o.move === m && toID(o.item) === toID(set.item)));
       for (const move of kinds.values()) {
+        if (powered && required.length < 3 && await trySelectable(base, slot, [...required, powered, move.name])) return true;
         if (await trySelectable(base, slot, [...required, move.name])) return true;
         if (kept.length > required.length && await tryChange(slot, { moves: [...kept, move.name] }, base)) return true;
       }
