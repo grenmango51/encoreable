@@ -1002,6 +1002,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         return max => {
           if (!cache.has(max)) {
             const before = wholes(x.last, max), after = x.shown[1] ? wholes(x, max) : [0, 0];
+            // Guide the fit by the positions the simulator reached
+            // inside each display. Two strikes on one recipient share
+            // the HP between them. The heal itself is still to be fitted.
+            const near = (range, hp) => {
+              if (range) range[0] = range[1] = Math.max(range[0], Math.min(range[1], Math.round(hp * max / x.max)));
+            };
+            if (line.turn === lastTurn && line.index === firstIndex) {
+              near(before, x.last.now);
+              if (i) near(after, x.now);
+            }
             cache.set(max, before && after && between(before, after));
           }
           return cache.get(max);
@@ -2384,7 +2394,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const printing = state => state.printing ??= (() => {
     let every = [];
     for (let hp = 0; hp <= cap; hp += step) every.push(hp);
-    if (every.every(hp => missing(state, hp))) for (let hp = state.least; hp < 0; hp += step) every.push(hp);
+    if (state.hits.some(part => part.shortfall) || every.every(hp => missing(state, hp))) for (let hp = state.least; hp < 0; hp += step) every.push(hp);
     const fewest = Math.min(...every.map(hp => missing(state, hp)));
     return every.filter(hp => missing(state, hp) === fewest);
   })();
