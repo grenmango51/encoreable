@@ -2115,13 +2115,15 @@ const donorOf = line => line?.left || line?.shared?.dealt || line?.gift;
 // fitted to an earlier transfer. Another recipient of that transfer
 // can need a different item for both amounts to fit.
 export function otherRecipients(history, end) {
-  const others = new Map(), donors = new Set([end.gift.who]);
+  const others = new Map(), donor = donorOf(end);
+  if (!donor) return others;
+  const donors = new Set([donor.who]);
   for (const line of history) {
-    if (line.who === end.gift.who && line.transfer && !line.delayed) donors.add(line.gift.who);
+    if (line.who === donor.who && line.transfer && !line.delayed) donors.add(line.gift.who);
   }
   for (const line of history) {
     const { slot } = line;
-    if (line.kind === '-heal' && slot && slot !== end.slot && slot !== end.gift.slot &&
+    if (line.kind === '-heal' && slot && slot !== end.slot && slot !== donor.slot &&
         donors.has(donorOf(line)?.who)) others.set(slot, line.turn);
   }
   return others;
@@ -6051,6 +6053,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (!fixed && slot.items.length && drained(turns[diff.turn][diff.index - 1], diff.expected)) {
         await solveHits(best, [[true, true], [true, false]]);
         if (further() || done()) return true;
+      }
+      // A knockout gives the donor's remaining HP to a second
+      // recipient. The first drain may have needed a healing item
+      // to leave that little HP behind on a smaller maximum.
+      if (from === 'drain' && donor && parseInt(got[3]) > parseInt(want[3])) {
+        const { lines } = await hitsOf(best, diff);
+        const end = lines.at(-1);
+        if (end?.left) for (const [other, turn] of otherRecipients(lines, end)) {
+          if (await tryHealing(other, turn, { through })) return true;
+        }
       }
       if (await tryHealing(slot, diff.turn, { through, current: true })) return true;
       // An item guessed for an earlier heal can belong to either
