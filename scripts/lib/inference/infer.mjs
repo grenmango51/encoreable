@@ -2843,7 +2843,7 @@ function refuteClosedEquipment({
     for (const it of survivingItems.get(pid) || []) checkMutator('item', it);
   }
   const STATEFUL_GUARDS = new Set(['status', 'confusion', 'anyStatus', 'terrain', 'damaged', 'zeroPP', 'volatiles', 'soundMove', 'pseudoWeather', 'negBoost', 'intimidate', 'weather', 'foePosBoost', 'defendContact', 'attackPunch', 'powderWeather']);
-  const staticGuardStatus = (val, looked, moveInfo, terrains = base.seenTerrains, forOther = false, baseInert = true, pid = null) => {
+  const staticGuardStatus = (val, looked, moveInfo, terrains = base.seenTerrains, baseInert = true, pid = null) => {
     if (!val || !looked || !moveInfo) return null;
     const id = toID(val);
     const guard = dexMeta.itemGuards.get(id);
@@ -2988,7 +2988,7 @@ function refuteClosedEquipment({
       const list = (field === 'item' ? survivingItems : survivingAbilities).get(pid) || [];
       if (list.length <= 1) continue;
       const bearing = list.filter(v => v && effectMatchesLooked(dex, field, v, looked)
-        && (field !== 'item' || !staticGuardStatus(v, looked, moveInfo, base.seenTerrains, false, true, pid))
+        && (field !== 'item' || !staticGuardStatus(v, looked, moveInfo, base.seenTerrains, true, pid))
         && (!wholeValuesOnly || stage2ARefutable(dex, field, v, looked)));
       runsFor.set(`${pid}|${field}`, 1 + bearing.length * (field === 'item' ? abilities : 1));
       if (field === 'item') {
@@ -3051,7 +3051,7 @@ function refuteClosedEquipment({
         if (oList.length <= 1) continue;
         const oBase = teams[os][oi][ofield] || '';
         const bears = v => Boolean(v && effectMatchesLooked(dex, ofield, v, oLook)
-          && (ofield !== 'item' || staticGuardStatus(v, oLook, oInfo, terrainsAll, true, true, opid) !== 'inert'));
+          && (ofield !== 'item' || staticGuardStatus(v, oLook, oInfo, terrainsAll, true, opid) !== 'inert'));
         const active = oList.filter(bears);
         const baseBears = bears(oBase);
         if (!active.length && !baseBears) continue;
@@ -3232,23 +3232,23 @@ function refuteClosedEquipment({
         && !effectMatchesLooked(dex, field, val, rb.targetLooked);
     });
     const staticInert = (val, baseInert = true) => field === 'item' && Boolean(val)
-      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains, false, baseInert, pid) === 'inert'
+      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains, baseInert, pid) === 'inert'
       && holderAbilities.every(abil => {
         if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
         const rb = baseRun(abil);
         return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
           && (!effectMatchesLooked(dex, 'item', val, rb.targetLooked)
-            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains, false, baseInert, pid) === 'inert');
+            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains, baseInert, pid) === 'inert');
       });
     const staticActivePure = (val, baseInert = true) => field === 'item' && Boolean(val)
-      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains, false, baseInert, pid) === 'activePure'
+      && staticGuardStatus(val, looked, baseMoveInfo, base.seenTerrains, baseInert, pid) === 'activePure'
       && holderAbilities.every(abil => {
         if (abil === null || toID(abil) === toID(bestSets[s][i].ability || '')) return true;
         const rb = baseRun(abil);
         return Boolean(rb) && !rb.contradicted && rb.divIdx >= base.visLines.length
           && !stage2ARefutable(dex, 'item', val, rb.targetLooked)
           && (!effectMatchesLooked(dex, 'item', val, rb.targetLooked)
-            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains, false, baseInert, pid) === 'activePure');
+            || staticGuardStatus(val, rb.targetLooked, rb.targetMoveInfo, rb.seenTerrains, baseInert, pid) === 'activePure');
       });
 
     // Whether the rebuild's own value did anything: one that did nothing
