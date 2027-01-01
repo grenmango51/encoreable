@@ -2251,15 +2251,14 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
     parts.push(common);
     for (const state of new Set(ends.map(end => end.state))) state.hits.push(common);
   }
+  const speedOf = ({ speed, by, table, state }) => speed ?? by * Math.round(Math.exp(table(state.evs, state.nature)));
   // How far a hit is, as a share, from what it took whatever its roll. Where some
   // rolls do it, a little for each that does not.
   const off = part => {
     scores++;
     if (part.matches) return (part.wrong = part.matches() ? 0 : 0.03);
     if (part.pace) {
-      const p0 = part.pace[0], p1 = part.pace[1];
-      const fast = p0.speed ?? p0.by * Math.round(Math.exp(p0.table(p0.state.evs, p0.state.nature)));
-      const slow = p1.speed ?? p1.by * Math.round(Math.exp(p1.table(p1.state.evs, p1.state.nature)));
+      const [fast, slow] = part.pace.map(speedOf);
       part.wrong = slow > fast + 1e-6 ? Math.log(slow / fast) : part.firm && slow > fast - 1e-6 ? 1e-3 : 0;
       return part.wrong && part.wrong + 0.03;
     }
@@ -2758,9 +2757,13 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, near = f
   // A category that comes out wrong at stats that fit the hits: any of those that go by them can be behind it.
   const besides = part => hits.filter(hit => [hit.raises, hit.against].some(x => x && part.ends.some(({ state, stat }) => state.slot === x.slot && stat === x.stat)))
     .flatMap(({ turn, index }) => [true, false].map(more => ({ turn, index, more })));
+  // Two that act in the wrong order can do so for want of another two: one is no faster than
+  // what is faster than it, and no slower than what is slower.
+  const around = ({ pace: [fast, slow], wrong }) => parts.filter(({ pace, wrong: also }) => pace && !also && (pace[1].state && pace[1].state === fast.state || pace[0].state && pace[0].state === slow.state) &&
+    speedOf(pace[0]) < speedOf(pace[1]) * Math.exp(wrong));
   // What stays wrong: two that act in this order, a hit and whether it has to do more, or one
   // whose HP no numbers lead through.
-  const astray = [...new Set([...parts.filter(part => part.wrong), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),
+  const astray = [...new Set([...parts.filter(part => part.wrong), ...parts.filter(part => part.wrong && part.pace).flatMap(around), ...linked.flatMap(chain => (splits(chain) ? chain.split : [])), ...ties.flatMap(tie => (apartBy(tie) ? tie.parts : [])),
     // Where the best stat of one is not the one named, what else asks for its stats.
     ...all.filter(state => torn(state)).flatMap(state => state.hits)])]
     .flatMap(part => (part.pace ? [{ order: part.between, turn: part.turn }] : part.matches ? besides(part) : part.hit ? [{ turn: part.hit.turn, index: part.hit.index, more: part.more }] : []))

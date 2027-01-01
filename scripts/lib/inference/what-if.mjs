@@ -721,6 +721,11 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     pair();
   }
   limit = Infinity;
+  // One that uncovered another need have no part in it.
+  for (const [k, to] of found.slice(0, 40).entries()) for (const x of to.changes) {
+    const less = found[k].changes.length > 1 && attempt(found[k].changes.filter(y => y !== x), 0, [], to.other);
+    if (less?.at >= to.at) found[k] = less;
+  }
   // The order has to come out with it as well: as it is, or else with another choice of somebody.
   const all = [...found.length ? found : near.slice(0, 2), ...sooner];
   // Those that nobody asked about, as they would most likely do the same here as another did.

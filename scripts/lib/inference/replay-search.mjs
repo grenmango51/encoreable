@@ -5,7 +5,7 @@
  * trial's pins only as a starting point for the next replay.
  */
 import { createRequire } from 'module';
-import { baseFormat } from '../formats.mjs';
+import { baseFormat, expandedFormat } from '../formats.mjs';
 import { battleLines, heldBefore, unmaskIllusion } from '../protocol.mjs';
 import { HP_FIELD, SOFT_PRETURN, heldHit, hpRank, identName, identSide, opensMoveAct, reconstruct, splitTurns, switchAfter, tagsOf } from '../reconstruct.mjs';
 import { maxHpFromLog } from '../replay-source.mjs';
@@ -894,7 +894,9 @@ async function searchFrom(options, { teams, slots, training, valid, shares, turn
   const pack = (team, s) => {
     const key = Teams.pack(team);
     if (!valid.has(key)) {
-      const legal = checkedTeam(formatid, team, `p${s + 1}`, { trial: true });
+      // What a sheet says was played, also where the rules of today no longer allow it.
+      const stated = !expandedFormat(formatid) && team.every(set => !set.boxes);
+      const legal = stated ? team : checkedTeam(formatid, team, `p${s + 1}`, { trial: true });
       // Before 7ad9c4519 the validator retained an explicit gender even
       // on a genderless species. Keep the public entrance after validation
       // so the simulator sees the same gender throughout the battle.
