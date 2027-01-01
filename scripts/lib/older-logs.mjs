@@ -631,7 +631,7 @@ export function delayedTarget(line, dex = Dex.forGen(3)) {
 }
 
 const SLOT_ORDER = Date.UTC(2025, 0, 28, 22, 51, 17);
-const recipient = line => /^\|-heal\|(p[12]a: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
+const recipient = line => /^\|-heal\|(p[12][ab]: [^|]+)\|[^|]*\|[^|]*\|\[wisher\] /.exec(line)?.[1];
 
 function gen3(lines) {
   if (!lines.includes('|gen|3')) return lines;
@@ -1277,10 +1277,9 @@ export function delayedOrder(header, lines) {
     return i + (kind === '-end' && holder === who && tag === '[silent]' && Dex.abilities.get(name).condition?.onEnd ? 2 : 1);
   }
   function effect(i) {
-    if (heals) {
-      const who = recipient(lines[i]);
-      return who && { who, end: i + 1 };
-    }
+    const healed = recipient(lines[i]);
+    if (healed) return { who: healed, end: i + 1 };
+    if (heals) return;
     // When one slot is empty its entire attack is one hint. In singles
     // the other attack identifies the occupied slot.
     const missed = /^\|-hint\|([^|]+) did not hit because the target is fainted\.$/.exec(lines[i]);
@@ -1333,7 +1332,7 @@ export function delayedOrder(header, lines) {
           lines[used + 1] === `|-boost|${holder}|${stat}|${amount}|[from] item: ${item}`) pairs.push([move, used, used + 2]);
       continue;
     }
-    if (heals ? !lines[i].startsWith('|-heal|') : !/^\|-(?:end|hint)\|/.test(lines[i])) continue;
+    if (!/^\|-(?:heal|end|hint)\|/.test(lines[i])) continue;
     const a = effect(i), b = a && effect(a.end);
     hitEnd = b?.end ?? a?.end;
     if (!b || a.who.slice(0, 3) === b.who.slice(0, 3)) continue;
