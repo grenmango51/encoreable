@@ -10183,6 +10183,14 @@ export async function inferSpreads(options) {
       if (!res?.complete || res.pokemon.some(p => !p.spreads || !p.contains(p.used))) res = null;
       options = { ...options, pinStart: null };
     }
+    if (process.env.OPEN !== '0' && !res && !options.playback && !options.pin && !options.deferSharedAttacks && options.sets.every(team => team.every(set => set.nature && !set.boxes))) {
+      const at = process.cpuUsage(), trial = await searchReplay(options), { user, system } = process.cpuUsage(at), { complete, diffs } = trial.built.report;
+      count(complete ? 'open sheets: rebuilt held' : 'open sheets: not rebuilt held');
+      count('open sheets: trials', trial.work.rebuilds);
+      count('open sheets: milliseconds', Math.round((user + system) / 1000));
+      if (!complete && process.env.OPEN) process.stderr.write(`OPEN ${JSON.stringify(diffs?.[0])}\n`);
+      if (complete) options = { ...options, playback: trial, forced: trial.built.forced };
+    }
     res ??= expandedFormat(options.formatid) && trainingFor(options.formatid).evs
       ? await inferClosed(options, {}) : await inferOnce(options);
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
