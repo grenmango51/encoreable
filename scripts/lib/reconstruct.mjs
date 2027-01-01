@@ -1684,8 +1684,8 @@ function onChannel(raw, channel) {
 
 // ------------------------------------------------- HP displays and dry runs
 
-/** Combinations of a turn's invisible choices walked, per turn. */
-const MAX_VARIANTS = 96;
+/** How many other ways to fill in what a turn does not show are tried at once, each with one choice changed. */
+const MOST_CHOICES = 96;
 
 /** A damage roll has sixteen faces; face 0 is full damage. */
 export const ROLLS = 16;
@@ -3273,7 +3273,7 @@ const pinsBefore = (subs, draws) => Object.keys(subs || {})
  * refuses, and it is installed again on restore. A battle the serializer cannot
  * take gets no snapshot, and its probes replay from the start as before.
  */
-function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden }) {
+function takeSnapshot(battle, { k, subs, variants, logAt, starts, open, notes, hidden }) {
   const st = battle.__rng;
   let json;
   delete battle.__rng;
@@ -3298,7 +3298,7 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes,
     variants: variants.slice(0, k).map(v => v || 0),
     logAt,
     starts: starts.slice(0, k),
-    widths: widths.slice(0, k),
+    open: open.slice(0, k),
     notes: notes.slice(),
     hidden: hidden.slice(),
   };
@@ -3406,7 +3406,7 @@ async function playThrough(options) {
   }
 }
 
-async function playThroughOnce({ header, segments, plans, reseeds, variants, radices = null, subs, channel, state0, dex, stopAt, steer = null, snaps = null, from = null, tally, guessed = null, hold = false, picks = null }) {
+async function playThroughOnce({ header, segments, plans, reseeds, variants, subs, channel, state0, dex, stopAt, steer = null, snaps = null, from = null, tally, guessed = null, hold = false, picks = null }) {
   tally.plays++;
   // The header is written in two halves. `>start` builds the battle and nothing
   // else; `>player` builds the teams, and a set that does not state a gender
@@ -3588,7 +3588,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   // choice cannot change a line written before it.
   const choices = [];
   const diffs = [];
-  const widths = from ? from.widths.slice() : [];
+  const open = from ? from.open.slice() : [];
   const starts = from ? from.starts.slice() : [];
   const picked = [], plain = [];
   let badTurn = null;
@@ -3596,7 +3596,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
     if (snaps && (!from || k > from.turn) && k === stopAt && k >= 1) {
-      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, widths, notes, hidden });
+      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, open, notes, hidden });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
@@ -3610,19 +3610,9 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
     starts[k] = logAt;
     if (k >= 1 && reseeds[k]) await sendLine(`>reseed ${reseeds[k]}`);
 
-    // `variant` is a mixed-radix counter over every undetermined target in the
-    // turn: each unknown consumes one digit, so incrementing it walks the whole
-    // space of substitutions without enumerating it. On a turn with more
-    // variants than the search walks, the choices the replay never showed - a
-    // fainted, flinched or fully paralysed Pokemon's move - take the low
-    // digits, so they are walked first: a target the replay shows where a move
-    // landed is a good guess, and an unseen move is none. Their radix is the
-    // one the turn's first play found (`radices`), the same in every probe of
-    // the rebuild.
+    // `variant` is a mixed-radix counter over all that the replay leaves open in the turn: each
+    // choice reads one digit of it, in the order they come up.
     const variant = variants?.[k] || 0;
-    const unseen = radices?.[k] || 0;
-    let low = unseen ? variant % unseen : 0;
-    let high = unseen ? Math.floor(variant / unseen) : variant;
     const state = {
       reveal: state0.reveal,
       sizes: state0.sizes,
@@ -3633,8 +3623,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       forced: { p1: [...plans[k].forced.p1], p2: [...plans[k].forced.p2] },
       unsatisfied: null,
       selfSwitchLast: selfSwitchLast(dex),
-      variantWidth: 1,
-      unseenWidth: 1,
+      open: [],
       guard: 0,
       // One of these for what the replay leaves open. What an earlier trial found goes first, by its
       // name: another set can change their order, and then a number would mean another one. `plain`
@@ -3643,26 +3632,13 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       pick(options, nameOf, hidden, key) {
         const which = `${this.guard}|${key}`, told = picks?.[k]?.[which], { length } = options;
         const known = told === undefined ? -1 : options.named ? options.named(told) : options.findIndex(x => `${nameOf(x)} `.startsWith(`${told} `));
-        const digit = this.nextVariantDigit(length, hidden), at = digit > known ? digit : digit ? digit - 1 : known;
+        const digit = length > 1 ? Math.floor(variant / this.place) % length : 0, at = digit > known ? digit : digit ? digit - 1 : known;
         const one = options.at(at);
         if (known >= 0 || at) (picked[k] ??= {})[which] = nameOf(one);
         plain[k] = (plain[k] || 0) + this.place * at;
+        if (length > 1) this.open.push({ place: this.place, length, digit, hidden });
         this.place *= length;
         return one;
-      },
-      nextVariantDigit(radix, hidden) {
-        if (radix <= 1) return 0;
-        this.variantWidth *= radix;
-        if (hidden) this.unseenWidth *= radix;
-        let digit;
-        if (hidden && unseen) {
-          digit = low % radix;
-          low = Math.floor(low / radix);
-        } else {
-          digit = high % radix;
-          high = Math.floor(high / radix);
-        }
-        return digit;
       },
     };
 
@@ -3730,10 +3706,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
       if (state.unsatisfied) break;
     }
 
-    widths[k] = state.variantWidth;
-    // Only a turn with more variants than the search walks needs the unseen
-    // choices first; every variant of any other turn is walked anyway.
-    if (radices && radices[k] == null && state.unseenWidth > 1 && state.variantWidth > MAX_VARIANTS) radices[k] = state.unseenWidth;
+    open[k] = state.open;
     if (state.invisible && !hidden.includes(k)) hidden.push(k);
     const slice = battle.log.slice(logAt);
     logAt = battle.log.length;
@@ -3811,7 +3784,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, rad
   const result = {
     badTurn,
     diffs,
-    widths,
+    open,
     starts,
     notes,
     hidden,
@@ -3969,8 +3942,8 @@ function stopsAt(common, run, t) {
 const outranks = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2]);
 
 /**
- * Settle the turn `t` that `run` went wrong on: the choices the replay does not show (`choices`, by
- * number) and the dice.
+ * Settle the turn `t` that `run` went wrong on: the choices the replay does not show, unless they
+ * are to stay (`choosing`), and the dice.
  *
  * `steerDice` reads off the replay what most dice of the turn have to show, and those that show
  * something else are put right at once. Where that is not the end of the turn, every other choice is
@@ -3984,7 +3957,7 @@ const outranks = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] >
  * `subs` is the answer so far, by the place of each die in the battle, and is added to. The rolls for
  * a Quick Claw that decide who goes first on this turn were thrown before it, and count as its own.
  */
-async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget) {
+async function settleTurn(t, run, choosing, common, subs, subTurn, sample, budget) {
   const { variants } = common, early = drawsOf(run.trace.map(d => ({ ...d, mark: d.claw })), t);
   // The plays made under the choice that is kept, by die and face.
   const seen = new Map();
@@ -4007,6 +3980,15 @@ async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget
     const dice = [...early, ...drawsOf(run.trace, t).filter(d => d.at < end)];
     // Those the replay shows to be wrong come first, and those settled before come last.
     return [...dice.filter(wrong), ...dice.filter(d => !wrong(d) && !(d.i in subs)), ...dice.filter(d => !wrong(d) && d.i in subs)];
+  };
+  // The turn with one of its choices changed, in every way: those that nothing showed first, and
+  // the likelier of each before the rest of any.
+  const others = (run, variant) => {
+    const out = [], left = choosing ? run.open[t].toSorted((a, b) => Number(!!b.hidden) - Number(!!a.hidden)) : [];
+    for (let n = 1; left.some(x => n < x.length); n++) for (const { place, length, digit } of left) {
+      if (n < length && out.push(variant + ((digit + n) % length - digit) * place) === MOST_CHOICES) return out;
+    }
+    return out;
   };
   // Rolls that leave the same HP play out alike, and each counts where one is picked.
   const alike = (run, i, v) => run.steer.get(i)?.groups.get(v) || [v];
@@ -4048,7 +4030,7 @@ async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget
     }
     ways.sort((a, b) => (outranks(b.score, a.score) ? 1 : outranks(a.score, b.score) ? -1 : 0));
     const hp = HP_FIELD[String(now.diffs[0].expected).split('|')[1]] === 3;
-    for (const way of [...choices.filter(v => v !== variants[t]).map(choice => ({ choice })), ...ways]) {
+    for (const way of [...others(now, variants[t]).map(choice => ({ choice })), ...ways]) {
       if (spent()) break;
       const first = await play(way.dice, t, way.choice);
       if (passes(way, scoreOf(first, t))) return way;
@@ -4087,22 +4069,26 @@ async function settleTurn(t, run, choices, common, subs, subTurn, sample, budget
       if (Object.keys(dice).some(i => rec.thrown.get(i) < rec.stops)) seen.delete(key);
     }
   };
-  // The dice before the line that a choice stops on are right under every other one. What a team shows
-  // of itself before anything is chosen goes by none.
-  let unwalked = choices.length > 1, now = await straight(variants[t]);
+  const walked = new Set();
+  let now = await straight(variants[t]);
   for (;;) {
-    if (unwalked && !passed(now) && !/^\|poke\|/.test(now.run.diffs[0].expected)) {
-      unwalked = false;
-      const kept = now;
-      for (const choice of choices) {
-        if (passed(now) || late()) break;
-        const other = choice !== kept.choice && await straight(choice, kept.dice);
-        if (other && outranks(other.score, now.score)) now = other;
-      }
-      plays = 0;
-    }
     keep(now);
-    if (passed(now) || refused(now) || spent()) break;
+    if (passed(now)) break;
+    // The dice before the line that a choice stops on are right under every other one. What a team
+    // shows of itself before anything is chosen goes by none.
+    if (!walked.has(now.choice) && !/^\|poke\|/.test(now.run.diffs[0].expected)) {
+      walked.add(now.choice);
+      const kept = now, before = plays;
+      for (const choice of others(now.run, now.choice)) {
+        if (passed(now) || late()) break;
+        const other = await straight(choice, kept.dice);
+        if (outranks(other.score, now.score)) now = other;
+      }
+      plays = before;
+      // Another one can have to change with it.
+      if (now !== kept) continue;
+    }
+    if (refused(now) || spent()) break;
     const found = await further(now.run, now.score);
     if (!found) break;
     keep(found);
@@ -4249,21 +4235,7 @@ async function reconstructOnce({
   }
   const common = {
     header, segments, plans, reseeds, variants, channel, state0, dex, formatid, deadline,
-    guessed, hold, picks, snaps: new Map(), tally: { plays: 0 }, radices: {},
-  };
-
-  // Every variant walked on a turn: up to `MAX_VARIANTS`, and when unseen
-  // choices fill the low digits (`radices`), each visible target choice at
-  // one low digit too, so unseen moves never starve a target.
-  const choicesOf = (all, unseen) => {
-    const w = Math.min(all, MAX_VARIANTS);
-    const out = [...Array(w).keys()];
-    if (unseen > 1) {
-      for (let v = 0; v < all && out.length < w + MAX_VARIANTS; v += unseen) {
-        if (v >= w) out.push(v);
-      }
-    }
-    return out;
+    guessed, hold, picks, snaps: new Map(), tally: { plays: 0 },
   };
 
   let run = await playThrough({ ...common, why: 'the first', subs });
@@ -4286,8 +4258,7 @@ async function reconstructOnce({
     // Where the turn stops on an HP figure the guessed spreads are the likeliest cause, and the
     // choices that only show where a hit landed are left.
     const hp = /^\|-(?:damage|heal|sethp)\|/.test(String(run.diffs[0]?.expected || ''));
-    const choices = hp && !run.hidden.includes(t) ? [] : choicesOf(run.widths?.[t] || 1, common.radices[t] || 0);
-    await settleTurn(t, run, choices, common, subs, subTurn, sample, maxProbes);
+    await settleTurn(t, run, !hp || run.hidden.includes(t), common, subs, subTurn, sample, maxProbes);
     run = await playThrough({ ...common, why: 'after a turn was searched', subs });
   }
 
@@ -4330,7 +4301,7 @@ async function reconstructOnce({
       forcedDraws: Object.keys(subs).length,
       drawsSeen: run.trace.length,
       diffs: run.diffs,
-      widths: run.widths,
+      open: run.open,
       notes: [...new Set(run.notes)],
       hidden: (run.hidden || []).filter(k => k <= (run.badTurn ?? Infinity)),
       ended: run.ended,
