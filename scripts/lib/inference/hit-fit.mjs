@@ -1353,6 +1353,12 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   // A shared HP change ties the rolls that led to it on both sides.
   const shows = (hp, max, room) => !room || hp / max >= room[0] - 1e-9 && hp / max <= room[1] + 1e-9;
   const groups = new Map(), paired = new Map();
+  const join = (who, other) => {
+    const a = groups.get(who), b = groups.get(other);
+    if (!a || !b || a === b) return;
+    for (const member of b) groups.set(member, a);
+    a.push(...b);
+  };
   for (const [i, line] of lines.entries()) {
     const { who, meets, left, ofRest } = line;
     if (!groups.has(who)) groups.set(who, [who]);
@@ -1385,13 +1391,13 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
     } else if (meets && !meets.first && meets.other === previous) {
       paired.set(previous, { other: line, amounts: (a, b) => [meets.both(a, b) || []] });
     } else continue;
-    const own = groups.get(who), other = groups.get(previous.who);
-    if (other && other !== own) for (const x of [...other]) { own.push(x); groups.set(x, own); }
+    join(who, previous.who);
   }
   // Keep the HP of each participant and the faces of shared rolls
   // together until their last use, including a later copy of earlier HP.
   const known = new Map(), changeAt = line => { if (!known.has(line)) known.set(line, changeOf(line)); return known.get(line); };
-  const follow = (all, most = Infinity) => {
+  const follow = all => {
+    const most = 3000;
     let states = null, capped = false;
     const until = new Map(), met = new Set(), lastUse = new Map();
     if (all.length > 1) lines.forEach((line, n) => {
@@ -1496,10 +1502,11 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
           const hp = state.hps[k], [from, to] = after > before.now ? [was + least(hp), was + most(hp)] : [was - most(hp), was - least(hp)];
           if (!fits || to >= fits[0] - 1e-9 && from <= fits[1] + 1e-9) add(now, state.changes, state);
         }
-      } else if (states && last?.max === max && now === max && room?.[1] < 1 && line.healed && !line.shared && !line.left) {
-        // Only the trial reached full HP. Keep the earlier rolls that
-        // fit the amount Showdown offered before it capped the heal.
-        for (const state of states.values()) add(state.hps[k] + line.by, state.changes, state);
+      } else if (states && last?.max === max && now === max && line.healed && !line.shared && !line.left) {
+        // The trial filled the bar. From another starting HP the
+        // amount Showdown offered can leave it short, even when
+        // both logs showed a full heal.
+        for (const state of states.values()) add(Math.min(max, state.hps[k] + line.by), state.changes, state);
       } else if (!states || !last || max !== last.max || full || !now && !(survives && change) || line.kind === '-sethp') {
         // From any HP before it. The rolls that led there still count.
         for (const before of any()) add(now, before?.changes || 0, before);
@@ -1537,38 +1544,20 @@ export function fittingRolls(lines, dice, refused = new Set(), under = null) {
   // A retry for linked hits needs every HP history to fit at once.
   // An unchanged set of rolls can work at a new maximum.
   if (under?.jointRolls) {
-    const rolls = follow([...groups.keys()], 3000);
+    const rolls = follow([...groups.keys()]);
     if (!rolls) return null;
     return pinsFor([...rolls]);
   }
-  // Other histories can still supply rolls if one has no proposal.
-  const plans = new Map([...new Set(groups.values())].flatMap(all => {
-    const rolls = follow(all, all.length > 2 ? 3000 : Infinity);
-    if (rolls || all.length < 2) return rolls ? [[all, rolls]] : [];
-    // Some rolls can still suit one of them by itself.
-    return all.flatMap(who => {
-      const own = [who], rolls = follow(own);
-      groups.set(who, own);
-      return rolls ? [[own, rolls]] : [];
-    });
-  }));
-  // A single die can tie several HP histories together. Join the
-  // whole component before choosing its rolls, including shares that
-  // only connect through another holder.
+  // A single die can tie several HP histories together. Fit each
+  // connected group once. An unrelated group can still supply rolls
+  // when this one has no proposal.
   for (const { hit, back, shared: share, who } of lines) {
     const shared = back || !hit && share;
-    if (!shared?.hit?.die) continue;
-    const a = groups.get(struckBy.get(shared.hit)), b = groups.get(who);
-    if (a === b || !plans.has(a) || !plans.has(b)) continue;
-    for (const member of b) groups.set(member, a);
-    a.push(...b);
-    plans.delete(b);
-    plans.set(a, null);
+    if (shared?.hit?.die) join(struckBy.get(shared.hit), who);
   }
-  for (const [all, single] of plans) {
-    const rolls = single || follow(all, 3000);
-    if (!rolls) return null;
-    for (const [die, face] of rolls) faces.set(die, face);
+  for (const group of new Set(groups.values())) {
+    const rolls = follow(group);
+    if (rolls) for (const [die, face] of rolls) faces.set(die, face);
   }
   const other = [...faces].filter(([die, face]) => face !== die.value);
   return other.length ? pinsFor(other) : null;
