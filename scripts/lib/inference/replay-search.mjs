@@ -7466,8 +7466,10 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     // can leave the simulator offering only a different move.
     // A preparation can be the first line of the refused choice.
     const triedMove = want[1] === 'cant' ? want[4] : want[1] === '-prepare' && announcedMove(validator.dex, want)?.name;
-    const named = triedMove && got[1] === 'move' && got[2] === want[2] &&
-      got[3] !== triedMove && shownBy(want[2]);
+    // Both choices can be stopped. The refusal still identifies
+    // a different move from the one our item allowed.
+    const offered = got[1] === 'move' ? got[3] : got[1] === 'cant' && got[4];
+    const named = triedMove && offered && got[2] === want[2] && offered !== triedMove && shownBy(want[2]);
     const mendRefused = async () => {
       for (const { slot, patch } of refusedFor(best)) if (await tryChange(slot, patch)) return true;
       // A forced Struggle can also hide a transformation: Showdown
