@@ -369,6 +369,18 @@ function reviewActions() {
   $('actions').hidden = !derived?.times.length;
   if (!derived?.times.length) return;
   const lines = derived.timeline.split('\n');
+  const current = $('timeline').value.split('\n');
+  const names = [
+    ...new Set(
+      [0, 1].flatMap(i =>
+        $('order' + i)
+          .value.split(',')
+          .map(s => s.trim())
+          .filter(Boolean),
+      ),
+    ),
+  ];
+  let unknown = 0;
   for (const [i, time] of derived.times.entries()) {
     const button = document.createElement('button');
     const [turn, , actor, move] = lines[i].split('|').map(s => s.trim());
@@ -383,9 +395,44 @@ function reviewActions() {
         clipEnd = Math.min(time + 6, video.duration);
         await video.play();
       });
-    $('clips').append(button);
+    const row = document.createElement('div');
+    row.append(button);
+    // A clip still refers to its original action after a manual edit.
+    // Avoid attaching a dropdown to a different move or a shifted line.
+    const parts = current[i]?.split('|').map(s => s.trim());
+    const same =
+      parts &&
+      parts.length >= 4 &&
+      parts.length <= 5 &&
+      parts.slice(0, 4).every((part, j) => part === lines[i].split('|')[j].trim());
+    if (derived.targetable[i] && same) {
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', 'Target for ' + button.textContent);
+      const target = parts[4] || '';
+      if (!target) unknown++;
+      select.add(new Option('Unknown', ''));
+      for (const name of new Set([...names, target])) if (name) select.add(new Option(name, name));
+      select.value = target;
+      select.classList.toggle('warning', !target);
+      select.onchange = () => {
+        const updated = $('timeline').value.split('\n');
+        if (updated[i] !== current[i]) return reviewActions();
+        updated[i] = [...parts.slice(0, 4), select.value].join(' | ').trim();
+        $('timeline').value = updated.join('\n');
+        invalidate();
+        reviewActions();
+        $('clips').children[i].querySelector('select')?.focus({ preventScroll: true });
+      };
+      row.append(select);
+    }
+    $('clips').append(row);
   }
+  $('clipCount').textContent = 'Review action clips and targets' + (unknown ? ' · ' + unknown + ' unknown' : '');
 }
+for (const id of ['timeline', 'order0', 'order1'])
+  $(id).addEventListener('change', () => {
+    if (derived) reviewActions();
+  });
 $('filter').oninput = () => {
   const text = $('filter').value.toLowerCase();
   for (const row of $('evidence').children) row.hidden = !row.textContent.toLowerCase().includes(text);
@@ -440,11 +487,11 @@ async function derive() {
   invalidate();
   const result = await invoke('interpret', $('format').value, events, $('layout').value, teams());
   derived = result;
-  reviewActions();
   $('warnings').textContent =
     reviewNotes().join('\n') || (!result.timeline ? 'No moves found. Check the crop, view and language.' : '');
   $('timeline').value = result.timeline;
   result.order.forEach((v, i) => ($('order' + i).value = v));
+  reviewActions();
 }
 function clear() {
   events = [];

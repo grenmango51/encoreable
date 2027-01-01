@@ -675,6 +675,12 @@ export function interpret(format, events, layout, teams = ['', '']) {
     hpWarnings,
     critical,
     times: rows.map(r => r.time),
+    // Only offer the selector for moves with a selectable recipient.
+    targetable: rows.map(
+      r =>
+        !['switch', 'replace'].includes(r.move) &&
+        ['normal', 'any', 'adjacentFoe', 'adjacentAlly', 'adjacentAllyOrSelf'].includes(dex.moves.get(r.move).target),
+    ),
     timeline: lines.join('\n'),
     order: order.map(a => a.join(', ')),
     hints: hints.map(m => [...m.values()]),

@@ -38,7 +38,11 @@ video{width:100%;border-radius:8px;display:block;margin:14px 0;background:#111a2
 #signals,#evidence,#hpRows{max-height:330px;overflow:auto}
 #hpRows label{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:6px 0}
 #hpRows select{max-width:52%}
-#clips{display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow:auto;margin-top:8px}
+#clips{display:grid;gap:6px;max-height:265px;overflow:auto;margin-top:8px}
+#clips>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,35%);gap:6px}
+#clips button{text-align:left;overflow-wrap:anywhere}
+#clips button:only-child{grid-column:1/-1}
+#clips select{width:100%;padding:5px;font-size:13px}
 #clips button{font-size:13px;font-weight:500;padding:5px 8px}#clips button:hover{background:var(--soft)}
 #evidence small{display:block}
 #evidence .muted{color:var(--quiet)}#evidence button{display:block;width:100%;border:0;border-bottom:1px solid var(--line);text-align:left;font-weight:400;border-radius:0}
@@ -85,8 +89,8 @@ pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;ov
 <section>
 <h2>3 &nbsp; Review the battle</h2>
 <p>Check both teams’ leads, replacements and targets. A highlighted target or an HP change can suggest who was attacked.</p>
-<details id="actions" hidden><summary>Review action clips</summary>
-<small>Choose a reading to play the surrounding seconds. The buttons follow the original scan, even after edits.</small><div id="clips"></div></details>
+<details id="actions" hidden><summary id="clipCount">Review action clips and targets</summary>
+<small>Play a clip and choose the target you see. Leave it unknown to let the simulator try a target. Clips follow the original scan. Changing a target updates the timeline.</small><div id="clips"></div></details>
 <details id="health" hidden><summary id="hpCount">Review HP</summary>
 <small>These readings guide the simulation. Choose a different frame or ignore a reading. The original scan stays in your draft.</small>
 <div id="hpRows"></div></details>

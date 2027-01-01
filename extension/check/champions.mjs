@@ -383,11 +383,27 @@ export async function run({ dist, headful }) {
       result.result.some(r => r.kind === 'hp' && r.side === 0 && r.text === '41'),
       JSON.stringify(result),
     );
-    await page.evaluate(`document.querySelector('#order0').value='Salamence, Tyranitar';
-      document.querySelector('#order1').value='Greninja, Archaludon';
-      document.querySelector('#timeline').value='1 | P2 | Greninja | Ice Beam | Salamence';
-      document.querySelector('#timeline').dispatchEvent(new Event('input'));
-      document.querySelector('#build').click()`);
+    await page.evaluate(`(()=>{
+      const fields=Object.fromEntries([...document.querySelectorAll('input,textarea,select')].map(e=>[e.id,e.value]));
+      fields.order0='Salamence, Tyranitar';
+      fields.order1='Greninja, Archaludon';
+      fields.timeline='1 | P2 | Greninja | Ice Beam |';
+      const draft={championsDraft:1,fields,events:[{kind:'message',time:4,text:'The opposing Greninja used Ice Beam!'}]};
+      const inputs=new DataTransfer();
+      inputs.items.add(new File([JSON.stringify(draft)],'test.champions.json'));
+      const load=document.querySelector('#load');
+      load.files=inputs.files;
+      load.dispatchEvent(new Event('change'));
+    })()`);
+    await page.waitFor('!!document.querySelector("#clips select:not(:disabled)")', 30000);
+    const edited = await page.evaluate(`(()=>{
+      const target=document.querySelector('#clips select');
+      target.value='Salamence';
+      target.dispatchEvent(new Event('change'));
+      return document.querySelector('#timeline').value;
+    })()`);
+    assert.equal(edited, '1 | P2 | Greninja | Ice Beam | Salamence');
+    await page.evaluate("document.querySelector('#build').click()");
     await page.waitFor('!document.querySelector("#build").disabled', 60000);
     assert.equal(
       await page.evaluate('document.querySelector("#result").hidden'),
