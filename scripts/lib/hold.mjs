@@ -194,7 +194,9 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
       else if (own > 0 && hp <= target.maxhp / 50 && value < target.hp && effect?.effectType === 'Move' && lines[0].includes(`|${target}|`)) value = target.hp;
       raised = value === was ? null : { mon: target, value: was };
     }
-    return runEvent.call(this, event, target, source, effect, value, ...rest);
+    const gives = runEvent.call(this, event, target, source, effect, value, ...rest);
+    if (event === 'Damage') naturals.asked = value;
+    return gives;
   };
   // A Substitute shows whether it held.
   battle.actions.getDamage = function (source, target, ...rest) {
@@ -210,7 +212,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   };
   // What it healed on its way out shows as it comes back.
   battle.actions.switchIn = function (mon, ...rest) {
-    const [line = ''] = ahead(), [, kind, , , text] = line.split('|');
+    // What ends on the one going out prints first (Protosynthesis).
+    const line = ahead().find(line => !line.startsWith('|-')) || '', [, kind, , , text] = line.split('|');
     if (/^(?:switch|drag)$/.test(kind) && mon.hp && text) {
       const hp = nearest(mon, `|${text}`, mon.hp);
       if (hp && Math.abs(hp - mon.hp) <= mon.maxhp / 50) {
@@ -233,7 +236,12 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     for (const x of list) {
       const group = list.flatMap((y, i) => (same(x, y) && !(ties && compare(x, y)) ? [i] : [])).filter(i => holderOf(list[i]));
       if (group.length < 2 || group[0] !== list.indexOf(x)) continue;
-      const keyed = group.map(i => { const y = list[i], key = keyOf(y); return key < Infinity ? [y, key] : [y, goneAt(y), true]; }).filter(([, key]) => key < Infinity), at = group.filter(i => keyed.some(([y]) => y === list[i]));
+      const keyed = group.map(i => { const y = list[i], key = keyOf(y); return key < Infinity ? [y, key] : [y, goneAt(y), true]; }).filter(([, key]) => key < Infinity), shows = y => keyed.some(([x]) => x === y);
+      // Of those as fast as one another the ones that show nothing go first, whichever a draw put there, so that the same dice lead here again.
+      for (let k = 1; k < group.length; k++) for (let j = k; j && !shows(list[group[j]]) && shows(list[group[j - 1]]) && !compare(list[group[j - 1]], list[group[j]]); j--) {
+        [list[group[j - 1]], list[group[j]]] = [list[group[j]], list[group[j - 1]]];
+      }
+      const at = group.filter(i => shows(list[i]));
       keyed.sort(([, a], [, b]) => a - b).forEach(([y], k) => { list[at[k]] = y; });
       for (let k = 1; k < keyed.length; k++) {
         const two = keyed[k][0], before = keyed.slice(0, k).map(([x]) => x).filter((x, i) => (guessed.has(two) ? guessed.get(two).includes(x) : !keyed[i][2] && !guessed.has(x))), one = before.at(-1);

@@ -186,7 +186,8 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         // A damage handler can scale an already rounded share.
         // Keep its measured factor for the next maximum instead
         // of guessing the fraction from the final whole loss.
-        if (event === 'Damage' && portion && value > 0 && got > 0 && got !== value) portion.share *= got / value;
+        // The hold can have asked it about another amount, which says nothing of the share.
+        if (event === 'Damage' && portion && value > 0 && got > 0) portion.share *= got / (naturals.asked ?? value);
         if (!own) return got;
         const { log: { length }, prng } = this;
         current = { reads: [], cuts: [] };
@@ -203,10 +204,16 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         if (current && Math.floor(cut) === base) Object.assign(current, { raw: cut, steps: [] });
         const own = current?.steps && base < 12 && current;
         if (own) {
-          // Cut down to next to nothing, it does not show what else goes into it. Ask what becomes of much more.
-          const { log: { length }, prng } = this.battle, mons = [args[0], args[1]].map(mon => [mon, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(mon, k))]), wide = own.wide = current = { ...own, steps: [], cuts: [], raw: 1000 };
+          // Cut down to next to nothing, it does not show what else goes into it. Ask what becomes of much more, and
+          // of nothing at all, which Showdown can count as one (Gen 3).
+          const { log: { length }, prng } = this.battle, mons = [args[0], args[1]].map(mon => [mon, ...['eatItem', 'useItem'].map(k => Object.getOwnPropertyDescriptor(mon, k))]);
+          const askFor = raw => {
+            const other = current = { ...own, steps: [], cuts: [], raw };
+            withDice(this.battle, prng.clone(), () => { other.amount = modifyDamage.call(this, raw, ...args); });
+            return other;
+          };
           for (const [mon] of mons) mon.eatItem = mon.useItem = () => true;
-          try { withDice(this.battle, prng.clone(), () => { wide.amount = modifyDamage.call(this, 1000, ...args); }); } finally {
+          try { [own.wide, { base: own.least }] = [1000, 0].map(askFor); } finally {
             for (const [mon, ...had] of mons) ['eatItem', 'useItem'].forEach((k, i) => { delete mon[k]; if (had[i]) Object.defineProperty(mon, k, had[i]); });
             this.battle.log.length = length;
             current = own;
@@ -250,7 +257,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           const taken = getDamage.call(this, source, target, ...rest), amount = mine.behind && naturals.covered?.get(b.log.length) || taken;
           // A damage callback can return a fraction. Match the integer
           // Showdown passes to the Damage event, even without a draw.
-          if (typeof amount === 'number' && amount > 0) hits.push(Object.assign(mine, { amount: b.clampIntRange(amount, 1), waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
+          if (typeof amount === 'number' && (amount > 0 || damageCallback)) hits.push(Object.assign(mine, { amount: b.clampIntRange(amount, 1), waits: Boolean(move?.flags?.futuremove) && mine.reads.length > 0, drain: move?.drain, recoil: move?.recoil }));
           return taken;
         } finally {
           current = outer;
@@ -357,9 +364,9 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           portion = !target?.maxhp ? null : by === 'directDamage' ?
             { share: amount / target.maxhp, fractional: !Number.isInteger(amount) } :
             times && Number.isInteger(times) ? { share: clamped.amount / target.maxhp, times } : { share: amount / target.maxhp, times: 1 };
-          // An effect that asks for no maximum, now or when it began (Wish), does the same under any (Oran Berry).
-          const own = this.effect?.[`on${this.event?.id}`], flat = typeof own === 'function' && !/maxhp|effectState/i.test(String(own));
-          if (portion) Object.assign(portion, { whole: Number.isInteger(same ? clamped.amount : amount), pays: flat ? () => (by === 'heal' ? amount : -amount) : pays });
+          // An effect that names its amount, or asks for no maximum now or when it began (Wish), does the same under any (Oran Berry).
+          const own = this.effect?.[`on${this.event?.id}`], text = typeof own === 'function' ? String(own) : '', flat = text && (!/maxhp|effectState/i.test(text) || /\.(?:heal|damage)\(\d+\)/i.test(text));
+          if (portion) Object.assign(portion, { whole: Number.isInteger(same ? clamped.amount : amount), cut: Math[/Math\.(round|ceil)\(/.exec(text)?.[1]], pays: flat ? () => (by === 'heal' ? amount : -amount) : pays });
           clamped = null;
           if (by === 'heal' && portion && offered && offered.event === this.event && target === this.event.target &&
               offered.at === this.log.length && offered.made === amount) portion.offer = offered.apply;
@@ -1147,7 +1154,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // Every line of a Pokemon under one maximum in turn: the hit, the share or the rest that led there,
     // the last only by the HP it shows. One that this trial does not bear out says nothing.
     const exact = new Map(found.filter(hit => hit.exact && !hit.leaves).map(hit => [`${hit.key} ${hit.target?.side}:${hit.target?.i}`, hit])), chains = [], open = new Map();
-    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed, most, shared, part, passed } of lines) {
+    for (const { who, at, turn, index, now, moved, max, last, held, stay, step, shown, portion, meets, ofRest, equal, healed, most, back, shared = back, part, passed } of lines) {
       if (!max) continue;
       let chain = open.get(who);
       if (chain?.max !== max) {
@@ -1166,8 +1173,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // The same for a gift out of what the replay made its giver lose.
       const own = shared && part ? [part(shared.hit.amount)].flat().map(Math.abs) : [some];
       const hit = !held && exact.get(`${turn}|${index} ${slot.side}:${slot.i}`), share = step ? stay.steps[step - 1] : null;
+      // Where no whole number leads there under these maxima, other ones can.
+      const ones = hit && some && hit.exact.amounts?.(1).flat();
       chain.items.push({ at, place: `${turn}|${index}`, shown, gain: by > 0, last: held === 'both' && now === 1, most,
-        ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(hit && some && hit.exact.amounts && (hit.exact.rest || passed || own.some(x => hit.exact.amounts(1).flat().includes(x))) ? { key: hit.key } : portion ? { portion } :
+        ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(ones && (hit.exact.rest || passed || !ones.length || own.some(x => ones.includes(x))) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
     return { log: raw, hits: found, lines, ranks, paces: [...paces.values()], chains, splits, tasted: [...tasted.values()] };
@@ -1225,7 +1234,7 @@ function cutsIn({ format, dex, species }) {
 // So can what was whole when Showdown asked for it, and no plain share.
 function shareStep(max, by, exact, near = false) {
   const size = Math.abs(by);
-  let cuts = near === true ? CUTS : near || CUTS.slice(0, 1);
+  let cuts = exact?.cut ? [exact.cut] : near === true ? CUTS : near || CUTS.slice(0, 1);
   const cutAs = (share, times = 1) => {
     const whole = cuts.map(cut => x => times * Math.max(1, cut(x * share + (cut === Math.floor ? 1e-9 : 0)))), same = whole.filter(cut => cut(max) === size);
     if (same.length) return other => {
@@ -1236,9 +1245,9 @@ function shareStep(max, by, exact, near = false) {
   const { share, times } = exact || {}, simple = share > 0 && (near || exact.fractional || Array.from({ length: 48 }, (_, i) => i + 1).some(q => Math.abs(share * q - Math.round(share * q)) < 1e-9));
   const asked = simple && cutAs(share, times);
   if (asked) return asked;
-  if (exact?.whole && !near) cuts = near = CUTS.slice(0, 2);
+  if (exact?.whole && !exact.cut && !near) cuts = near = CUTS.slice(0, 2);
   for (let q = 1; size && q <= max; q++) {
-    for (const p of new Set([Math.ceil(size * q / max - 1e-9), ...(near ? [Math.round(size * q / max)] : [])])) {
+    for (const p of new Set([Math.ceil(size * q / max - 1e-9), ...(near || exact?.cut ? [Math.round(size * q / max)] : [])])) {
       const found = p && cutAs(p / q);
       if (found) return found;
     }
@@ -1285,7 +1294,7 @@ const eachOf = (rolls, times) => rolls && ((by, stats, rest = 1) => {
 // What each roll of a hit takes at some other times the stats it had, by the same
 // changes that Showdown made to this one.
 function amountsOf(hit, project) {
-  const { raw, reads, cuts = [], wide } = hit, { base, rolled, steps, amount } = wide || hit;
+  const { raw, reads, cuts = [], wide, least = 0 } = hit, { base, rolled, steps, amount } = wide || hit;
   const run = (from, to, some) => {
     const all = [];
     let at = from;
@@ -1310,7 +1319,7 @@ function amountsOf(hit, project) {
   };
   // `stats` are the two it is asked for, `rest` what else makes more or less of it.
   return !first || !then ? null : (times, stats, rest = 1) => {
-    const whole = first(Math.floor(known && stats ? (rest === 1 ? known(...stats) : (known(...stats) * 50 + 0.5) * rest / 50) : (raw * 50 + 0.5) * times / 50));
+    const whole = Math.max(least, first(Math.floor(known && stats ? (rest === 1 ? known(...stats) : (known(...stats) * 50 + 0.5) * rest / 50) : (raw * 50 + 0.5) * times / 50)));
     const saved = rows.get(whole);
     if (saved) {
       if (verify && JSON.stringify(saved) !== JSON.stringify(read(whole))) throw new Error('VERIFY_FITS changed a roll table');
