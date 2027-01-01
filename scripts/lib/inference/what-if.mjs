@@ -637,7 +637,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const { start, wanted } = again, line = wanted[start.at] ?? '', isAct = line => /^\|(?:move|switch|cant)\|/.test(line), acts = isAct(line) && again.whose(line.split('|')[2]);
   const [side, i] = acts ? acts.split(':') : [], actor = acts && { side, i: Number(i) };
   const aboutOf = line => (line?.match(/p[12][a-d]?: [^|]+/g) || []).map(again.whose);
-  const found = [], near = [], sooner = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [], likewise = new Map();
+  const found = [], near = [], sooner = [], lost = [], met = new Set([start.line]), refused = new Map(), silent = new Map(), idle = [], likewise = new Map();
   let first = actor ? [{ ...actor, field: 'next' }] : [], plays = 0, limit = most;
   const kindOf = line => line?.split('|')[1];
   // How much of the wanted line this is, where the same one does the same.
@@ -677,7 +677,12 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     const reads = [], to = attempt(changes, step, reads, known);
     if (to?.at > start.at) { found.push(to); return; }
     // Another ability of the one this line is about can be right and still part from the replay sooner, for a second wrong guess.
-    if (to?.at >= 0 && to.at < start.at && changes.length === 1 && changes[0].field === 'ability' && aboutOf(start.line).includes(who(changes[0]))) sooner.push(to);
+    // So can an item that Showdown asked for by name, where that is what it loses before.
+    if (to?.at >= 0 && to.at < start.at && changes.length === 1) {
+      const [{ field, value }] = changes, by = who(changes[0]);
+      if (field === 'ability' && aboutOf(start.line).includes(by)) sooner.push(to);
+      if (field === 'item' && value && to.line?.includes(`|${value}`) && again.asked.some(({ pid, event }) => pid === by && event === `#item:${Dex.toID(value)}`)) lost.push(to);
+    }
     if (to?.refused) {
       const by = changes.find(x => x.choice), base = changes.filter(x => x !== by), key = JSON.stringify([base, who(by)]);
       if (!refused.has(key)) refused.set(key, { bys: [], base, reads: [] });
@@ -808,7 +813,7 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
     if (less?.at >= to.at) found[k] = less;
   }
   // The order has to come out with it as well: as it is, or else with another choice of somebody.
-  const all = [...found.length ? found : near.slice(0, 2), ...sooner];
+  const all = [...found.length ? found : [...near.slice(0, 2), ...lost.slice(0, 2)], ...sooner];
   // Those that nobody asked about, as they would most likely do the same here as another did.
   const unasked = found.length ? singles.filter(x => x.late) : [];
   if (!actor || onlyOrder) return { plays, found: distinct(found.length || !onlyOrder ? all : []), all, unasked };

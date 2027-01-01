@@ -134,13 +134,17 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       printed = printedShares(b.p1.pokemon[0]);
       const { randomizer } = b, { getDamage, getConfusionDamage } = b.actions;
       low = randomizer.call(Object.create(b, { random: { value: n => n - 1 } }), 1e6) / 1e6;
+      // Showdown can roll for every target of a spread move before it prints any damage, and a fit can look at one of them alone.
+      let previous, ordinal;
       b.randomizer = function (amount) {
         const at = this.log.length, raw = cut;
+        ordinal = at === previous ? ordinal + 1 : 0;
+        previous = at;
         within = true;
         const rolled = randomizer.call(this, amount);
         within = false;
         // Of nothing left every roll makes nothing, and Showdown 1 in the end.
-        if (current) Object.assign(current, { roll: amount > 0 ? rolled / amount : 1, rolled, base: amount, rolledAt: at });
+        if (current) Object.assign(current, { roll: amount > 0 ? rolled / amount : 1, rolled, base: amount, rolledAt: at, ordinal });
         if (current?.own && Math.floor(raw) + 2 === amount) Object.assign(current, { raw, steps: [] });
         return rolled;
       };
@@ -539,7 +543,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       const used = !hit.reads.length && hit.used?.flags?.futuremove && hits.findLast(x =>
         x.turn < hit.turn && x.waits && x.source === hit.source && x.amount === hit.amount);
       if (used) Object.assign(hit, { computed: { turn: used.turn, at: used.at, target: owners.get(used.target) },
-        reads: used.reads, raw: used.raw, wide: used.wide, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt });
+        reads: used.reads, raw: used.raw, wide: used.wide, steps: used.steps, cuts: used.cuts, roll: used.roll, rolled: used.rolled, base: used.base, rolledAt: used.rolledAt, ordinal: used.ordinal });
     }
     // Match inside the hit's turn. A later turn's damage can never
     // be the line we want, even when it names the same target.
@@ -1450,8 +1454,9 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
       continue;
     }
     if (hit?.rolledAt == null) continue;
-    hit.die = draws.get(hit.rolledAt)?.find(d => !used.has(d) &&
-      (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02));
+    const at = draws.get(hit.rolledAt), fits = d => d && !used.has(d) &&
+      (Math.floor(hit.base * (100 - d.value) / 100) === hit.rolled || Math.abs((100 - d.value) / 100 - hit.roll) < 0.02);
+    hit.die = fits(at?.[hit.ordinal]) ? at[hit.ordinal] : at?.find(fits);
     if (hit.die) used.add(hit.die);
   }
   // A shared HP change ties the rolls that led to it on both sides.

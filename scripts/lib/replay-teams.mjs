@@ -516,11 +516,15 @@ export function abilitiesByStatus(formatid, set, abilities, lines, side) {
  * The variants can come from the Dex (Hidden Power) or from items the move
  * can spend. A target may be disguised, so this only orders guesses. */
 export function variantsByHits(dex, lines, side, name, move, variants) {
-  const species = new Map(), turned = new Map(), hits = [];
+  const species = new Map(), turned = new Map(), temporary = new Set(), hits = [];
   let target;
   for (const line of lines) {
     const [, kind, who, what, at] = line.split('|');
     if (!kind?.startsWith('-') && kind !== 'debug') target = null;
+    // A one-turn condition can change the types the simulator reads.
+    // Skip those hits when ranking variants by the usual types.
+    if (kind === 'turn') temporary.clear();
+    if (kind === '-singleturn' && what && dex.conditions.get(what.replace(/^move: /, '')).onType) temporary.add(who);
     // One that terastallized has that type alone, also when it comes back. A Stellar one keeps its own.
     if (['switch', 'drag', 'replace', '-terastallize'].includes(kind)) {
       const type = dex.types.get((kind === '-terastallize' ? what : /, tera:(\w+)/.exec(what)?.[1]) || '');
@@ -534,7 +538,7 @@ export function variantsByHits(dex, lines, side, name, move, variants) {
       target = at;
     } else if (target && who === target) {
       const effect = { '-supereffective': 1, '-resisted': -1, '-immune': null, '-damage': 0 }[kind];
-      if (effect !== undefined && !line.includes('|[from]')) hits.push({ types: turned.get(target) || species.get(target), effect });
+      if (effect !== undefined && !temporary.has(target) && !line.includes('|[from]')) hits.push({ types: turned.get(target) || species.get(target), effect });
       if (effect !== undefined) target = null;
     }
   }

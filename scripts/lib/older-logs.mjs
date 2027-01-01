@@ -1307,8 +1307,22 @@ export function delayedOrder(header, lines) {
     return { who, end: afterFaint(end + 1, who) };
   }
   const pairs = [];
-  let hitEnd;
+  let hitEnd, restarted = false;
   for (let i = 0; i < lines.length; i++) {
+    // Before 7bb2fd186 Trace waited for Update after suppression
+    // ended. An ally's field therefore appeared first at any Speed.
+    if (!singles && !grouped && /^\|-end\|[^|]+\|ability: Neutralizing Gas$/.test(lines[i]) &&
+        /^\|-(?:fieldstart|weather)\|[^|]+\|\[from\] ability: [^|]+\|\[of\] /.test(lines[i + 1])) {
+      const field = lines[i + 1].split('|[of] ')[1], copy = lines[i + 2];
+      const [, who, ability] = COPIED.exec(copy) || [];
+      if (who && who !== field && who.slice(0, 2) === field.slice(0, 2) &&
+          copy.includes('|[from] ability: Trace|') && !Dex.abilities.get(ability).onStart) {
+        pairs.push([i + 1, i + 2, i + 3]);
+        restarted = true;
+        i += 2;
+        continue;
+      }
+    }
     if (immediate && lines[i].startsWith('|-enditem|')) {
       const a = boostItem(i), b = a && boostItem(a.end);
       if (b && a.who !== b.who && a.item !== b.item && lines.slice(0, i).findLast(l => OVER.test(l))?.startsWith('|move|')) {
@@ -1354,7 +1368,7 @@ export function delayedOrder(header, lines) {
     i = b.end - 1;
   }
   if (!pairs.length) return;
-  return printed => {
+  const align = printed => {
     let aligned = lines;
     for (const [i, mid, end] of pairs) {
       if (printed[i] !== lines[mid]) continue;
@@ -1363,6 +1377,8 @@ export function delayedOrder(header, lines) {
     }
     return aligned;
   };
+  align.unknownSpeed = restarted;
+  return align;
 }
 
 // Of several that came in at once, each had all its effects before the next one until 28
