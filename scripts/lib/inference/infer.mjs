@@ -4590,9 +4590,10 @@ async function inferClosed(options) {
     for (const classes of equipClasses.values()) for (const c of classes) { delete c.reread; delete c.wide; }
 
     // Propagate newly narrowed speeds across teammates under the final pruned hidden set!
+    // It serves the whole team, so it has work of its own, whatever single classes took.
     const finalHidden = prunedHiddenOf(bestSets);
     const tfEv = eventsNow();
-    if (stage2bChanged && withinStage2()) {
+    if (stage2bChanged && Date.now() < deadline) {
       const sameHiddenAsFinal = hiddenSig(finalHidden) === prunedBaseHiddenSig;
       let unchangedSkipIds = null;
       if (sameHiddenAsFinal) {
@@ -4607,7 +4608,7 @@ async function inferClosed(options) {
       const teamFinal = await settleClosedFocus({
         inputLog: best.built.inputLog, observed: lines, channel, baseKnowledge: prunedBaseKn,
         focusId: null, hidden: finalHidden, cache: cacheFor(best.built.inputLog), simCache, disguiseCandidates, deadline,
-        eventDeadline: stage2EventDeadline, maxPasses: 1, unchangedSkipIds,
+        eventDeadline: Math.max(stage2EventDeadline, readingEvents() + stage2bEventCap), maxPasses: 1, unchangedSkipIds,
       });
       for (const [pid, tkn] of teamFinal.knowledge) {
         const bkn = prunedBaseKn.get(pid);
