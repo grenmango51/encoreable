@@ -760,6 +760,122 @@ export function simulate(options) {
     }
   }
   fitChoices();
+  if (variants >= 96 && best.differences.length) {
+    // An assumed item can make the observed order impossible for every
+    // spread tried above. Let Showdown test a legal empty slot as well.
+    options.onProgress?.('Checking guessed items against the move order…');
+    const before = best;
+    const misses = new Set(effects.filter(e => e.alternatives.some(a => a.kinds?.includes('-miss'))).map(e => e.turn));
+    let retries = Math.min(variants / 4, 64);
+    for (const [side, order] of p.selected.entries())
+      for (const number of order) {
+        const slot = Number(number) - 1;
+        if (!p.itemTrials[side][slot] || !best.differences.length) continue;
+        const base = best;
+        for (const row of [{}, ...(p.speedTrials[side][slot] || [])]) {
+          const trial = [...base.sides];
+          const changed = trial[side].map((s, i) => (i === slot ? { ...s, ...row, item: '' } : s));
+          const valid = checkedTeam(format, changed, 'item trial', { trial: true });
+          if (!valid) continue;
+          trial[side] = valid;
+          const tried = attempt(trial, base.variant, base.pins, base.offsets);
+          for (const d of tried.trace) {
+            if (!misses.has(d.mark) || !d.chance || !(d.value < d.chanceNum && d.chanceNum < d.from)) continue;
+            if (retries <= 0) break;
+            retries--;
+            attempt(trial, base.variant, { ...base.pins, [d.i]: d.chanceNum }, base.offsets);
+          }
+        }
+      }
+    if (best !== before) fitRolls(64);
+  }
+  if (variants >= 384 && (best.differences.length || best.alignment.includes(null))) {
+    // When an early miss changes who survives, later pins no longer refer
+    // to the same draws. Revisit the outcome with a range of legal spreads
+    // while keeping the targets we found. Score the entire battle as usual.
+    const missing = new Set(
+      effects.flatMap((e, i) =>
+        best.alignment[i] === null && e.alternatives.some(a => a.kinds?.includes('-miss') || a.kinds?.includes('-crit'))
+          ? [e.turn]
+          : [],
+      ),
+    );
+    const base = best;
+    if (missing.size || base.differences.length) {
+      const empty = base.sides.map(
+        (team, side) =>
+          checkedTeam(
+            format,
+            team.map((s, i) => (p.itemTrials[side][i] ? { ...s, item: '' } : s)),
+            'item alternatives',
+            { trial: true },
+          ) || team,
+      );
+      let left = variants;
+      // Changing one early chance can shift every later draw. Keep the
+      // earlier choices and test fresh suffixes using the same sets, so
+      // the search does not need to discover those choices a second time.
+      const recovered = (trial, turn) =>
+        trial.alignment.some((x, i) => x !== null && base.alignment[i] === null && effects[i].turn === turn);
+      for (const d of base.trace) {
+        if (!left) break;
+        if (!missing.has(d.mark) || !d.chance || !(d.chanceNum > 0 && d.chanceNum < d.from)) continue;
+        const prefix = Object.fromEntries(Object.entries(base.pins).filter(([i]) => Number(i) < d.i));
+        prefix[d.i] = d.value < d.chanceNum ? d.chanceNum : 0;
+        left--;
+        const first = attempt(base.sides, base.variant, prefix, base.offsets);
+        if (!recovered(first, d.mark)) continue;
+        const turn = Number(/^Turn (\d+)/.exec(first.differences[0])?.[1]);
+        if (turn > d.mark) {
+          for (const guess of first.guesses) {
+            const t = Number(guess.key.split('/')[0]);
+            if (t <= d.mark || t > turn) continue;
+            for (let i = 0; i < guess.count && left > 0; i++)
+              if (i !== guess.start) {
+                left--;
+                attempt(base.sides, base.variant, prefix, { ...base.offsets, [guess.key]: i });
+              }
+          }
+        }
+        for (let j = 1; left > 0 && j <= 48; j++) {
+          left--;
+          const trial = attempt(base.sides, j, prefix, base.offsets);
+          const issue = Number(/^Turn (\d+)/.exec(trial.differences[0])?.[1]);
+          if (issue <= d.mark || !issue || !recovered(trial, d.mark)) continue;
+          // A copied prefix may leave an expected knockout unresolved.
+          // Ask Showdown about the other end of each discrete draw.
+          for (const r of trial.trace) {
+            if (!left || r.mark !== issue || r.to !== -1 || r.from < 2 || r.chance) continue;
+            left--;
+            attempt(base.sides, j, { ...prefix, [r.i]: r.value === r.from - 1 ? 0 : r.from - 1 }, base.offsets);
+          }
+        }
+      }
+      for (let j = 1; left > 0 && j <= 128 && (best.differences.length || best.alignment.includes(null)); j++) {
+        const sides = trialTeams(format, { ...p, sides: j % 2 ? empty : base.sides }, j);
+        const first = attempt(sides, j, {}, base.offsets);
+        left--;
+        for (const d of first.trace) {
+          if (!left || !missing.has(d.mark) || !d.chance || !(d.chanceNum > 0 && d.chanceNum < d.from)) continue;
+          if (
+            !effects.some(
+              (e, i) =>
+                e.turn === d.mark &&
+                first.alignment[i] === null &&
+                e.alternatives.some(a => a.kinds?.includes(d.value < d.chanceNum ? '-miss' : '-crit')),
+            )
+          )
+            continue;
+          left--;
+          attempt(sides, j, { [d.i]: d.value < d.chanceNum ? d.chanceNum : 0 }, base.offsets);
+        }
+      }
+      if (best !== base) {
+        fitChoices();
+        fitRolls(96);
+      }
+    }
+  }
   mid = compareEndpoints(best);
   // Release redundant pins, including an outcome or draw that disappeared
   // when a later trial changed the earlier history.

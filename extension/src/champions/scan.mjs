@@ -40,24 +40,24 @@ export function scanner(ocr, layout = 'auto') {
     function banner(y, key) {
       const x = middle - 656;
       if (count(x, y, 162, 43, dark, 3) < (small ? 220 : 365)) return;
-      const line = strip(x, y, 1312, 50, { color: small ? (r, g) => r >= 138 && g >= 138 : lettering, stretch: 1.04 });
-      if (line.ink < 215 || line.left > 30 || line.bottom - line.top < 19 || line.ink > 18000) return;
-      let result = once(key, line);
-      if (small && result.confidence < 83) {
-        const otherText = [];
-        for (const cut of [120, 160]) {
-          const other = strip(x, y, 1312, 50, { color: (r, g) => r >= cut && g >= cut, stretch: 1.04 });
-          if (other.ink > 18000 || other.left > 32) continue;
-          const trial = once(key + cut, other);
-          if (trial.text.length > 3 && trial.text !== result.text) {
-            if (trial.confidence > result.confidence) {
-              otherText.push(result);
-              result = trial;
-            } else otherText.push(trial);
-          }
-        }
-        if (otherText.length) result = { ...result, alternatives: otherText };
+      // Streamers can upscale blurry text into a high-resolution frame.
+      // Keep the clean-frame fast path but retry faint or broken letters.
+      const readings = new Map();
+      for (const cut of small ? [138, 120, 160] : [181, 138, 160, 120]) {
+        const line = strip(x, y, 1312, 50, {
+          color: cut === 181 ? lettering : (r, g) => r >= cut && g >= cut,
+          stretch: 1.04,
+        });
+        if (line.ink < 215 || line.left > 32 || line.bottom - line.top < 19 || line.ink > 18000) continue;
+        const trial = once(key + cut, line);
+        if (trial.text.length <= 3) continue;
+        if (!readings.has(trial.text) || readings.get(trial.text).confidence < trial.confidence)
+          readings.set(trial.text, trial);
+        if (trial.confidence >= 83) break;
       }
+      const [best, ...alternatives] = [...readings.values()].sort((a, b) => b.confidence - a.confidence);
+      if (!best) return;
+      const result = alternatives.length ? { ...best, alternatives } : best;
       if (result.text.length > 3) events.push({ kind: 'message', time, ...result });
     }
     banner(794, 'message');
@@ -141,27 +141,37 @@ export function scanner(ocr, layout = 'auto') {
         y = 924;
       }
       if (count(x - 5, y - 20, 210, 41, side ? red : blue, 3) < 280) continue;
-      const name = strip(x, y - 20, 218, 40, { threshold: small ? 155 : 207, slant: 0.25 });
-      if (name.ink < 165 || name.ink > 2600) continue;
-      const owner = once('name' + index, name);
-      if (owner.text.length < 2) continue;
-      const hp = strip(x + 70, y + 51, 175, 46, { slant: 0.29, threshold: small ? 178 : 226, stretch: 1 });
-      let value;
-      if (side) value = once('hp' + index, hp, true);
-      else {
-        const current = once(
-          'now' + slot,
-          strip(x + 85, y + 52, 95, 45, { slant: 0.26, threshold: small ? 165 : 211 }),
-          true,
-        );
-        const max = once(
-          'max' + slot,
-          strip(x + 190, y + 63, 60, 35, { slant: 0.26, threshold: small ? 158 : 211, stretch: phone ? 1 : 1.25 }),
-          true,
-        );
-        value = { text: current.text + '/' + max.text, confidence: Math.min(current.confidence, max.confidence) };
+      // Upscaled streams can show a dark, thin name and digits even
+      // when the video reports HD. Retry each unreadable card independently.
+      let card;
+      for (const soft of small ? [true] : [false, true]) {
+        const cacheKey = soft ? 'dim' : '';
+        const name = strip(x, y - 20, 218, 40, { threshold: soft ? 155 : 207, slant: 0.25 });
+        if (name.ink < 165 || name.ink > 2600) continue;
+        const owner = once(cacheKey + 'name' + index, name);
+        if (owner.text.length < 2) continue;
+        const hp = strip(x + 70, y + 51, 175, 46, { slant: 0.29, threshold: soft ? 178 : 226, stretch: 1 });
+        let value;
+        if (side) value = once(cacheKey + 'hp' + index, hp, true);
+        else {
+          const current = once(
+            cacheKey + 'now' + slot,
+            strip(x + 85, y + 52, 95, 45, { slant: 0.26, threshold: soft ? 165 : 211 }),
+            true,
+          );
+          const max = once(
+            cacheKey + 'max' + slot,
+            strip(x + 190, y + 63, 60, 35, { slant: 0.26, threshold: soft ? 158 : 211, stretch: phone ? 1 : 1.25 }),
+            true,
+          );
+          value = { text: current.text + '/' + max.text, confidence: Math.min(current.confidence, max.confidence) };
+        }
+        const reading = { kind: 'hp', time, side, slot, owner: owner.text, ...value };
+        const current = side ? /^\d{1,3}%?$/ : /^\d{1,3}\/\d{0,3}$/;
+        if (!card || current.test(value.text)) card = reading;
+        if (current.test(value.text)) break;
       }
-      hud.push({ kind: 'hp', time, side, slot, owner: owner.text, ...value });
+      if (card) hud.push(card);
     }
     const menuX = w - (phone ? 506 : 429);
     const menuY = phone ? 521 : 570;

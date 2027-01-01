@@ -276,6 +276,41 @@ export async function run({ dist, headful }) {
     guarded.effects.slice(-2).map(e => e.alternatives[0].side),
     [1, 1],
   );
+  const names = interpret(
+    format,
+    [
+      message(1, 'Go! River and Gengar!'),
+      message(2, 'River used Protect!'),
+      message(4, 'The opposing River used Protect!'),
+    ],
+    'auto',
+    ['River (Greninja)\n- Protect', 'River (Heatran)\n- Protect'],
+  );
+  assert.match(names.timeline, /P1 \| Greninja \| Protect/);
+  assert.match(names.timeline, /P2 \| Heatran \| Protect/);
+  const inferred = interpret(
+    format,
+    [message(1, 'Sasuke used Gunk Shot!'), { kind: 'decision', time: 4 }, message(6, 'Sasuke used Water Shuriken!')],
+    'auto',
+  );
+  assert.match(inferred.timeline, /Greninja \| Water Shuriken/);
+  assert.ok(inferred.warnings.some(x => x.includes('nickname')));
+  assert.equal(interpret(format, [message(1, 'Sasuke used Protect!')], 'phone').timeline, '');
+  const blurry = interpret(
+    format,
+    [
+      message(1, 'Go! Heatran and Greninja!'),
+      message(4, 'Heatran, come back!'),
+      message(6, 'Go! Latios!'),
+      message(7, 'Go Latico'),
+      message(9, 'Latics used Luster Purge!'),
+    ],
+    'auto',
+  );
+  assert.match(blurry.timeline, /Latios \| Luster Purge/);
+  assert.doesNotMatch(blurry.timeline, /Latias/);
+  const similar = interpret(format, [message(1, 'Go! Latios and Latias!'), message(3, 'Latias used Protect!')], 'auto');
+  assert.match(similar.timeline, /Latias \| Protect/);
   const twoHits = interpret(
     format,
     [
@@ -357,7 +392,7 @@ export async function run({ dist, headful }) {
       const worker=new Worker('ocr-worker.js');
       const c=new OffscreenCanvas(1920,1080),ctx=c.getContext('2d');
       ctx.fillStyle='#111';ctx.fillRect(0,0,1920,1080);
-      ctx.fillStyle='#fff';ctx.font='36px sans-serif';ctx.fillText('Registeel used Iron Defense!',308,834);
+      ctx.fillStyle='#aaa';ctx.font='36px sans-serif';ctx.fillText('Registeel used Iron Defense!',308,834);
       ctx.fillStyle='#ffed22';ctx.fillText('A critical hit!',308,886);ctx.fillStyle='#fff';
       ctx.font='italic 31px sans-serif';ctx.fillText('Registeel',47,982);
       ctx.font='bold italic 42px sans-serif';ctx.fillText('41',158,1043);
@@ -371,8 +406,11 @@ export async function run({ dist, headful }) {
       return reply;
     })()`);
     assert.ifError(result.error);
-    assert.ok(
-      result.result.some(r => r.kind === 'message' && /Iron Defense/i.test(r.text)),
+    // A lower-confidence threshold can be the only readable line.
+    // Test the action that reaches the draft, including actor identity.
+    assert.match(
+      interpret(format, result.result, 'broadcast').timeline,
+      /Registeel \| Iron Defense/,
       JSON.stringify(result),
     );
     assert.ok(
