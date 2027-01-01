@@ -767,9 +767,28 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
       }
     }
   };
+  // One that gives itself away can hide the next that does, as abilities do that announce themselves together. Each in
+  // turn has another, or holds nothing, for as long as the line names what it has.
+  const stripped = () => {
+    for (let changes = [], shown = start.line, step = Infinity; shown && changes.length < 6;) {
+      const named = ({ changes: [x] }) => aboutOf(shown).includes(who(x)) && !clash(changes, [x]) &&
+        `${shown}|`.includes(`|${Dex[x.field === 'item' ? 'items' : 'abilities'].get(again.now(x.side, x.i)?.[x.field]).name}|`);
+      let next;
+      for (const x of less.filter(named).slice(0, 3)) {
+        const to = attempt([...changes, ...x.changes], Math.min(step, x.step), []);
+        if (to?.at > start.at) { found.push(to); return; }
+        if (to?.at === start.at && to.line !== shown) { next = { ...x, line: to.line }; break; }
+      }
+      if (!next) return;
+      changes = [...changes, ...next.changes];
+      step = Math.min(step, next.step);
+      shown = next.line;
+    }
+  };
   // Each way that more than one can be wrong gets its share of plays.
   const rest = () => { for (const { changes, step, late } of singles) if (late) ask(changes, step); };
   for (const pair of onlyOrder ? [unlock, deeper, rest] : [
+    stripped,
     // What it holds can keep Showdown from asking for what it should hold.
     () => {
       for (const { changes, step } of less) {
