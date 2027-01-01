@@ -6027,6 +6027,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Earlier gains in the same component may have fitted only with
       // an assumed healing item. Remove it and read the complete chain
       // again. The donor can also have received HP from somebody else.
+      // A later residual may be the first display to distinguish a
+      // larger drain on a larger maximum. Refit both together.
+      if (!done() && end.step && end.slot && end.kind === '-damage' && parseInt(want[3]) > parseInt(got[3])) {
+        const gain = history.findLast(line => line.slot === end.slot && line.transfer && !line.delayed);
+        if (gain && await tryMoreHealing(end.slot, gain.turn, diff.index)) return true;
+      }
       if (end.meets) {
         for (const slot of new Set([end.slot, end.meets.other.slot])) {
           if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
@@ -6056,7 +6062,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       if (slot.pinned || !slot.items.length || done()) return false;
       for (const item of await changingItems(validator, best, slot, turn, ['TryHeal'], (given, held) => given > held)) {
         if (through !== undefined) {
-          if (await refitHeld([slot], item, { through, near: true }) || done()) return true;
+          if (await refitHeld([slot], item, { through, near: through > diff.index }) || done()) return true;
           continue;
         }
         const trial = !done() && await test(replace(best.sets, slot, { item }), best);
