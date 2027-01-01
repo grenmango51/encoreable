@@ -119,7 +119,7 @@ function tightened(dex, lines, unfinished) {
  * items Showdown asks its source for when it sets how long it lasts, each by the line
  * that tells of the start. With them what made a trap stronger.
  */
-function lengthened(dex, lines, unfinished) {
+function lengthened(dex, lines, unfinished, unextended) {
   const since = new Map(), items = tightened(dex, lines, unfinished);
   let turn = 0, residual = false;
   const ask = ({ at, effect }, pool) => {
@@ -155,8 +155,10 @@ function lengthened(dex, lines, unfinished) {
     // It ends in the last of its turns, and is still up at the end of any earlier one.
     const ended = kind !== '-weather' || name === 'none';
     if (ended) since.delete(active);
-    if (!start?.effect.durationCallback || turn - start.turn + (ended ? 0 : 1) < start.effect.duration) continue;
-    ask(start, items);
+    if (!start?.effect.durationCallback) continue;
+    const elapsed = turn - start.turn + 1;
+    if (elapsed > start.effect.duration || !ended && elapsed === start.effect.duration) ask(start, items);
+    else if (unextended && ended && elapsed === start.effect.duration) ask(start, unextended);
   }
   // With no end line before the recording stops, a missing announcement
   // can suggest a longer duration. Keep the item a guess.
@@ -1995,7 +1997,8 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
   const left = new Map(), [mends] = dex.abilities.all().filter(({ onSwitchOut }) => /\.heal\(/.test(String(onSwitchOut)));
 
   const unfinished = expandedFormat(formatid) && new Map();
-  const lasting = lengthened(dex, unmasked, unfinished);
+  const unextended = unfinished && new Map();
+  const lasting = lengthened(dex, unmasked, unfinished, unextended);
   for (const [idx, line] of unmasked.entries()) {
     const p = line.split('|');
     const kind = p[1];
@@ -2021,6 +2024,10 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
     }
     const oKey = keyOf(identOf(tags.of));
     // Only what its user held then lets a screen, a weather or a terrain last that long.
+    if (unextended && unextended.has(idx)) {
+      const holder = unread(oKey || lastMover);
+      if (holder) (holder.unextended ??= new Set()).add(unextended.get(idx));
+    }
     if (lasting.has(idx)) nameItem(holding(oKey || lastMover), lasting.get(idx));
     else if (unfinished && unfinished.has(idx)) nameItem({ ...holding(oKey || lastMover), uncertain: true }, unfinished.get(idx));
     if (['switch', 'drag', 'replace', 'detailschange'].includes(kind) && sKey) shownAs.set(sKey, parseDetails(p[3]).species);
@@ -2463,6 +2470,7 @@ export function setsFromLog(lines, side, formatid, { standIn = false, masks = []
       ...(mon.copiedBases?.length && { copiedBases: mon.copiedBases }),
       ...(mon.item === null && assumedItem ? { assumedItem } : {}),
       ...(mon.item === null && mon.assumedItems.size ? { assumedItems: [...mon.assumedItems] } : {}),
+      ...(mon.item === null && mon.unextended && { unextended: [...mon.unextended] }),
       ...(mon.item === null && mon.barredItems.size ? { barredItems: [...mon.barredItems] } : {}),
       ...(extraMoves.length ? { assumedMoves: extraMoves } : {}),
       ...(standIns.length ? { standIns } : {}),
