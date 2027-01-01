@@ -160,7 +160,19 @@ function announced(lines) {
     }
     const hit = typeOnly && /^\|-(?:resisted|supereffective|crit)\|(.+)$/.exec(line)?.[1];
     if (hit) {
-      const next = i + (lines[i + 1] === `|-crit|${hit}` ? 2 : 1);
+      let next = i + (lines[i + 1] === `|-crit|${hit}` ? 2 : 1);
+      // A spread hit announces criticals before applying damage to
+      // any target. The first target's HP can precede the absorption.
+      if (lines[next]?.startsWith('|-damage|')) {
+        let at = i - 1;
+        while (at >= 0 && !NEXT_ACTION.test(lines[at])) at--;
+        const spread = lines[at]?.split('|[spread] ')[1]?.split(',') || [];
+        const position = spread.indexOf(hit.slice(0, 3));
+        for (let k = 0; k < position; k++) {
+          if (!lines[next]?.startsWith(`|-damage|${spread[k]}: `) || lines[next].split('|').length !== 4) break;
+          next++;
+        }
+      }
       const prefix = `|-activate|${hit}|ability: `;
       if (lines[next]?.startsWith(prefix) && lines[next + 1]?.startsWith(`|-damage|${hit}|`)) {
         const ability = Dex.abilities.get(lines[next].slice(prefix.length));
