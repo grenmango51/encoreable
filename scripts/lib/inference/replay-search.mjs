@@ -5728,6 +5728,14 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         const choices = exchange ? slot.abilities.filter(a => a !== set.ability) : abilities;
         for (const item of items) for (const ability of choices) edits.push({ item, ability });
       }
+      // A silent exchange or transformation can put a different
+      // Pokémon's ability on the holder when the loss happens.
+      if (hurt) {
+        const by = shownBy(copiedFrom(base.built.rawLog, d, got[2]));
+        if (by && by !== slot && !by.pinned) for (const ability of by.abilities) {
+          if (ability !== base.sets[by.s][by.i].ability && spares(ability, '')) allies.push({ by, patch: { ability } });
+        }
+      }
       // Try both partners' abilities before replacing an item suggested
       // by another observation, such as a terrain's duration.
       const changes = [...edits.map(patch => ({ by: slot, patch })), ...allies];
