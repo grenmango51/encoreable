@@ -3541,7 +3541,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           tagsOf(String(diff.expected)).from === 'item: ' + patch.item) {
         const { actual } = difference(trial);
         if (actual?.startsWith('|-damage|') && tagsOf(actual).from === 'item: ' + patch.item &&
-            await occupy(trial, shownBy(actual.split('|')[2]), true)) return true;
+            await occupy(trial, shownBy(actual.split('|')[2]))) return true;
       }
       // A replacement item can put an earlier HP line back at a
       // mismatch we already solved by redrawing. Give the changed
@@ -5508,12 +5508,12 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
     };
     const plainItem = set => validator.dex.items.all().find(it => !it.isNonstandard &&
       !Object.values(it).some(value => typeof value === 'function') && canHold(validator, set, it))?.name;
-    const occupy = async (base, slot, keep) => {
+    const occupy = async (base, slot) => {
       if (!slot || slot.pinned || !slot.items.length) return false;
       const set = base.sets[slot.s][slot.i];
       if (set.item) return false;
-      const item = !keep && slot.items.find(Boolean) || plainItem(set);
-      return fitItem(slot, item, base);
+      // A common item may announce itself or be spent before the hit.
+      return fitItem(slot, plainItem(set), base);
     };
     // What a move did to one Pokemon only in the trial (a flinch, a drop, a status) can be
     // what its item or its ability spares it. Without the one it had, the hits before it
@@ -5598,7 +5598,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         // on the donor by filling the recipient's guessed empty slot.
         const { expected, actual } = difference(trial);
         if (patch.item && actual?.startsWith('|-item|') && !expected?.startsWith('|-item|') &&
-            shownBy(tagsOf(actual).of) === by && await occupy(trial, shownBy(actual.split('|')[2]), true)) return true;
+            shownBy(tagsOf(actual).of) === by && await occupy(trial, shownBy(actual.split('|')[2]))) return true;
         // The item that fitted an earlier order may be the one we
         // just replaced. Refit that order with the protection in place.
         let solved = trial;
@@ -6991,7 +6991,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
             const moved = `${slot.side}:${slot.i}:item`, other = difference(trial);
             // The field need not last longer, but an earlier hit
             // may still require that its user held something.
-            if (held && readable(trial) && await occupy(trial, slot, true)) return true;
+            if (held && readable(trial) && await occupy(trial, slot)) return true;
             // The item it replaces can have kept its holder slow (Iron Ball), so that only other Speeds go with this one.
             const step = readable(trial) ? { trial, moved: [moved] } : await placed({ trial, moved: [moved] });
             if (further()) return true;
@@ -8524,7 +8524,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // A refusal to lose an item may be silent with an empty slot.
       if (want[1] === '-activate' && want[3]?.startsWith('ability: ') &&
           validator.dex.abilities.get(want[3].slice(9)).onTakeItem &&
-          await occupy(best, shownBy(want[2]), true)) break experiments;
+          await occupy(best, shownBy(want[2]))) break experiments;
       // A silent transfer can leave an item unavailable for a later
       // removal or exchange. An unexpected transfer can also take
       // away an item suggested by a later effect. Try occupying the
@@ -8553,8 +8553,18 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
+      // An unexpected residual can come from an item that moved on
+      // contact. Change the guessed donor and refit the hit that passed it.
+      const { from: cause, of: giver } = tagsOf(String(diff.actual));
+      const passedItem = got[1] === '-damage' && /^item: (.+)$/.exec(cause)?.[1];
+      if (passedItem && passedItem !== named && validator.dex.items.get(passedItem).onHit) {
+        for (const by of slots) {
+          if (by.pinned || !by.items.length || best.sets[by.s][by.i].item !== passedItem) continue;
+          if (await tryChange(by, { item: '' }) || await refitHeld([by], '', { near: true })) break experiments;
+        }
+      }
       const recipients = missing || residual ? (await inspectStats(best)).received : keep ? [shownBy(got[2])] : [];
-      for (const slot of recipients) if (await occupy(best, slot, keep || residual)) break experiments;
+      for (const slot of recipients) if (await occupy(best, slot)) break experiments;
       // A one-turn priority roll can reverse both moves and residuals.
       // Fitting the moves by a Speed tie first can strand the residuals.
       if (actors[0]?.items.length && !actors[0].pinned && validator.dex.gen <= 3) {
@@ -8631,7 +8641,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       }
       // A guessed item can add a hit on someone else or an extra
       // recovery. Try removing it before changing the order.
-      const { from: cause, of: giver } = tagsOf(String(diff.actual));
       const extraHeal = got[1] === '-heal' && (want[1] !== '-heal' || want[2] !== got[2]);
       if (/^item: /.test(cause) && (giver && giver !== got[2] || extraHeal) && await tryAnnouncement(best)) break experiments;
       // The same for what an ability did there: few have more than two others.
