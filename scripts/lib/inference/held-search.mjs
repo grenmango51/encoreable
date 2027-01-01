@@ -133,6 +133,9 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           offer('moves', step, [...own, ...hidden ? guessed.slice(0, 3 - own.length) : [], name], chosen(name), kinds.has(kind));
           kinds.add(kind);
         }
+        // Of two that would do, something takes the one in the earlier slot (Leppa Berry).
+        const [taken, other] = [d.expected, d.actual].map(line => line.split('|').slice(3).find(x => set.moves.includes(x)));
+        if (read !== undefined && taken && other && taken !== other) offer('moves', step, set.moves.flatMap(m => (m === taken ? [] : m === other ? [taken, m] : [m])));
         if (read !== undefined) for (const name of set.moves.slice(1)) offer('moves', step, [name, ...set.moves.filter(m => m !== name)]);
         // Something can go by the move in the first slot (Conversion by its type), or by what moves it finds (Assist by a flag).
         const traits = new Set(set.moves.slice(0, 1).flatMap(m => traitsOf(dex.moves.get(m))));
