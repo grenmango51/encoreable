@@ -1185,7 +1185,7 @@ function crowned(lines) {
   });
 }
 
-// Until 7bb2fd186 slot effects were shuffled by side. A pair of
+// Until 7bb2fd186 slot effects belonged to a side. A pair of
 // adjacent delayed attacks or heals has two possible readings. Match the first
 // announcement Showdown makes, leaving it to reproduce every line of
 // both effects. Never move an HP line without its own target and effect.
@@ -1272,7 +1272,7 @@ export function delayedOrder(header, lines) {
     if (heals ? !lines[i].startsWith('|-heal|') : !/^\|-(?:end|hint)\|/.test(lines[i])) continue;
     const a = effect(i), b = a && effect(a.end);
     hitEnd = b?.end ?? a?.end;
-    if (!b || a.who[1] === b.who[1]) continue;
+    if (!b || a.who.slice(0, 3) === b.who.slice(0, 3)) continue;
     pairs.push([i, a.end, b.end]);
     i = b.end - 1;
   }
