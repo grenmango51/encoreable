@@ -699,11 +699,11 @@ export function explaining(again, inputs, { most = 400, share = 200, deep = 3, w
   const failed = /^\|move\|[^|]*\|[^|]*\|\|/.test(line), released = again.first < again.last && /\[from\] ?lockedmove/.test(line) && start.line?.startsWith(line.split('|', 4).join('|'));
   const [, foe, place] = /^\|move\|[^|]*\|[^|]*\|(p[12])([ab]): /.exec(line) || [], shown = foe && (foe === side ? -1 : 1) * (1 + (place === 'b'));
   const aims = actor && (failed || released) ? [1, 2, -1, -2].sort((a, b) => (b === shown) - (a === shown)).map(value => ({ step: 0, changes: [{ ...actor, field: 'aim', value, ...released && { turn: again.first } }] })) : [];
-  const dice = again.dice.filter(die => die.turn === again.dice.at(-1).turn && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
+  const dice = again.dice.filter(die => die.turn === again.last && (/\|(?:chance|sample)\|/.test(die.key) || die.key.includes('|random|100||'))).slice(-10)
     .flatMap(({ key, nth, value, outcomes, step }) => (typeof value === 'number' && !key.includes('|sample|') ? [value < 50 ? 99 : 0] : outcomes.filter(x => x !== value))
       .map(to => ({ step, changes: [{ field: 'die', value: key, nth, to }] })));
   // How long something lasts was drawn when it began.
-  const lasting = again.dice.filter(die => die.turn < again.dice.at(-1).turn && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, items, step }) => {
+  const lasting = again.dice.filter(die => die.turn < again.last && die.i !== undefined && typeof die.value === 'number').flatMap(({ by: turn, i, key, nth, value, items, step }) => {
     // Champions takes it from a list of lengths, and not one between two.
     if (items) return items.length <= 8 && items.every(Number.isInteger) ? [...new Map(items.map((length, to) => [length, to]))].filter(([length]) => length !== items[value]).map(([, to]) => ({ step, changes: [{ field: 'die', value: key, nth, to, i, turn, face: to }] })) : [];
     const [, low, end] = /\|random\|(\d+)\|(\d*)/.exec(key) || [], [from, to] = end ? [Number(low), Number(end)] : [0, Number(low)];

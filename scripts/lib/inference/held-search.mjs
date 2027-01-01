@@ -205,11 +205,12 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     if (/^\|move\|.*\[from\] ?lockedmove/.test(line)) return last(other => other.startsWith(line.split('|', 4).join('|')) && !/\[from\]/.test(other));
     if (!/^\|(?:-(?:weather|fieldend|sideend|end|activate|curestatus)|cant)\|/.test(line)) return -1;
     const names = line.split('|').slice(2).map(name => name.replace(/^(?:move|ability|item): /, '')).filter(name => name && !/^(?:none|\[.*|p[12][a-d]?: .*)$/.test(name));
-    const starts = other => /^\|-(?:weather|fieldstart|sidestart|start|activate|status)\|/.test(other) && !other.includes('[upkeep]') &&
+    const starts = other => /^\|-(?:weather|fieldstart|sidestart|start|status)\|/.test(other) && !other.includes('[upkeep]') &&
       (names.length ? names.some(name => other.includes(name)) : line.startsWith('|-weather|') && other.startsWith('|-weather|') && !other.includes('|none'));
     // Both sides can have the same, and what one Pokemon began can end on another (Future Sight).
     const whose = line => line.split('|')[2].replace(/^(p[12])[a-d]/, '$1'), own = last(other => starts(other) && /^p[12]: /.test(whose(line)) && whose(other) === whose(line));
-    return own < 0 ? last(starts) : own;
+    // Some print one line as they begin and on every turn after it (a trap), and no other.
+    return [own, last(starts), last(other => /^\|-activate\|/.test(other) && names.some(name => other.includes(name)))].find(turn => turn >= 0) ?? -1;
   };
   // The turn on which the one this line is about came in, if that is not long ago.
   const enteredAt = d => {
@@ -270,7 +271,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const change = async ({ changes, picks }) => {
       // The next play draws the dice of this turn again. One thrown before then has to be told.
       const earlier = changes.filter(x => x.field === 'die' && x.turn < d.turn);
-      if (done() || !earlier.length && changes.every(x => x.side === undefined || x.field === 'aim')) return;
+      if (done() || !earlier.length && changes.every(x => x.side === undefined)) return;
       let sets = base.sets, keep;
       for (const { side, i, field, value: other, choice, patch } of changes) {
         if (side === undefined) continue;
