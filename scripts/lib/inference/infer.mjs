@@ -4645,7 +4645,7 @@ async function inferClosed(options) {
         return fullA - fullB || spB - spA;
       });
       const groupEvents = eventsNow(), groupStart = readingEvents();
-      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 2_500_000 : 400_000) * budgetScale);
+      const until = Math.min(options.eventDeadline ?? Infinity, groupStart + (channel ? 5_000_000 : 400_000) * budgetScale);
       const withinGroups = () => Date.now() < deadline && readingEvents() < until;
       if (open.length && withinGroups()) {
         // Find stateful items the dry alternatives couldn't read. Missing
