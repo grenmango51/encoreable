@@ -2563,8 +2563,9 @@ function steerDice(battle, { at, turn, compare, channel, out }) {
         const victim = holder === battle.event.target ? battle.event.source : battle.event.target;
         hitRolls.push({ i: st.draws, n, d, eff: battle.effect, holder, victim });
       } else if (at.k === turn && (battle.event?.id === 'StallMove' || battle.event?.id === 'Restart')) {
-        // Whether another Protect in a row holds shows in the line behind the move.
-        const i = st.draws, now = standing(), held = now && !(now.wantHard[now.from] || '').startsWith(`|-fail|${battle.event.target}`);
+        // Whether another Protect in a row holds shows in the line behind the move. One that holds and has nobody to
+        // change places with (Ally Switch) fails after it, and says by what.
+        const i = st.draws, now = standing(), held = now && now.wantHard[now.from] !== `|-fail|${battle.event.target}`;
         const result = origChance.call(this, n, d), entry = now && chanceEntry({ i, n, d }, held);
         if (entry) out.set(i, entry);
         return result;
