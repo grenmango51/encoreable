@@ -338,9 +338,12 @@ function paidLast(lines) {
     // move now go between payment and the user's faint.
     const after = line => line?.startsWith('|-enditem|') && of(line) !== user && Dex.items.get(line.split('|')[3]).onAfterMoveSecondary;
     const eaten = (who, at) => out[at - 1] === `|-enditem|${who}|${out[at].split('|[from] item: ')[1]}|[eat]`;
+    // An HP-triggered item can heal on use without an eating tag.
+    const used = (line, at) => line.startsWith('|-enditem|') && out[at + 1]?.startsWith(`|-heal|${of(line)}|`) &&
+      out[at + 1].endsWith('|[from] item: ' + line.split('|')[3]) && Dex.items.get(line.split('|')[3]).onUpdate;
     let end = from(out, own, (line, at) => of(line) !== user && !after(line) && (
       at > own && HANDED_ON.exec(line)?.[1] === of(out[at - 1]) ||
-      /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) ||
+      /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) || used(line, at) ||
       line === `|-start|${of(line)}|confusion` && at >= own + 2 &&
         out[at - 1].startsWith(`|-heal|${of(line)}|`) && eaten(of(line), at - 1) ||
       /^\|-(?:un)?boost\|/.test(line) && eaten(of(line), at)
@@ -371,8 +374,10 @@ function paidLast(lines) {
 const EFFECT_ORDER = Date.UTC(2025, 0, 30);
 const WAITING = [
   { item: 'White Herb', since: Date.UTC(2025, 4, 17), then: (line, holder) => line === `|-clearnegativeboost|${holder}|[silent]` },
-  // A capped stat in the same group prints zero without the source.
-  { item: 'Mirror Herb', since: EFFECT_ORDER, then: (line, holder) => line.startsWith(`|-boost|${holder}|`) &&
+  // A copied boost can be reversed. A capped stat in the same
+  // group prints zero without the source.
+  { item: 'Mirror Herb', since: EFFECT_ORDER, then: (line, holder) =>
+    (line.startsWith(`|-boost|${holder}|`) || line.startsWith(`|-unboost|${holder}|`)) &&
     (line.endsWith('|[from] item: Mirror Herb') || line.endsWith('|0')) },
   { item: 'Opportunist', since: EFFECT_ORDER, then: (line, holder) => line.startsWith(`|-boost|${holder}|`) && !line.includes('|[from]') },
   { item: 'Eject Pack', since: Date.UTC(2025, 4, 17), then: () => false },
@@ -1570,13 +1575,20 @@ function fallen(lines) {
   if (lines.includes('|gen|9')) {
     const singles = lines.includes('|gametype|singles');
     for (let i = 2; i < lines.length; i++) {
-      if (!lines[i].endsWith('|move: Destiny Bond') || !lines[i - 2].startsWith('|faint|')) continue;
-      if (!singles) {
-        const move = lines.slice(0, i - 2).findLast(l => /^\|(?:move|turn|switch)\|/.test(l));
-        if (!move?.startsWith('|move|') || lines[i - 2] !== `|faint|${move.split('|')[2]}`) continue;
-      }
+      if (!lines[i].endsWith('|move: Destiny Bond')) continue;
       const holder = /^\|faint\|(.+)$/.exec(lines[i - 1])?.[1];
-      if (holder && lines[i] === `|-activate|${holder}|move: Destiny Bond`) lines = lines.toSpliced(i--, 1);
+      if (!holder || lines[i] !== `|-activate|${holder}|move: Destiny Bond`) continue;
+      // Contact damage can leave the attacker at zero before its
+      // faint is announced. Since 437926906 that is enough.
+      let before = lines[i - 2];
+      if (/^\|detailschange\|.*\|\[silent\]$/.test(before)) before = lines[i - 3];
+      const fallen = /^\|faint\|(.+)$/.exec(before)?.[1];
+      if (!singles || !fallen) {
+        const move = lines.slice(0, i - 2).findLast(l => /^\|(?:move|turn|switch)\|/.test(l));
+        const source = fallen || /^\|-damage\|([^|]+)\|0 fnt(?:\||$)/.exec(before)?.[1];
+        if (!source || source === holder || !move?.startsWith(`|move|${source}|`)) continue;
+      }
+      lines = lines.toSpliced(i--, 1);
     }
   }
   // Another server leaves out what a Pokemon without HP is, or tells its status instead.
