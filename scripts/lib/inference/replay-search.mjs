@@ -1752,27 +1752,43 @@ export function splitOff(trial, diff, turns, channel) {
 
 // An amount that follows from the maximum, named by its cause: one that names none
 // is that of its Pokemon's own move just before (Soft-Boiled, Substitute).
-function shareName(line, acted = '', dex) {
-  const { from, wisher } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted.split('|');
+function shareName(line, acted = [], dex, sides) {
+  const { from, wisher } = tagsOf(line), [, kind, who] = line.split('|'), [, , mover, move] = acted;
   // The simulator identifies fixed hits. Learn the amount from its log
   // just as for a fixed heal, without trying to infer a fraction first.
   if (!from && kind === '-damage' && mover && mover !== who && dex?.moves.get(move).damage) return `hit ${mover} ${move}`;
   // Another one's Wish can go by that one's maximum.
   if (wisher && wisher !== identName(who)) return;
   if (!from && /^-(heal|damage)$/.test(kind) && who === mover && !/\|\[/.test(line)) return `${kind} ${move}`;
-  return from && !/^(Recoil|drain)$/.test(from) && `${kind} ${from}`;
+  if (!from || /^(Recoil|drain)$/.test(from)) return;
+  const starts = sides?.[identSide(who)]?.get(from);
+  return starts > 1 ? `${kind} ${from}, applied ${starts} times` : `${kind} ${from}`;
 }
 
-// How many times each cause has done that to a Pokemon since it came in or got its status.
-function countCauses() {
-  const counts = new Map();
-  return (p, name) => {
-    const who = `${identSide(p[2])} ${identName(p[2])}`;
-    if (/^(?:switch|drag|-status)$/.test(p[1])) counts.delete(who);
-    if (!name) return 0;
+// Count how often each cause has affected a holder since entry or status.
+// Reapplying a side condition can change its fraction. Keep the samples
+// before and after each announcement separate, even on the same holder.
+function countCauses(dex) {
+  const counts = new Map(), sides = { p1: new Map(), p2: new Map() };
+  let acted;
+  return (p, line) => {
+    const [, kind, holder, effect] = p;
+    if (kind === 'move') acted = p;
+    if (kind === '-swapsideconditions') [sides.p1, sides.p2] = [sides.p2, sides.p1];
+    if ((kind === '-sidestart' || kind === '-sideend') && effect && sides[identSide(holder)]) {
+      const field = sides[identSide(holder)], key = effect.replace(/^move: /, '');
+      if (kind === '-sideend') field.delete(key);
+      else field.set(key, (field.get(key) || 0) + 1);
+    }
+    if (!line && kind !== '-status') return;
+    const side = identSide(holder), who = `${side} ${identName(holder)}`;
+    if (/^(?:switch|drag|-status)$/.test(kind)) counts.delete(who);
+    if (!line) return;
+    const name = shareName(line, acted, dex, sides);
+    if (!name) return [name, 0];
     if (!counts.has(who)) counts.set(who, new Map());
     const own = counts.get(who);
-    return own.set(name, (own.get(name) || 0) + 1).get(name);
+    return [name, own.set(name, (own.get(name) || 0) + 1).get(name)];
   };
 }
 const grown = key => `${key}, more every time`;
@@ -1784,14 +1800,11 @@ const constant = key => `${key}, same amount`;
 // be one for each Pokemon: Stealth Rock and Salt Cure go by its type. Or it is one that
 // is taken once more every time (Toxic).
 export function learnShares(shares, log, dex) {
-  const before = new Map(), count = countCauses();
-  let acted;
+  const before = new Map(), count = countCauses(dex);
   for (let i = 0; i < log.length; i++) {
     const line = log[i];
     const p = line.split('|');
-    if (p[1] === 'move') acted = line;
-    if (p[1] === '-status') count(p);
-    if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
+    if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) { count(p); continue; }
     const who = `${identSide(p[2])} ${identName(p[2])}`, was = before.get(who);
     const [hp, max] = hpToken(p).split('/').map(Number);
     before.set(who, max ? hp : 0);
@@ -1803,7 +1816,7 @@ export function learnShares(shares, log, dex) {
     if (hp && hp === was && p[1] === '-damage' && log[i - 1]?.startsWith('|-activate|' + p[2] + '|')) {
       shares.set(log[i - 1], 0);
     }
-    const cause = shareName(line, acted, dex), times = count(p, cause), name = max && was && hp !== max && cause;
+    const [cause, times] = count(p, line), name = max && was && hp !== max && cause;
     if (!name) continue;
     const lost = Math.abs(hp - was);
     const narrow = (key, amount) => {
@@ -1857,20 +1870,19 @@ function usualMaxima(log) {
 export function unshownBy(formatid, set, shares, slot, turns) {
   const battle = new Battle({ formatid });
   const about = p => HP_FIELD[p[1]] && identSide(p[2]) === slot.side && identName(p[2]) === slot.name;
-  const shown = [], names = [], times = [], gifts = [], afterEffect = [], tokens = new Map(), count = countCauses();
-  let acted, before;
+  const shown = [], names = [], times = [], gifts = [], afterEffect = [], tokens = new Map(), count = countCauses(battle.dex);
+  let before;
   for (const line of turns.flat()) {
     const p = line.split('|');
-    if (p[1] === 'move') acted = line;
-    if (p[1] === '-status') count(p);
     if (about(p)) {
       const left = shares.get(before);
       afterEffect.push(left !== undefined && p[1] === '-damage' && before.split('|')[2] === p[2] && left);
       shown.push(line);
-      names.push(shareName(line, acted, battle.dex));
-      times.push(count(p, names.at(-1)));
+      const [name, time] = count(p, line);
+      names.push(name);
+      times.push(time);
       gifts.push(drainedBy(before, line, tokens, shares));
-    }
+    } else count(p);
     if (HP_FIELD[p[1]] && /^p[12]/.test(p[2]) && !hpToken(p).startsWith('0')) tokens.set(`${identSide(p[2])} ${identName(p[2])}`, hpToken(p));
     before = line;
   }
