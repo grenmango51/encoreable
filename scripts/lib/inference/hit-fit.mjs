@@ -460,14 +460,31 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     const ahead = opened < 0 || told < 0 ? 0 : told - shownBy(0, opened);
     const indexOf = (turn, i) => shownBy(turn, i) + (turn ? 0 : ahead);
     // Where each printed HP is in the log shown, beside the exact one.
+    const skipped = new Set();
+    let offset = 0;
     for (let i = 0, turn = 0; i < log.length; i++) {
       const next = /^\|turn\|(\d+)/.exec(log[i]);
-      if (next) starts.set(turn = Number(next[1]), i + 1);
+      if (next) {
+        starts.set(turn = Number(next[1]), i + 1);
+        offset = 0;
+      }
       if (turn > lastTurn) break;
       if (!log[i].startsWith('|split|')) continue;
       const p = log[i + 1].split('|');
       if (!HP_FIELD[p[1]] || !/^p[12]/.test(p[2])) continue;
-      let index = indexOf(turn, i);
+      let index = indexOf(turn, i) + offset;
+      // Changing equipment can fill a bar early. Later heals then
+      // disappear from the trial, shifting the damage after them.
+      const recorded = turns[turn];
+      if (turn < lastTurn && p[1] === '-damage' && recorded?.[index]?.startsWith('|-heal|')) {
+        let j = index;
+        while (recorded[j]?.startsWith('|-heal|')) j++;
+        if (recorded[j]?.startsWith('|-damage|' + p[2] + '|') && tagsOf(recorded[j]).from === tagsOf(log[i + 1]).from) {
+          for (const l of recorded.slice(index, j)) skipped.add(l.split('|')[2]);
+          offset += j - index;
+          index = j;
+        }
+      }
       // If only the trial held at 1 HP, the ordinary hit in the
       // recording starts where the survival announcements began.
       const count = heldBefore(log, i);
@@ -480,7 +497,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       if (turn === lastTurn && index > lastIndex && !(index === lastIndex + 1 && p[1] === '-sethp' && lines.at(-1)?.kind === '-sethp' && lines.at(-1).index === lastIndex)) break;
       const line = heldHit(turns[turn] || [], index) || turns[turn]?.[index] || '', shown = line.split('|');
       const [now, max] = tokenOf(log[i + 1]).split('/').map(Number);
-      lines.push({ at: i + 1, turn, index, held, kind: p[1], who: `${identSide(p[2])} ${identName(p[2])}`, now, max: max || 0,
+      lines.push({ at: i + 1, turn, index, held, gap: skipped.delete(p[2]), kind: p[1], who: `${identSide(p[2])} ${identName(p[2])}`, now, max: max || 0,
         line: shown[1] === p[1] && identSide(shown[2]) === identSide(p[2]) && identName(shown[2]) === identName(p[2]) ? line : '' });
     }
     // Through Gen 4 a delayed hit (Doom Desire) is worked out when the move is used.
@@ -536,7 +553,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
       // A heal cut short in the trial can still be a regular step
       // in the log. Fit the amount offered before Showdown capped it.
       const clipped = line.now === max && heal && line.kind === '-heal' && shown?.[1] < 1;
-      const apart = !last || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped ||
+      const apart = !last || line.gap || lastGift || line.hit || max !== last.max || !line.now || line.now === max && !clipped ||
         line.kind === '-sethp' || line.healed?.by || line.healed?.sum || shares;
       // A recorded full heal starts a new interval. If the trial fell
       // short, keep its uncapped step for fitting a new maximum without
