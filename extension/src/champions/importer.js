@@ -22,6 +22,7 @@ const fields = [
   'team1',
 ];
 const cards = [[], []];
+const hpEdits = new Map();
 let events = [],
   derived,
   recording,
@@ -157,7 +158,80 @@ function crop() {
 async function recognize(bitmap, options = {}) {
   return (ocr ??= worker('ocr-worker.js')).call('read', [], { bitmap, ...options }, [bitmap]);
 }
+const hpKey = h => [h.turn, h.side, h.species].join('/');
+function reviewNotes() {
+  const review = [...derived.warnings];
+  for (const [k, note] of Object.entries(derived.hpWarnings)) if (!hpEdits.has(k)) review.push(note);
+  for (const [k, value] of hpEdits) {
+    const [turn, side, species] = k.split('/');
+    review.push(
+      'Turn ' +
+        turn +
+        ' • P' +
+        (Number(side) + 1) +
+        ' ' +
+        species +
+        ' • ' +
+        (value === 'ignore' ? 'HP ignored in review' : 'HP set to ' + value + ' in review'),
+    );
+  }
+
+  return review;
+}
+function reviewHP() {
+  const groups = new Map();
+  for (const h of derived?.hp || []) {
+    if (!h.opening && !h.alternative) continue;
+    const k = hpKey(h);
+    if (!groups.has(k)) groups.set(k, new Map());
+    groups.get(k).set(h.value, h);
+  }
+  for (const k of hpEdits.keys()) if (!groups.has(k)) hpEdits.delete(k);
+  $('health').hidden = !groups.size;
+  $('hpRows').replaceChildren();
+  let conflicts = 0;
+  for (const [k, readings] of groups) {
+    const choices = [...readings.values()].sort((a, b) => Number(b.opening) - Number(a.opening));
+    const h = choices[0];
+    const label = document.createElement('label');
+    label.textContent = 'T' + h.turn + ' · P' + (h.side + 1) + ' ' + h.species;
+    if (choices.length > 1) {
+      conflicts++;
+      label.className = 'warning';
+    }
+    const select = document.createElement('select');
+    select.disabled = busy;
+    for (const c of choices) select.add(new Option(c.value + ' · ' + stamp(c.time), c.value));
+    select.add(new Option('Ignore', 'ignore'));
+    if (hpEdits.has(k)) {
+      select.value = hpEdits.get(k);
+      if (select.selectedIndex < 0) {
+        select.selectedIndex = 0;
+        hpEdits.delete(k);
+      }
+    }
+    select.onchange = () => {
+      if (select.selectedIndex === 0) hpEdits.delete(k);
+      else hpEdits.set(k, select.value);
+      $('warnings').textContent = reviewNotes().join('\n');
+      invalidate();
+    };
+    label.append(select);
+    $('hpRows').append(label);
+  }
+  $('hpCount').textContent =
+    'Review HP · ' + groups.size + ' readings' + (conflicts ? ' · ' + conflicts + ' with alternatives' : '');
+}
+function selectedHP() {
+  return derived.hp.flatMap(h => {
+    const value = hpEdits.get(hpKey(h));
+    if (!value || (!h.opening && !h.alternative)) return [h];
+    if (value !== h.value) return [];
+    return [{ ...h, opening: true, alternative: false, reviewed: true }];
+  });
+}
 function reviewActions() {
+  reviewHP();
   $('clips').replaceChildren();
   $('actions').hidden = !derived?.times.length;
   if (!derived?.times.length) return;
@@ -217,12 +291,13 @@ async function derive() {
   derived = result;
   reviewActions();
   $('warnings').textContent =
-    result.warnings.join('\n') || (!result.timeline ? 'No moves found. Check the crop, view and language.' : '');
+    reviewNotes().join('\n') || (!result.timeline ? 'No moves found. Check the crop, view and language.' : '');
   $('timeline').value = result.timeline;
   result.order.forEach((v, i) => ($('order' + i).value = v));
 }
 function clear() {
   events = [];
+  hpEdits.clear();
   derived = null;
   reviewActions();
   $('timeline').value = $('order0').value = $('order1').value = $('warnings').textContent = '';
@@ -260,7 +335,7 @@ $('scan').onclick = () =>
     const area = crop(),
       layout = $('layout').value,
       rate = Number($('rate').value);
-    if (![1, 2, 4].includes(rate)) throw new Error('Choose a sample rate.');
+    if (![1, 2, 3, 4].includes(rate)) throw new Error('Choose a sample rate.');
     video.pause();
     clipEnd = Infinity;
     clear();
@@ -284,8 +359,12 @@ $('scan').onclick = () =>
           const key = [e.kind, e.side, e.slot].join();
           const value = JSON.stringify({ ...e, time: 0, confidence: 0 });
           const prev = previous.get(key);
-          previous.set(key, { time, value });
-          if (!prev || prev.value !== value || time - prev.time > 2) events.push(e);
+          // Retain a stable display periodically, even during a long
+          // decision. Count from the last saved sample, not the last frame.
+          if (!prev || prev.value !== value || time - prev.time >= 4) {
+            previous.set(key, { time, value });
+            events.push(e);
+          }
         }
         $('meter').value = Math.min(1, (time + 1 / rate - from) / (end - from));
         $('progress').textContent = stamp(time) + ' / ' + stamp(end) + ' · ' + events.length + ' readings';
@@ -310,6 +389,7 @@ $('download').onclick = () =>
   save(
     {
       championsDraft: 1,
+      hpEdits: Object.fromEntries(hpEdits),
       attempts: Number($('attempts').value),
       fields: Object.fromEntries(fields.map(id => [id, $(id).value])),
       events,
@@ -346,10 +426,12 @@ $('load').onchange = () =>
     for (const k of fields) $(k).value = d.fields[k];
     if ([8, 24, 96, 384].includes(d.attempts)) $('attempts').value = String(d.attempts);
     events = d.events;
+    for (const [k, v] of Object.entries(d.hpEdits || {}))
+      if (typeof v === 'string' && /^[1-9]\d?\/[01]\/.+/.test(k)) hpEdits.set(k, v);
     evidence();
     derived = await invoke('interpret', $('format').value, events, $('layout').value, teams());
     reviewActions();
-    $('warnings').textContent = derived.warnings.join('\n');
+    $('warnings').textContent = reviewNotes().join('\n');
     status('Draft loaded. Choose the original video to review frames.');
   });
 for (const i of [0, 1]) {
@@ -434,8 +516,10 @@ $('build').onclick = () =>
     const format = $('format').value,
       layout = $('layout').value;
     derived = await invoke('interpret', format, events, layout, teams());
+    reviewHP();
     const result = await invoke('championsBattle', {
       ...derived,
+      hp: selectedHP(),
       format,
       layout,
       teams: teams(),
@@ -447,10 +531,12 @@ $('build').onclick = () =>
     recording = result.recording;
     const details = recording.champions;
     details.observations = events;
+    details.hpEdits = Object.fromEntries(hpEdits);
     details.battleDate = $('date').value || null;
     details.span = [Number($('start').value), Number($('end').value)];
     details.teamsSupplied = teams().map(text => Boolean(text.trim()));
-    details.review = [...derived.warnings, ...[$('card0'), $('card1')].map(e => e.textContent).filter(Boolean)];
+    const review = reviewNotes();
+    details.review = [...review, ...[$('card0'), $('card1')].map(e => e.textContent).filter(Boolean)];
     $('summary').textContent =
       details.matched +
       ' of ' +
@@ -459,8 +545,10 @@ $('build').onclick = () =>
       details.completed +
       (details.completed === 1 ? ' turn' : ' turns') +
       ' simulated. ' +
+      details.matchedHP +
+      ' of ' +
       details.checkedHP +
-      ' HP readings compared. ' +
+      ' checked HP readings matched. ' +
       details.pinnedDraws +
       (details.pinnedDraws === 1 ? ' simulated roll adjusted.' : ' simulated rolls adjusted.');
     $('issues').textContent = [...details.warnings, ...details.review].join('\n');

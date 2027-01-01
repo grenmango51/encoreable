@@ -2,7 +2,7 @@ import { battleLines } from '../../scripts/lib/protocol.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { cardsToTeam, interpret, formats } from '../src/champions/model.mjs';
-import { simulate } from '../src/champions/simulation.mjs';
+import { protocolMoves, simulate } from '../src/champions/simulation.mjs';
 import { scanner } from '../src/champions/scan.mjs';
 import { raster } from '../src/champions/ocr.mjs';
 import { connect, launchChrome } from './harness.mjs';
@@ -57,6 +57,22 @@ export async function run({ dist, headful }) {
   assert.match(v.timeline, /Fake Out \| Espathra/);
   assert.equal(v.hp[0].value, '187/187');
   assert.equal(v.hp[1].value, '100%');
+  const conflict = interpret(
+    format,
+    [
+      { kind: 'decision', time: 1 },
+      hud(1, 1, 1, 'Dragonite', '100'),
+      hud(1.5, 1, 1, 'Dragonite', '100'),
+      hud(2, 1, 1, 'Dragonite', '10'),
+    ],
+    'auto',
+    teams,
+  );
+  assert.deepEqual(
+    conflict.hp.map(h => h.opening),
+    [true, true, false],
+  );
+  assert.ok(Object.values(conflict.hpWarnings).some(w => w.includes('conflicting HP')));
   const broadcast = interpret(
     format,
     [hud(0, 0, 0, 'Registeel', '59%'), hud(0, 1, 1, 'Espathra', '100%')],
@@ -79,6 +95,35 @@ export async function run({ dist, headful }) {
   assert.deepEqual(publicOpening.order, ['Charizard, Garchomp', 'Dragonite, Kingambit']);
   assert.ok(publicOpening.hp.every(h => h.opening));
   assert.deepEqual(publicOpening.times, [15]);
+  assert.ok(conflict.hp.at(-1).alternative);
+  const hits = protocolMoves(
+    [
+      '|switch|p2a: Gliscor|Gliscor, L50|100/100',
+      '|switch|p2b: Archaludon|Archaludon, L50|100/100',
+      '|move|p1a: Garchomp|Rock Slide|p2b: Archaludon|[spread] p2a',
+      '|switch|p2a: Baxcalibur|Baxcalibur, L50|100/100',
+      '|move|p1a: Garchomp|Rock Slide|p2b: Archaludon|[spread] p2a,p2b',
+    ],
+    new Map(),
+  );
+  assert.ok(hits[0].targets.has('gliscor'));
+  assert.ok(!hits[1].targets.has('gliscor') && hits[1].targets.has('baxcalibur'));
+  const cues = interpret(
+    format,
+    [
+      ...events,
+      message(19, 'A critical hit on the opposing Espathra!'),
+      { kind: 'decision', time: 22 },
+      message(24, 'Registeel, came back!'),
+      message(26, 'Go! Dragonite!'),
+      message(29, 'You defeated Pat!'),
+    ],
+    'phone',
+    teams,
+  );
+  assert.equal(cues.winner, 0);
+  assert.equal(cues.critical[0].species, 'Espathra');
+  assert.match(cues.timeline, /2 \| P1 \| Registeel \| switch \| Dragonite/);
   const switched = interpret(
     format,
     [
@@ -95,6 +140,8 @@ export async function run({ dist, headful }) {
   const { recording } = simulate(options);
   assert.equal(recording.champions.completed, 1);
   assert.equal(recording.champions.count, 3);
+  assert.ok(Number.isInteger(recording.champions.matchedHP));
+  assert.ok(recording.champions.matchedHP <= recording.champions.checkedHP);
   assert.ok(!recording.inference && !recording.reconstructed);
   const stream = new BattleStream({ keepAlive: true });
   for (const line of recording.inputLog) await stream.write(line);
@@ -124,10 +171,14 @@ export async function run({ dist, headful }) {
       const c=new OffscreenCanvas(1920,1080),ctx=c.getContext('2d');
       ctx.fillStyle='#111';ctx.fillRect(0,0,1920,1080);
       ctx.fillStyle='#fff';ctx.font='36px sans-serif';ctx.fillText('Registeel used Iron Defense!',308,834);
+      ctx.fillStyle='#ffed22';ctx.fillText('A critical hit!',308,886);ctx.fillStyle='#fff';
+      ctx.font='italic 31px sans-serif';ctx.fillText('Registeel',47,982);
+      ctx.font='bold italic 42px sans-serif';ctx.fillText('41',158,1043);
+      ctx.font='italic 22px sans-serif';ctx.fillText('%',226,1043);
       const bitmap=c.transferToImageBitmap();
       const reply=await new Promise((resolve,reject)=>{
         worker.onmessage=e=>resolve(e.data);worker.onerror=e=>reject(Error(e.message));
-        worker.postMessage({id:1,bitmap,reset:true,time:1},[bitmap]);
+        worker.postMessage({id:1,bitmap,reset:true,time:1,layout:'broadcast'},[bitmap]);
       });
       worker.terminate();
       return reply;
@@ -135,6 +186,14 @@ export async function run({ dist, headful }) {
     assert.ifError(result.error);
     assert.ok(
       result.result.some(r => r.kind === 'message' && /Iron Defense/i.test(r.text)),
+      JSON.stringify(result),
+    );
+    assert.ok(
+      result.result.some(r => r.kind === 'message' && /critical hit/i.test(r.text)),
+      JSON.stringify(result),
+    );
+    assert.ok(
+      result.result.some(r => r.kind === 'hp' && r.side === 0 && r.text === '41'),
       JSON.stringify(result),
     );
     await page.evaluate(`document.querySelector('#order0').value='Salamence, Tyranitar';

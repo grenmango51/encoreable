@@ -31,7 +31,9 @@ video{width:100%;border-radius:8px;display:block;margin:14px 0;background:#111a2
 .tag{font-size:13px;padding:4px 10px;color:var(--blue);background:var(--soft);border-radius:20px}
 #status{position:sticky;bottom:8px;white-space:pre-wrap;background:var(--soft);border-radius:9px;padding:12px;color:var(--fg);max-height:30vh;overflow:auto}
 #status:empty,[hidden]{display:none!important}.warning,#status.error{color:var(--warning);white-space:pre-line;overflow-wrap:anywhere}
-#evidence{max-height:330px;overflow:auto}
+#evidence,#hpRows{max-height:330px;overflow:auto}
+#hpRows label{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:6px 0}
+#hpRows select{max-width:52%}
 #clips{display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow:auto;margin-top:8px}
 #clips button{font-size:13px;font-weight:500;padding:5px 8px}#clips button:hover{background:var(--soft)}
 #evidence small{display:block}
@@ -60,7 +62,7 @@ pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;ov
 <div class="bar">
 <label>Start (s)<input id="start" type="number" step="0.1" min="0" value="0"></label>
 <label>End (s)<input id="end" type="number" step="0.1" min="0"></label>
-<label>Samples per second<select id="rate"><option>1</option><option selected>2</option><option>4</option></select></label>
+<label>Samples per second<select id="rate"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
 </div>
 <details><summary>Crop a stream layout</summary>
 <p>Enter the gameplay rectangle in original video pixels. Leave empty for the full frame.</p>
@@ -81,6 +83,9 @@ pre{padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;ov
 <p>Check both teams’ leads, replacements and targets. A highlighted target or an HP change can suggest who was attacked.</p>
 <details id="actions" hidden><summary>Review action clips</summary>
 <small>Choose a reading to play the surrounding seconds. The buttons follow the original scan, even after edits.</small><div id="clips"></div></details>
+<details id="health" hidden><summary id="hpCount">Review HP</summary>
+<small>These readings guide the simulation. Choose a different frame or ignore a reading. The original scan stays in your draft.</small>
+<div id="hpRows"></div></details>
 <details id="readings"><summary id="readCount">Frame readings</summary><label>Filter by text<input type="search" id="filter" placeholder="Move, Pokémon, HP, …"></label>
 <div id="evidence"></div></details>
 <div class="bar"><button id="derive" disabled>Rebuild from readings</button><button id="download" disabled>Save draft</button><label class="file">Load draft<input id="load" type="file" accept=".json"></label></div>

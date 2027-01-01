@@ -3,6 +3,8 @@ import { read } from './ocr.mjs';
 const red = (r, g, b) => r > 114 && r - g > 70 && b < r;
 const blue = (r, g, b) => b > 130 && b - r > 60 && b - g > 45;
 const yellow = (r, g, b) => r > 160 && g > 185 && b < 90;
+// Champions highlights part or all of some banners in yellow.
+const lettering = (r, g) => r >= 181 && g >= 181;
 const dark = (r, g, b) => r < 116 && g < 121 && b < 150;
 
 // Keep the immediately preceding mask for each field. Compare before OCR,
@@ -35,7 +37,7 @@ export function scanner(ocr, layout = 'auto') {
     function banner(y, key) {
       const x = middle - 656;
       if (count(x, y, 162, 43, dark, 3) < 365) return;
-      const line = strip(x, y, 1312, 50, { threshold: 181, stretch: 1.04 });
+      const line = strip(x, y, 1312, 50, { color: lettering, stretch: 1.04 });
       if (line.ink < 215 || line.left > 30 || line.bottom - line.top < 19 || line.ink > 18000) return;
       const result = once(key, line);
       if (result.text.length > 3) events.push({ kind: 'message', time, ...result });
@@ -80,7 +82,8 @@ export function scanner(ocr, layout = 'auto') {
       // The public feed puts all four percentage cards along the lower edge.
       for (const [index, x] of [40, 352, w - 634, w - 322].entries()) {
         const name = strip(x, 951, 205, 40, { slant: 0.26, threshold: 211 });
-        const hp = strip(x + 87, 1004, 122, 50, { slant: 0.26, threshold: 220 });
+        // Stop before the small percent sign. OCR can merge it into the last digit.
+        const hp = strip(x + 87, 1004, 96, 50, { slant: 0.26, threshold: 220 });
         if (hp.ink < 270 || name.ink < 240 || hp.ink > 2400 || name.ink > 2700) continue;
         const value = once('hp' + index, hp, true);
         if (!/^\d{1,3}%?$/.test(value.text)) continue;
@@ -112,7 +115,11 @@ export function scanner(ocr, layout = 'auto') {
       if (side) value = once('hp' + index, hp, true);
       else {
         const current = once('now' + slot, strip(x + 85, y + 52, 95, 45, { slant: 0.26, threshold: 211 }), true);
-        const max = once('max' + slot, strip(x + 190, y + 63, 60, 35, { slant: 0.26, threshold: 211 }), true);
+        const max = once(
+          'max' + slot,
+          strip(x + 190, y + 63, 60, 35, { slant: 0.26, threshold: 211, stretch: phone ? 1 : 1.25 }),
+          true,
+        );
         value = { text: current.text + '/' + max.text, confidence: Math.min(current.confidence, max.confidence) };
       }
       hud.push({ kind: 'hp', time, side, slot, owner: owner.text, ...value });
