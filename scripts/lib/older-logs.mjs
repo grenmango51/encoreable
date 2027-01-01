@@ -22,7 +22,13 @@ const playedBefore = (lines, date) => {
 const beforeMoving = (lines, at, user) => {
   const first = [`|-activate|${user}|confusion`, `|-end|${user}|confusion`, `|-activate|${user}|move: Attract|`,
     `|-curestatus|${user}|slp|[msg]`, `|-curestatus|${user}|frz|[msg]`, `|-curestatus|${user}|frz|[from] move: `, `|-formechange|${user}|Aegislash`, `|-prepare|${user}|Chilly Reception|[premajor]`];
-  while (first.some(start => lines[at - 1]?.startsWith(start))) at--;
+  while (first.some(start => lines[at - 1]?.startsWith(start))) {
+    // An immediate cure belongs to the Berry, even when its holder
+    // moves next. Keep the two lines together across a delayed boost.
+    if (lines[at - 1] === `|-end|${user}|confusion` && lines[at - 3] === `|-start|${user}|confusion` &&
+        lines[at - 2].startsWith(`|-enditem|${user}|`) && lines[at - 2].endsWith('|[eat]')) break;
+    at--;
+  }
   return at;
 };
 const from = (lines, start, test) => {
