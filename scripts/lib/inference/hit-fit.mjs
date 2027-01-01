@@ -1064,6 +1064,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     }
     // A move that only reaches a target with more HP than its user's (Endeavor) says which of
     // the two had more, and with it how many times the one maximum is the other.
+    const richer = [];
     for (const { turn, at, target, source, hp, max, left, of } of weighed) {
       const index = indexOf(turn, at), line = turns[turn]?.[index] || '';
       if (turn === lastTurn && index > lastIndex || !starts.has(turn)) continue;
@@ -1075,6 +1076,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         const last = lines.findLast(x => x.at < at && x.who === `${mon.side.id} ${mon.name}`);
         return last && behind(last) || [share, share];
       });
+      richer.push({ at, source: `${source.side.id} ${source.name}`, target: `${target.side.id} ${target.name}`, refused });
       // What a hit took says more than that it did.
       if (!refused && left < hp) continue;
       found.push({ key: `${turn}|${index}`, turn, index, target: owners.get(target), max, given: { slot: owners.get(source), value: of },
@@ -1224,7 +1226,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         ...(equal && { copied: `${equal.turn}|${equal.index}` }), ...(meets && { meets }), ...(ofRest && { ofRest }), ...(ones && (hit.exact.rest || passed || !ones.length || own.some(x => ones.includes(x))) ? { key: hit.key } : portion ? { portion } :
         !hit && share && [share(max)].flat().sort((a, b) => a - b).every((x, i, all) => (i ? x >= by : x <= by) || all.length === 1 && x === by) && { share }) });
     }
-    return { log: raw, hits: found, lines, covers, ranks, paces: [...paces.values()], chains, splits, tasted: [...tasted.values()] };
+    return { log: raw, hits: found, lines, covers, richer, ranks, paces: [...paces.values()], chains, splits, tasted: [...tasted.values()] };
   } finally { stream.destroy(); await drain; }
 }
 
@@ -1433,9 +1435,10 @@ function withCover(lines, end) {
  * right can leave a point too many for a heal long after it. `change` says what a line can
  * change the HP by for each roll at the spreads in question, `max` the maximum there and
  * `flex` what a hit does that goes by the HP of its user. All are followed at once, since a
- * drain, a recoil or a shared HP ties the roll of one to the HP of another. Undefined where no rolls do it.
+ * drain, a recoil or a shared HP ties the roll of one to the HP of another. `richer` tells which of
+ * two had more HP where a move went by that. Undefined where no rolls do it.
  */
-function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
+function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex, richer }) {
   for (const end of lines) if (end.remainder) lines = withCover(lines, end);
   // Long replays try many spreads against the same history. Look up
   // only the rolls at this hit, keeping the draw order for repeated hits.
@@ -1513,7 +1516,18 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
   const until = new Map(), met = new Set();
   lines.forEach((line, n) => { const die = line.last && !line.held && changeAt(line)?.[0]; if (die) until.set(die, n); });
   // The HP of one that nothing more goes by would only multiply what there is to follow.
-  const ends = new Map(lines.flatMap((line, n) => [line, paired.get(line)?.other, line.goes || line.hit?.flex].flatMap(x => (x ? [[x.who, n]] : [])))), over = all.map(who => ends.get(who) ?? -1);
+  const ends = new Map(lines.flatMap((line, n) => [line, paired.get(line)?.other, line.goes || line.hit?.flex].flatMap(x => (x ? [[x.who, n]] : []))));
+  const asked = Map.groupBy(richer, ({ at }) => { const n = lines.findIndex(line => line.at > at); return n < 0 ? lines.length : n; });
+  for (const [n, those] of asked) for (const who of those.flatMap(({ source, target }) => [source, target])) ends.set(who, Math.max(n, ends.get(who) ?? n));
+  // Those paths on which a move that goes by which of the two has more HP does here what it did.
+  const told = n => {
+    for (const { source, target, refused } of asked.get(n) || []) {
+      const [user, other] = [source, target].map(who => all.indexOf(who)), agrees = ({ hps }) => !hps[user] || !hps[other] || hps[user] >= hps[other] === refused;
+      if (states) states = new Map([...states].filter(([, state]) => agrees(state)));
+    }
+    return !states || states.size > 0;
+  };
+  const over = all.map(who => ends.get(who) ?? -1);
   // The least and the most that a roll changes the HP by. Without one it can go by the HP there is.
   const spans = new Map(), span = (line, face, hp) => {
     const [die, by] = changeAt(line), known = spans.get(line) || spans.set(line, []).get(line), of = () => { const values = [by(face, hp)].flat(); return [Math.min(...values), Math.max(...values)]; };
@@ -1537,6 +1551,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
     return known.get(hp);
   };
   for (const [n, line] of lines.entries()) {
+    if (!told(n)) return;
     if (met.has(line)) continue;
     const k = all.indexOf(line.who), { last, now } = line, next = new Map(), max = maxOf(line), room = line.shown;
     const add = (hp, changes, from, die, face, others) => {
@@ -1614,6 +1629,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
       states = new Map(Array.from({ length: MOST_PATHS }, (_, i) => ranked[Math.floor(i * ranked.length / MOST_PATHS)]));
     }
   }
+  if (!told(lines.length)) return;
   const rolls = new Map();
   let at = states && [...states.values()].reduce((a, b) => b.changes < a.changes ? b : a);
   // With no change at all the dice stay as they are.
@@ -1627,7 +1643,7 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
  * trial did with `before`: its hits at the stats and the maxima of those sets, each
  * Pokemon followed from line to line. Undefined where no rolls do.
  */
-export function rollsFor(model, { lines, covers = [] }, dice, sets, before, training) {
+export function rollsFor(model, { lines, covers = [], richer = [] }, dice, sets, before, training) {
   // Each in its place, since a die can count for a line of another as well (a drain).
   if (covers.length) lines = [...lines, ...covers.flat()].sort((a, b) => a.at - b.at);
   const { species } = model.dex, changed = slot => slot && sets[slot.s][slot.i] !== before[slot.s][slot.i], stats = new Map();
@@ -1676,7 +1692,7 @@ export function rollsFor(model, { lines, covers = [] }, dice, sets, before, trai
     const at = [raises, against].map(now), by = flex.times(hp, max(flex)), times = at[0] / at[1] * (against?.value ?? 1) / (raises?.value ?? 1);
     return -exactly(times * by, at, by)[face];
   };
-  return fittingRolls(lines, dice, { max, change, flex });
+  return fittingRolls(lines, dice, { max, change, flex, richer });
 }
 
 // The same numbers every time.

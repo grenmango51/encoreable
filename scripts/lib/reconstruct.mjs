@@ -3304,7 +3304,7 @@ const pinsBefore = (subs, draws) => Object.keys(subs || {})
  * refuses, and it is installed again on restore. A battle the serializer cannot
  * take gets no snapshot, and its probes replay from the start as before.
  */
-function takeSnapshot(battle, { k, subs, variants, logAt, starts, open, notes, hidden }) {
+function takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden }) {
   const st = battle.__rng;
   let json;
   delete battle.__rng;
@@ -3329,6 +3329,7 @@ function takeSnapshot(battle, { k, subs, variants, logAt, starts, open, notes, h
     variants: variants.slice(0, k).map(v => v || 0),
     logAt,
     starts: starts.slice(0, k),
+    gear: gear.slice(0, k),
     open: open.slice(0, k),
     notes: notes.slice(),
     hidden: hidden.slice(),
@@ -3621,13 +3622,15 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
   const diffs = [];
   const open = from ? from.open.slice() : [];
   const starts = from ? from.starts.slice() : [];
+  // What each holds as a turn begins. Showdown can say nothing where that changes hands (a Sticky Barb).
+  const gear = from ? from.gear.slice() : [];
   const picked = [], plain = [];
   let badTurn = null;
   let logAt = from ? from.logAt : 0;
 
   for (let k = from ? from.turn : 0; k < segments.length; k++) {
     if (snaps && (!from || k > from.turn) && k === stopAt && k >= 1) {
-      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, open, notes, hidden });
+      const snap = takeSnapshot(battle, { k, subs, variants, logAt, starts, gear, open, notes, hidden });
       if (snap) {
         if (roster || battle.sides.some(side => side.pokemon.length !== side.team.length)) {
           snap.roster = battle.sides.map(side => side.pokemon.map(p => slotOf(side, p)));
@@ -3639,6 +3642,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
     at.k = k;
     at.logAt = logAt;
     starts[k] = logAt;
+    gear[k] = Object.fromEntries(battle.sides.flatMap(side => side.pokemon.map(p => [p.fullname, p.item])));
     if (k >= 1 && reseeds[k]) await sendLine(`>reseed ${reseeds[k]}`);
 
     // `variant` is a mixed-radix counter over all that the replay leaves open in the turn: each
@@ -3818,6 +3822,7 @@ async function playThroughOnce({ header, segments, plans, reseeds, variants, sub
     diffs,
     open,
     starts,
+    gear,
     notes,
     hidden,
     picked,
@@ -4322,6 +4327,7 @@ async function reconstructOnce({
     log: onChannel(run.rawLog, -1),
     rawLog: run.rawLog,
     starts: run.starts,
+    gear: run.gear,
     seed: startSeed,
     forced: [...forced],
     pins: { subs: { ...subs }, turns: Object.fromEntries(run.trace.map(r => [r.i, r.mark])), variants: variants.map((v, k) => (v || picks?.[k] ? run.plain[k] ?? v : v)) },

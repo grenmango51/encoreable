@@ -243,6 +243,13 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const turn = who ? visible.slice(0, d.turn).findLastIndex(lines => lines.some(line => line.split('|').includes(who))) : -1;
     return turn < 0 ? undefined : turn;
   };
+  // The turn on which one of those named here last got or lost an item in this trial that no line tells of.
+  const handedAt = (d, gear) => {
+    const names = [...new Set(`${d.expected}|${d.actual}`.split('|').filter(x => /^p[12][a-d]?: /.test(x)).map(x => x.replace(/^(p[12])[a-d]/, '$1')))];
+    const turn = gear.slice(0, d.turn).findLastIndex((was, turn) => names.some(name => gear[turn + 1]?.[name] !== was[name] &&
+      !visible[turn].some(line => /^\|-(?:end)?item\|/.test(line) && nameIn(line) === name)));
+    return turn < 0 ? undefined : turn;
+  };
   // The turn on which the one that has no PP left here, or should have none, first used a move.
   const spentAt = d => {
     const line = [d.expected, d.actual].find(line => /^\|cant\|[^|]*\|nopp\||^\|(?:-activate|move)\|[^|]*\|(?:move: )?Struggle(?:\||$)/.test(line)), name = line?.split('|')[2];
@@ -349,7 +356,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       return offering(again, asked => freeInputs(base, { ...d, expected: shown[0], actual: '' }, again, asked, kept), wants);
     });
     const begun = [expected, actual].map(line => begunAt(line, d.turn)).filter(turn => turn >= 0).sort((a, b) => b - a);
-    const asks = [leftAt(d) ?? d.turn, spentAt(d), ...begun, enteredAt(d), givenAt(d)].map(turn => turn && Math.max(turn, begins));
+    const asks = [leftAt(d) ?? d.turn, spentAt(d), ...begun, enteredAt(d), givenAt(d), handedAt(d, base.built.gear)].map(turn => turn && Math.max(turn, begins));
     for (const first of new Set(d.index < 0 ? [] : asks)) ways.push(async () => {
       const again = first !== undefined && await turnsAgain(base, visible, first, d.turn, channel);
       if (!again || again.start.at !== visible.slice(first, d.turn).flat().length + d.index) return;

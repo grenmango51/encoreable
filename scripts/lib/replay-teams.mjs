@@ -512,6 +512,41 @@ export function abilitiesByStatus(formatid, set, abilities, lines, side) {
   return [...fit, ...abilities.filter(ability => !fit.includes(ability))];
 }
 
+const arrivals = new Map();
+/** What Showdown says of one of this species, with this ability and item, that begins the battle on the field: the lines
+ * about it, and its forme. */
+function arrival(formatid, species, ability, item = '') {
+  const key = [formatid, species, ability, item].join('|');
+  if (!arrivals.has(key)) {
+    const battle = new Battle({ formatid });
+    try {
+      // Two a side, as doubles wants.
+      for (const [player, names] of [['p1', 'AB'], ['p2', 'CD']]) battle.setPlayer(player, { name: player, team: [...names].map(name => (
+        { name, species, ability: name === 'A' ? ability : 'No Ability', item: name === 'A' ? item : '', moves: ['Tackle'], level: 50 })) });
+      if (battle.requestState === 'teampreview') battle.makeChoices('team 12', 'team 12');
+      arrivals.set(key, { forme: battle.p1.pokemon[0].species.name, lines: battle.log.filter(line => line.startsWith('|-') && line.includes('p1a: A')) });
+    } finally { battle.destroy(); }
+  }
+  return arrivals.get(key);
+}
+/** The line with which this one first came in. */
+const entrance = ({ name }, lines, side) => lines.find(line => { const [, kind, who = ''] = line.split('|'); return /^(?:switch|drag)$/.test(kind) && who.startsWith(side) && who.slice(who.indexOf(': ') + 2) === name; });
+
+/** These abilities, those last that Showdown tells of as their holder comes in (an Intimidate), for one that came in and
+ * of which the log tells none. Something can have kept it quiet, so such a one stays a last guess. */
+export function abilitiesByEntry(formatid, set, abilities, lines, side) {
+  if (abilities.length < 2 || !entrance(set, lines, side)) return abilities;
+  const tells = ability => arrival(formatid, set.species, ability).lines.some(line => line.includes(Dex.forFormat(formatid).abilities.get(ability).name));
+  return [...abilities.filter(ability => !tells(ability)), ...abilities.filter(tells)];
+}
+
+/** Whether one with this item comes in as the forme the log shows. Some take theirs from it as the battle begins, which
+ * nothing later in it undoes. */
+export function comesAs(formatid, set, item, lines, side) {
+  const dex = Dex.forFormat(formatid), { baseSpecies } = dex.species.get(set.species), shown = dex.items.get(item).itemUser?.some(user => dex.species.get(user).baseSpecies === baseSpecies) && entrance(set, lines, side);
+  return !shown || arrival(formatid, set.species, set.ability, item).forme === shown.split('|')[3].split(',')[0];
+}
+
 /** Count the hits whose effectiveness agrees with each variant of a move.
  * The variants can come from the Dex (Hidden Power) or from items the move
  * can spend. A target may be disguised, so this only orders guesses. */
@@ -595,13 +630,14 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
     if (required && !moves.some(m => toID(m) === toID(required))) moves.push(required);
     const couldHold = item => !clause || !clause.call(validator, [...held, { ...set, item }], validator.format, {})?.length;
     const allowed = formatAbilities(validator, set);
-    const abilities = boxes.ability !== 'assumed' ? [set.ability] : abilitiesByStatus(formatid, { ...set, name: set.name || species.name }, unique([
+    const named = { ...set, name: set.name || species.name };
+    const abilities = boxes.ability !== 'assumed' ? [set.ability] : abilitiesByStatus(formatid, named, abilitiesByEntry(formatid, named, unique([
       ...(prior?.abilities || []), set.ability, ...allowed,
-    ]).filter(id => allowed.some(a => toID(a) === toID(id))), lines, side);
+    ]).filter(id => allowed.some(a => toID(a) === toID(id))), lines, side), lines, side);
     const zOptions = boxes.zOptions || [];
     const items = boxes.item !== 'assumed' ? [set.item] : unique([
       ...zOptions.map(o => o.item), ...(boxes.assumedItems || []), ...(species.requiredItems || []), ...(prior?.items || []), set.item, '',
-    ]).filter(item => couldHold(item) && !boxes.barredItems?.includes(dex.items.get(item).name));
+    ]).filter(item => couldHold(item) && !boxes.barredItems?.includes(dex.items.get(item).name) && comesAs(formatid, { ...named, ability: abilities[0] }, item, lines, side));
     // An effect ending on its usual turn suggests starting without
     // the extender. It could have been suppressed, so keep it legal.
     if (boxes.unextended?.includes(toID(items[0])) && !boxes.assumedItems?.includes(items[0])) {
