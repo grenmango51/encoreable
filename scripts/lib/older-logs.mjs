@@ -338,9 +338,12 @@ function paidLast(lines) {
     // move now go between payment and the user's faint.
     const after = line => line?.startsWith('|-enditem|') && of(line) !== user && Dex.items.get(line.split('|')[3]).onAfterMoveSecondary;
     const eaten = (who, at) => out[at - 1] === `|-enditem|${who}|${out[at].split('|[from] item: ')[1]}|[eat]`;
+    // An HP-triggered item can heal on use without an eating tag.
+    const used = (line, at) => line.startsWith('|-enditem|') && out[at + 1]?.startsWith(`|-heal|${of(line)}|`) &&
+      out[at + 1].endsWith('|[from] item: ' + line.split('|')[3]) && Dex.items.get(line.split('|')[3]).onUpdate;
     let end = from(out, own, (line, at) => of(line) !== user && !after(line) && (
       at > own && HANDED_ON.exec(line)?.[1] === of(out[at - 1]) ||
-      /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) ||
+      /^\|-(?:enditem\|.*\|\[eat\]|heal\|.*\|\[from\] item: )/.test(line) || used(line, at) ||
       line === `|-start|${of(line)}|confusion` && at >= own + 2 &&
         out[at - 1].startsWith(`|-heal|${of(line)}|`) && eaten(of(line), at - 1) ||
       /^\|-(?:un)?boost\|/.test(line) && eaten(of(line), at)
