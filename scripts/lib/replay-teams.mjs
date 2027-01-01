@@ -549,9 +549,13 @@ export function guessTeam(formatid, sets, date, { trial = false, lines = [], unm
   const validator = TeamValidator.get(formatid);
   const { dex, ruleTable } = validator;
   const usage = formatGuesses(formatid, date);
-  const held = sets.filter(set => set.boxes.item === 'read');
+  // A whole set that was supplied stays as it is.
+  const held = sets.filter(set => !set.boxes || set.boxes.item === 'read');
   const clause = ruleTable.has('itemclause') && dex.formats.get('itemclause').onValidateTeam;
+  const clash = !trial && clause && clause.call(validator, held, validator.format, {});
+  if (clash?.length) throw refused(validator, { rule: '!itemclause', reason: clash.join(' ') });
   const guess = (set, retry = false, keepGender = set.gender === 'M' || set.gender === 'F') => {
+    if (!set.boxes) return set;
     const species = dex.species.get(set.species);
     const prior = usage?.sets[broughtSpecies(dex, species.name)];
     const { boxes } = set;

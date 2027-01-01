@@ -396,7 +396,7 @@ function comparesAttacks(move) {
   return move?.onModifyMove && ['atk', 'spa'].every(stat => new RegExp(`getStat\\(["']${stat}["']`).test(String(move.onModifyMove)));
 }
 
-export function hypotheses({ formatid, known, sets, observed, battleDate, pin, unmasked }) {
+export function hypotheses({ formatid, known, sets, observed, battleDate, pin, pinStart, unmasked }) {
   const dex = Dex.forFormat(formatid);
   const usage = formatGuesses(formatid, battleDate);
   // A proposed disguise can give the same displayed name two
@@ -516,6 +516,9 @@ export function hypotheses({ formatid, known, sets, observed, battleDate, pin, u
       ? [...new Set([...(set.boxes.assumedItems || []), ...used, ...(prior?.items || []), '', ...extra, set.item]
         .map(id => dex.items.get(id).name || ''))].filter(item => !barred.includes(item) && (required?.has(item) ?? true)) : [];
     const abilities = set.boxes?.ability === 'assumed' ? formatAbilities(current, set) : [];
+    // What fitted without the pin needs the least change.
+    const was = !pinned && pinStart?.get(`${side}:${i}`)?.used;
+    if (was) spreads.unshift({ evs: was, nature: was.nature });
     const guesses = spreads.map(({ evs, nature, ivs }) => ({
       evs: fullEvs(evs), nature: set.nature || nature || 'Serious', ...(ivs && { ivs }),
     }));

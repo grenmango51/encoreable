@@ -24,25 +24,25 @@
 
 import { createRequire } from 'module';
 
-import { baseFormat, expandedFormat } from '../formats.mjs';
-import { checkedTeam, hpGuess, replayMovePool, trainingFor } from '../replay-teams.mjs';
+import { expandedFormat } from '../formats.mjs';
+import { checkedTeam, guessTeam, replayMovePool, trainingFor } from '../replay-teams.mjs';
 import { evSliders, inferEVs } from './evs.mjs';
 import { battleLines, illusionStays, unmaskIllusion, unsettledStays } from '../protocol.mjs';
 import { install } from '../rng-control.mjs';
 import {
-  ACTION_START, CHOOSABLE_TARGETS, DIE_BACKTRACKS, HP_FIELD, MAX_VARIANTS, SOFT_PRETURN, couldDisguise, disguisableStays, hpRank,
-  identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, tagsOf, trialDisguises, unsettledDisguises, verifiedReplay,
+  HP_FIELD, couldDisguise, disguisableStays,
+  identName, identSide, keepRules, reconstruct, sameButHp, sampler, setsIllusion, splitTurns, trialDisguises, unsettledDisguises, verifiedReplay,
 } from '../reconstruct.mjs';
 import { forcedBefore, illusionEntrances, illusionSheetsFromLog, sameSheet, setsFromLog } from '../replay-source.mjs';
 import {
-  BUDGET, FLAT, SPAN, STAT_IDS, aimFor, aliveOf, canonicalNatureName, cloneKnowledge, closestSpread, containsSpread, defaultSpread, freshKnowledge, fullEvs,
-  intersectKnowledge, keyOf, maskKeys, packKnowledge, pinKnowledge, restrictKnowledge, sameNatureKnowledge, sameSpread, spreadAt, spreadsLeft, summarise,
-  orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge, valuesOf, valuesOfKnowledge,
+  BUDGET, FLAT, SPAN, STAT_IDS, cloneKnowledge, containsSpread, freshKnowledge, fullEvs,
+  intersectKnowledge, maskKeys, packKnowledge, pinKnowledge, sameNatureKnowledge, spreadAt, spreadsLeft, summarise,
+  orderSpeeds, speedOrderKey, syncKnowledge, tighten, uniteKnowledge, unpackKnowledge,
 } from './knowledge.mjs';
-import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, orderedNatures, requiredItems, shownAbilities, usualSpreads, withinUsageCut } from './usage.mjs';
+import { broughtSpecies, closedPlayerView, closedUsageFor, closedUsageShares, formatAbilities, formatGuesses, requiredItems, shownAbilities, withinUsageCut } from './usage.mjs';
 import { effectMatchesLooked, installClosedLookups, itemEquivMap, rosterIndexOf } from './equipment.mjs';
 import { searchReplay } from './replay-search.mjs';
-import { NATURE_ITSELF, NATURE_STATS, SURVIVAL, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
+import { NATURE_ITSELF, NATURE_STATS, creditReused, evidencePass as readEvidence, readingEvents, reusedRowEvents } from './evidence.mjs';
 import { applyJoints, indexJoints, projectSharedAttacks, projectTeamConsistency } from './joints.mjs';
 import { clearCensus, count, eventsNow, takeCensus, useEvents } from './census.mjs';
 
@@ -86,81 +86,8 @@ export function charge(res) {
   METER.cpu += res?.cpu || 0;
 }
 
-// What the fallback may spend: rebuilds of a failing turn, per line and per
-// inference with the readings it runs again under. Each rebuild has a probe
-// budget of its own, so these bound the fallback the same on every machine -
-// all but a few checks it always makes, which they do not count. Nothing here
-// is measured in time: a limit in time makes the answer depend on the machine
-// and its load.
-const FALLBACK_REBUILDS = 8;
 /** Switch-ins that could each be the Illusion user, up to which every reading of them is inferred. */
 const MAX_READINGS = 3;
-const FALLBACK_TOTAL = 32;
-// The third start of a search that gave up from both: the fallback's rebuilds
-// and the joint guess tries this many times wider (`wide`); and the last, of
-// one that gave up from all three: the three again with every limit this many
-// times wider (`widest`).
-const WIDE = 4;
-
-/**
- * The line a rebuild stopped on, in the replay's turn: the lines from the
- * action it belongs to through it, and as text - the line as the replay shows
- * it, with the move and how many times it hit or the part of the turn it came
- * in, and what the rebuild printed instead, and when that is the same kind of
- * line for another Pokemon, the order the replay has them in. A turn the
- * evidence proved is compared with its exact HP, so the line is found by kind
- * and Pokemon.
- */
-function locate(segment, diff) {
-  const hard = [];
-  const raw = [];
-  for (const [r, l] of segment.entries()) {
-    const [kept] = battleLines([l]);
-    if (kept === undefined) continue;
-    hard.push(kept);
-    raw.push(r);
-  }
-  const head = l => String(l).split('|').slice(0, 3).join('|');
-  let from = '';
-  let line = diff.expected;
-  let action = [diff.expected];
-  let at = -1;
-  if (hard[diff.index] !== undefined && head(hard[diff.index]) === head(diff.expected)) {
-    line = hard[diff.index];
-    // An action opens with its own line; the simulator prints an empty line
-    // before the moves of a turn and before its end.
-    let r = raw[diff.index];
-    while (r > 0 && segment[r - 1] !== '|' && !ACTION_START.has(String(segment[r]).split('|')[1])) r--;
-    const a = hard.findIndex((l, n) => raw[n] >= r);
-    at = r;
-    action = hard.slice(a, diff.index + 1);
-    if (a < diff.index && hard[a].startsWith('|move|')) {
-      let hits = 0;
-      for (let b = a + 1; b < hard.length && !ACTION_START.has(hard[b].split('|')[1]); b++) {
-        if (hard[b].startsWith('|-hitcount|')) hits = Number(hard[b].split('|')[3]) || hits;
-      }
-      from = `, from ${hard[a]}${hits > 1 ? ` (${hits} hits)` : ''}`;
-    } else if (!ACTION_START.has(String(segment[r]).split('|')[1])) {
-      from = segment.slice(0, r).some(l => /^\|(move|cant)\|/.test(l)) ? ', at the end of the turn' : ', at the start of the turn';
-    }
-  }
-  const kind = l => String(l || '').split('|')[1];
-  const who = l => /^p[1-4][a-d]?: (.+)$/.exec(String(l || '').split('|')[2] || '')?.[1];
-  const cause = l => /\|\[from\] ([^|]+)/.exec(String(l || ''))?.[1] || '';
-  let order = '';
-  if (diff.actual && kind(diff.actual) === kind(diff.expected) && who(diff.expected) && who(diff.actual)
-    && String(diff.actual).split('|')[2] !== String(diff.expected).split('|')[2] && cause(diff.actual) === cause(diff.expected)) {
-    const by = cause(diff.expected).replace(/^(item|ability|move): /, '');
-    order = ` - in the replay ${by ? `${by} reached ` : ''}${who(diff.expected)} before ${who(diff.actual)}`;
-  }
-  return { what: `${line}${from}; the rebuild printed ${diff.actual ?? 'nothing'}${order}`, action, at };
-}
-
-/** Every Pokemon some protocol lines name, as `p2: Gengar`, in the order they name them. */
-const namedBy = lines => [...new Set(lines.flatMap(l => String(l || '').split('|')
-  .map(part => /^(?:\[\w+\]\s*)?(p[1-4])[a-d]?: (.+)$/.exec(part.trim()))
-  .filter(Boolean)
-  .map(m => `${m[1]}: ${m[2]}`)))];
 
 /**
  * An input log played again with other teams - the same choices and the same
@@ -180,151 +107,9 @@ function startingForme(formatid, set) {
   return out;
 }
 
-async function replayWith(inputLog, packedTeams, turn, channel, exactNames = null) {
-  const stream = new BattleStream({ keepAlive: true });
-  const drain = (async () => { for await (const chunk of stream) { /* discard */ } })();
-  try {
-    for (const raw of Array.isArray(inputLog) ? inputLog : String(inputLog).split('\n')) {
-      let line = String(raw).trimEnd();
-      if (!line.startsWith('>')) continue;
-      const m = /^>player (p([1-4])) (.*)$/.exec(line);
-      if (m && packedTeams[Number(m[2]) - 1]) line = `>player ${m[1]} ${JSON.stringify({ ...JSON.parse(m[3]), team: packedTeams[Number(m[2]) - 1] })}`;
-      await stream.write(line);
-      if (stream.battle?.turn > turn || stream.battle?.ended) break;
-    }
-    const channels = exactNames?.size && channel !== -1 ? [channel, -1] : [channel];
-    const msgs = extractChannelMessages(stream.battle.log.join('\n'), channels);
-    const cut = (list) => {
-      const norm = list.map(l => (l.startsWith('|t:|') ? '|t:|' : l));
-      const end = norm.indexOf(`|turn|${turn + 1}`);
-      return end < 0 ? norm : norm.slice(0, end + 1);
-    };
-    const log = cut(msgs[channel]);
-    if (channels.length > 1) {
-      for (const l of cut(msgs[-1])) {
-        const [, k, ident, hp] = l.split('|');
-        if (!['-damage', '-heal', '-sethp'].includes(k)) continue;
-        const m = /^(p[1-4])[a-d]?: (.+)$/.exec(ident || '');
-        const f = /^(\d+)\/(\d+)/.exec(hp || '');
-        if (m && f && f[1] !== f[2] && exactNames.has(`${m[1]}:${m[2]}`)) log.push(`${k}|${m[1]}:${m[2]}|${f[1]}/${f[2]}`);
-      }
-    }
-    return log;
-  } catch {
-    return null;
-  } finally {
-    stream.destroy?.();
-    await Promise.race([drain, Promise.resolve()]);
-  }
-}
-
-/**
- * The dice that rebuild a scaffold's verified turns under the next guess.
- *
- * Within those turns the same dice are thrown in the same order whatever the
- * spread - accuracy, crits and procs keep the faces the scaffold settled - and
- * only the damage rolls must change, to the ones the evidence path chose for the
- * new spreads. The path also runs into the failing turn as far as it was
- * proved, so its rolls there are handed on too; the scaffold's other dice on
- * that turn are not, since the search that failed there chose them. A spread
- * that throws a different sequence is caught by `reconstruct`, which drops the
- * pins from that turn on.
- *
- * `proof` is what the evidence read the turns under: every die the scaffold
- * threw through the failing turn, with the face it had there or the roll
- * handed in its place, and every choice it wrote. It moves nothing; a rebuild
- * only checks against it whether the proof breaks (`brokenProof`).
- */
-function handOn(built, rolls, coupled = Infinity) {
-  const failed = built.report.diffs[0]?.turn ?? Infinity;
-  const { subs, turns, variants } = built.pins;
-  const upToTurn = Math.min(failed, coupled) - 1;
-  const out = {
-    subs: {},
-    turns: {},
-    variants: Number.isFinite(upToTurn) ? (variants || []).slice(0, Math.max(0, upToTurn + 1)) : (variants || []).slice(),
-    seed: built.seed,
-  };
-  const put = (i, v, upTo) => {
-    if (!(turns[i] <= upTo)) return;
-    out.subs[i] = v;
-    out.turns[i] = turns[i];
-  };
-  const natural = new Map();
-  for (const d of built.dice) if (!(d.i in subs)) natural.set(d.i, d.value);
-  for (const [i, v] of Object.entries(subs)) put(i, v, upToTurn);
-  // A roll an evidence path chose past a joint Pain Split is no proof.
-  for (const [i, r] of rolls || []) {
-    if (i in subs || natural.get(Number(i)) !== r) put(i, r, Math.min(failed, coupled - 1));
-  }
-  const dice = {};
-  for (const d of built.dice) if (d.mark <= failed) dice[d.i] = { ...d, value: d.i in out.subs ? out.subs[d.i] : d.value };
-  out.proof = { dice, choices: built.choices, starts: built.starts, rawLog: built.rawLog };
-  return out;
-}
-
-/**
- * Drop exact lines that are not a proof of the scaffold's choices.
- *
- * Replaying the input log can play a turn the scaffold refused. A Choice lock
- * is the case here: the move is disabled, the choice is rejected, and a later
- * tolerant pass commits a different move. Those lines sit in the log after the
- * refusal, but the choices handed on are the ones that were rejected. A turn
- * at or after that refusal is not a proof of them. Lines the scaffold's own
- * log does not contain are dropped the same way.
- */
-function clipExactToScaffold(exact, built) {
-  if (!exact?.size) return exact || null;
-  const rawLog = built?.rawLog || [];
-  const fail = built?.report?.diffs?.[0];
-  const refusedAt = fail && Number(fail.index) < 0 && Number.isFinite(Number(fail.turn)) ? Number(fail.turn) : Infinity;
-  const segments = splitTurns(rawLog);
-  const notable = (lines) => (lines || []).filter(l => {
-    const kind = String(l).split('|')[1];
-    return kind && kind !== 't:' && kind !== 'split';
-  });
-  const take = (lines, n) => {
-    const out = [];
-    let seen = 0;
-    for (const line of lines) {
-      out.push(line);
-      const kind = String(line).split('|')[1];
-      if (kind && kind !== 't:' && kind !== 'split' && ++seen >= n) break;
-    }
-    return out;
-  };
-  const out = new Map();
-  for (const [k, v] of [...exact.entries()].sort((a, b) => Number(a[0]) - Number(b[0]))) {
-    const turn = Number(k);
-    if (turn >= refusedAt) break;
-    const want = notable(v.lines);
-    const got = notable(segments[turn]);
-    let j = 0;
-    let matched = 0;
-    for (const line of want) {
-      while (j < got.length && line !== got[j] && !sameButHp(line, got[j])) j++;
-      if (j >= got.length) break;
-      j++;
-      matched++;
-    }
-    if (matched < want.length) {
-      if (!matched) break;
-      out.set(turn, { lines: take(v.lines, matched), partial: true });
-      break;
-    }
-    out.set(turn, v);
-  }
-  return out.size ? out : null;
-}
-
 // ------------------------------------------------------ closed-sheet hypotheses
 
 const FORMAT_ITEMS = new Map();
-const PASSIVE_ABILITY_EVENTS = new Set(['Start', 'SwitchIn', 'AnySwitchIn', 'Update', 'Residual', 'End', 'Weather']);
-const SEARCH_LIMITS = new Set([
-  'probes', 'redrawProbes', 'variants', 'choiceRounds', 'backtracks', 'dieBacktracks',
-  'searches', 'stalled', 'rounds', 'fallbackTotal', 'fallbackLine', 'guessTries', 'evidencePasses', 'deadline',
-]);
 
 function cloneSetWithBoxes(set, patch = {}) {
   const moves = set?.boxes && !set.moves?.length && set.boxes.fallbackMove ? [set.boxes.fallbackMove] : [...(set.moves || [])];
@@ -715,26 +500,6 @@ function setsWithPinnedItem(sets, formatid, pin) {
 }
 
 /**
- * How far a battle log matches the replay on one channel: the first turn
- * whose lines differ and the line within it, or Infinity where none differ.
- */
-function reachOf(rawLog, observed, channel, lenient = false) {
-  const view = extractChannelMessages(rawLog.join('\n'), [channel])[channel] || [];
-  const want = splitTurns(observed.filter(l => typeof l === 'string'));
-  const got = splitTurns(view.map(l => (l.startsWith('|t:|') ? '|t:|' : l)));
-  for (let t = 0; t < want.length; t++) {
-    const a = battleLines(want[t]);
-    const b = battleLines(got[t] || []);
-    for (let k = 0; k < Math.max(a.length, b.length); k++) {
-      if (a[k] !== b[k] && !(lenient && a[k] && b[k] && sameButHp(a[k], b[k]))) {
-        return { turn: t, index: k, expected: a[k], actual: b[k] };
-      }
-    }
-  }
-  return { turn: Infinity, index: Infinity };
-}
-const reachedFurther = (a, b) => (a.turn !== b.turn ? a.turn > b.turn : a.index > b.index);
-/**
  * Two HP lines for the same Pokemon from the same source, differing only in
  * the amount: the status shown beside it is the same, or one of them faints.
  */
@@ -748,70 +513,9 @@ function amountOnly(a, b) {
     && (status(x[3]) === status(y[3]) || fainted(x[3]) || fainted(y[3]));
 }
 
-/**
- * A Pokemon moving where the replay shows another Pokemon's line (its move,
- * or a flinch that stopped it), or two lines of one kind from the same effect
- * for different Pokemon (Grassy Terrain's heals): the order differs.
- */
-function orderOnly(a, b) {
-  const x = String(a || '').split('|');
-  const y = String(b || '').split('|');
-  if (!x[2] || !y[2] || x[2] === y[2]) return false;
-  if (y[1] === 'move') return true;
-  return x[1] === y[1] && !!tagsOfLine(a).from && tagsOfLine(a).from === tagsOfLine(b).from;
-}
-
-/**
- * The same Pokemon using the same move at another target: a random target or
- * a redirection, which another die or another choice can change.
- */
-function targetOnly(a, b) {
-  const x = String(a || '').split('|');
-  const y = String(b || '').split('|');
-  return x[1] === 'move' && y[1] === 'move' && x[2] === y[2] && x[3] === y[3] && x[4] !== y[4];
-}
-
 function tagsOfLine(line) {
   return Object.fromEntries(String(line || '').split('|').slice(2)
     .map(f => /^\[([a-z]+)\]\s*(.*)$/.exec(f.trim())).filter(Boolean).map(m => [m[1], m[2]]));
-}
-
-function announcedAbilityOf(diff, candSets, observed, formatid) {
-  const line = String(diff?.actual || '');
-  if (!line.startsWith('|')) return null;
-  const dex = Dex.forFormat(formatid);
-  const p = line.split('|');
-  const tags = tagsOfLine(line);
-  let who = null;
-  let ability = null;
-  let field = null;
-  if (p[1] === '-ability' && !tags.from) { who = p[2]; ability = p[3]; }
-  else if (/^ability: /.test(tags.from || '') && ['-weather', '-fieldstart', '-item'].includes(p[1])) {
-    who = tags.of;
-    ability = tags.from.slice(9);
-    if (p[1] !== '-item') field = `|${p[1]}|${p[2]}`;
-  }
-  const m = /^(p[12])[a-d]?: (.+)$/.exec(String(who || ''));
-  if (!m || !ability) return null;
-  const s = Number(m[1][1]) - 1;
-  const team = candSets[s];
-  const i = team ? team.findIndex(x => (x.name || x.species) === m[2]) : -1;
-  if (i < 0 || team[i].boxes?.ability !== 'assumed' || toID(team[i].ability) !== toID(ability)) return null;
-  // On a side that may hold an Illusion user, the Pokemon the rebuild sent in
-  // may have been it in disguise, and then the one it showed never entered.
-  if (team.some(x => couldDisguise(dex, x))) return null;
-  const handler = dex.abilities.get(ability);
-  if (!handler.onStart && !handler.onSwitchIn) return null;
-  const turn = splitTurns(observed.filter(l => typeof l === 'string'))[diff.turn] || [];
-  if (turn.includes(line)) return null;
-  if (field && turn.some(l => l.startsWith(`${field}|`) && !l.includes('[upkeep]'))) return null;
-  return {
-    side: s,
-    index: i,
-    name: m[2],
-    ability: handler.name,
-    why: `the rebuild announces it on turn ${diff.turn} (${line}) and the replay does not`,
-  };
 }
 
 // What a handler can change on a Pokemon it is handed without printing or
@@ -850,282 +554,6 @@ function traceDice(battle) {
   return st.trace;
 }
 const diePurpose = d => `${d.mark.who}|${d.mark.move}|${d.from}|${d.to}`;
-const rebuildDice = new WeakMap();
-/** What each die of a rebuild's own replay went to, in order. */
-async function diceOf(built) {
-  if (rebuildDice.has(built)) return rebuildDice.get(built);
-  const stream = new BattleStream({ keepAlive: true });
-  const drain = (async () => { for await (const _ of stream); })();
-  let dice = [];
-  try {
-    const rawInput = Array.isArray(built.inputLog) ? built.inputLog : String(built.inputLog).split('\n');
-    for (const raw of rawInput) {
-      const line = String(raw).trimEnd();
-      if (!line.startsWith('>')) continue;
-      await stream.write(line);
-      if (line.startsWith('>start')) dice = traceDice(stream.battle);
-    }
-    await new Promise(r => setImmediate(r));
-  } catch {
-    // A replay that stops still names the dice it drew.
-  } finally {
-    stream.destroy?.();
-    await Promise.race([drain, Promise.resolve()]);
-  }
-  const purposes = dice.map(diePurpose);
-  rebuildDice.set(built, purposes);
-  return purposes;
-}
-
-async function probeCandidate(formatid, baseBuilt, baseBattleLines, candSets, observed, channel, sideIdx, monIdx, patch, allowHpMiss) {
-  const dex = Dex.forFormat(formatid);
-  const isAbility = patch.ability !== undefined;
-  const effectObj = isAbility ? dex.abilities.get(patch.ability) : dex.items.get(patch.item);
-  const allyQueries = [];
-  let acted = false;
-  // The events the change acted on: two changes that print the same log can
-  // still read the evidence otherwise (a damage modifier and an accuracy one).
-  const actedOn = new Set();
-  let calledRelevant = false;
-  let patchedTeam = null;
-  // Whether the change acted while the simulator worked out an action's
-  // priority or a Pokemon's speed: a change that can reorder what moves first
-  // without changing a line on the last rebuild's spreads (Choice Scarf too
-  // slow there to put Regidrago ahead).
-  let speedDepth = 0;
-  let orderActed = false;
-  const inSpeed = (fn) => function (...args) {
-    speedDepth++;
-    try { return fn.apply(this, args); } finally { speedDepth--; }
-  };
-
-  const isOurs = (ef, holder) => Boolean(ef && (
-    (ef.id === effectObj.id && (ef.effectType === effectObj.effectType || ef.effectType === 'Condition'))
-    || holder?.volatiles?.[ef.id]?.sourceEffect?.id === effectObj.id
-  ));
-  let ourDepth = 0;
-
-  const stream = new BattleStream({ keepAlive: true });
-  const chunks = [];
-  const drain = (async () => { for await (const c of stream) chunks.push(c); })();
-  let hookedMons = false;
-  let probed = null;
-  let replayActedOn = null;
-  let rawLog = [];
-  let dice = [];
-  try {
-    const rawInput = Array.isArray(baseBuilt.inputLog) ? baseBuilt.inputLog : String(baseBuilt.inputLog).split('\n');
-    for (const raw of rawInput) {
-      let line = String(raw).trimEnd();
-      if (!line.startsWith('>')) continue;
-      const pm = /^>player (p([1-4])) (.*)$/.exec(line);
-      if (pm && Number(pm[2]) - 1 === sideIdx) {
-        const meta = JSON.parse(pm[3]);
-        patchedTeam = Teams.unpack(meta.team);
-        if (patchedTeam?.[monIdx]) patchedTeam[monIdx] = startingForme(formatid, { ...patchedTeam[monIdx], ...patch });
-        line = `>player ${pm[1]} ${JSON.stringify({ ...meta, team: Teams.pack(patchedTeam) })}`;
-      }
-      await stream.write(line);
-      if (line.startsWith('>start')) {
-        const battle = stream.battle;
-        dice = traceDice(battle);
-        const origFind = battle.findEventHandlers;
-        battle.findEventHandlers = function (...fArgs) {
-          const list = origFind.apply(this, fArgs);
-          const evName = fArgs[1];
-          if (evName === 'TakeItem') return list;
-          for (const h of list) {
-            if (!isOurs(h.effect, h.effectHolder) || h.__probeWrapped) continue;
-            h.__probeWrapped = true;
-            if (typeof h.callback !== 'function') {
-              acted = true;
-              calledRelevant = true;
-              actedOn.add(evName);
-              if (speedDepth) orderActed = true;
-              continue;
-            }
-            const origCb = h.callback;
-            h.callback = function (...callArgs) {
-              if (isAbility && !PASSIVE_ABILITY_EVENTS.has(evName)) calledRelevant = true;
-              const modBefore = battle.event?.modifier;
-              const logBefore = battle.log.length;
-              const trapBefore = callArgs[0]?.side ? `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` : null;
-              const snaps = callArgs.map(a => (a && typeof a === 'object' && !a.sides && !a.side && !a.pokemon ? snapPlain(a) : null));
-              ourDepth++;
-              let ret;
-              try { ret = origCb.apply(this, callArgs); } finally { ourDepth--; }
-              if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
-                || (ret !== undefined && (typeof ret === 'boolean' || ret === null || !callArgs.length || ret !== callArgs[0]))
-                || (trapBefore !== null && `${callArgs[0].trapped}|${callArgs[0].maybeTrapped}` !== trapBefore)
-                || snaps.some((s, idx) => s !== null && snapPlain(callArgs[idx]) !== s)) {
-                acted = true;
-                actedOn.add(evName);
-                if (speedDepth) orderActed = true;
-              }
-              return ret;
-            };
-          }
-          return list;
-        };
-        battle.getActionSpeed = inSpeed(battle.getActionSpeed);
-        const origSingle = battle.singleEvent;
-        battle.singleEvent = function (eventid, effect, ...rest) {
-          const holder = rest[1]?.volatiles ? rest[1] : rest[0]?.target;
-          const hasHandler = (rest[5] ?? effect?.[`on${eventid}`]) !== undefined;
-          if (!hasHandler || !isOurs(effect, holder) || eventid === 'TakeItem') {
-            return origSingle.call(this, eventid, effect, ...rest);
-          }
-          if (isAbility && !PASSIVE_ABILITY_EVENTS.has(eventid)) calledRelevant = true;
-          const modBefore = battle.event?.modifier;
-          const logBefore = battle.log.length;
-          const trapBefore = rest[1]?.side ? `${rest[1].trapped}|${rest[1].maybeTrapped}` : null;
-          const expectedRet = rest[4] === undefined ? true : rest[4];
-          ourDepth++;
-          let ret;
-          try { ret = origSingle.call(this, eventid, effect, ...rest); } finally { ourDepth--; }
-          if (battle.event?.modifier !== modBefore || battle.log.length !== logBefore
-            || ret !== expectedRet
-            || (trapBefore !== null && `${rest[1].trapped}|${rest[1].maybeTrapped}` !== trapBefore)) {
-            acted = true;
-            actedOn.add(eventid);
-            if (speedDepth) orderActed = true;
-          }
-          return ret;
-        };
-      }
-      if (!hookedMons && stream.battle?.sides?.[sideIdx]?.pokemon?.length) {
-        hookedMons = true;
-        const battle = stream.battle;
-        const sideMons = battle.sides[sideIdx].pokemon;
-        for (const p of battle.sides.flatMap(side => side?.pokemon || [])) p.getActionSpeed = inSpeed(p.getActionSpeed);
-        // Hooked before any switch, while the side is still in team order;
-        // switches reorder it later.
-        const mon = sideMons[monIdx];
-        probed = mon;
-        if (mon) {
-          for (const [idx, p] of sideMons.entries()) {
-            const origHas = p.hasAbility;
-            p.hasAbility = function (ability) {
-              const ids = Array.isArray(ability) ? ability.map(toID) : [toID(ability)];
-              if (p === mon && isAbility && ids.includes(effectObj.id)) {
-                acted = true;
-                calledRelevant = true;
-                actedOn.add('hasAbility');
-              } else if (p !== mon && isAbility) {
-                for (const qid of ids) allyQueries.push({ allyIndex: idx, abilityId: qid });
-              }
-              return origHas.call(this, ability);
-            };
-          }
-          if (!isAbility) {
-            const origHasItem = mon.hasItem;
-            mon.hasItem = function (item) {
-              const ids = Array.isArray(item) ? item.map(toID) : [toID(item)];
-              if (ourDepth === 0 && ids.includes(effectObj.id)) {
-                acted = true;
-                actedOn.add('hasItem');
-              }
-              return origHasItem.call(this, item);
-            };
-            const origGrounded = mon.isGrounded;
-            mon.isGrounded = function (negateImmunity = false) {
-              const withItem = origGrounded.call(this, negateImmunity);
-              const saved = this.item;
-              this.item = '';
-              const withoutItem = origGrounded.call(this, negateImmunity);
-              this.item = saved;
-              if (withItem !== withoutItem) {
-                acted = true;
-                actedOn.add('isGrounded');
-              }
-              return withItem;
-            };
-          }
-        }
-      }
-    }
-    rawLog = [...(stream.battle?.log || [])];
-    // The events seen on the replay's own choices and dice, before any move
-    // tried below that the replay never made.
-    replayActedOn = [...actedOn].sort().join(',');
-    if (!baseBuilt.report.complete && !acted && !isAbility) {
-      const battle = stream.battle;
-      const mon = probed;
-      if (mon) {
-      const foes = battle.sides[1 - sideIdx]?.pokemon || [];
-      battle.ended = false;
-      for (const moveName of candSets[sideIdx][monIdx].moves || []) {
-        const activeMove = dex.getActiveMove(moveName);
-        if (!activeMove.exists) continue;
-        for (const foe of foes) {
-          mon.fainted = false;
-          mon.subFainted = null;
-          mon.hp = Math.max(1, Math.floor(mon.maxhp / 2));
-          if (!mon.isActive) {
-            mon.isActive = true;
-            mon.position = 0;
-            battle.sides[sideIdx].active[0] = mon;
-          }
-          foe.fainted = false;
-          foe.subFainted = null;
-          foe.hp = foe.maxhp;
-          if (!foe.isActive) {
-            foe.isActive = true;
-            foe.position = 0;
-            battle.sides[1 - sideIdx].active[0] = foe;
-          }
-          battle.actions.useMove(moveName, mon, { target: foe });
-          if (acted) break;
-        }
-        if (acted) break;
-      }
-      }
-    }
-    await new Promise(r => setImmediate(r));
-  } catch {
-    if (!rawLog.length && stream.battle?.log) rawLog = [...stream.battle.log];
-  } finally {
-    stream.destroy?.();
-    await Promise.race([drain, Promise.resolve()]);
-  }
-  const candLines = battleLines(rawLog);
-  const unavailableChoice = chunks.some(c => c.includes('|error|[Unavailable choice]') || c.includes('|error|[Invalid choice]'));
-  const prefixMatches = candLines.length <= baseBattleLines.length && candLines.every((l, k) => l === baseBattleLines[k]);
-  const logChanged = candLines.length !== baseBattleLines.length || !prefixMatches;
-  if (logChanged) {
-    acted = true;
-  }
-  let impossible = baseBuilt.report.complete && !(baseBuilt.report.hidden || []).length && unavailableChoice && prefixMatches;
-  const reach = rawLog.length ? reachOf(rawLog, observed, channel) : { turn: -1, index: -1 };
-  if (isAbility && (effectObj.onStart || effectObj.onSwitchIn) && reach.turn >= 0 && reach.turn < Infinity) {
-    const testSets = cloneTeamsWithBoxes(candSets, (s, i) => (s === sideIdx && i === monIdx ? patch : {}));
-    if (announcedAbilityOf(reach, testSets, observed, formatid)) impossible = true;
-  }
-  // The old spread and dice can make a good equipment guess miss an HP line.
-  // Read past those lines for deciding which guesses get a fresh rebuild.
-  const hpReach = allowHpMiss && reach.expected && reach.actual && sameButHp(reach.expected, reach.actual)
-    ? reachOf(rawLog, observed, channel, true) : reach;
-  // A probe replays the last rebuild's dice by ordinal. Where it spent one,
-  // before the line it first missed, on another Pokemon, move or range than
-  // that rebuild did (a faster Pokemon drawing its damage first, a draw an
-  // item adds), every later die took another's value: what the probe printed
-  // from there says nothing about the change.
-  const shifted = async () => {
-    if (!hpReach.actual || hpReach.turn === Infinity) return false;
-    const lenient = hpReach !== reach;
-    const shows = r => r.turn === hpReach.turn && r.index === hpReach.index && r.actual === hpReach.actual;
-    let lo = 1;
-    let hi = rawLog.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (shows(reachOf(rawLog.slice(0, mid), observed, channel, lenient))) hi = mid;
-      else lo = mid + 1;
-    }
-    const base = await diceOf(baseBuilt);
-    return dice.some((d, k) => d.mark.at < lo && base[k] !== diePurpose(d));
-  };
-  return { acted: acted || calledRelevant, actedOn: replayActedOn ?? [...actedOn].sort().join(','), allyQueries, impossible, orderActed, reach, hpReach, log: candLines.join('\n'), refused: unavailableChoice, shifted };
-}
 
 function closedEquipmentCandidates(formatid, dex, usage, sets, pin) {
   const { items: allItems, validator, itemClause } = formatItems(formatid);
@@ -4287,16 +3715,8 @@ function byClassKnowledge(read) {
   };
 }
 
-// How many whole teams a one-sided game's opening tries, and the events the
-// equipment climb may then take before the rest of that search.
-const OPENING_TRIALS = 48;
-const FIRST_GUESS_EVENTS = 3_000_000;
-const CLIMB_EVENTS = 8_000_000;
-// Without either team to go by the climb is the last resort, and would not end.
-const SPECTATOR_CLIMB_EVENTS = 40_000_000;
-
-async function inferClosed(options, { absorb, work, warnings, lost, limits, blank }) {
-  const { formatid, known, observed, channel = 1, budgetScale = 1, deadline = Infinity, wide = false, start = 'default' } = options;
+async function inferClosed(options) {
+  const { formatid, known, observed, channel = 1, deadline = Infinity, budgetScale = 1 } = options;
   const player = expandedFormat(formatid) || closedPlayerView(formatid, channel);
   const stage2Least = !expandedFormat(formatid) && player ? STAGE2_LEAST : 1;
   const usage = player ? closedUsageFor(formatid, options.battleDate, options.usageFormat) : null;
@@ -4305,36 +3725,22 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
   const { itemClause } = formatItems(formatid);
   const baseOf = sp => toID(dex.species.get(String(sp || '').replace(/-\*$/, '')).baseSpecies || sp);
 
-  // The spectator has neither team to anchor an equipment search. Try
-  // one legal completion of each priority pool first, under each reading of who
-  // came in where a Pokemon could have been the Illusion user. Keep the original
-  // pools intact for when the trial falls short.
-  const spectator = /^gen9championsvgc2026regmd(?:bo3)?$/.test(baseFormat(formatid)) && channel === 0 &&
-    !known.some(Boolean) && !options.pin && !options.forced?.length &&
-    options.sets.every(team => team.every(set => set.boxes));
-  // With one side known, open with a few of the same trials, then the likeliest
-  // equipment, and hand what neither rebuilds to the rest of that search.
-  const oneSided = player && !expandedFormat(formatid) && known.some(Boolean) && !options.pin &&
-    !options.forced?.length && !wide && start === 'default' &&
-    options.sets.every((team, s) => known[s] || team.every(set => set.boxes));
-  let playback = expandedFormat(formatid) ? await searchReadings(options) : null;
-  if (spectator) {
-    const trial = await searchReadings(options, { priorityPools: true });
-    if (trial?.built.report.complete) {
-      count('closed legal spectator starts rebuilt');
-      playback = trial;
-    }
+  // A legal completion of the hidden equipment with which the whole battle plays again, or as much of
+  // it as can be, under each reading of who came in where a Pokemon could have been the Illusion user.
+  const playback = await searchReadings(options, { priorityPools: !expandedFormat(formatid) });
+  if (!playback) {
+    // Say why there is none.
+    for (const [s, team] of options.sets.entries()) if (!known?.[s]) checkedTeam(formatid, guessTeam(formatid, team, options.battleDate), `p${s + 1}`, { noStart: true });
+    throw Object.assign(new Error('No legal starting team found.'), { noStart: true });
   }
-  let currentSets = cloneTeamsWithBoxes(playback?.sets || options.sets);
+  const currentSets = cloneTeamsWithBoxes(playback.sets);
   const fielded = [];
-  const ruled = new Map();
   for (const [s, team] of currentSets.entries()) {
     if (known?.[s] || !team.some(x => x?.boxes)) continue;
     const side = `p${s + 1}`;
     for (const [i, set] of team.entries()) {
       if (!set?.boxes) continue;
       const key = `${s}:${i}`;
-      ruled.set(key, new Set());
       const entered = couldDisguise(dex, set) || lines.some((l) => {
         const p = l.split('|');
         return ['switch', 'drag', 'replace'].includes(p[1]) && identSide(p[2]) === side
@@ -4362,25 +3768,18 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       }
     }
   };
-  if (usage && playback?.built.report.complete) admit(currentSets);
-  if (playback && trainingFor(formatid).evs) {
+  if (usage && playback.built.report.complete) admit(currentSets);
+  if (trainingFor(formatid).evs) {
     return inferEVs(options, playback, { candidatesFor, fielded, refute: refuteClosedEquipment, itemClause });
   }
+  const { work, lost, limits, absorb } = tally(), blank = blankOf(options);
   // The final pass can stop before the first ambiguous entrance.
   // Never reuse an earlier order from a search under one disguise.
   const disguises = fielded.filter(({ s, i }) => couldDisguise(dex, currentSets[s][i]));
   const identities = disguises.length ? currentSets.flatMap((team, s) => team.flatMap((set, i) =>
     couldDisguise(dex, set) ? [illusionEntrances(lines, formatid, `p${s + 1}`, i)] : [])) : [];
   const finalBefore = Math.min(...identities.map(x => x.before));
-  // An ability a failed rebuild announced only affects the search order.
-  const searchAbilities = (s, i) => {
-    const allowed = candidatesFor(s, i, 'ability');
-    const untried = allowed.filter(ability => !ruled.get(`${s}:${i}`)?.has(toID(ability)));
-    if (untried.length) return untried;
-    return usage ? allowed : [currentSets[s][i].ability];
-  };
-  // The damage and speed unions use the same candidates as the search, with
-  // all in-cut abilities included even if a failed rebuild tried one.
+  // The damage and speed unions use every candidate inside the cut.
   const hiddenOf = (teams) => {
     const out = {};
     for (const [s, team] of teams.entries()) {
@@ -4400,63 +3799,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     return out;
   };
 
-  const setsSig = candSets => fielded.map(({ s, i }) => `${s}:${i}:${toID(candSets[s][i].ability)}:${toID(candSets[s][i].item)}`).join('|');
-  const cache = new Map();
-  // The climb pauses at `pause` events while the team search has teams left.
-  let pause = Infinity;
-  const going = () => Date.now() < deadline && readingEvents() < pause;
-  const runHypothesis = async (candSets, extra = {}) => {
-    const sig = `${setsSig(candSets)}${extra.noRestarts === false ? '|full' : extra.final ? '|final' : ''}`;
-    // Unused slots cannot change the playback but can violate Item Clause.
-    const key = player && candSets.some(team => itemClauseProblems(formatid, team)?.length) ? `${sig}|item-clause` : sig;
-    if (cache.has(key)) return cache.get(key);
-    if (player) options.onProgress?.(`closed equipment: ${sig}`);
-    const freshSpend = { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() };
-    const res = absorb(await inferSpreads({
-      ...options,
-      sets: candSets,
-      hypotheses: false,
-      parallel: null,
-      noRestarts: extra.noRestarts ?? true,
-      // Skip the unpruned final reading during the climb: when a complete
-      // witness is settled, Stage 2A refutes impossible equipment first and
-      // the final reading runs once on the pruned hidden sets.
-      skipFinal: !extra.final,
-      spend: freshSpend,
-      hidden: hiddenOf(candSets), finalBefore,
-      joints: false,
-      pauseAt: pause,
-    }));
-    if (res.complete && usage && hasIneligibleEquipment(res.sets || candSets, known, available)) {
-      Object.assign(res, { complete: false, stop: 'equipment-cut' });
-    }
-    const out = !res.complete && announcedAbilityOf(res.built.report.diffs[0], candSets, observed, formatid);
-    if (out) {
-      ruled.get(`${out.side}:${out.index}`)?.add(toID(out.ability));
-      res.ruledOutAbility = out;
-    }
-    if (!extra.final) res.finalSkipped = true;
-    const diff = res.built.report.diffs[0];
-    if (player) options.onProgress?.(`closed equipment result: ${res.complete ? 'rebuilt' : `turn ${diff?.turn ?? '?'} at line ${diff?.index ?? '?'} (${res.stop})`}`);
-    if (!res.complete && readingEvents() >= pause) res.cutShort = true;
-    else cache.set(key, res);
-    return res;
-  };
-
-  const furtherReach = (a, b) => {
-    if (a.complete !== b.complete) return a.complete;
-    const ra = [a.built.report.diffs[0]?.turn ?? -1, a.built.report.diffs[0]?.index ?? -1];
-    const rb = [b.built.report.diffs[0]?.turn ?? -1, b.built.report.diffs[0]?.index ?? -1];
-    return ra[0] !== rb[0] ? ra[0] > rb[0] : ra[1] > rb[1];
-  };
-
-  // Phase A: a set of items and abilities that rebuilds the log, to read the
-  // evidence on. Only where the search looks: nothing here narrows anything.
-  // It steps past every entry-announced ability the replay did not print, then
-  // climbs, each step trying the changes whose probe on the last rebuild's
-  // choices and dice still follows the replay at least as far as that rebuild,
-  // allowing different HP amounts when searching under a usage cut. Exact reach
-  // orders the guesses.
   let exhausted = false;
   const hookCount = effect => Object.entries(effect || {}).filter(([name, value]) => name.startsWith('on') && typeof value === 'function').length;
   const itemHooks = value => {
@@ -4523,18 +3865,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     const next = team.slice();
     return assign(slots, [...holders], next) ? next : team;
   });
-  const itemGuess = (s, i, patch) => withItemClause(
-    cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? patch : {})), s, i,
-  );
   const startOf = teams => withItemClause(usage ? cloneTeamsWithBoxes(teams, (s, i, set) => (
     !known?.[s] && set.boxes?.item === 'assumed' ? select(set, 'item', candidatesFor(s, i, 'item', teams)) : {}
   )) : teams);
-  let bestSets = startOf(currentSets);
+  const bestSets = startOf(currentSets);
   let best;
   const moveVetoes = new Map();
   const readPlayback = async () => {
     best = absorb(await inferSpreads({
-      ...options, sets: bestSets, playback, forced: playback.built.forced, hypotheses: false, noRestarts: true, readings: false,
+      ...options, sets: bestSets, playback, forced: playback.built.forced, readings: false, deferSharedAttacks: true,
       finalIfRebuilt: true, hidden: hiddenOf(bestSets), finalBefore, joints: false, moveVetoes,
     }));
     // The team replays whatever its bench holds, and a slot the usage cut
@@ -4544,392 +3883,23 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
       Object.assign(best, { complete: false, stop: 'equipment-cut' });
     }
   };
-  const firstGuess = async () => {
-    for (;;) {
-      bestSets = cloneTeamsWithBoxes(bestSets, (s, i, set) => {
-        if (known?.[s] || set.boxes?.ability !== 'assumed') return {};
-        const abilities = searchAbilities(s, i);
-        if (usage) return select(set, 'ability', abilities);
-        return abilities.some(a => toID(a) === toID(set.ability)) ? {} : { ability: abilities[0] };
-      });
-      currentSets = bestSets;
-      best = await runHypothesis(bestSets);
-      if (exhausted || !best.ruledOutAbility || best.cutShort || Date.now() >= deadline) break;
-      const { side, index } = best.ruledOutAbility;
-      if (!searchAbilities(side, index).some(a => toID(a) !== toID(bestSets[side][index].ability)
-        && !ruled.get(`${side}:${index}`)?.has(toID(a)))) break;
-    }
-  };
-
-  // A guess holding an ability a rebuild announced and the replay did not
-  // print steps past it, as the first guess does, rather than being dropped.
-  const pastRuled = teams => cloneTeamsWithBoxes(teams, (s, i, set) => {
-    if (known?.[s] || set?.boxes?.ability !== 'assumed' || !ruled.get(`${s}:${i}`)?.has(toID(set.ability))) return {};
-    const untried = searchAbilities(s, i).filter(a => !ruled.get(`${s}:${i}`).has(toID(a)));
-    return untried.length ? { ability: usage ? rank(set, 'ability', untried)[0] : untried[0] } : {};
-  });
-  const abilitiesOf = teams => teams.map(team => team.map(set => toID(set?.ability)).join('|')).join('||');
-  const rebuildPastRuled = async (cand) => {
-    cand = pastRuled(cand);
-    let tried = await runHypothesis(cand);
-    while (tried.ruledOutAbility && going()) {
-      const next = pastRuled(cand);
-      if (abilitiesOf(next) === abilitiesOf(cand)) break;
-      cand = next;
-      tried = await runHypothesis(cand);
-    }
-    return { cand, tried };
-  };
-  // Promising changes a step left unbuilt when it stopped early.
-  const skipped = [];
-  const climbSteps = 4;
-  let step = 0;
-  const climbStep = async () => {
-    const waiting = [...skipped];
-    const baseLines = battleLines(best.built.rawLog || []);
-    const baseReach = reachOf(best.built.rawLog || [], observed, channel);
-    const candidates = [];
-    const coupled = [];
-    const activeAbilsBySlot = new Map();
-    const activeItemsBySlot = new Map();
-    const reshapedAbilsBySlot = new Map();
-    const reshapedItemsBySlot = new Map();
-    const promising = pr => pr.acted && !pr.impossible && !reachedFurther(baseReach, pr.hpReach);
-    // Whether a probe's log differs from the last rebuild's by the line that
-    // rebuild stopped at: a change that leaves every line through it as it was
-    // bore on nothing the evidence read there.
-    const bears = pr => pr.reach.turn !== baseReach.turn || pr.reach.index !== baseReach.index
-      || pr.reach.actual !== baseReach.actual;
-    // How far the last rebuild itself reads past lines that differ only in
-    // HP, as its probes read: a change whose probe reads no further than that
-    // (every item Heatran holds unused) gained nothing there.
-    const baseHp = usage && baseReach.expected && baseReach.actual && sameButHp(baseReach.expected, baseReach.actual)
-      ? reachOf(best.built.rawLog || [], observed, channel, true) : baseReach;
-    // Where the last rebuild stopped on the order two Pokemon moved in, a
-    // change that acted on that order can let a spread reorder them, which
-    // its probe, on the last rebuild's spreads, need not show.
-    const orderStop = orderOnly(baseReach.expected, baseReach.actual);
-    // A change its probe cannot judge (Choice Scarf, under which the choice
-    // lock refused a move of the last rebuild) but that acted on that order
-    // is ranked with the promising changes, not left to the fallback, after
-    // those that acted on it and whose probes could judge them (Tatsugiri's
-    // Choice Scarf after Regidrago's). Only a change on one of the two
-    // Pokemon the stopping lines name: one on a third (Regieleki's Choice
-    // Scarf, when Basculegion moved after Arcanine) moves neither. On any
-    // other stop, a change on a Pokemon the stopping lines name whose probe
-    // the simulator refused a choice of the last rebuild under (Assault Vest
-    // on the Archaludon whose damage the replay shows otherwise, refusing its
-    // Protect) joins them too, after the changes that bore on the stop,
-    // unless its probe first missed a line the change printed itself (Life
-    // Orb recoil the replay never shows) or the end of its log, where the
-    // refusal lost the replay.
-    const named = (s, i) => [baseReach.expected, baseReach.actual].some((line) => {
-      const who = String(line || '').split('|')[2];
-      return identSide(who) === `p${s + 1}` && identName(who) === (bestSets[s][i].name || bestSets[s][i].species);
-    });
-    const printed = (line, name) => String(line || '').split('|')
-      .some(part => toID(part.replace(/^\[from\]\s*(item|ability):\s*/, '')) === toID(name));
-    const ordersOn = (pr, s, i, name) => reshapes(pr) && named(s, i) && (orderStop ? pr.orderActed
-      : pr.refused && Boolean(pr.hpReach.actual) && !printed(pr.hpReach.actual, name));
-    const ranked = (pr, s, i) => ({
-      reach: pr.reach, hpReach: pr.hpReach, bears: bears(pr), gains: reachedFurther(pr.hpReach, baseHp), speedly: orderStop && pr.orderActed,
-      named: named(s, i),
-    });
-    // A change that acted and first missed only the amount a line shows (a
-    // faint included), the order two Pokemon moved in, or the target of a
-    // move (Choice Scarf moving Politoed first, after which Dragapult's Curse
-    // took another random target), may need another spread or die, which the
-    // probe holds fixed.
-    const reshaped = [];
-    const share = (set, field, value) => closedUsageShares(usage, dex, set, field)?.[toID(value)] || 0;
-    // A change under which the simulator refused a choice of the last
-    // rebuild (Choice Band where that rebuild chose another move on a turn
-    // the replay never showed) took the replay off those choices: its probe
-    // says nothing about the change, which joins the fallback too.
-    const reshapes = pr => pr.acted && !pr.impossible && (amountOnly(pr.hpReach.expected, pr.hpReach.actual)
-      || orderOnly(pr.hpReach.expected, pr.hpReach.actual) || targetOnly(pr.hpReach.expected, pr.hpReach.actual)
-      || pr.refused);
-    // A rebuild that proved its sets impossible left some Pokemon no spread.
-    // Changes to those Pokemon go first among changes that reach as far: an
-    // item that reads another of its hits otherwise (Dragon Fang on an earlier
-    // Dragon Energy) can free the stat the stopping hit could not fit.
-    const emptiedIds = new Set(best.stop === 'impossible' ? best.emptiedIds || [] : []);
-    const slots = [...fielded].sort((a, b) => Number(emptiedIds.has(`p${b.s + 1}:${b.i}`)) - Number(emptiedIds.has(`p${a.s + 1}:${a.i}`)));
-    for (const { s, i, key } of slots) {
-      const actA = [];
-      const reshA = [];
-      for (const a of searchAbilities(s, i)) {
-        if (toID(a) === toID(bestSets[s][i].ability)) continue;
-        const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { ability: a }, Boolean(usage));
-        if (pr.impossible) { ruled.get(key)?.add(toID(a)); continue; }
-        if (promising(pr) || ordersOn(pr, s, i, a)) {
-          actA.push(a);
-          candidates.push({ ...ranked(pr, s, i), unjudged: !promising(pr), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
-        } else if (reshapes(pr)) {
-          reshA.push(a);
-          reshaped.push({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) });
-        }
-        for (const q of pr.allyQueries) {
-          const match = searchAbilities(s, q.allyIndex).find(x => toID(x) === q.abilityId);
-          if (match && toID(match) !== toID(bestSets[s][q.allyIndex].ability)) {
-            coupled.push({ ...ranked(pr, s, i), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (
-              cs === s && ci === i ? { ability: a } : cs === s && ci === q.allyIndex ? { ability: match } : {}
-            )) });
-          }
-        }
-      }
-      activeAbilsBySlot.set(key, actA);
-      reshapedAbilsBySlot.set(key, reshA);
-      const actI = [];
-      const reshI = [];
-      // A probe replays the last rebuild's dice. Where the held item decided
-      // one (Wide Lens on a hit that would otherwise miss), the slot with no
-      // item stops short of that rebuild, and so does every item whose probe
-      // stops there the same way: the probe says nothing about it.
-      const bare = bestSets[s][i].item
-        ? (await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item: '' }, false)).reach
-        : null;
-      const unjudged = pr => bare && reachedFurther(baseReach, bare)
-        && pr.reach.turn === bare.turn && pr.reach.index === bare.index && pr.reach.actual === bare.actual;
-      // Items whose probes print the same log, with the same events seen
-      // acting, behaved alike on these choices and dice (every Mega Stone another
-      // species holds): the most used of them is rebuilt with the promising
-      // changes, the rest wait in the fallback. Dragon Fang and Bright Powder
-      // can print the same log, but one changes a damage calculation the
-      // evidence reads and the other an accuracy check.
-      const alike = new Map();
-      const fallbackAlike = new Map();
-      // An item that did nothing on the probe printed what the held one did,
-      // which can still have been what the rebuild could not get past (a
-      // Focus Sash ruling out the knockout the replay shows). Such items are
-      // alike to the probe: the most used of them waits in the fallback.
-      let inert = null;
-      for (const item of candidatesFor(s, i, 'item')) {
-        if (toID(item) === toID(bestSets[s][i].item)) continue;
-        const pr = await probeCandidate(formatid, best.built, baseLines, bestSets, observed, channel, s, i, { item }, Boolean(usage));
-        const weight = share(bestSets[s][i], 'item', item);
-        if (!pr.acted && !pr.impossible && bestSets[s][i].item && (!inert || weight > inert.weight)) inert = { item, weight };
-        if (promising(pr) || ordersOn(pr, s, i, item)) {
-          const same = `${pr.actedOn}\n${pr.log}`;
-          if (!alike.has(same)) alike.set(same, []);
-          alike.get(same).push({ item, weight, ...ranked(pr, s, i), unjudged: !promising(pr) });
-        } else if (reshapes(pr) || unjudged(pr) || (pr.acted && !pr.impossible && await pr.shifted())) {
-          reshI.push(item);
-          const same = `${pr.actedOn}\n${pr.log}`;
-          if (!fallbackAlike.has(same)) fallbackAlike.set(same, []);
-          fallbackAlike.get(same).push({ item, weight });
-        }
-      }
-      for (const group of fallbackAlike.values()) {
-        for (const [k, { item, weight }] of group.sort((a, b) => b.weight - a.weight).entries()) {
-          reshaped.push({ weight, echo: k > 0, cand: itemGuess(s, i, { item }) });
-        }
-      }
-      if (inert) {
-        reshI.push(inert.item);
-        reshaped.push({ weight: inert.weight, cand: itemGuess(s, i, { item: inert.item }) });
-      }
-      for (const group of alike.values()) {
-        const [first, ...rest] = group.sort((a, b) => b.weight - a.weight);
-        actI.push(first.item);
-        candidates.push({ reach: first.reach, hpReach: first.hpReach, bears: first.bears, gains: first.gains, speedly: first.speedly, named: first.named, unjudged: first.unjudged, cand: itemGuess(s, i, { item: first.item }) });
-        for (const { item, weight } of rest) {
-          reshI.push(item);
-          reshaped.push({ weight, echo: true, cand: itemGuess(s, i, { item }) });
-        }
-      }
-      activeItemsBySlot.set(key, actI);
-      reshapedItemsBySlot.set(key, reshI);
-    }
-    candidates.push(...coupled);
-    for (const { s, i, key } of slots) {
-      const actA = activeAbilsBySlot.get(key) || [];
-      const actI = activeItemsBySlot.get(key) || [];
-      for (const a of actA) {
-        for (const item of actI) {
-          candidates.push({ reach: baseReach, hpReach: baseReach, bears: false, gains: false, cand: itemGuess(s, i, { ability: a, item }) });
-        }
-      }
-      // An ability and an item that each moved the replay along, one of them
-      // only short of an amount or an order its probe held fixed (Adaptability
-      // with the Focus Sash that lets it hit as hard as the replay shows), are
-      // tried together in the fallback too.
-      const pairs = [
-        ...actA.flatMap(a => (reshapedItemsBySlot.get(key) || []).map(item => [a, item])),
-        ...(reshapedAbilsBySlot.get(key) || []).flatMap(a => actI.map(item => [a, item])),
-      ];
-      for (const [a, item] of pairs) {
-        const weight = share(bestSets[s][i], 'ability', a) * share(bestSets[s][i], 'item', item);
-        reshaped.push({ weight, cand: itemGuess(s, i, { ability: a, item }) });
-      }
-    }
-    // The probe holds the spreads fixed, so a change that reads further past
-    // lines that differ only in HP than the last rebuild did goes first, the
-    // furthest first, whatever line it first missed: the real Assault Vest
-    // first missed an HP figure two turns before the stop, while a Life Orb
-    // got one line further and stopped on its own recoil. Then the changes
-    // that bore on the lines through the stop, by how far they read, and
-    // last those that bore on none (every item Heatran holds unused, ahead
-    // of which the real Adaptability turned the stopping hit into a
-    // knockout). Before both, on a stop in the order two Pokemon moved in,
-    // the changes that acted on that order.
-    const further = (x, y) => (reachedFurther(x, y) ? -1 : reachedFurther(y, x) ? 1 : 0);
-    const bearing = (x, y) => Number(y.bears) - Number(x.bears);
-    // A change promoted from the fallback on another stop (a refused choice
-    // on a Pokemon the stopping lines name) goes after the changes on such a
-    // Pokemon whose probes printed the stop unchanged (Kingambit's real
-    // Assault Vest, before the Choice Band that refused its Protect), and
-    // ahead of the unchanged ones on any other.
-    const refusals = candidates.some(c => c.unjudged && !c.speedly);
-    const tier = c => (c.speedly ? (c.unjudged ? 1 : 0) : c.unjudged ? 4 : c.bears ? 2 : refusals && !c.named ? 5 : 3);
-    candidates.sort((x, y) => Number(y.gains) - Number(x.gains) || (x.gains
-      ? further(x.hpReach, y.hpReach) || bearing(x, y) || further(x.reach, y.reach)
-      : tier(x) - tier(y) || bearing(x, y) || further(x.hpReach, y.hpReach) || further(x.reach, y.reach)));
-    let nextBest = null;
-    let nextSets = null;
-    const consider = async (guess) => {
-      const { cand, tried } = await rebuildPastRuled(guess);
-      if (tried.ruledOutAbility || tried.cutShort) return false;
-      if (tried.complete) { nextBest = tried; nextSets = cand; return true; }
-      if (furtherReach(tried, nextBest || best)) { nextBest = tried; nextSets = cand; }
-      return false;
-    };
-    // Up to the first that reaches further: the next step probes again from
-    // it, which costs less than rebuilding every other promising change here.
-    // The rest wait. On the last step, which no step follows, all go.
-    const last = step === climbSteps - 1;
-    for (const [k, { cand }] of candidates.entries()) {
-      if (!going() || await consider(cand)) break;
-      if (!last && nextBest) {
-        skipped.push(...candidates.slice(k + 1).map(c => c.cand));
-        break;
-      }
-    }
-    // Where none of this step's promising changes reaches further, the step
-    // the climb came by may have been a dead end (Choice Specs getting past
-    // one turn on choices the lock then rejects): the promising changes the
-    // earlier steps left waiting go before this step's fallback, in order,
-    // up to the first that reaches further than this step's start.
-    while (!nextBest && skipped.length && going()) {
-      if (await consider(skipped.shift())) break;
-    }
-    // Only when nothing probed reached further, most used first, up to the
-    // first that does. A change whose probe matched another's on the same
-    // Pokemon, log and events alike (every Mega Stone another species holds),
-    // says the least and goes last.
-    if (!nextBest) {
-      for (const { cand } of reshaped.sort((a, b) => Number(Boolean(a.echo)) - Number(Boolean(b.echo)) || b.weight - a.weight)) {
-        if (!going() || await consider(cand) || nextBest) break;
-      }
-    }
-    // A probe replays the last rebuild's dice, so an ability that draws one of
-    // its own (Poison Touch on a contact move) moves every later die and its
-    // probe cannot say how far it would get. Abilities are few: when nothing
-    // else reached further, each untried one is rebuilt, most used first, up
-    // to the first that does.
-    if (!nextBest) {
-      const untried = fielded.flatMap(({ s, i }) => searchAbilities(s, i)
-        .filter(a => toID(a) !== toID(bestSets[s][i].ability))
-        .map(a => ({ weight: share(bestSets[s][i], 'ability', a), cand: cloneTeamsWithBoxes(bestSets, (cs, ci) => (cs === s && ci === i ? { ability: a } : {})) })));
-      for (const { cand } of untried.sort((a, b) => b.weight - a.weight)) {
-        if (!going() || await consider(cand) || nextBest) break;
-      }
-    }
-    // A pause leaves the step to be taken again, from what it has rebuilt.
-    if (readingEvents() >= pause && !nextBest?.complete) {
-      skipped.splice(0, skipped.length, ...waiting);
-      return;
-    }
-    step = nextBest ? step + 1 : climbSteps;
-    if (!nextBest) return;
-    best = nextBest;
-    bestSets = nextSets;
-    currentSets = bestSets;
-  };
-  let restarted = false;
-  const climb = async () => {
-    if (!best || best.cutShort) await firstGuess();
-    while (!exhausted && !best.complete && step < climbSteps && going()) await climbStep();
-    // A climb that gave up from where it went rebuilds the changes its early
-    // stops skipped, which a step that built all its promising changes would
-    // have tried, up to the first that rebuilds the log.
-    while (!exhausted && !best.complete && skipped.length && going()) {
-      const { cand, tried } = await rebuildPastRuled(skipped[0]);
-      if (tried.cutShort) return;
-      skipped.shift();
-      if (tried.complete && !tried.ruledOutAbility) {
-        best = tried;
-        bestSets = cand;
-        currentSets = bestSets;
-      }
-    }
-    if (!restarted && !exhausted && !best.complete && !wide && start === 'default' && going()) {
-      const full = await runHypothesis(bestSets, { noRestarts: false });
-      restarted = !full.cutShort;
-      if (restarted && furtherReach(full, best)) best = full;
-    }
-  };
-  const adopt = (trial, how) => {
-    count(how);
-    playback = trial;
-    currentSets = cloneTeamsWithBoxes(trial.sets);
-    if (usage) admit(currentSets);
-    exhausted = false;
-    bestSets = startOf(currentSets);
-  };
-  if (!playback) {
-    if (oneSided && FIRST_GUESS_EVENTS) {
-      pause = readingEvents() + FIRST_GUESS_EVENTS * budgetScale;
-      await firstGuess();
-      pause = Infinity;
-    }
-    let teamSearch = null;
-    if (oneSided && !best?.complete) {
-      const trial = await searchReplay(options, { priorityPools: true, opening: OPENING_TRIALS });
-      if (trial?.built.report.complete) adopt(trial, 'closed openings rebuilt');
-      else teamSearch = trial?.more;
-    }
-    if (!playback && !best?.complete) {
-      if (teamSearch || spectator) pause = readingEvents() + (spectator ? SPECTATOR_CLIMB_EVENTS : CLIMB_EVENTS) * budgetScale;
-      await climb();
-      pause = Infinity;
-    }
-    if (teamSearch && !best.complete && Date.now() < deadline) {
-      const trial = await teamSearch();
-      if (trial.built.report.complete) adopt(trial, 'closed team searches rebuilt');
-      else await climb();
-    }
-  }
-  // Determine whether the witness from Phase A is settled BEFORE running the
-  // final evidence pass, so settled battles run Stage 2A equipment refutation
-  // first and run only one final reading on the pruned hidden lists.
-  const builtPhaseA = playback ? playback.built : best?.built;
-  const playbackItemConflict = Boolean(playback?.built.report.complete)
-    && (options.pin || ((expandedFormat(formatid) || closedPlayerView(formatid, channel)) && bestSets.some(team => team.some(set => set?.boxes))))
-    && bestSets.some(team => itemClauseProblems(formatid, team)?.length);
-  const playbackEquipCut = Boolean(playback && player && usage && playback.built.report.complete
-    && bestSets.some((team, s) => !known?.[s] && team.some((set, i) =>
-      ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed' && !candidatesFor(s, i, field, bestSets).length))));
-  const phaseAComplete = playback
-    ? Boolean(playback.built.report.complete) && !playbackItemConflict && !playbackEquipCut
-    : Boolean(best?.complete);
+  const { built } = playback;
+  const itemConflict = (options.pin || expandedFormat(formatid) || closedPlayerView(formatid, channel)) && bestSets.some(team => itemClauseProblems(formatid, team)?.length);
+  const equipmentCut = player && usage && bestSets.some((team, s) => !known?.[s] && team.some((set, i) =>
+    ['item', 'ability'].some(field => set.boxes?.[field] === 'assumed' && !candidatesFor(s, i, field, bestSets).length)));
+  const rebuilt = built.report.complete && !itemConflict && !equipmentCut;
 
   // The simulator follows the revealed actor back to its entrance.
   // Equipment refutations still use raw names, so keep them out of
   // a battle with a replacement or a switch-in as the Illusion user.
-  const before = Math.min(finalBefore, forcedBefore(lines, builtPhaseA?.forced));
-  const settled = !exhausted && phaseAComplete && (!disguises.length || before === Infinity);
-  const prefix = !exhausted && phaseAComplete && finalBefore < Infinity && before > 0;
+  const before = Math.min(finalBefore, forcedBefore(lines, built.forced));
+  const settled = !exhausted && rebuilt && (!disguises.length || before === Infinity);
+  const prefix = !exhausted && rebuilt && finalBefore < Infinity && before > 0;
   const statsOnly = disguises.length && (!player || identities.length > 1 || !identities[0].previewOnly);
   const runStage2 = settled && !statsOnly;
   let equipment = null;
   if (!runStage2) {
-    if (playback) await readPlayback();
-    // The guess the climb ends on without a rebuild is read once more with its
-    // final reading, which the climb spared every guess during the search.
-    if (!playback && best.finalSkipped) {
-      best = await runHypothesis(bestSets, { final: true });
-    }
+    await readPlayback();
     if (!best.complete) limits.add('searches');
     options.onProgress?.(`closed sheet: ${best.complete ? 'rebuilt' : 'not rebuilt'}, ${settled ? 'narrowed under every hidden item and ability' : prefix ? `identified through turn ${before - 1}` : 'every spread kept'}`);
     if (prefix) {
@@ -4985,16 +3955,15 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // In doubles, remove proved contradictions before reading combinations
     // of hidden equipment on the field.
     const doubles = Dex.formats.get(formatid).gameType === 'doubles';
-    const readFirst = playback && !doubles;
+    const readFirst = !doubles;
     if (readFirst) await readPlayback();
     const stageStartEvents = eventsNow();
-    const stage2aPrior = readFirst ? stage2Question(best, stage2Least) :
-      Math.max(stage2Least, STAGE2_QUESTION * priorReading(best));
+    const stage2aPrior = readFirst ? stage2Question(best, stage2Least) : stage2Least;
     const stage2aEventCap = STAGE2_SCALE * Math.min(1_000_000, Math.max(300_000, Math.floor(stage2aPrior * 0.15)));
     // A doubles replay can reach this point without any reading. Let
     // callback counts size its probes up to the VGC player allowance.
     const stage2aEventCapMax = STAGE2_SCALE * Math.max(1_000_000, Math.floor(stage2aPrior * 0.5),
-      playback && !readFirst ? STAGE2_LEAST / 2 : 0);
+      readFirst ? 0 : STAGE2_LEAST / 2);
 
     const survivingItems = new Map();
     const survivingAbilities = new Map();
@@ -5009,7 +3978,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     propagateClosedItemClause(bestSets, known, survivingItems, itemClause);
 
     const { base: refBase, unprobedItems, provedInertItems, provedInertAbilities, refutedPairs, refutedCount, prove } = refuteClosedEquipment({
-      formatid, dex, built: builtPhaseA, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
+      formatid, dex, built: built, bestSets, observed, channel, known, fielded, survivingItems, survivingAbilities, itemClause, deadline,
       eventCap: stage2aEventCap,
       eventCapMax: stage2aEventCapMax,
       battleDate: options.battleDate,
@@ -5078,7 +4047,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     // itself: what it was patched with does not tell two logs apart.
     const simCache = new Map();
     const cacheByLog = new Map();
-    const baseLogKey = builtPhaseA.inputLog.join('\n');
+    const baseLogKey = built.inputLog.join('\n');
     const cacheFor = (inputLog) => {
       const key = inputLog.join('\n');
       let c = cacheByLog.get(key);
@@ -5088,7 +4057,7 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
             if (k !== baseLogKey) { cacheByLog.delete(k); break; }
           }
         }
-        cacheByLog.set(key, c = new Map(builtPhaseA.rawLog && builtPhaseA.inputLog === inputLog ? [['scaffold', builtPhaseA]] : []));
+        cacheByLog.set(key, c = new Map(built.rawLog && built.inputLog === inputLog ? [['scaffold', built]] : []));
       }
       return c;
     };
@@ -5097,24 +4066,11 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
 
     if (!readFirst) {
       // One final reading on the Stage-2A-pruned hidden lists.
-      const climbEvents = playback ? 0 : priorReading(best);
-      const climbChecks = playback ? [] : (best?.checks || []);
-      const finalPlayback = playback || {
-        built: best.built, sets: bestSets, picks: best.picks, finalOnly: true,
-        work: { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 },
-      };
-      const basePassCache = cacheFor(builtPhaseA.inputLog);
-      const readRes = absorb(await inferSpreads({
-        ...options, sets: bestSets, playback: finalPlayback, forced: builtPhaseA.forced,
-        hypotheses: false, noRestarts: true, readings: false,
+      best = absorb(await inferSpreads({
+        ...options, sets: bestSets, playback, forced: built.forced, readings: false, deferSharedAttacks: true,
         finalIfRebuilt: true, hidden: prunedBaseHidden, joints: false, moveVetoes,
-        simCache, finalCache: basePassCache,
+        simCache, finalCache: cacheFor(built.inputLog),
       }));
-      if (!playback) {
-        readRes.work.events = (readRes.work.events || 0) + climbEvents;
-        if (climbChecks.length) readRes.checks = [...climbChecks, ...(readRes.checks || [])];
-      }
-      best = readRes;
     }
     options.onProgress?.(`closed sheet: rebuilt, narrowed under every hidden item and ability`);
 
@@ -5862,7 +4818,6 @@ async function inferClosed(options, { absorb, work, warnings, lost, limits, blan
     sets: best.sets || bestSets,
     ...(equipment ? { equipment } : {}),
     work,
-    warnings,
     lost,
     limits: [...limits].sort(),
   });
@@ -5912,300 +4867,83 @@ function settleJointSupport(knowledge, joints, orders, stars = new Map()) {
   return moved;
 }
 
+// What an inference spent, with that of every other one it ran.
+const tally = () => {
+  const work = { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 }, lost = [], limits = new Set();
+  const absorb = (res) => {
+    for (const k of Object.keys(work)) work[k] += res.work[k] || 0;
+    lost.push(...(res.lost || []));
+    for (const l of res.limits) limits.add(l);
+    return res;
+  };
+  return { work, lost, limits, absorb };
+};
+// Every spread each Pokemon could have before anything is read.
+const blankOf = ({ formatid, sets, known, allSpent = false, pin }) => {
+  const dex = Dex.forFormat(formatid), blank = new Map();
+  for (const [s, team] of sets.entries()) for (const [i, set] of team.entries()) {
+    const id = `p${s + 1}:${i}`;
+    blank.set(id, freshKnowledge(set, known[s], allSpent && pin?.id !== id, dex));
+    if (pin?.id === id) pinKnowledge(blank.get(id), pin.evs);
+  }
+  return blank;
+};
+const emptied = kn => !kn.keys.includes(1) || FLAT.some(x => !kn.dom[x].includes(1));
+// How many teams the search tries for another reading of who came in.
+const OTHER_READING_TRIALS = 96;
+
 /**
- * Infer the Stat Points of every side marked unknown from a replay.
+ * Reads what one play of the battle proves of the Stat Points of every side marked unknown. The search
+ * finds that play (`playback`): the whole replay line for line, or as much of it as it can.
  *
  * @param sets     both teams as set objects - everything the sheets publish. A
  *                 known side's sets carry their real Stat Points.
  * @param known    `[p1Known, p2Known]`
  * @param allSpent assume every unknown set spends all 66 points, as real sets do.
  *                 An assumption, not evidence: off unless asked for.
- * @param usage    the spreads people run, by species and nature, as in
- *                 `usage-spreads.json`: a search starts from the one run most,
- *                 and one that gives up starts again from bulk and the stat each
- *                 nature boosts (`start: 'plain'`); each Pokemon keeps what both
- *                 searches left. Only where a search starts, never evidence.
- * @param maxRounds the rounds that get no further than the furthest one yet;
- *                 a round that gets further costs none, up to four times as
- *                 many rounds in all - a long battle a line a round
- * @param deadline a time from Date.now() past which no round starts and no
- *                 turn is searched further, and the furthest rebuild so far
- *                 is the answer - for a page that waits on it; none by
- *                 default, so the answer never depends on the machine's speed
- * @param spend    what the fallback has left - rebuilds - and the lines it
- *                 searched without getting past, shared with the inferences
- *                 this one runs again under another reading
- * @returns the surviving spreads per Pokemon, the events that removed the rest,
- *          and the reconstruction built from the spread it settled on; and
- *          `work`, what it spent, with what every inference it ran again under
- *          another reading of an Illusion spent added in: `rounds`, the rounds
- *          of the loop; `rebuilds`, every `reconstruct` it called - a round's,
- *          the fallback's and the fallback's check of a line it got past;
- *          `probes`, the runs of the battle those rebuilds played, every
- *          reading of an Illusion they tried included (`cost.probes`);
- *          `fallback`, the rebuilds the fallback made, the check its budget
- *          does not count included; `backtracks` and `dieBacktracks`, every
- *          rebuild's, summed the same way. With no deadline, two runs give the
- *          same counts for any number of threads and on any machine. `stop`,
- *          why the rounds ended (`complete`, `searches`, `stalled`, `rounds`,
- *          `deadline`), and `limits`, every limit that cut a search short on
- *          the way - the rounds' own, the fallback's (`fallbackRebuilds`,
- *          `fallbackTotal`), `guessTries`, `evidencePasses`, and every one a
- *          rebuild names in its report. And `warnings`, each proof a rebuild was handed
- *          and broke - it failed inside a turn the evidence proved, on the
- *          proof's own dice and choices (`brokenProof` in `reconstruct.mjs`) -
- *          as `{ round, turn, expected, actual, pokemon }`: the round that
- *          rebuilt it, or whose fallback did, the line the replay shows and the
- *          one rebuilt, and every Pokemon either names; the inferences run
- *          again under another reading add theirs. The loop goes on as if it
- *          had not been counted. No recording carries either
- *          (`inferenceRecord`).
- * @param parallel threads to spare (`spareThreads` in `speculate.mjs`): the
- *                 starts a search that gives up runs next begin on them at
- *                 once, and are taken in order only if needed - the same
- *                 answer, work and limits as without, sooner
+ * @param deadline a time from Date.now() past which nothing is searched or read
+ *                 further - for a page that waits on it; none by default, so the
+ *                 answer never depends on the machine's speed
+ * @param forced   the switch-ins that were the Illusion user, each other one the Pokemon shown
+ * @param readings read every switch-in that nothing settles both ways (`spareDisguises`)
+ * @param pin      one inferred Pokemon's fixed Stat Points. Its nature is still
+ *                 read from the set or inferred, as without the pin.
+ * @param pinStart what was inferred without the pin, by Pokemon
+ * @param truth    the spreads the battle was really played with, by Pokemon
+ *                 (`p2:0`), where a grader knows them: nothing is decided by
+ *                 them. Each step that removes one is reported (`lost`).
+ * @param hidden   with a closed sheet, what each inferred Pokemon could hold or
+ *                 have in place of an item or ability the log never showed:
+ *                 `{ [id]: { items, abilities } }`, null for one the log showed.
+ *                 Each hit and speed is read under every one of them.
+ * @param finalIfRebuilt read nothing unless the play is the whole replay
+ * @returns the surviving spreads per Pokemon, the events that removed the rest and the play; `work`,
+ *          what it spent with what every other reading of an Illusion spent added in: `rebuilds`, the
+ *          teams the search played, `probes`, the runs of the battle those took, `passes`, every
+ *          evidence pass. With no deadline two runs give the same counts for any number of threads and
+ *          on any machine. `stop`, why it ended (`complete`, `searches`, `trialTeams`, `impossible`),
+ *          and `limits`, every limit that cut a search short on the way.
  */
-async function inferOnce({
-  formatid,
-  sets,
-  known,
-  playerNames,
-  observed,
-  channel = 1,
-  sampleSeed = 1,
-  maxProbes = 4000,
-  maxRounds = 16,
-  deadline = Infinity,
-  eventDeadline = Infinity,
-  // Stop here too, but only without a rebuild: one that reproduces the log is
-  // read in full, however late it came.
-  pauseAt = Infinity,
-  allSpent = false,
-  threads,
-  onProgress = () => {},
-  forced = null,
-  readings = true,
-  // Read the switch-ins exactly as `forced` says, the rest as the Pokemon
-  // shown: the rebuild tries none as the Illusion user on its own. Knowledge
-  // carries from round to round, so a reading the rebuild took up halfway
-  // would mix evidence read under two readings; the readings are inferred
-  // each on its own instead (`spareDisguises`).
-  fixedReadings = true,
-  // Another reading has a complete witness. This one must still contribute
-  // everything its verified prefix permits to the union.
-  alternativeReading = false,
-  readingHint = null,
-  budgetScale = 1,
-  usage = null,
-  start = 'default',
-  wide = false,
-  widest = false,
-  // The alternate spectator search uses the other choice of HP lookahead.
-  readAhead = false,
-  partyLookahead = false,
-  noRestarts = false,
-  // Keep the cross-Pokémon links on the final reading. The search is
-  // unchanged. 'final' and true are the same. `false` leaves a spread a hit
-  // already ruled out beside its partner.
-  joints = 'final',
-  hypotheses = true,
-  playback = null,
-  // One inferred Pokémon's fixed Stat Points. Its nature is still read from
-  // the set or inferred, just as it would be without the pin.
-  pin = null,
-  spend = { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() },
-  parallel = null,
-  // The spreads the battle was really played with, by Pokemon (`p2:0`), where
-  // a grader knows them: nothing is decided by them. Each step that removes
-  // one is reported (`lost`).
-  truth = null,
-  // With a closed sheet, what each inferred Pokemon could hold or have in
-  // place of an item or ability the log never showed: `{ [id]: { items,
-  // abilities } }`, null for one the log showed. The evidence reads each hit
-  // and speed under every one of them (`evidencePass`), in the final reading
-  // only: the rounds search for a rebuild under the sets given, and what they
-  // narrow holds under those sets alone.
-  hidden = null,
-  focusId = null,
-  // List every line that proves something (`events`), not only what the final
-  // reading adds to the rounds: that reading then starts from nothing, as it
-  // does under `hidden`, at the cost of one more pass. The ranges are the same.
-  sources = false,
-  // Read the final reading only if the rounds rebuilt the log: a caller that
-  // keeps nothing but where a rebuild that did not stopped (the closed
-  // climb's guesses) spares the pass.
-  finalIfRebuilt = false,
-  // Skip the final reading altogether (the caller runs it once after pruning
-  // hidden equipment).
-  skipFinal = false,
-  simCache: givenSimCache = null,
-  finalCache: givenFinalCache = null,
-  finalBefore = Infinity,
-}) {
-  if (pin) sets = setsWithPinnedItem(sets, formatid, pin);
-  // Restarts and alternate readings return their evidence to this caller.
-  // Apply the display projection once, after the readings are combined.
-  const options = { ...arguments[0], sets, spend, deferSharedAttacks: true };
-  const overEventCap = () => readingEvents() >= Math.min(eventDeadline, pauseAt);
-  const overBudget = () => Date.now() >= deadline || overEventCap();
+async function readPlay(options) {
+  const { formatid, sets, known, observed, channel = 1, forced = null, readings = true, finalIfRebuilt = false, budgetScale = 1,
+    pin = null, pinStart = null, truth = null, deadline = Infinity, eventDeadline = Infinity, finalBefore = Infinity,
+    // Keep the cross-Pokemon links. `false` leaves a spread a hit already ruled out beside its partner.
+    joints: wantJoints = true, onProgress = () => {}, simCache = new Map() } = options;
+  let { hidden = null } = options;
+  const started = Date.now(), dex = Dex.forFormat(formatid), lines = observed.filter(l => typeof l === 'string');
+  const { work, lost, limits, absorb } = tally(), blank = blankOf(options);
+  const overBudget = () => Date.now() >= deadline || readingEvents() >= eventDeadline;
   const markBudgetLimit = () => { limits.add(Date.now() >= deadline ? 'deadline' : 'eventCap'); };
-  const hiddenFinal = hidden && Object.keys(hidden).length ? hidden : null;
-  hidden = null;
-  // `budgetScale` multiplies every search limit at once - probes, backtracks,
-  // rounds, the fallback's rebuilds, guess tries, evidence passes and the
-  // invisible choices walked - to price what the limits cost
-  // (`npm run score -- --budget <n>`). The nested inferences scale the same.
-  const S = budgetScale;
-  const W = wide ? WIDE : 1;
-  maxProbes *= S;
-  maxRounds *= S;
   // The sides inferred: their spreads in a rebuild are guesses.
   const guessed = [0, 1].filter(s => !known?.[s]).map(s => `p${s + 1}`);
-  // Closed-sheet searches spend a simulator-event allowance on equipment.
-  // Keep their search and event accounting independent of open-sheet probes.
-  const openSheet = !hiddenFinal && sets.every(team => team.every(set => set.nature && !set.boxes));
-  let partyHint = partyLookahead;
-  const searchLimits = { maxVariants: MAX_VARIANTS * S, maxDieBacktracks: DIE_BACKTRACKS * S, fixedReadings, guessed, openSheet };
-  const dex = Dex.forFormat(formatid);
-  // `passes`: every evidence pass, the settles' and the guess picker's - the
-  // work a round spends besides its rebuilds, counted as they are.
-  const work = { rounds: 0, rebuilds: 0, probes: 0, fallback: 0, backtracks: 0, dieBacktracks: 0, passes: 0 };
-  const warnings = [];
-  // Each real spread a step removed (`truth`): the Pokemon, the round and the
-  // start, the step - a pass's evidence, the speed orders, the budget - and
-  // the events or orders that did it. One entry per Pokemon and inference.
-  const lost = [];
-  // Every limit that cut a search short, here or in a rebuild or an inference
-  // this one ran: an answer reached past one is no proof that more would not
-  // have found more.
-  const limits = new Set();
-  // A proof the fallback's check broke is handed to the next round as well,
-  // and breaks there again: each is counted once.
-  const broken = new Set();
-  const counted = (b, byFallback = false, proved = null) => {
-    work.rebuilds++;
-    if (byFallback) work.fallback++;
-    work.probes += b.cost.probes;
-    work.backtracks += b.cost.backtracks;
-    work.dieBacktracks += b.cost.dieBacktracks;
-    for (const l of b.cost.limits) limits.add(l);
-    const at = b.brokenProof;
-    if (at && proved && !broken.has(proved)) {
-      broken.add(proved);
-      warnings.push({ round: rounds, turn: at.turn, expected: at.expected, actual: at.actual, pokemon: namedBy([at.expected, at.actual]) });
-    }
-    return b;
-  };
-  const absorb = (res) => {
-    for (const k of Object.keys(work)) work[k] += res.work[k];
-    warnings.push(...res.warnings);
-    lost.push(...(res.lost || []));
-    for (const l of res.limits) limits.add(l);
-    return res;
-  };
-  const lines = observed.filter(l => typeof l === 'string');
-
-  // Where a side's HP is printed exactly, its max HP is printed too, and that
-  // is the HP stat outright. Only the first guess uses it; the evidence pass
-  // derives it again from the simulator.
-  const exactHp = new Map();
-  for (const line of lines) {
-    const parts = line.split('|');
-    if (!['switch', 'drag', 'replace'].includes(parts[1])) continue;
-    const side = identSide(parts[2]);
-    const m = /^(\d+)\/(\d+)$/.exec(String(parts[4] || '').split(' ')[0]);
-    if (m && Number(m[2]) !== 100 && (channel === -1 || side === `p${channel}`)) {
-      exactHp.set(`${side}:${identName(parts[2])}`, Number(m[2]));
-    }
-  }
-
-  const blank = new Map();
-  const natureOrder = new Map();
   // Packed rebuild teams lose which abilities are assumptions.
-  const disguiseCandidates = new Set();
-  for (const [s, team] of sets.entries()) {
-    for (const [i, set] of team.entries()) {
-      const id = `p${s + 1}:${i}`;
-      if (couldDisguise(dex, set)) disguiseCandidates.add(id);
-      blank.set(id, freshKnowledge(set, known[s], allSpent && pin?.id !== id, dex));
-      if (pin?.id === id) pinKnowledge(blank.get(id), pin.evs);
-      if (!known[s] && !set.nature) natureOrder.set(id, orderedNatures(usage, dex, set));
-    }
-  }
-  if (hypotheses && sets.some((team, s) => !known?.[s] && team.some(set => set?.boxes))) {
-    return inferClosed(options, { absorb, work, warnings, lost, limits, blank });
-  }
+  const disguiseCandidates = new Set(sets.flatMap((team, s) => team.flatMap((set, i) => (couldDisguise(dex, set) ? [`p${s + 1}:${i}`] : []))));
   const evidencePass = options => readEvidence({ ...options, disguiseCandidates });
-  const sameGuess = (a, b) => sameSpread(a, b)
-    && (a.nature ? canonicalNatureName(a.nature) : undefined) === (b.nature ? canonicalNatureName(b.nature) : undefined);
-  // Each unknown set's first guess: the spread people run most with its
-  // species and nature, one its printed max HP allows, or where there is none
-  // - and from the other start (`start: 'plain'`) - bulk and the stat its
-  // nature boosts. Real sets are mostly the common ones, so the first guess is
-  // often right and a round that guesses right is one fewer. A guess is only
-  // where the search begins.
-  const firstGuesses = from => sets.map((team, s) => team.map((set, i) => {
-    if (known[s]) return fullEvs(set.evs);
-    const max = exactHp.get(`p${s + 1}:${set.name || set.species}`);
-    let hp;
-    if (max) {
-      const model = new Battle({ formatid });
-      try { hp = hpGuess(model, set, max); } finally { model.destroy(); }
-    }
-    const usual = from !== 'plain' ? usualSpreads(usage, dex, set).find(u => hp === undefined || u.evs.hp === hp) : null;
-    if (pin?.id === `p${s + 1}:${i}`) {
-      return { ...pin.evs, ...(set.nature ? {} : { nature: canonicalNatureName(usual?.nature) }) };
-    }
-    if (!set.nature) {
-      if (usual) return { ...usual.evs, nature: canonicalNatureName(usual.nature) };
-      return { ...defaultSpread(dex, set, hp), nature: 'Serious' };
-    }
-    return usual ? { ...usual.evs } : defaultSpread(dex, set, hp);
-  }));
-  const prior = openSheet && !pin && !readings && start === 'default' && !wide && !widest ? readingHint : null;
-  let picks = playback?.picks || prior?.picks || firstGuesses(start);
-  // An open-sheet spectator pin can borrow the last successful play.
-  // First reproduce that whole play with its old spreads. The picker can
-  // then solve all the linked hits together under the *new* pin. This
-  // preliminary play is never a witness for an edit.
-  const pinPrior = options.pinStart;
-  let pinVerified = false;
-  let pinScaffold = null;
-  if (pinPrior) {
-    for (const [s, team] of picks.entries()) {
-      if (known[s]) continue;
-      for (const i of team.keys()) {
-        const id = `p${s + 1}:${i}`;
-        if (id !== pin.id || !known.some(Boolean)) team[i] = fullEvs(pinPrior.get(id).used);
-      }
-    }
-  }
-  const ahead = parallel && deadline === Infinity && start === 'default' && !wide && !readAhead && !partyLookahead && !noRestarts
-    ? parallel.ahead(restarts()) : null;
-
-  // Cross-round simulator cache: keyed by full battle-state + move/crit/draws
-  // signature, so dry damage rows never re-run `getDamage` across rounds.
-  const simCache = givenSimCache || new Map();
-
-  // Every speed order a round's own evidence read, by its two Pokemon and
-  // tables: applied in every settle after, the guess picker's too, so a pin
-  // on one Speed moves the other.
-  const orders = new Map();
-  let watched = null;
-  // `who` names the caller for the census: a round's evidence, the guess
-  // picker's key or pick, the final reading.
-  const settle = async (inputLog, knowledge, cache, record = false, learn = false, kept = [], beforeTurn = Infinity, who = 'other', lenient = false, onePass = false) => {
-    const settleFrom = eventsNow();
-    try {
-      const out = await settleOnce(inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass);
-      count(`settle ${who}`);
-      count(`settle ${who} passes`, out.passes || 0);
-      return out;
-    } finally {
-      count(`settle ${who} events`, eventsNow() - settleFrom);
-    }
-  };
-  const settleOnce = async (inputLog, knowledge, cache, record, learn, kept, beforeTurn, who, lenient, onePass) => {
+  const playback = options.playback || await (readings && !forced?.length ? searchReadings(options) : searchReplay(options));
+  const { built, picks } = playback;
+  Object.assign(work, playback.work, { rounds: 1 + (playback.work.rounds || 0) });
+  for (const limit of built.cost.limits) limits.add(limit);
+  const settle = async (inputLog, knowledge, cache, record, beforeTurn) => {
     const counts = () => new Map([...knowledge].map(([id, kn]) => [id, spreadsLeft(kn)]));
     let readJoints = null;
     const natureJoints = wantJoints ? new Map() : null;
@@ -6213,19 +4951,11 @@ async function inferOnce({
     const keepOrders = pass => {
       for (const o of pass.orders || []) passOrdersRead.set(orderKey(o), o);
     };
-    const initial = record ? counts() : null;
     let first = null;
     let afterFirst = null;
     let passes = 0;
-    const keptOrders = beforeTurn < Infinity ? kept.filter(o => !(o.turn >= beforeTurn)) : kept;
-    // The orders the rounds read under the sets given only, none of them in a
-    // reading under every hidden item and ability.
-    const roundOrders = () => (hidden ? [] : [...orders.values()]);
-    // The real spreads still possible, watched in what the rounds keep and in
-    // the final reading: a guess picker's knowledge is pinned to a guess.
-    const watch = truth && (knowledge === watched || record);
     const gone = () => new Set([...knowledge].filter(([id, kn]) => truth[id] && !kn.known && !containsSpread(kn, truth[id])).map(([id]) => id));
-    let was = watch ? gone() : null;
+    let was = truth ? gone() : null;
     const speedOf = (id, table, end) => (truth[id] ? table[fullEvs(truth[id]).spe] : end(...table.filter((_, v) => knowledge.get(id)?.dom.spe[v])));
     const report = async (step, before) => {
       const now = gone();
@@ -6248,40 +4978,34 @@ async function inferOnce({
             by = [{ what: flat.length ? `no event: ${flat.join(', ')} lost the real value` : 'no event: the chained stats lost the real spread' }];
           }
         } else if (step === 'orders') {
-          const named = roundOrders().filter(o => o.fast === id || o.slow === id);
+          const named = [...passOrdersRead.values()].filter(o => o.fast === id || o.slow === id);
           by = named.filter(o => (o.strict
             ? speedOf(o.fast, o.tf, Math.max) <= speedOf(o.slow, o.ts, Math.min)
             : speedOf(o.fast, o.tf, Math.max) < speedOf(o.slow, o.ts, Math.min)));
           if (!by.length) by = named;
           by = by.map(o => ({ turn: o.turn, what: o.what || `${o.fast} before ${o.slow}` }));
         }
-        lost.push({ id, real: fullEvs(truth[id]), step, round: rounds, start: widest ? 'widest' : wide ? 'wide' : start, ...(forced?.length ? { reading: [...forced] } : {}), final: !!record, by: by.slice(0, 6) });
+        lost.push({ id, real: fullEvs(truth[id]), step, ...(forced?.length ? { reading: [...forced] } : {}), by: by.slice(0, 6) });
       }
       was = now;
     };
-    if (!learn && !record) {
-      const allOrders = [...roundOrders(), ...keptOrders];
-      for (let pre = true; pre;) {
-        pre = false;
-        for (const kn of knowledge.values()) if (!kn.known) pre = tighten(kn) || pre;
-        pre = orderSpeeds(knowledge, allOrders) || pre;
-      }
-      if ([...knowledge.values()].some(kn => !kn.known && (!kn.keys.includes(1) || FLAT.some(x => !kn.dom[x].includes(1))))) {
+    if (!record) {
+      for (const kn of knowledge.values()) while (!kn.known && tighten(kn));
+      if ([...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
         return {
-          events: [], orders: [], checks: [], cutoff: null, scaffoldOrders: [], cutoffSpeeds: [],
-          seen: new Set(), lent: new Map(), initial: null, afterFirst: null, passes: 0,
+          events: [], orders: [], checks: [], cutoff: null, seen: new Set(), afterFirst: null, passes: 0,
         };
       }
     }
     const multiIds = [...knowledge].filter(([, kn]) => !kn.known && kn.natures).map(([id]) => id);
     if (!multiIds.length) {
-      while (passes < 8 * S) {
+      while (passes < 8 * budgetScale) {
         if (passes > 0 && overBudget()) { markBudgetLimit(); break; }
         // Only the last pass supplies links. Release the previous pass's
         // tables before running another simulation.
         readJoints = null;
-        const before = watch ? cloneKnowledge(knowledge) : null;
-        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, lenient, fixedParty: lenient && partyHint, joints: wantJoints ? 'deferred' : false, hidden });
+        const before = truth ? cloneKnowledge(knowledge) : null;
+        const pass = await evidencePass({ inputLog, observed: lines, channel, knowledge, cache, simCache, record: record && !first, beforeTurn, joints: wantJoints ? 'deferred' : false, hidden });
         if (pass.readJoints) {
           readJoints = pass.readJoints;
           delete pass.readJoints;
@@ -6291,19 +5015,17 @@ async function inferOnce({
         work.passes++;
         let moved = false;
         for (const r of pass.recs) moved = intersectKnowledge(knowledge.get(r.id), r.keys, r.flat, r.ties) || moved;
-        if (watch) await report('evidence', before);
-        if (learn) for (const o of pass.orders || []) orders.set(speedOrderKey(o), o);
-        moved = orderSpeeds(knowledge, [...roundOrders(), ...(learn ? [] : (pass.orders || [])), ...keptOrders]) || moved;
-        if (watch) await report('orders');
+        if (truth) await report('evidence', before);
+        moved = orderSpeeds(knowledge, pass.orders || []) || moved;
+        if (truth) await report('orders');
         for (const kn of knowledge.values()) moved = tighten(kn) || moved;
-        if (watch) await report('budget');
+        if (truth) await report('budget');
         if (!first) {
           first = pass;
           if (record) afterFirst = counts();
         }
-        if (!moved && passes === 1) count(`settle ${who} that changed nothing`);
-        if (!moved || onePass) break;
-        if (passes === 8 * S) limits.add('evidencePasses');
+        if (!moved) break;
+        if (passes === 8 * budgetScale) limits.add('evidencePasses');
       }
     } else {
       const unionStats = (states) => {
@@ -6324,10 +5046,10 @@ async function inferOnce({
       let prevMovedNatures = new Map();
       let prevMovedIds = new Set();
       let prevOnlyLive = new Map();
-      while (passes < 8 * S) {
+      while (passes < 8 * budgetScale) {
         if (passes > 0 && overBudget()) { markBudgetLimit(); break; }
         readJoints = null;
-        const before = watch ? cloneKnowledge(knowledge) : null;
+        const before = truth ? cloneKnowledge(knowledge) : null;
         const needRecord = record && !first;
         const preBase = needRecord ? cloneKnowledge(knowledge) : null;
         const startStates = needRecord ? new Map(multiIds.map((id) => {
@@ -6340,14 +5062,13 @@ async function inferOnce({
             return [n, { count: sum.spreads, stats: sum.stats }];
           }))];
         })) : null;
-        const moveVetoes = who === 'final' && !first && options.moveVetoes ? new Map() : null;
+        const moveVetoes = !first && options.moveVetoes ? new Map() : null;
         const keepBaseLinks = wantJoints && [...knowledge.values()].filter(jointSlice).length > 1;
         const basePass = await evidencePass({
-          inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn, lenient,
+          inputLog, observed: lines, channel, knowledge, cache, simCache, record: needRecord, beforeTurn,
           joints: keepBaseLinks ? 'deferred' : false, hidden,
-          // Read the union once on the final scaffold. Earlier passes keep
-          // the existing per-nature search and witness selection.
-          natureHits: who === 'final' && !first,
+          // Read the union once.
+          natureHits: !first,
           moveVetoes,
         });
         if (moveVetoes && !basePass.hiddenTaint && !basePass.cutoff) {
@@ -6363,18 +5084,15 @@ async function inferOnce({
         work.passes++;
         let baseMoved = false;
         for (const r of basePass.recs) baseMoved = intersectKnowledge(knowledge.get(r.id), r.keys, r.flat, r.ties) || baseMoved;
-        if (learn) for (const o of basePass.orders || []) orders.set(orderKey(o), o);
-        const passOrders = [...roundOrders(), ...(learn ? [] : (basePass.orders || [])), ...keptOrders];
+        const passOrders = basePass.orders || [];
         baseMoved = orderSpeeds(knowledge, passOrders) || baseMoved;
         for (const kn of knowledge.values()) baseMoved = tighten(kn) || baseMoved;
 
         const seenNow = new Set(basePass.recs.filter(r => r.seen).map(r => r.id));
         const needNatureSet = new Set(basePass.recs.filter(r => r.seen && r.needsNaturePass).map(r => r.id));
         const activeMulti = multiIds.filter(id => seenNow.has(id));
-        const subTargets = (passes > 1 && !baseMoved && !prevSubMoved ? [] : activeMulti.filter(id => needNatureSet.has(id)))
-          .filter(id => !focusId || id === focusId);
+        const subTargets = (passes > 1 && !baseMoved && !prevSubMoved ? [] : activeMulti.filter(id => needNatureSet.has(id)));
         const subEvents = new Map();
-        const extraLent = new Map(basePass.recs.map(r => [r.id, new Set(r.lent || [])]));
         const extraChecks = [...(basePass.checks || [])];
         const checkKeys = new Set(extraChecks.map(c => `${c.turn}|${c.what}|${c.reason}`));
         let anySubMoved = false;
@@ -6453,16 +5171,13 @@ async function inferOnce({
             // assumed is forced. Other pinned natures already meet that test.
             const keepLinks = wantJoints && onlyLiveNature(kn) === sub;
             // Hits on this Pokemon are read across the natures still open for the
-            // others, as the base pass reads them on the final scaffold.
-            const pass = () => evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, lenient, joints: keepLinks ? 'deferred' : false, hidden, natureHits: who === 'final' && !first ? id : false, natureOf: id, focusSet: keepLinks ? null : subFocus });
+            // others, as the base pass reads them.
+            const pass = () => evidencePass({ inputLog, observed: lines, channel, knowledge: passKn, cache, simCache, record: needRecord, beforeTurn, joints: keepLinks ? 'deferred' : false, hidden, natureHits: !first ? id : false, natureOf: id, focusSet: keepLinks ? null : subFocus });
             // The links are this nature's own, so its pass is never shared.
             const { pass: subPass, shared } = keepLinks ? { pass: await pass(), shared: false } : await readNature(n, seedSub, pass);
             if (!shared) work.passes++;
             const r = subPass.recs.find(x => x.id === id);
-            if (r) {
-              for (const l of r.lent || []) extraLent.get(id)?.add(l);
-              if (aliveSub(sub) && intersectKnowledge(sub, r.keys, r.flat, r.ties)) { tighten(sub); subMoved = true; movedSet.add(n); }
-            }
+            if (r && aliveSub(sub) && intersectKnowledge(sub, r.keys, r.flat, r.ties)) { tighten(sub); subMoved = true; movedSet.add(n); }
             for (const j of subPass.readJoints?.() || []) {
               if (j.attacker !== id && j.defender !== id) continue;
               if (jointSlice(passKn.get(j.attacker)) && jointSlice(passKn.get(j.defender))) natureJoints.set(jointKey(j), j);
@@ -6482,20 +5197,20 @@ async function inferOnce({
           if (needRecord) subEvents.set(id, byNat);
         }
 
-        if (watch) await report('evidence', before);
+        if (truth) await report('evidence', before);
         if (anySubMoved) {
           const beforePost = new Map(activeMulti.map(oid => [oid, spreadsLeft(knowledge.get(oid))]));
           anySubMoved = orderSpeeds(knowledge, passOrders) || anySubMoved;
-          if (watch) await report('orders');
+          if (truth) await report('orders');
           for (const kn of knowledge.values()) anySubMoved = tighten(kn) || anySubMoved;
-          if (watch) await report('budget');
+          if (truth) await report('budget');
           for (const oid of activeMulti) {
             if (spreadsLeft(knowledge.get(oid)) < beforePost.get(oid)) {
               nextMovedIds.add(oid);
               nextMovedNatures.delete(oid);
             }
           }
-        } else if (watch) {
+        } else if (truth) {
           await report('orders');
           await report('budget');
         }
@@ -6657,12 +5372,11 @@ async function inferOnce({
             ...basePass,
             events: mergedEvents,
             checks: extraChecks,
-            recs: basePass.recs.map(r => ({ ...r, lent: [...(extraLent.get(r.id) || [])] })),
           };
           if (record) afterFirst = counts();
         }
-        if (!moved || onePass) break;
-        if (passes === 8 * S) limits.add('evidencePasses');
+        if (!moved) break;
+        if (passes === 8 * budgetScale) limits.add('evidencePasses');
       }
     }
     let passJoints = readJoints?.() ?? null;
@@ -6677,2980 +5391,31 @@ async function inferOnce({
       orders: [...passOrdersRead.values()],
       checks: first.checks,
       cutoff: first.cutoff,
-      scaffoldOrders: first.scaffoldOrders || [],
-      cutoffSpeeds: first.cutoffSpeeds || [],
-      noTrace: first.noTrace,
       seen: new Set(first.recs.filter(r => r.seen).map(r => r.id)),
-      lent: new Map(first.recs.map(r => [r.id, r.lent || []])),
       partners: new Map(first.recs.map(r => [r.id, r.partners || []])),
       hitPartners: new Map(first.recs.map(r => [r.id, r.hitPartners || []])),
       coupled: first.coupled ?? Infinity,
-      initial,
       afterFirst,
       passes,
-      reach: first.reach,
-      hpOnly: first.hpOnly || 0,
       joints: passJoints,
     };
   };
 
-  const knowledge = cloneKnowledge(blank);
-  if (pinPrior) for (const [id, p] of pinPrior) {
-    if (id !== pin.id) knowledge.set(id, unpackKnowledge(p.knowledge));
-  }
-  watched = knowledge;
-  let built = playback?.built || null;
-  // Per Pokemon, the others whose Stat Points moved one of its stats, from the
-  // last round's evidence.
-  let lent = new Map();
-  // Set for the final reading, so only that settle records the links.
-  let wantJoints = false;
-  let rounds = 0;
-  // Whether a guess picker settles each key it pins before picking on it. It
-  // does not, until a picker finds no guess without: from then on, in this
-  // inference, it does (`pickGuesses`).
-  let settleKeys = false;
-  let level = 0;
-  // The budget a turn has needed - a round that got further than the last on
-  // a bigger one, or the fallback's word that the guess passes under it: a
-  // new guess starts from it, since the dice a round hands on are addressed
-  // by ordinal and do not survive a guess that draws a different number of
-  // them before that turn.
-  let floor = 0;
-  let reached = null;
-  let exact = null;
-  let pins = pinPrior ? options.pinDice ?? null : prior?.pins ?? null;
-  const started = Date.now();
-  // One seed for every round, so the dice a round hands on land on the same
-  // generator: an ordinal nobody pinned draws the same value every time. When
-  // a resampled search gets further than the one before it, its generator
-  // becomes the rounds' seed so the dice it settled keep landing where they did.
-  let activeSample = sampleSeed;
-  let resamples = 0;
-  let seed = sampler(activeSample ^ 0x5eed).seed();
-  let roundSample = activeSample;
-  let roundSeed = seed;
-
-  // A wrong guess makes a turn that no die can repair, and a full search spends
-  // its whole budget proving that. So a guess is first tried on a small budget,
-  // and a bigger one is only spent on a guess the evidence has no quarrel with.
-  // The last resort samples differently: the search's own uniform choices can
-  // corner it where a different draw of them would not.
-  const playerSheet = openSheet && guessed.length === 1;
-  // Compare just the public switch identity and details. A disguise can
-  // account for a different status as well as a different amount of HP.
-  // This is a search hint only. The log still has to match in full.
-  const switchReading = (diff, witness = built) => {
-    if (!openSheet || !(readings || alternativeReading) || !fixedReadings || wide || widest || start !== 'default'
-      || !diff) return false;
-    if (!/^\|(switch|drag)\|/.test(diff.expected)) {
-      // We already have a complete witness. A different entrant can
-      // change an announcement immediately after the switch, too. On
-      // a repeated stop there keep this reading's verified prefix in
-      // the union, even if a wider dice search might play further.
-      if (!alternativeReading || diff.turn !== prior?.turn) return false;
-      const { action } = locate(splitTurns(lines)[diff.turn] || [], diff);
-      return action.length > 1 && /^\|(switch|drag)\|/.test(action[0]);
-    }
-    const expected = diff.expected.split('|');
-    const actual = String(diff.actual || '').split('|');
-    if (expected.length !== actual.length || !expected.every((v, i) => i === 4 || actual[i] === v)) return false;
-    if (alternativeReading) return true;
-    return disguisableStays(formatid, packOf(picks), channel, observed, guessed)
-      .some(({ at, turn }) => turn === diff.turn && !witness?.forced?.includes(at) && lines[at]?.split('|')[2] === expected[2]);
-  };
-  const preferredChoice = b => {
-    const turn = b?.report.diffs[0]?.turn;
-    const variant = b?.pins.variants[turn];
-    return openSheet && variant && b.report.hidden?.includes(turn) ? { turn, variant } : null;
-  };
-  const lastProbes = openSheet ? Math.min(maxProbes, (playerSheet ? 144 : 96) * S) : maxProbes;
-  const budgets = [
-    { maxProbes: Math.min(maxProbes, (playerSheet ? 10 : openSheet ? 12 : 150) * S), maxBacktracks: 0 },
-    { maxProbes: Math.min(maxProbes, (playerSheet ? 48 : openSheet ? 32 : 600) * S), maxBacktracks: 2 * S },
-    { maxProbes: lastProbes, maxBacktracks: 6 * S },
-    { maxProbes: lastProbes, maxBacktracks: 6 * S, resample: 1 },
-  ];
-  // A turn's hidden choice number must have the same meaning on every
-  // round. Limit how many we walk independently of the decoding radix.
-  const searchAt = (budget) => {
-    if (!openSheet) return searchLimits;
-    if (playerSheet) {
-      if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 12 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
-      if (budget === budgets[1]) return { ...searchLimits, variantBudget: 24 * S, maxDieBacktracks: S, redrawBudget: 20 * S, samplePriorities: true };
-      return { ...searchLimits, variantBudget: 64 * S, redrawBudget: 64 * S };
-    }
-    if (!budget.maxBacktracks) return { ...searchLimits, variantBudget: 8 * S, maxDieBacktracks: 0, directed: true, samplePriorities: true };
-    if (budget === budgets[1]) return { ...searchLimits, variantBudget: 20 * S, maxDieBacktracks: S, redrawBudget: 16 * S, samplePriorities: true };
-    return { ...searchLimits, variantBudget: 48 * S, redrawBudget: 56 * S };
-  };
-
-  // What the fallback found: each line no evidence hook reads, and each stat
-  // coordinate it moved to get past a failing line, kept on that Pokemon's next
-  // guesses while the rest of its spread stays free to move and released once
-  // later evidence overrides it or a downstream stall contradicts it.
-  const gaps = new Map();
-  // A stalled guess can ask the same fallback again on a later round.
-  // Keep the search allowance and its limits identical on a cache hit.
-  // An exact reading has a separate scaffold and is never shared here.
-  const recentFallbacks = new Map();
-  const gap = (mark, entry, found = false, verify = null) => gaps.set(mark, { entry, at: mark.split('|').slice(0, 2).map(Number), found, verify });
-  const searched = new Map();
-  // The fixes the fallback took at each failing line, by how often: one the
-  // search came back to the same line after twice led nowhere, and the next
-  // time the line is searched, another is looked for.
-  const usedFixes = new Map();
-  const failedAtKn = new Map();
-  const abortedBefore = new Map();
-  const failed = new Set();
-  const releasedAt = new Set();
-  const held = new Map();
-  const heldNature = new Map();
-  const emptied = kn => !kn.keys.includes(1) || FLAT.some(x => !kn.dom[x].includes(1));
-  const holdsIn = (kn, coords) => {
-    let at = kn;
-    for (const [stat, { value }] of coords) at = restrictKnowledge(at, stat, value);
-    return !emptied(at);
-  };
-  const heldSpread = (kn, id, base) => {
-    const coords = held.get(id);
-    if (!coords?.size) return null;
-    let at = kn;
-    const aim = { ...base };
-    for (const [stat, { value }] of coords) {
-      const next = restrictKnowledge(at, stat, value);
-      if (!emptied(next)) {
-        at = next;
-        aim[stat] = value;
-      }
-    }
-    return closestSpread(at, aim);
-  };
-  const hasHeldSpe = id => Boolean(held.get(id)?.has('spe'));
-  let evidenceTurn = 0;
-  const setWith = (set, pick) => ({ ...set, ...(set.nature ? {} : { nature: pick?.nature || 'Serious' }), evs: pick });
-  const packOf = chosen => sets.map((team, s) => Teams.pack(team.map((set, i) => startingForme(formatid, setWith(set, chosen[s][i])))));
-  const signature = chosen => JSON.stringify(chosen.map(team => team.map(e => (e.nature ? [...STAT_IDS.map(x => e[x]), e.nature] : STAT_IDS.map(x => e[x])))));
-  const sameTeam = (a, b) => a.every((team, s) => team.every((e, i) => sameGuess(e, b[s][i])));
-  const evOf = (chosen, id) => {
-    const [side, slot] = id.split(':');
-    return chosen[Number(side.slice(1)) - 1]?.[Number(slot)];
-  };
-  const ordersAllow = (chosen, list = orders.values(), maxTurn = Infinity) => {
-    for (const o of list) {
-      if (o.turn >= 0 && o.turn >= maxTurn) continue;
-      const ef = evOf(chosen, o.fast);
-      const ew = evOf(chosen, o.slow);
-      if (!ef || !ew) continue;
-      const tf = (ef.nature && o.tfByNature?.[canonicalNatureName(ef.nature)]) || o.tf;
-      const ts = (ew.nature && o.tsByNature?.[canonicalNatureName(ew.nature)]) || o.ts;
-      if (o.strict ? tf[ef.spe] <= ts[ew.spe] : tf[ef.spe] < ts[ew.spe]) return false;
-    }
-    return true;
-  };
-  const HP_AT = { '-damage': 3, '-heal': 3, '-sethp': 3, switch: 4, drag: 4, replace: 4, detailschange: 4 };
-  const canonicalLine = (line) => {
-    const parts = String(line ?? '').split('|');
-    const at = HP_AT[parts[1]];
-    if (at !== undefined && parts[at]) parts[at] = parts[at].replace(/^\d+\/\d+[a-z]?/, 'hp');
-    return parts.join('|');
-  };
-  const markOf = d => (d ? `${d.turn}|${d.index}|${canonicalLine(d.expected)}` : null);
-  // The replay through the line that opens the turn after `turn`.
-  const cutAt = (turn) => {
-    const at = observed.findIndex(l => typeof l === 'string' && Number(/^\|turn\|(\d+)/.exec(l)?.[1]) === turn + 1);
-    return at < 0 ? observed : observed.slice(0, at + 1);
-  };
-  const hpTokenOf = (line, ch = channel) => {
-    const parts = String(line || '').split('|');
-    const at = { '-damage': 3, '-heal': 3, '-sethp': 3, switch: 4, drag: 4, replace: 4 }[parts[1]];
-    if (at === undefined || !parts[at]) return null;
-    const ident = parts[2] || '';
-    const side = identSide(ident);
-    if (!side) return null;
-    const exactSide = ch === -1 || side === `p${ch}`;
-    const r = hpRank(parts[at].split(' ')[0], exactSide);
-    return r ? { who: `${side}:${identName(ident)}`, kind: parts[1], rank: r.rank } : null;
-  };
-  const scoreSimLines = (simLines, wantTurns, ch = channel) => {
-    if (!simLines) return [-1, -1, 0, -1e9];
-    const gotTurns = splitTurns(simLines);
-    for (let k = 0; k < wantTurns.length; k++) {
-      const soft = (line) => {
-        const tag = String(line).split('|')[1];
-        return k === 0 && SOFT_PRETURN.has(tag);
-      };
-      const a = battleLines(wantTurns[k]).filter(l => !soft(l));
-      const b = battleLines(gotTurns[k] || []).filter(l => !soft(l));
-      for (let i = 0; i < Math.max(a.length, b.length); i++) {
-        if (a[i] === b[i]) continue;
-        const w = hpTokenOf(a[i], ch);
-        const g = hpTokenOf(b[i], ch);
-        const sameHp = !!(w && g && w.who === g.who && w.kind === g.kind);
-        return [k, i, sameHp ? 1 : 0, sameHp ? -Math.abs(g.rank - w.rank) : -1e6];
-      }
-    }
-    return [Infinity, Infinity, 1, 0];
-  };
-  const betterSimScore = (x, y) => {
-    for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return x[k] > y[k] ? -1 : 1;
-    return 0;
-  };
-  const variantsUpTo = (v, maxTurn) => {
-    const arr = [];
-    if (!v || !(maxTurn >= 0)) return arr;
-    for (const [k, val] of Object.entries(v)) {
-      const idx = Number(k);
-      if (idx >= 0 && idx <= maxTurn && val) arr[idx] = val;
-    }
-    return arr;
-  };
-  const prefixPins = (given, upTo, fallbackSeed = roundSeed) => {
-    const out = { subs: {}, turns: {}, variants: variantsUpTo(given?.variants, upTo), seed: given?.seed || fallbackSeed };
-    if (!given || !(upTo >= 0)) return out;
-    for (const [i, v] of Object.entries(given.subs || {})) {
-      if (given.turns?.[i] <= upTo) {
-        out.subs[i] = v;
-        out.turns[i] = given.turns[i];
-      }
-    }
-    return out;
-  };
-  // An alternate reading can start with the spreads and dice of a
-  // complete witness even for a lead that switched straight back out.
-  // With only a partial witness, reuse guesses before a late switch.
-  // Neither knowledge nor proofs transfer. Replay from the beginning.
-  const guessBefore = (turn, result) => {
-    if (!openSheet || pin || !Number.isFinite(turn)) return null;
-    const witness = result?.complete ? result : null;
-    if (!witness && turn < 3) return null;
-    return {
-      turn,
-      picks: (witness?.picks ?? picks).map(team => team.map(p => ({ ...p }))),
-      pins: prefixPins((witness?.built ?? built).pins, witness ? Infinity : turn - 1),
-    };
-  };
-  const scaffoldLimit = (chosen, list, maxTurn = Infinity) => {
-    let limit = maxTurn;
-    for (const o of list) {
-      if (!(o.turn >= 0) || o.turn >= limit) continue;
-      const pf = evOf(chosen, o.fast);
-      const ps = evOf(chosen, o.slow);
-      if (!pf || !ps) continue;
-      const tf = (pf.nature && o.tfByNature?.[canonicalNatureName(pf.nature)]) || o.tf;
-      const ts = (ps.nature && o.tsByNature?.[canonicalNatureName(ps.nature)]) || o.ts;
-      if (o.strict ? tf[pf.spe] <= ts[ps.spe] : tf[pf.spe] < ts[ps.spe]) limit = Math.min(limit, o.turn);
-    }
-    return limit;
-  };
-  const certifyAt = async (fromBuilt, chosen, beforeTurn, sharedCache, witness) => {
-    if (!(beforeTurn >= 1) || !ordersAllow(chosen, [...orders.values()], beforeTurn)) return null;
-    if (witness) {
-      for (const [s, team] of sets.entries()) {
-        if (known[s]) continue;
-        for (const i of team.keys()) {
-          if (chosen[s][i].nature !== witness[s][i].nature && /getNature/.test(String(dex.items.get(sets[s][i].item).onEat || ''))) {
-            return null;
-          }
-        }
-      }
-    }
-    const pinned = cloneKnowledge(blank);
-    for (const [s, team] of sets.entries()) {
-      if (known[s]) continue;
-      for (const i of team.keys()) pinKnowledge(pinned.get(`p${s + 1}:${i}`), chosen[s][i]);
-    }
-    work.passes++;
-    const p = await evidencePass({
-      inputLog: fromBuilt.inputLog, observed: lines, channel,
-      knowledge: pinned, cache: sharedCache, simCache, exact: true, beforeTurn, hidden,
-    });
-    if (!p.exact?.size) return null;
-    for (const r of p.recs) intersectKnowledge(pinned.get(r.id), r.keys, r.flat, r.ties);
-    orderSpeeds(pinned, [...orders.values(), ...(p.orders || [])]);
-    for (const kn of pinned.values()) tighten(kn);
-    if ([...pinned.values()].some(kn => !kn.known && emptied(kn))) return null;
-    const firstUnproved = [...p.exact.entries()].find(([, v]) => v.partial || v.proved !== undefined)?.[0] ?? Infinity;
-    const coupledAt = scaffoldLimit(chosen, p.scaffoldOrders || [], Math.min(beforeTurn, p.coupled ?? Infinity, firstUnproved));
-    const ex = clipExactToScaffold(new Map([...p.exact].filter(([k]) => k < coupledAt)), fromBuilt);
-    if (!ex?.size) return null;
-    return { exact: ex, pins: handOn(fromBuilt, p.rolls, coupledAt), coupledAt };
-  };
-  // What to guess next, read past the lines where the round's rebuild shows
-  // only another HP figure (a lenient settle, `evidencePass`): what is still
-  // possible narrowed further by the hits there, never kept. Null when the
-  // round stopped on anything but an HP figure, or the reading added nothing.
-  // Try reading past HP first for a spectator too. A separate start still
-  // guesses from the verified prefix alone if the lookahead led nowhere.
-  const oneSide = sets.filter((_, s) => !known[s]).length === 1;
-  const readsAhead = oneSide || partyLookahead ||
-    (openSheet && start === 'default' && !wide && !widest ? !readAhead : readAhead);
-  // The rebuild that wrote this recipe already produced its raw lines.
-  // Never reuse them under another recipe, including a different guess.
-  const passCache = b => openSheet && b?.rawLog ? new Map([['scaffold', b]]) : new Map();
-  const lookahead = async (diff, prepared = null) => {
-    const log = built?.ahead?.inputLog || built?.inputLog;
-    if (!readsAhead || !/^\|-(damage|heal|sethp)\|/.test(String(diff?.expected || '')) || !log) return null;
-    const ahead = cloneKnowledge(knowledge);
-    // One pass: the guess it steers is proved on the verified turns anyway.
-    const read = prepared || await settle(log, ahead, passCache(built.ahead || built), false, false, [], Infinity, 'lookahead', true, true);
-    if (prepared) {
-      for (const r of read.recs) intersectKnowledge(ahead.get(r.id), r.keys, r.flat, r.ties);
-      orderSpeeds(ahead, [...orders.values(), ...read.orders]);
-      for (const kn of ahead.values()) tighten(kn);
-    }
-    const unknown = [...ahead].filter(([, kn]) => !kn.known);
-    if (!read.hpOnly) { count('lookaheads that read no further'); return null; }
-    count('lookahead turns read past the stop', (read.reach ?? splitTurns(lines).length) - (diff.turn ?? 0));
-    // A Pokemon the reading left nothing is guessed as if it had not read on:
-    // the HP it stood on went wrong somewhere for it.
-    for (const [id, kn] of unknown) {
-      if (!emptied(kn)) continue;
-      count('lookahead Pokemon left nothing');
-      ahead.set(id, cloneKnowledge(new Map([[id, knowledge.get(id)]])).get(id));
-    }
-    if (!unknown.some(([id]) => spreadsLeft(ahead.get(id)) < spreadsLeft(knowledge.get(id)))) { count('lookaheads that narrowed nothing'); return null; }
-    if (truth && unknown.some(([id]) => truth[id] && !containsSpread(ahead.get(id), truth[id]) && containsSpread(knowledge.get(id), truth[id]))) {
-      count('lookaheads that ruled out a real spread');
-    }
-    return ahead;
-  };
-  // Try to cross several hits in one rebuild. A lookahead can suggest
-  // both a spread and the rolls that went with it. Pin one side at a
-  // time on a private copy, so the second side sees the first side's
-  // damage rows. Never learn an order, a spread or an exact turn here.
-  const followHint = async (read, guideGuess) => {
-    if (!read.hpOnly || !guideGuess) { count('lookaheads without a usable trace'); return null; }
-    const cond = cloneKnowledge(knowledge);
-    const trial = picks.map(team => team.slice());
-    const rules = [...orders.values(), ...read.orders, ...read.scaffoldOrders];
-    const narrow = (cond, recs) => {
-      for (const r of recs) intersectKnowledge(cond.get(r.id), r.keys, r.flat, r.ties);
-      orderSpeeds(cond, rules);
-      for (const kn of cond.values()) {
-        if (kn.known) continue;
-        tighten(kn);
-        if (emptied(kn)) return false;
-      }
-      return true;
-    };
-    if (!narrow(cond, read.recs)) { count('lookaheads empty before choosing a side'); return null; }
-    const choose = (cond, s, { reverse = false, quantile, end } = {}) => {
-      const team = trial[s];
-      const pinned = new Set();
-      for (const i of reverse ? [...team.keys()].reverse() : team.keys()) {
-        const id = `p${s + 1}:${i}`;
-        // A hit on an ally can join two spreads within the side we are
-        // pinning. Condition that ally's guess on the partner already
-        // chosen, just as we do for the other team.
-        if (read.guideGuess && read.recs.find(r => r.id === id)?.partners?.some(p => pinned.has(p))) {
-          const recs = read.guideGuess(cond, false);
-          if (!recs || !narrow(cond, recs)) return false;
-          count('lookahead guesses conditioned on a teammate');
-        }
-        const kn = cond.get(id);
-        const prev = picks[s][i];
-        let chosen = quantile === undefined && containsSpread(kn, prev)
-          ? prev : closestSpread(kn, aimFor(kn, prev, quantile));
-        if (!chosen) return false;
-        if (end) {
-          const [stat, at] = end;
-          const values = aliveOf(kn.dom[stat]);
-          if (values.length < SPAN && values.length && values.at(at) !== chosen[stat]) {
-            chosen = spreadAt(kn, stat, values.at(at), chosen) || chosen;
-          }
-        }
-        team[i] = chosen;
-        pinKnowledge(kn, chosen);
-        pinned.add(id);
-        if (orderSpeeds(cond, rules) && !narrow(cond, [])) return false;
-      }
-      return true;
-    };
-    const trySide = async (work, first, preference) => {
-      if (!choose(work, first, preference)) return null;
-      if (!known[1 - first]) {
-        const recs = await guideGuess(work, false);
-        if (!recs || !narrow(work, recs)) { count('lookaheads empty after choosing a side'); return null; }
-        if (!choose(work, 1 - first, preference)) return null;
-      }
-      if (!ordersAllow(trial, rules)) return null;
-      return guideGuess(work, true);
-    };
-    // Pinning the wrong side first can leave its opponent no common
-    // spread across multiple hits. Reverse the conditioning before
-    // going back to the full guess picker.
-    const ally = oneSide && read.guideGuess && read.recs.some(r =>
-      !cond.get(r.id).known && r.partners?.some(p => p !== r.id && p.startsWith(r.id.slice(0, 3))));
-    const first = known[0] ? 1 : 0;
-    const retry = (side, preference) => trySide(cloneKnowledge(cond), side, preference);
-    let rolls = await retry(first);
-    if (!rolls && ally && !overBudget()) rolls = await retry(first, { reverse: true });
-    if (!rolls && !oneSide && !overBudget()) {
-      rolls = await retry(1);
-      if (rolls) count('lookaheads recovered by choosing the other side first');
-    }
-    // The forward read can leave independently plausible values whose
-    // rolls do not fit one HP history. Walk the recorded rows backwards
-    // before trying other points in the surviving ranges. On a run of
-    // hits the same attack has to fit every roll. Try the ends of its
-    // range while staying close to the original bulk. When guessing
-    // both teams, try the cheaper quantiles first and condition each
-    // side on the other's attack. These are all reads of stored rows.
-    if (!rolls && read.guideGuess && !overBudget()) {
-      const recs = read.guideGuess(cond, false);
-      if (recs && narrow(cond, recs)) {
-        const tryEnds = async () => {
-          for (const end of [['atk', -1], ['spa', -1], ['atk', 0], ['spa', 0]]) {
-            if (rolls || overBudget()) break;
-            if (!oneSide) rolls = await retry(1, { end });
-            if (!rolls && !overBudget()) rolls = await retry(first, { end });
-          }
-        };
-        if (oneSide) await tryEnds();
-        for (const quantile of [0.5, 0.125, 0.875]) {
-          if (rolls || overBudget()) break;
-          rolls = await retry(first, { quantile });
-          if (!rolls && !oneSide && !overBudget()) rolls = await retry(1, { quantile });
-        }
-        if (!oneSide && !rolls) await tryEnds();
-        count(rolls ? 'lookaheads recovered by varying the spread' : 'lookaheads still missing rolls after varying the spread');
-      }
-    }
-    if (!rolls) { count('lookaheads without matching rolls'); return null; }
-    const hints = built.ahead.hints;
-    const given = prefixPins(hints, read.reach ?? Infinity);
-    for (const [i, r] of rolls) {
-      if (hints.turns[i] === undefined) continue;
-      given.subs[i] = r;
-      given.turns[i] = hints.turns[i];
-    }
-    return { trial, given };
-  };
-  const certifyPrefix = async (fromBuilt, chosen, scaffoldList, maxBeforeTurn, sharedCache = new Map(), witness = null) => {
-    if (Date.now() >= deadline) { limits.add('deadline'); return { exact: null, pins: null, coupledAt: 0 }; }
-    const cap = scaffoldLimit(chosen, scaffoldList, maxBeforeTurn);
-    if (!(cap >= 1)) return { exact: null, pins: null, coupledAt: 0 };
-    const full = await certifyAt(fromBuilt, chosen, cap, sharedCache, witness);
-    if (full) return full;
-    let lo = 0;
-    let hi = cap - 1;
-    let best = null;
-    while (lo < hi && Date.now() < deadline) {
-      const mid = (lo + hi + 1) >> 1;
-      const got = await certifyAt(fromBuilt, chosen, mid, sharedCache, witness);
-      if (got) { best = got; lo = mid; }
-      else hi = mid - 1;
-    }
-    if (lo < hi && Date.now() >= deadline) limits.add('deadline');
-    return best || { exact: null, pins: null, coupledAt: 0 };
-  };
-
-  /**
-   * A guess for a line no evidence hook reads. A round that leaves every
-   * guess where it was, on a rebuild that still stops, says the evidence has
-   * nothing against the guess - and when the line it stops on is one no hook
-   * reads, nothing ever will. A round whose evidence removed nothing, and a
-   * line that stops a second rebuild after the guess moved, say the same: the
-   * guess moved for no reason the line gave.
-   *
-   * A turn the guess itself reproduces - with the dice before it handed on,
-   * or under a bigger search - is the dice's to settle: the guess stays, and
-   * the next round searches the way the rebuild that reproduced the turn did.
-   * So is a line the guess gets past once the dice before it are searched
-   * again, which is asked of the guess before any spread found is taken.
-   * Otherwise the failing turn is rebuilt on its own, through its last line,
-   * with one stat of one inferred Pokemon the turn names moved at a time to
-   * values its surviving spreads still allow: each stat's ends, Speed's first
-   * when the line is an order, and halving between them where one end stops
-   * the rebuild before the line and the other leaves it as it was; then every
-   * stat's middle. When none gets past the line, the stats that change what
-   * the turn prints are searched over every surviving value, and then in
-   * pairs. The first spread that gets past the line is the next guess, and
-   * the evidence reads on from there. Every spread is built inside what
-   * survives, with the 66-point budget and the HP, Defence and Special Defence
-   * keys that survive together, and nothing is removed from what survives:
-   * this only picks a witness.
-   *
-   * When no surviving value gets past the line, the values just past each
-   * moved or narrowed range are tried too. One that reproduces every turn the
-   * evidence has read is a spread the evidence removed wrongly, and says so.
-   * A line searched without getting past it is not searched again, nor under
-   * another reading of the same replay; one it got past is searched once more,
-   * should a later guess lose it.
-   *
-   * A line the fallback got past is only one no hook reads when the guess it
-   * moved from cannot get past it either under the full search, nor the guess
-   * the evidence chose along the exact HP path it proved for it: where one
-   * can, a hook read the line, and the fallback only found dice a smaller
-   * search missed.
-   *
-   * @param seen   the Pokemon the evidence has seen
-   * @param start  the guess to move from: the one the scaffold was built with,
-   *               each Pokemon's taken from `next` where it no longer survives
-   * @param proven the guesses the evidence chose, with the exact turns and the
-   *               dice it proved for them, or null
-   * @returns `{ picks, pins, held, level }` - guesses that reproduce the
-   *          failing line (or settle its order for another HP guess),
-   *          the dice that rebuilt it, the spreads of the
-   *          Pokemon whose guess it moved and the dice budget the rebuild
-   *          needed - or null, when the turn is the dice search's or nothing
-   *          gets past the line.
-   */
-  const fallback = async (seen, start0, proven, cutoffSpeeds = []) => {
-    let diff = built.report.diffs[0];
-    const t = diff?.turn;
-    const mark = markOf(diff);
-    const sampleMark = `${roundSample}|${mark}`;
-    let start = start0;
-    if (!diff || !(t >= 0) || !(diff.index >= 0) || (searched.get(sampleMark) || 0) >= 2
-      || spend.fruitless.has(mark) || spend.fruitless.has(sampleMark)) return null;
-    // Where the replay goes on to the next action and the rebuild printed a
-    // line inside the last one - a secondary effect a die could as well have
-    // left out - the rebuild's next action is the line it disagrees with when
-    // that is another Pokemon's: the two dice outcomes got equally far, and
-    // the one the rebuild kept hides an order. So the search reads that order.
-    {
-      const opens = l => ['move', 'cant', 'switch', 'drag'].includes(String(l || '').split('|')[1]);
-      const actor = l => (/^p[1-4][a-d]?: /.test(String(l || '').split('|')[2] || '') ? String(l).split('|')[2] : null);
-      if (opens(diff.expected) && !ACTION_START.has(String(diff.actual || '').split('|')[1]) && built.inputLog) {
-        const replayed = await replayWith(built.inputLog, packOf(start0), t, channel);
-        const from = (replayed || []).indexOf(`|turn|${t}`);
-        const turnLines = from < 0 ? [] : replayed.slice(from + 1);
-        const at = turnLines.indexOf(diff.actual);
-        const next = at < 0 ? null : turnLines.slice(at + 1).find(l => ACTION_START.has(String(l).split('|')[1]));
-        if (next && opens(next) && actor(next) && actor(next) !== actor(diff.expected)) {
-          count('fallbacks reading the next action past an extra effect line');
-          diff = { ...diff, actual: next };
-        }
-      }
-    }
-    if (abortedBefore.get(mark) === `${signature(start)}|${roundSample}|${Math.max(1, level)}`) return null;
-    const budgetCut = (...runs) => runs.some(b => b && (b.report.hidden || []).includes(t)
-      && b.report.limits.some(l => l === 'probes' || l === 'variants'));
-    const permanentNone = () => { searched.set(sampleMark, 2); spend.fruitless.add(mark); return null; };
-    const earlyAbort = () => { abortedBefore.set(mark, `${signature(start)}|${roundSample}|${Math.max(1, level)}`); return null; };
-    if (spend.rebuilds <= 0) { limits.add('fallbackTotal'); return null; }
-    // A line before the first turn - the order the leads' abilities came in -
-    // is rebuilt through turn 1: a rebuild needs a whole turn.
-    const throughTurn = Math.max(t, 1);
-    const through = cutAt(throughTurn);
-    const exactBefore = (chosen) => {
-      if (!proven?.exact || !sameTeam(chosen, proven.picks)) return null;
-      const m = new Map([...proven.exact].filter(([k, v]) => k < t && !v.partial && v.proved === undefined));
-      return m.size ? m : null;
-    };
-    let handed = prefixPins(proven && sameTeam(start, proven.picks) ? proven.pins : handOn(built, null), t - 1);
-    const began = Date.now();
-    let spent = 0;
-    const rebuild = async (chosen, budget, { upToTurn = throughTurn, given = handed, exact: ex = null, resample: rs = 0 } = {}) => {
-      spent++;
-      spend.rebuilds--;
-      const request = {
-        packedTeams: packOf(chosen), throughTurn: upToTurn, forced: built.forced,
-        preferredChoice: preferredChoice(built),
-        seed: roundSeed, pins: given, sampleSeed: roundSample + rs,
-        maxProbes: budget.maxProbes, maxBacktracks: budget.maxBacktracks, ...searchAt(budget),
-      };
-      const key = openSheet && !ex && !given?.proof && !overBudget() ? JSON.stringify(request) : null;
-      let out = key && recentFallbacks.get(key);
-      if (out) count('duplicate fallback rebuilds reused');
-      else {
-        out = await reconstruct({ formatid, playerNames, observed, channel, exact: ex, threads, deadline, ...request });
-        if (key && !out.cost.limits.includes('deadline')) {
-          if (recentFallbacks.size >= 48) recentFallbacks.delete(recentFallbacks.keys().next().value);
-          recentFallbacks.set(key, out);
-        }
-      }
-      return counted(out, true, ex);
-    };
-    const maxNonResample = budgets.findLastIndex(b => !b.resample);
-    const levelOf = bgt => (bgt === budgets[0] ? 0 : bgt.maxBacktracks <= budgets[1].maxBacktracks ? 1 : maxNonResample);
-    // Asked only where there is more to try, so a no names the limit that
-    // stopped the search.
-    const affordable = () => {
-      const out = spent >= FALLBACK_REBUILDS * S * W ? 'fallbackRebuilds' : spend.rebuilds <= 0 ? 'fallbackTotal'
-        : Date.now() >= deadline ? 'deadline' : null;
-      if (out) limits.add(out);
-      return !out;
-    };
-    const reach = b => (b.report.complete ? [Infinity, Infinity] : [b.report.diffs[0]?.turn ?? -1, b.report.diffs[0]?.index ?? -1]);
-    const further = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1]);
-    const outcome = b => JSON.stringify([...reach(b), b.report.diffs[0]?.actual ?? null]);
-    const clock = () => `${((Date.now() - began) / 1000).toFixed(1)}s`;
-    // A guess the next round keeps, with the dice and the budget of the
-    // rebuild that reproduced the turn: the search is the same, so it reaches
-    // the same dice - and the same choices a replay leaves invisible, which
-    // no die records.
-    const stays = (given, lvl, b = null) => ({ picks: start, pins: given, held: new Map(), level: lvl, built: b });
-
-    // The inferred Pokemon the turn names: in the line itself, then in the
-    // action the line belongs to, then anywhere in the turn.
-    const unknown = [];
-    for (const [s, team] of sets.entries()) {
-      if (known[s]) continue;
-      for (const [i, set] of team.entries()) unknown.push({ s, i, id: `p${s + 1}:${i}`, name: set.name || set.species });
-    }
-    const namedIn = (text) => {
-      const out = new Set();
-      for (const part of String(text || '').split('|')) {
-        const m = /^(?:\[\w+\]\s*)?(p[1-4])[a-d]?: (.+)$/.exec(part.trim());
-        if (!m) continue;
-        for (const u of unknown) if (`p${u.s + 1}` === m[1] && u.name === m[2]) out.add(u.id);
-      }
-      return out;
-    };
-    const turns = splitTurns(lines);
-    const segment = turns[t] || [];
-    const place = locate(segment, diff);
-    const names = list => new Set(list.flatMap(l => [...namedIn(l)]));
-    // A switch is the action of the Pokemon it takes out. Follow swaps
-    // and earlier replacements up to this sequence of switches so the
-    // fallback tries the two participants in the simulator's sort.
-    const cut = place.at >= 0 ? place.at : Math.max(0, segment.indexOf(place.action?.[0]));
-    const switchOrder = openSheet && [diff.expected, diff.actual].every(l => l?.startsWith('|switch|'));
-    const stood = new Map();
-    const beforeSwitch = turns.slice(0, t).flat();
-    if (switchOrder) beforeSwitch.push(...segment.slice(0, cut));
-    for (const l of beforeSwitch) {
-      const [, kind, ident, to] = String(l).split('|');
-      if (['switch', 'drag', 'replace'].includes(kind) && /^p[1-4][a-d]: /.test(ident || '')) stood.set(ident.slice(0, 3), `|switch|${ident}`);
-      if (switchOrder && kind === 'swap' && /^p[1-4][a-d]: /.test(ident) && /^[0-3]$/.test(to)) {
-        const from = ident.slice(0, 3);
-        const other = ident.slice(0, 2) + 'abcd'[to];
-        const a = stood.get(from);
-        stood.set(from, stood.get(other));
-        stood.set(other, a);
-      }
-    }
-    const outgoing = line => stood.get(String(line || '').split('|')[2]?.slice(0, 3));
-    const leaving = [diff.expected, diff.actual].filter(l => ['switch', 'drag'].includes(String(l || '').split('|')[1]))
-      .map(outgoing);
-    // A `|cant|` line (a flinch, a status) can owe both its condition and the
-    // bracket its unseen move ran in to an earlier move of the turn, which the
-    // line itself does not name: a Fake Out before `|cant|...|flinch`.
-    const inflicted = [];
-    const earlier = [];
-    {
-      const m = /^\|cant\|(p[1-4])[a-d]?: ([^|]+)\|/.exec(String(diff.expected || ''));
-      if (m) {
-        const [, vSide, vName] = m;
-        const prior = segment.slice(0, cut);
-        const hitsVictim = (line, skipActor) => String(line || '').split('|').slice(skipActor ? 3 : 2).some((part) => {
-          const hit = /^(?:\[\w+\]\s*)?(p[1-4])[a-d]?: (.+)$/.exec(part.trim());
-          return hit && hit[1] === vSide && hit[2] === vName;
-        });
-        for (let i = 0; i < prior.length; i++) {
-          const parts = String(prior[i]).split('|');
-          if (parts[1] !== 'move' || !/^p[1-4][a-d]?: /.test(parts[2] || '')) continue;
-          let j = i + 1;
-          while (j < prior.length && !ACTION_START.has(String(prior[j]).split('|')[1])) j++;
-          const touched = hitsVictim(prior[i], true) || prior.slice(i + 1, j).some(l => hitsVictim(l, false));
-          (touched ? inflicted : earlier).push(`|move|${parts[2]}`);
-        }
-      }
-    }
-    // A condition the action ends was started by someone the turn need not
-    // name: the Substitute a Giga Drain breaks is a quarter of the HP of the
-    // Orthworm whose Shed Tail made it a turn before. So the Pokemon named where
-    // it started, and the one whose move started it, come next.
-    const started = [];
-    {
-      const before = [...turns.slice(0, t).flat(), ...segment.slice(0, cut)];
-      const effect = x => String(x || '').replace(/^move: /, '');
-      const pair = { '-end': '-start', '-sideend': '-sidestart', '-fieldend': '-fieldstart' };
-      for (const l of place.action || []) {
-        const [, k, where, what] = String(l).split('|');
-        if (!pair[k]) continue;
-        const field = k === '-fieldend';
-        for (let i = before.length - 1; i >= 0; i--) {
-          const [, k2, where2, what2] = String(before[i]).split('|');
-          if (k2 !== pair[k]) continue;
-          if (field ? effect(where2) !== effect(where) : (String(where2).slice(0, 3) !== String(where).slice(0, 3) || effect(what2) !== effect(what))) continue;
-          started.push(before[i]);
-          for (let j = i - 1; j >= 0; j--) if (String(before[j]).startsWith('|move|')) { started.push(before[j]); break; }
-          break;
-        }
-      }
-    }
-    // Then the Pokemon whose Stat Points moved a stat or HP of one of those -
-    // a Guard Split's partner, the one a Transform copied, the target a recoil
-    // or drain came off - which the turn need not name: it can have fainted.
-    // And any earlier attacker whose damage set the HP a lethal recoil or pinch
-    // threshold on the failing action reads.
-    const near = [names([diff.expected, diff.actual, ...leaving]), names([...place.action, ...inflicted])];
-    const lender = new Set([...near[0], ...near[1]].flatMap(id => lent.get(id) || []));
-    const hurtTargets = new Set([...near[0], ...near[1]]);
-    const priorAttackers = new Set();
-    if (hurtTargets.size) {
-      let mover = null;
-      const actionEnd = place.action?.length ? Math.max(0, cut) + place.action.length : segment.length;
-      for (const l of [...turns.slice(0, t).flat(), ...segment.slice(0, Math.max(0, actionEnd))]) {
-        const tag = String(l).split('|')[1];
-        if (tag === 'move') mover = namedIn(String(l).split('|').slice(0, 3).join('|'));
-        else if (ACTION_START.has(tag)) mover = null;
-        else if (tag === '-damage' && mover) {
-          const hit = namedIn(String(l).split('|').slice(0, 3).join('|'));
-          if ([...hit].some(id => hurtTargets.has(id))) for (const id of mover) priorAttackers.add(id);
-        }
-      }
-    }
-    const tiers = [...near, lender, names(earlier), names(started), priorAttackers, names([...segment, ...stood.values()])];
-    const rank = u => tiers.findIndex(tier => tier.has(u.id));
-    const cast = unknown.filter(u => rank(u) >= 0 && (seen.has(u.id) || rank(u) === 0)).sort((a, b) => rank(a) - rank(b));
-    const castKnSig = cast.filter(u => rank(u) <= 5).map((u) => {
-      const kn = knowledge.get(u.id);
-      return `${u.id}:${maskKeys(kn.keys).length}.${FLAT.map(s => aliveOf(kn.dom[s]).length).join('.')}`;
-    }).join(',');
-    if (failedAtKn.get(sampleMark) === castKnSig) return null;
-
-    const what = place.what;
-    const named = list => [...new Set(list.map(d => d.name))].map(n => `${n}'s ${[...new Set(list.filter(d => d.name === n).map(d => d.stat))].join(' and ')}`).join(', ');
-    const whoIn = (text, list) => [...new Map(list.map(d => [d.id, d])).values()]
-      .map(d => ({ id: d.id, at: text.lastIndexOf(d.name) })).filter(w => w.at >= 0);
-    if (!cast.length) {
-      gap(mark, { turn: t, what, reason: 'no evidence hook reads this line, and no inferred Pokemon the turn names could move it' });
-      onProgress(`  fallback on turn ${t}: ${diff.expected} - no inferred Pokemon the turn names`);
-      return permanentNone();
-    }
-    // A battle the replay ends before anything happens in the turn ended
-    // outside it - a forfeit, the timer - which no Stat Point decides.
-    if (diff.index === 0 && ['win', 'tie'].includes(String(diff.expected).split('|')[1])) {
-      gap(mark, { turn: t, what, reason: 'the replay ends the battle before anything happens in the turn, which no Stat Point decides' });
-      onProgress(`  fallback on turn ${t}: ${diff.expected} - the battle ended outside the turn`);
-      return permanentNone();
-    }
-
-    // Each rebuild gets the smallest budget that brings the guess itself to
-    // the failing line, without backtracking unless nothing smaller reaches it:
-    // the dice of the turns before are handed on, and only the choices a replay
-    // leaves invisible are searched there again.
-    const target = [t, diff.index];
-    let budget = budgets[0];
-    let base = await rebuild(start, budget);
-    if (!base.report.complete && further(target, reach(base))) {
-      budget = { maxProbes: budgets[1].maxProbes, maxBacktracks: 0 };
-      const retried = await rebuild(start, budget, { exact: reach(base)[0] < t ? exactBefore(start) : null });
-      if (retried.report.complete || further(reach(retried), reach(base))) {
-        base = retried;
-        if (reach(base)[0] >= t) handed = prefixPins(base.pins, t - 1);
-      }
-    }
-    if (base.report.complete || further(reach(base), target)) {
-      const upTo = base.report.complete ? Math.max(t, 1) : t - 1;
-      return stays(prefixPins(base.pins, upTo), levelOf(budget), base);
-    }
-    let activeDiceBudget = reach(base)[0] < t ? budgets[Math.max(1, level)] : budgets[1];
-    let dice = await rebuild(start, activeDiceBudget, { exact: reach(base)[0] < t ? exactBefore(start) : null });
-    if (!dice.report.complete && reach(base)[0] < t && reach(dice)[0] < t && proven && !sameTeam(start, proven.picks) && affordable()) {
-      start = proven.picks;
-      handed = prefixPins(proven.pins, t - 1);
-      budget = budgets[0];
-      base = await rebuild(start, budget, { exact: exactBefore(start) });
-      if (reach(base)[0] >= t) handed = prefixPins(base.pins, t - 1);
-      if (base.report.complete || further(reach(base), target)) {
-        const upTo = base.report.complete ? Math.max(t, 1) : t - 1;
-        return stays(prefixPins(base.pins, upTo), 0, base);
-      }
-      activeDiceBudget = reach(base)[0] < t ? budgets[Math.max(1, level)] : budgets[1];
-      dice = await rebuild(start, activeDiceBudget, { exact: reach(base)[0] < t ? exactBefore(start) : null });
-    }
-    const dicePast = dice.report.complete || (further(reach(dice), reach(base)) && further(reach(dice), target));
-    const guessed = cast.map(u => `${u.name} ${STAT_IDS.map(x => start[u.s][u.i][x]).join('/')}`).join(', ');
-    onProgress(`  fallback on turn ${t}: ${diff.expected} - the guess alone (${guessed}) ${dice.report.complete ? 'reproduces it under a bigger search'
-      : dicePast ? `gets past the line, stopping at ${reach(dice).join('.')}, under a bigger search` : 'does not'}, ${clock()}`);
-    if (dicePast) {
-      const upTo = dice.report.complete ? Math.max(t, 1) : t - 1;
-      return stays(prefixPins(dice.pins, upTo), levelOf(activeDiceBudget), dice);
-    }
-    // The round's new guess, where its own proof plays this turn as the replay
-    // has it and the old guess stops on it: one rebuild of it, with the dice
-    // the proof hands on through the turn, before a stat is moved.
-    if (reach(base)[0] >= t && proven?.exact?.has(t) && !sameTeam(start, proven.picks) && affordable()) {
-      const tried = await rebuild(proven.picks, budgets[0], { given: prefixPins(proven.pins, t), exact: exactBefore(proven.picks) });
-      const past = tried.report.complete || further(reach(tried), target);
-      count(past ? 'fallbacks a proved new guess got past' : 'fallbacks a proved new guess did not get past');
-      onProgress(`  fallback on turn ${t}: the new guess its proof plays through the turn ${past ? 'gets past the line' : `stops at ${reach(tried).join('.')}`}, ${clock()}`);
-      if (past) {
-        start = proven.picks;
-        const upTo = tried.report.complete ? Math.max(t, 1) : t - 1;
-        return stays(prefixPins(tried.pins, upTo), 0, tried);
-      }
-    }
-    if (further(target, reach(base)) && !further(target, reach(dice))) {
-      base = dice;
-      budget = dice.report.backtracks > budgets[1].maxBacktracks ? activeDiceBudget : budgets[1];
-      handed = prefixPins(dice.pins, t - 1);
-    }
-    if (reach(base)[0] < t) {
-      const bestPre = further(reach(dice), reach(base)) ? dice : base;
-      const at = bestPre.report.diffs[0];
-      onProgress(`  fallback on turn ${t}: the guess stops before the turn, at ${reach(bestPre).join('.')}: wanted ${at?.expected}, got ${at?.actual}, ${clock()}`);
-      return earlyAbort();
-    }
-
-    // A choosable single-target move that already ran from the right Pokemon,
-    // naming another active slot with no competing redirection to sort by
-    // Speed, is a choice of target and not a Stat Point.
-    {
-      const exp = String(diff.expected || '').split('|');
-      const act = String(diff.actual || '').split('|');
-      const move = exp[1] === 'move' && act[1] === 'move' && exp[2] === act[2] && exp[3] && exp[3] === act[3]
-        && /^p[1-4][a-d]: /.test(exp[2] || '') && /^p[1-4][a-d]: /.test(exp[4] || '') && /^p[1-4][a-d]: /.test(act[4] || '')
-        && exp[4] !== act[4] && exp.slice(5).join('|') === act.slice(5).join('|') ? dex.moves.get(exp[3]) : null;
-      const sameStop = b => reach(b)[0] === t && reach(b)[1] === diff.index && b.report.diffs[0]?.actual === diff.actual;
-      const redirectAbility = ability => {
-        const a = dex.abilities.get(ability);
-        return !!(a.onAnyRedirectTarget || a.onFoeRedirectTarget || a.onRedirectTarget);
-      };
-      const redirectors = () => {
-        let abilityCount = 0;
-        for (const team of sets) {
-          for (const set of team) {
-            const mega = Object.values(dex.items.get(set.item).megaStone || {})[0];
-            const has = redirectAbility(set.ability) || (mega && Object.values(dex.species.get(mega).abilities).some(redirectAbility));
-            if (has) abilityCount++;
-          }
-        }
-        const upto = place.at >= 0 ? place.at : (place.action?.[0] ? segment.indexOf(place.action[0]) : segment.length);
-        const prior = [...turns.slice(0, t).flat(), ...segment.slice(0, Math.max(0, upto))];
-        let count = abilityCount;
-        if (abilityCount >= 1 && prior.some(l => /^\|-(transform|ability)\|/.test(String(l)))) count++;
-        for (const l of segment.slice(0, Math.max(0, upto))) {
-          const [, k, , eff] = String(l).split('|');
-          if (k === '-singleturn' && /^move: /.test(eff || '')) {
-            const c = dex.moves.get(eff.slice(6)).condition;
-            if (c?.onFoeRedirectTarget || c?.onRedirectTarget || c?.onAnyRedirectTarget) count++;
-          }
-        }
-        return count;
-      };
-      if (move && CHOOSABLE_TARGETS.has(move.target) && !move.smartTarget
-        && sameStop(base) && sameStop(dice) && redirectors() < 2) {
-        gap(mark, { turn: t, what, reason: 'a single-target move aimed at another slot, which no Stat Point decides' });
-        onProgress(`  fallback on turn ${t}: ${diff.expected} - a single-target move aimed at another slot, ${clock()}`);
-        return permanentNone();
-      }
-    }
-    const prevSearches = searched.get(sampleMark) || 0;
-    searched.set(sampleMark, prevSearches + 1);
-
-    // A line the rebuild printed for another Pokemon at the same step - another
-    // action at an action start, or another Pokemon's simultaneous effect
-    // between them - is an order, and an order is Speed's first, unless an
-    // unseen choice put two moves of different priority brackets against each
-    // other. A secondary or sub-event on a target before the next action, or a
-    // flinch or paralysis on the same Pokemon's own turn to move, is not.
-    const kind = l => String(l || '').split('|')[1];
-    const who = l => (/^p[1-4][a-d]?: /.test(String(l || '').split('|')[2] || '') ? String(l || '').split('|')[2] : null);
-    const opensAction = l => ACTION_START.has(kind(l))
-      || /^\|-activate\|[^|]+\|confusion$|^\|-curestatus\|[^|]+\|(slp|frz)\|\[msg\]$|^\|detailschange\|/.test(String(l || ''));
-    const isOrder = (a, b) => Boolean(who(a) && who(b) && who(a) !== who(b) && opensAction(a) === opensAction(b));
-    const priorityShifter = sets.some(team => team.some((set) => {
-      if (dex.abilities.get(set.ability).onModifyPriority) return true;
-      const megaStone = dex.items.get(set.item).megaStone;
-      const megaSpecies = megaStone && Object.values(megaStone)[0];
-      return !!(megaSpecies && Object.values(dex.species.get(megaSpecies).abilities || {}).some(a => dex.abilities.get(a).onModifyPriority));
-    }));
-    const crossPriority = (() => {
-      if (!((built.report.hidden || []).includes(t) || (base.report.hidden || []).includes(t))
-        || kind(diff.actual) !== 'move' || kind(diff.expected) !== 'move') return false;
-      const ma = dex.moves.get(String(diff.actual).split('|')[3]);
-      const me = dex.moves.get(String(diff.expected).split('|')[3]);
-      return ma.exists && me.exists && ma.priority !== me.priority && !ma.onModifyPriority && !me.onModifyPriority && !priorityShifter;
-    })();
-    // The simulator can announce a move before it prints the move line.
-    // Such an announcement against another actor's move is worth trying
-    // as an order discrepancy too. This only ranks guesses in the fallback.
-    const following = openSheet && !opensAction(diff.expected) && opensAction(diff.actual)
-      ? battleLines(segment)[diff.index + 1] : null;
-    const announcesAction = !!following && kind(following) === 'move' && who(following) === who(diff.expected)
-      && isOrder(diff.actual, following);
-    const order = !crossPriority && (isOrder(diff.actual, diff.expected) || announcesAction);
-    const hpDiff = ['-damage', '-heal', '-sethp'].includes(kind(diff.expected));
-    const statOrder = !order && !hpDiff ? ['spe', 'hp', 'def', 'spd', 'atk', 'spa'] : STAT_IDS;
-    const hasCategory = (u, cat) => (sets[u.s][u.i].moves || []).some(m => dex.moves.get(m).category === cat);
-    const deadOff = d => d.alive?.length === SPAN && (
-      (d.stat === 'atk' && !hasCategory(d, 'Physical'))
-      || (d.stat === 'spa' && !hasCategory(d, 'Special'))
-    );
-    const dims = [];
-    for (const u of cast) {
-      const kn = knowledge.get(u.id);
-      const values = valuesOfKnowledge(kn).values;
-      for (const stat of statOrder) {
-        dims.push({
-          ...u, stat, alive: aliveOf(values[stat]), now: start[u.s][u.i][stat],
-          sides: new Map(), gaps: new Map(), best: null, moved: false, passed: false,
-        });
-      }
-    }
-    dims.sort((a, b) => (order ? (a.stat !== 'spe') - (b.stat !== 'spe') : 0) || deadOff(a) - deadOff(b));
-    const spots = (d) => {
-      const n = d.alive.length;
-      return n ? [...new Set([d.alive[0], d.alive[n - 1], d.alive[(n - 1) >> 1], d.alive[n >> 2], d.alive[(3 * n) >> 2]])] : [];
-    };
-
-    // Each Pokemon's changes made inside what `from` leaves it, the rest of its
-    // spread as near its guess as that allows.
-    const build = (changes, from) => {
-      const out = start.map(team => team.map(e => ({ ...e })));
-      const by = new Map();
-      for (const c of changes) by.set(c.id, [...(by.get(c.id) || []), c]);
-      for (const [id, list] of by) {
-        const { s, i } = list[0];
-        let kn = from.get(id);
-        const wantNat = list.find(c => c.nature)?.nature;
-        if (wantNat && kn.natures) {
-          const sub = kn.natures.get(canonicalNatureName(wantNat));
-          if (!sub) return null;
-          kn = sub;
-        }
-        const aim = { ...start[s][i], ...(wantNat ? { nature: wantNat } : {}) };
-        for (const c of list) {
-          kn = restrictKnowledge(kn, c.stat, c.value);
-          aim[c.stat] = c.value;
-        }
-        if (from === knowledge && held.get(id)?.size) {
-          for (const [stat, { value }] of held.get(id)) {
-            if (list.some(c => c.stat === stat)) continue;
-            const kept = restrictKnowledge(kn, stat, value);
-            if (!emptied(kept)) {
-              kn = kept;
-              aim[stat] = value;
-            }
-          }
-        }
-        const ok = sp => sp && list.every(c => sp[c.stat] === c.value);
-        const keepStats = (baseKn, stats) => stats.reduce((cur, st) => restrictKnowledge(cur, st, start[s][i][st]), baseKn);
-        let spread = null;
-        if (!list.some(c => c.stat === 'spe')) {
-          const withSpe = restrictKnowledge(kn, 'spe', start[s][i].spe);
-          if (list.every(c => FLAT.includes(c.stat))) {
-            spread = closestSpread(keepStats(withSpe, ['hp', 'def', 'spd']), aim);
-            if (!ok(spread)) spread = closestSpread(restrictKnowledge(withSpe, 'hp', start[s][i].hp), aim);
-          }
-          if (!ok(spread)) spread = closestSpread(withSpe, aim);
-        } else if (order && list.every(c => c.stat === 'spe')) {
-          spread = closestSpread(keepStats(kn, ['hp', 'def', 'spd']), aim);
-          if (!ok(spread)) spread = closestSpread(restrictKnowledge(kn, 'hp', start[s][i].hp), aim);
-        } else if (list.every(c => FLAT.includes(c.stat))) {
-          spread = closestSpread(keepStats(kn, ['hp', 'def', 'spd']), aim);
-          if (!ok(spread)) spread = closestSpread(restrictKnowledge(kn, 'hp', start[s][i].hp), aim);
-        }
-        if (!ok(spread)) spread = closestSpread(kn, aim);
-        if (!ok(spread)) return null;
-        out[s][i] = wantNat && !spread.nature ? { ...spread, nature: canonicalNatureName(wantNat) } : spread;
-      }
-      return out;
-    };
-    const nearNames = new Set([...near[0], ...near[1]].map((id) => {
-      const u = unknown.find(x => x.id === id);
-      return u ? `p${u.s + 1}:${u.name}` : null;
-    }).filter(Boolean));
-    const sameHanded = sameTeam(start, picks) && budget === budgets[0]
-      && Object.entries(handed.subs).every(([k, v]) => built.pins.subs[k] === v)
-      && Object.keys(built.pins.subs).every(k => !(built.pins.turns[k] < t) || handed.subs[k] === built.pins.subs[k]);
-    const scaffoldLog = (sameHanded ? built.inputLog : base.inputLog) || built.inputLog;
-    const plain = await replayWith(scaffoldLog, packOf(start), t, channel, nearNames);
-    const plainJson = plain ? JSON.stringify(plain) : null;
-    const actorOf = l => [...namedIn(`|x|${(/^p[1-4][a-d]?: /.test(String(l || '').split('|')[2] || '') ? String(l).split('|')[2] : '')}`)][0];
-    const hiddenOnTurn = (built.report.hidden || []).includes(t) || (base.report.hidden || []).includes(t);
-    const disputed = hiddenOnTurn ? new Set([actorOf(diff.expected), actorOf(diff.actual)].filter(Boolean)) : new Set();
-    const survival = SURVIVAL.test(diff.actual) || SURVIVAL.test(diff.expected);
-    const clamped = survival || [diff.expected, diff.actual].some(l => /^\|(-enditem|-ability|-activate)\|/.test(String(l || '')) || /\b0 fnt\b/.test(String(l || '')));
-    const needsRebuild = (changes, chosen) => {
-      const speMoved = chosen.some((team, s) => team.some((e, i) => e.spe !== start[s][i].spe || e.nature !== start[s][i].nature));
-      return (hiddenOnTurn && speMoved)
-        || changes.some(c => disputed.has(c.id) || (survival && rank(c) <= 2))
-        || (clamped && changes.some(c => rank(c) >= 0 && rank(c) <= 1 && c.stat !== 'spe' && !deadOff(c)));
-    };
-    const hasHanded = () => Object.keys(handed.subs).length > 0 || handed.variants.some(Boolean);
-    const retryBudget = () => (budget.maxBacktracks > budgets[1].maxBacktracks ? budget : budgets[1]);
-    const done = new Map([[signature(start), null]]);
-    const probe = async (changes, from = knowledge, { reuse = false, tie = false } = {}) => {
-      const chosen = build(changes, from);
-      const sig = chosen && signature(chosen);
-      if (!chosen) return null;
-      if (done.has(sig)) {
-        const cached = done.get(sig);
-        if (!tie || (cached && cached.level >= 1)) {
-          return (reuse || tie) ? (cached ? { ...cached, cached: true } : null) : null;
-        }
-      }
-      done.set(sig, null);
-      const useBudget = tie ? retryBudget() : budget;
-      const mustRebuild = tie || needsRebuild(changes, chosen);
-      let same = false;
-      if (plain && !mustRebuild) {
-        const cur = JSON.stringify(await replayWith(scaffoldLog, packOf(chosen), t, channel, nearNames));
-        if (cur === plainJson) {
-          same = true;
-        } else if (from === knowledge && changes.length === 1) {
-          const [c] = changes;
-          const speMoved = chosen.some((team, s) => team.some((e, i) => e.spe !== start[s][i].spe || e.nature !== start[s][i].nature));
-          const hiddenBefore = speMoved && ((built.report.hidden || []).some(h => h <= t) || (base.report.hidden || []).some(h => h <= t));
-          if (!hiddenBefore && chosen[c.s][c.i].nature === start[c.s][c.i].nature && STAT_IDS.some(k => k !== c.stat && chosen[c.s][c.i][k] !== start[c.s][c.i][k])) {
-            const without = chosen.map(team => team.map(e => ({ ...e })));
-            without[c.s][c.i] = { ...chosen[c.s][c.i], [c.stat]: start[c.s][c.i][c.stat] };
-            const fullChosen = await replayWith(scaffoldLog, packOf(chosen), t, -1);
-            const fullWithout = fullChosen && await replayWith(scaffoldLog, packOf(without), t, -1);
-            if (fullChosen && fullWithout && JSON.stringify(fullChosen) === JSON.stringify(fullWithout)) same = true;
-          }
-        }
-      }
-      let b = same ? null : await rebuild(chosen, useBudget);
-      let fresh = false;
-      if (b && !b.report.complete && (reach(b)[0] < t || tie) && hasHanded() && affordable()) {
-        const again = await rebuild(chosen, retryBudget(), { given: null });
-        if (further(reach(again), reach(b))) [b, fresh] = [again, true];
-      }
-      const stop = b && b.report.diffs[0];
-      onProgress(`  fallback on turn ${t}: ${changes.map(c => `${c.name} ${c.stat} ${c.value}`).join(', ')} - ${same ? 'plays out the same'
-        : b.report.complete ? 'reproduces it' : `stops at ${reach(b).join('.')}: wanted ${stop?.expected}, got ${stop?.actual}`}${fresh ? ' with the dice before it searched again' : ''}, ${clock()}`);
-      const res = {
-        chosen, b, same, fresh, resampled: false, changes,
-        level: fresh ? levelOf(retryBudget()) : levelOf(useBudget),
-      };
-      done.set(sig, res);
-      return res;
-    };
-
-    const baseReach = reach(base);
-    const goalReach = further(baseReach, target) ? baseReach : target;
-    const baseOutcome = outcome(base);
-    const wantHp = hpTokenOf(diff.expected);
-    const gapAtLine = (b) => {
-      if (!wantHp || !b || b.report.complete) return null;
-      const r = reach(b);
-      if (r[0] !== baseReach[0] || r[1] !== baseReach[1]) return null;
-      const gotHp = hpTokenOf(b.report.diffs[0]?.actual);
-      if (!gotHp || gotHp.who !== wantHp.who || gotHp.kind !== wantHp.kind) return null;
-      return gotHp.rank - wantHp.rank;
-    };
-    const baseGap = gapAtLine(base);
-    const baseSide = baseGap === null || baseGap === 0 ? 'same' : baseGap < 0 ? 'low' : 'high';
-    const closer = (b1, b2) => {
-      const [r1, r2] = [reach(b1), reach(b2)];
-      if (r1[0] !== r2[0] || r1[1] !== r2[1]) return further(r1, r2);
-      const [g1, g2] = [gapAtLine(b1), gapAtLine(b2)];
-      return g1 !== null && (g2 === null || Math.abs(g1) < Math.abs(g2));
-    };
-    let found = null;
-    let ahead = null;
-    const beam = [];
-    const addBeam = (changes, got) => {
-      const g = gapAtLine(got.b);
-      if (g === null || (baseGap !== null && Math.abs(g) >= Math.abs(baseGap))) return false;
-      const abs = Math.abs(g);
-      const hadBest = beam[0]?.abs ?? Infinity;
-      beam.push({ changes, chosen: got.chosen, b: got.b, abs });
-      beam.sort((x, y) => x.abs - y.abs);
-      if (beam.length > 3) beam.length = 3;
-      return abs < hadBest;
-    };
-    const fixSig = changes => changes.map(c => `${c.id}.${c.stat}=${c.value}${c.nature ? `/${c.nature}` : ''}`).sort().join(',');
-    const used = usedFixes.get(mark) || new Map();
-    const spentFix = changes => (used.get(fixSig(changes)) || 0) >= 2;
-    const judge = (changes, got, d = null) => {
-      const r = reach(got.b);
-      const pastLine = further(r, goalReach);
-      const changed = outcome(got.b) !== baseOutcome;
-      if (d) {
-        const { value } = changes[0];
-        if (r[0] >= t && changed) d.moved = true;
-        if (pastLine) d.passed = true;
-        if (changed && !further(baseReach, r) && (!d.best || closer(got.b, d.best.b))) d.best = { value, b: got.b };
-        const g = gapAtLine(got.b);
-        if (g !== null) d.gaps.set(value, g);
-      }
-      if (got.b.report.complete && !spentFix(changes)) found = { got, by: changes };
-      else if (got.b.report.complete) count('fallback fixes passed over, taken twice at this line already');
-      else if (pastLine && (!ahead || further(r, reach(ahead.got.b)))) ahead = { got, by: changes };
-      else if (r[0] === baseReach[0] && r[1] === baseReach[1]) addBeam(changes, got);
-    };
-    const sideOf = (got) => {
-      if (got.same) return baseSide;
-      if (further(baseReach, reach(got.b))) return 'early';
-      if (outcome(got.b) === baseOutcome) return baseSide;
-      const g = gapAtLine(got.b);
-      if (g !== null && g !== 0) return g < 0 ? 'low' : 'high';
-      return 'other';
-    };
-    const dimOf = (u, stat) => dims.find(x => x.id === u.id && x.stat === stat) || (() => {
-      const kn = knowledge.get(u.id);
-      const values = valuesOfKnowledge(kn).values;
-      return { ...u, stat, alive: aliveOf(values[stat]), now: start[u.s][u.i][stat] };
-    })();
-    // A previous sort may have tied one of the proposed speeds to another
-    // Pokemon, even one no longer on the field. Propagate through those
-    // orders before paying to rebuild a guess that breaks an earlier turn.
-    // Work on fresh Speed domains. Only the simulator judges the new guess.
-    const accompany = (moves) => {
-      if (!openSheet || !orders.size) return moves;
-      const fixed = new Map(moves.map(d => [d.id, d.value]));
-      const rules = [...orders.values()];
-      const domains = new Map();
-      for (const [id, kn] of knowledge) {
-        const value = fixed.get(id) ?? (kn.known ? evOf(start, id)?.spe : null);
-        const spe = value == null ? kn.dom.spe.slice() : new Uint8Array(SPAN);
-        if (value != null) spe[value] = 1;
-        domains.set(id, { dom: { spe } });
-      }
-      const out = moves.slice();
-      for (;;) {
-        orderSpeeds(domains, rules);
-        const other = unknown.find(u => !domains.get(u.id).dom.spe[start[u.s][u.i].spe] && !fixed.has(u.id));
-        if (!other) return out;
-        const mask = domains.get(other.id).dom.spe;
-        const d = dimOf(other, 'spe');
-        const value = d.alive.filter(v => mask[v]).sort((a, b) => Math.abs(a - d.now) - Math.abs(b - d.now))[0];
-        if (value === undefined) return moves;
-        fixed.set(other.id, value);
-        mask.fill(0);
-        mask[value] = 1;
-        out.push({ ...d, value });
-      }
-    };
-    const escort = async (moves, got, prevStop = base.report.diffs[0]) => {
-      const stop = got.b?.report.diffs[0];
-      const earlier = stop && prevStop && further([prevStop.turn, prevStop.index], [stop.turn, stop.index]);
-      const swapped = stop && prevStop && stop.turn === prevStop.turn && stop.index === prevStop.index && who(stop.actual) !== who(prevStop.actual);
-      if (moves.length >= 4 || moves.some(c => c.stat !== 'spe') || (!earlier && !swapped) || !isOrder(stop.actual, stop.expected)) return;
-      const actors = namedIn(`|${who(stop.expected)}|${who(stop.actual)}`);
-      // The failing order can be a consequence of an earlier tie. Moving
-      // just one participant changes the earlier turn instead. Try both
-      // ends together, letting the simulator check both orders.
-      if (openSheet && earlier && actors.size === 2 && moves.some(c => actors.has(c.id))) {
-        const pair = [...actors].map(id => dimOf(unknown.find(u => u.id === id), 'spe'));
-        for (const end of [0, -1]) {
-          if (found || ahead || !affordable()) return;
-          const changes = pair.map(d => ({ ...d, value: d.alive.at(end) }));
-          if (changes.some(c => c.value === undefined)) continue;
-          const trial = await probe(changes);
-          if (trial?.b) judge(changes, trial);
-        }
-      }
-      for (const id of actors) {
-        if (moves.some(c => c.id === id)) continue;
-        const u = unknown.find(x => x.id === id);
-        if (!u) continue;
-        const o = dimOf(u, 'spe');
-        const ends = [...new Set([o.alive[0], o.alive[o.alive.length - 1]])].filter(v => v !== undefined && v !== o.now)
-          .sort((x, y) => Math.abs(y - o.now) - Math.abs(x - o.now));
-        for (const ov of ends) {
-          if (found || ahead || !affordable()) return;
-          const changes = [...moves, { ...o, value: ov }];
-          const pair = await probe(changes);
-          if (pair?.b) judge(changes, pair);
-          if (pair?.b && !found && !ahead) await escort(changes, pair, stop);
-        }
-      }
-    };
-    const tryValue = async (d, value, { escorted = true } = {}) => {
-      if (value === d.now) {
-        d.sides.set(value, baseSide);
-        if (baseGap !== null) d.gaps.set(value, baseGap);
-        return baseSide;
-      }
-      if (d.sides.has(value)) return d.sides.get(value);
-      const changes = [{ ...d, value }];
-      const got = await probe(changes, knowledge, { reuse: true });
-      if (!got) return null;
-      if (got.b && !got.cached) judge(changes, got, d);
-      d.sides.set(value, sideOf(got));
-      if (!got.cached && escorted && got.b && !found && !ahead) await escort(changes, got);
-      return d.sides.get(value);
-    };
-
-    // Matched speed pairs at the cutoff sort, read off the simulator's own
-    // speed tables there: first the least-collateral strict inversion allowed
-    // by earlier orders, then exact speed ties (`ta[va] === tb[vb]`), ranked
-    // by Stat Points disturbed outside Speed so the 66-point cap does not
-    // strip bulk or offence before an unintrusive pair is tried.
-    if (order && cutoffSpeeds.length) {
-      const allPokemon = [];
-      for (const [s, team] of sets.entries()) {
-        for (const [i, set] of team.entries()) allPokemon.push({ s, i, id: `p${s + 1}:${i}`, name: set.name || set.species });
-      }
-      const idOfLine = (l) => {
-        const src = kind(l) === 'switch' ? outgoing(l) : l;
-        const first = String(src || '').split('|')[2] || '';
-        const ident = /^p[1-4][a-d]?: /.test(first) ? first : tagsOf(String(src || '')).of;
-        const m = /^(p[1-4])[a-d]?: (.+)$/.exec(ident || '');
-        return m ? allPokemon.find(p => `p${p.s + 1}` === m[1] && p.name === m[2])?.id : null;
-      };
-      const turnLines = (() => {
-        const from = (plain || []).indexOf(`|turn|${t}`);
-        return from < 0 ? [] : plain.slice(from + 1);
-      })();
-      const at = turnLines.indexOf(diff.actual);
-      const nextLine = at < 0 ? null : turnLines.slice(at + 1).find(l => ['move', 'cant', 'switch', 'drag'].includes(kind(l))
-        && who(l) && who(l) !== who(diff.actual) && who(l) !== who(diff.expected));
-      const prevMove = at > 0 && !ACTION_START.has(kind(diff.actual))
-        ? turnLines.slice(0, at).findLast(l => kind(l) === 'move' && who(l) && who(l) !== who(diff.expected)) : null;
-      const spe = id => dims.find(d => d.id === id && d.stat === 'spe');
-      // Under `nat` when given: the guess moved to another surviving nature.
-      const collateralOf = (d, nat = null) => {
-        const map = new Map();
-        const rawKn = knowledge.get(d.id);
-        const baseEv = nat ? { ...start[d.s][d.i], nature: nat } : start[d.s][d.i];
-        if (nat && !rawKn?.natures?.get(nat)) return map;
-        const kn = (baseEv.nature && rawKn?.natures?.get(canonicalNatureName(baseEv.nature))) || rawKn;
-        for (const v of d.alive) {
-          const sp = spreadAt(kn, 'spe', v, baseEv);
-          if (!sp) continue;
-          let col = 0;
-          for (const x of STAT_IDS) if (x !== 'spe') col += Math.abs(sp[x] - baseEv[x]);
-          map.set(v, col);
-        }
-        return map;
-      };
-      // The refusal may belong to a hidden choice sorted with the move
-      // immediately before it. That actor has already left the queue
-      // and can be absent from the cutoff tables. Try moving its Speed
-      // before walking the candidates still in the queue.
-      if (openSheet && kind(diff.expected) === 'cant') {
-        const prior = battleLines(segment).slice(0, diff.index).findLast(l => kind(l) === 'move');
-        const d = prior && spe(idOfLine(prior));
-        if (d?.alive.length > 1) {
-          for (const value of [d.alive.at(-1), d.alive[0]]) {
-            if (found || ahead || !affordable()) break;
-            if (value === d.now) continue;
-            const changes = accompany([{ ...d, value }]);
-            // The new speed may tie the refused actor. Sorting the
-            // hidden choice and settling the tie can both need dice.
-            const got = await probe(changes, knowledge, { tie: true });
-            if (got?.b && !got.cached) judge(changes, got);
-            // Paying for Speed can change the damage the preceding
-            // move dealt. If that hid the order we were testing, try
-            // the same Speed once with its attacking stats held.
-            if (!found && !ahead && got?.b && sideOf(got) === 'early' && affordable()) {
-              const stop = got.b.report.diffs[0];
-              if (!stop || !sameButHp(stop.expected, stop.actual)) continue;
-              const before = start[d.s][d.i];
-              const keep = ['atk', 'spa'].filter(stat => got.chosen[d.s][d.i][stat] !== before[stat]);
-              if (!keep.length) continue;
-              const together = changes.concat(keep.map(stat => ({ ...dimOf(d, stat), value: before[stat] })));
-              const retry = await probe(together);
-              if (retry?.b && !retry.cached) judge(together, retry);
-            }
-          }
-        }
-      }
-      const tableOf = (fx, ownerId) => {
-        const nat = evOf(start, ownerId)?.nature;
-        return (nat && fx.byNature?.[canonicalNatureName(nat)]) || fx.table;
-      };
-      const idA = idOfLine(diff.expected);
-      const fa = idA && cutoffSpeeds.find(x => x.id === idA);
-      const rivals = [...new Set([idOfLine(diff.actual), nextLine && idOfLine(nextLine), prevMove && idOfLine(prevMove)].filter(Boolean))];
-      for (const idB of rivals) {
-        if (!fa || idB === idA || found || ahead || !affordable()) continue;
-        const fb = cutoffSpeeds.find(x => x.id === idB);
-        if (!fb || fa.owner === fb.owner) continue;
-        const tFa = tableOf(fa, fa.owner);
-        const tFb = tableOf(fb, fb.owner);
-        const da = spe(fa.owner);
-        const db = spe(fb.owner);
-        if (da && db && da.alive.length && db.alive.length) {
-          if (tFa[da.now] === tFb[db.now] && hasHanded() && affordable()) {
-            const fresh = await rebuild(start, retryBudget(), { given: null });
-            if (fresh.report.complete || further(reach(fresh), goalReach)) {
-              onProgress(`  fallback on turn ${t}: the tied guess alone gets past the line with the dice before it searched again, ${clock()}`);
-              const upTo = fresh.report.complete ? Math.max(t, 1) : (fresh.report.diffs[0]?.turn ?? 0) - 1;
-              return stays(prefixPins(fresh.pins, upTo), levelOf(retryBudget()), fresh);
-            }
-          }
-          const colA = collateralOf(da);
-          const colB = collateralOf(db);
-          const natA = start[da.s][da.i].nature && canonicalNatureName(start[da.s][da.i].nature);
-          const natB = start[db.s][db.i].nature && canonicalNatureName(start[db.s][db.i].nature);
-          const pairRules = [...orders.values()].filter(o => (o.fast === da.id && o.slow === db.id) || (o.fast === db.id && o.slow === da.id));
-          const okOrders = (va, vb) => pairRules.every((o) => {
-            const tf = o.fast === da.id ? ((natA && o.tfByNature?.[natA]) || o.tf) : ((natB && o.tfByNature?.[natB]) || o.tf);
-            const ts = o.fast === da.id ? ((natB && o.tsByNature?.[natB]) || o.ts) : ((natA && o.tsByNature?.[natA]) || o.ts);
-            const [lhs, rhs] = o.fast === da.id ? [tf[va], ts[vb]] : [tf[vb], ts[va]];
-            return o.strict ? lhs > rhs : lhs >= rhs;
-          });
-          const strict = [];
-          const ties = [];
-          for (const va of da.alive) {
-            if (!colA.has(va)) continue;
-            for (const vb of db.alive) {
-              if (!colB.has(vb) || !okOrders(va, vb) || (va === da.now && vb === db.now)) continue;
-              const col = colA.get(va) + colB.get(vb);
-              const dist = Math.abs(va - da.now) + Math.abs(vb - db.now);
-              if (tFa[va] > tFb[vb]) strict.push({ va, vb, col, dist });
-              else if (tFa[va] === tFb[vb]) ties.push({ va, vb, col, dist, speed: tFa[va] });
-            }
-          }
-          const rankPair = (x, y) => x.col - y.col || x.dist - y.dist;
-          strict.sort(rankPair);
-          ties.sort(rankPair);
-          if (strict.length && !found && !ahead && affordable()) {
-            const { va, vb } = strict[0];
-            const changes = accompany([{ ...da, value: va }, { ...db, value: vb }]);
-            const got = await probe(changes);
-            if (got?.b) judge(changes, got);
-            if (got?.b && !found && !ahead && sideOf(got) === 'early') await escort(changes, got);
-            // Correcting the order of two HP changes can leave the right
-            // recipient but the wrong amount at the very same line. Let
-            // the next round try that order once before walking more
-            // speeds. Carry only the dice before the disputed turn.
-            if (openSheet && !oneSide && got?.b && !found && !ahead && baseGap === null
-                && baseReach[0] === t && baseReach[1] === diff.index && gapAtLine(got.b) !== null) {
-              const key = `order:${fixSig(changes)}`;
-              if (!used.has(key)) {
-                used.set(key, 1);
-                usedFixes.set(mark, used);
-                count('fallback orders retried with a new HP guess');
-                return {
-                  picks: got.chosen, pins: prefixPins(got.b.pins, t - 1), level: 0, built: got.b,
-                  held: new Map(changes.map(d => [d.id, new Map([['spe', d.value]])])),
-                };
-              }
-            }
-          }
-          const seenSpeeds = new Set();
-          for (const { va, vb, speed } of ties) {
-            if (seenSpeeds.has(speed)) continue;
-            seenSpeeds.add(speed);
-            if (seenSpeeds.size > 3 || found || ahead || !affordable()) break;
-            const changes = accompany([{ ...da, value: va }, { ...db, value: vb }]);
-            const got = await probe(changes, knowledge, { tie: true });
-            if (got?.b && !got.cached) judge(changes, got);
-          }
-        } else if ((da && !db) || (!da && db)) {
-          const d = da || db;
-          if (!d.alive.length) continue;
-          const aNow = evOf(start, fa.owner)?.spe ?? 0;
-          const bNow = evOf(start, fb.owner)?.spe ?? 0;
-          const curDiff = da ? tFa[da.now] - tFb[bNow] : tFa[aNow] - tFb[db.now];
-          if (curDiff === 0 && hasHanded() && affordable()) {
-            const fresh = await rebuild(start, retryBudget(), { given: null });
-            if (fresh.report.complete || further(reach(fresh), goalReach)) {
-              onProgress(`  fallback on turn ${t}: the tied guess alone gets past the line with the dice before it searched again, ${clock()}`);
-              const upTo = fresh.report.complete ? Math.max(t, 1) : (fresh.report.diffs[0]?.turn ?? 0) - 1;
-              return stays(prefixPins(fresh.pins, upTo), levelOf(retryBudget()), fresh);
-            }
-          }
-          // With its nature unresolved, the order can need a nature the
-          // guess does not have - a +10% Speed past every neutral one's top -
-          // so each surviving nature's own table is read, the guess's first.
-          const fx = da ? fa : fb;
-          const nowNat = start[d.s][d.i].nature ? canonicalNatureName(start[d.s][d.i].nature) : null;
-          const knD = knowledge.get(d.id);
-          const natRank = natureOrder.get(d.id) || [];
-          const natures = knD?.natures && !knD.nature && fx.byNature && nowNat
-            ? [nowNat, ...[...knD.natures.keys()].map(canonicalNatureName).filter(n => n !== nowNat && fx.byNature[n])]
-            : [null];
-          const candidates = [];
-          for (const n of natures) {
-            const moved = n !== null && n !== nowNat;
-            const col = collateralOf(d, moved ? n : null);
-            const tD = moved ? fx.byNature[n] : (da ? tFa : tFb);
-            for (const v of d.alive) {
-              if ((!moved && v === d.now) || !col.has(v)) continue;
-              candidates.push({
-                v,
-                nature: moved ? n : null,
-                col: col.get(v),
-                dist: Math.abs(v - d.now),
-                rank: moved ? (natRank.includes(n) ? natRank.indexOf(n) : natRank.length) : -1,
-                diff: da ? tD[v] - tFb[bNow] : tFa[aNow] - tD[v],
-              });
-            }
-          }
-          candidates.sort((x, y) => (x.nature !== null) - (y.nature !== null) || x.col - y.col || x.dist - y.dist || x.rank - y.rank);
-          for (const [cand, isTie] of [[candidates.find(x => x.diff > 0), false], [candidates.find(x => x.diff === 0), true]]) {
-            if (!cand || found || ahead || !affordable()) continue;
-            const changes = accompany([{ ...d, value: cand.v, ...(cand.nature ? { nature: cand.nature } : {}) }]);
-            const got = await probe(changes, knowledge, { tie: isTie });
-            if (got?.b && !got.cached) judge(changes, got, cand.nature || changes.length > 1 ? null : d);
-          }
-        }
-      }
-    }
-
-    const orderPairs = (() => {
-      if (!order) return [];
-      const actor = l => [...namedIn(switchOrder && kind(l) === 'switch' ? outgoing(l) : `|x|${who(l) || ''}`)][0];
-      const turnLines = (() => {
-        const from = (plain || []).indexOf(`|turn|${t}`);
-        return from < 0 ? [] : plain.slice(from + 1);
-      })();
-      const at = turnLines.indexOf(diff.actual);
-      const next = at < 0 ? null : turnLines.slice(at + 1).find(l => ['move', 'cant', 'switch', 'drag'].includes(kind(l))
-        && who(l) && who(l) !== who(diff.actual) && who(l) !== who(diff.expected));
-      // The one that acted just before the divergence too: a Pokemon whose
-      // choice the replay hides - it flinched - can have chosen a move of that
-      // one's priority and sorted behind it on Speed, where a move of any
-      // other would have put it after the one the rebuild shows instead.
-      const prev = at < 0 ? null : turnLines.slice(0, at).reverse().find(l => ['move', 'cant', 'switch', 'drag'].includes(kind(l))
-        && who(l) && who(l) !== who(diff.actual) && who(l) !== who(diff.expected));
-      const spe = id => dims.find(d => d.id === id && d.stat === 'spe');
-      const da = spe(actor(diff.expected));
-      return [spe(actor(diff.actual)), next ? spe(actor(next)) : null, prev ? spe(actor(prev)) : null]
-        .filter(db => da && db && da.id !== db.id && da.alive.length && db.alive.length)
-        .map(db => [da, db]);
-    })();
-    if (orderPairs.length && (disputed.size || announcesAction) && !found && !ahead) {
-      for (const [da, db] of orderPairs) {
-        const top = d => d.alive[d.alive.length - 1];
-        for (const [va, vb] of [[top(da), db.alive[0]], [da.alive[0], top(db)], [da.alive[0], db.alive[0]], [top(da), top(db)]]) {
-          if (found || ahead || !affordable()) break;
-          const changes = [{ ...da, value: va }, { ...db, value: vb }];
-          const got = await probe(changes);
-          if (got?.b) judge(changes, got);
-          if (got?.b && !found && !ahead) await escort(changes, got);
-        }
-      }
-    }
-
-    const halving = async ({ d, i: i0, j: j0, sLo: s0, sHi: s1, refGap }) => {
-      let [i, j, sLo, sHi] = [i0, j0, s0, s1];
-      while (j - i > 1 && !found && !ahead && affordable()) {
-        // Interpolate between two simulator readings bracketing the
-        // requested HP. This only ranks the next survivor to try.
-        let m = (i + j) >> 1;
-        const left = d.gaps.get(d.alive[i]);
-        const right = d.gaps.get(d.alive[j]);
-        if (openSheet && left * right < 0) {
-          const aim = d.alive[i] + (d.alive[j] - d.alive[i]) * left / (left - right);
-          for (let k = i + 1; k < j; k++) {
-            if (Math.abs(d.alive[k] - aim) < Math.abs(d.alive[m] - aim)) m = k;
-          }
-        }
-        const side = await tryValue(d, d.alive[m], { escorted: false });
-        if (!side) break;
-        if (refGap !== null && (side === 'low' || side === 'high')) {
-          const g = d.gaps.get(d.alive[m]);
-          if (g !== undefined && Math.abs(g) > Math.abs(refGap) && Math.sign(g) === Math.sign(refGap)) break;
-        }
-        if (side === sLo) i = m;
-        else if (side === sHi) j = m;
-        else if (openSheet && baseGap === null && (side === 'low' || side === 'high') && (sLo === 'same' || sHi === 'same')) {
-          if (sLo === 'same') { i = m; sLo = side; }
-          else { j = m; sHi = side; }
-        } else if ((sLo === 'early' || sHi === 'early') && (side === 'low' || side === 'high')) {
-          if (sLo === 'early' && sHi !== side) { i = m; sLo = side; }
-          else if (sHi === 'early' && sLo !== side) { j = m; sHi = side; }
-          else break;
-        } else break;
-      }
-    };
-    const segPriority = (a, b) => ((a === 'low' && b === 'high') || (a === 'high' && b === 'low') ? 0
-      : a === 'early' || b === 'early' ? 1 : 2);
-    const safeHi = d => d.alive.findLast(v => v >= d.now && (v === d.now || d.sides.get(v) === baseSide)) ?? d.now;
-    const safeLo = d => d.alive.find(v => v <= d.now && (v === d.now || d.sides.get(v) === baseSide)) ?? d.now;
-    const walkedSpe = new Set();
-    const pairedSpe = new Set();
-    const sweepDims = async (subset) => {
-      const halve = [];
-      // A Pokemon two of whose stats, each moved to its ends, only stop the
-      // rebuild before the line has its other stats swept after everyone
-      // else's: its changes reach an earlier turn, which needs dice of its
-      // own, a rebuild and a second from fresh dice each, while the stat that
-      // moves the line can be another Pokemon's. Every stat is swept still.
-      const queue = [...subset];
-      const swept = [];
-      const earlyStats = new Map();
-      while (queue.length) {
-        const d = queue.shift();
-        swept.push(d);
-        const n = d.alive.length;
-        if (n < 2 || found || ahead || !affordable()) continue;
-        const kNow = d.alive.indexOf(d.now);
-        if (kNow >= 0) {
-          d.sides.set(d.now, baseSide);
-          if (baseGap !== null) d.gaps.set(d.now, baseGap);
-        }
-        await tryValue(d, d.alive[0]);
-        if (!found && !ahead && affordable()) await tryValue(d, d.alive[n - 1]);
-        const moved = [...d.sides].filter(([v]) => v !== d.now);
-        if (moved.length && moved.every(([, side]) => side === 'early')) {
-          const k = (earlyStats.get(d.id) || 0) + 1;
-          earlyStats.set(d.id, k);
-          if (k === 2 && queue.some(x => x.id !== d.id)) {
-            const later = queue.filter(x => x.id === d.id);
-            if (later.length) {
-              count('fallback stats swept last, their Pokemon\'s changes stopping before the line');
-              queue.splice(0, queue.length, ...queue.filter(x => x.id !== d.id), ...later);
-            }
-          }
-        }
-        const anchors = [...new Set([0, ...(kNow > 0 && kNow < n - 1 ? [kNow] : []), n - 1])]
-          .filter(idx => d.sides.get(d.alive[idx]));
-        for (let k = 0; k + 1 < anchors.length && !found && !ahead && affordable(); k++) {
-          const [ia, ib] = [anchors[k], anchors[k + 1]];
-          if (ib - ia <= 1) continue;
-          const [sLo, sHi] = [d.sides.get(d.alive[ia]), d.sides.get(d.alive[ib])];
-          if (!sLo || !sHi || sLo === sHi) continue;
-          const refGap = ia === kNow || ib === kNow ? baseGap : null;
-          const seg = { d, i: ia, j: ib, sLo, sHi, refGap, prio: segPriority(sLo, sHi) };
-          // A probe that turned an unrelated line into the wanted HP
-          // change gives us a direction even with no gap at the base.
-          const reachedHp = openSheet && baseGap === null && (sLo === 'same' || sHi === 'same')
-            && (sLo === 'low' || sLo === 'high' || sHi === 'low' || sHi === 'high');
-          if (seg.prio === 0 || reachedHp || (order && d.stat === 'spe')) await halving(seg);
-          else halve.push(seg);
-        }
-        if (order && d.stat === 'spe') {
-          walkedSpe.add(d);
-          if (!found && !ahead && affordable()) {
-            for (const [da, db] of orderPairs) {
-              const key = `${da.id}|${db.id}`;
-              if (pairedSpe.has(key) || !walkedSpe.has(da) || !walkedSpe.has(db)) continue;
-              pairedSpe.add(key);
-              const top = x => x.alive[x.alive.length - 1];
-              for (const [va, vb] of [[safeHi(da), safeLo(db)], [safeLo(da), safeHi(db)], [top(da), db.alive[0]], [da.alive[0], top(db)]]) {
-                if (found || ahead || !affordable()) break;
-                const changes = [{ ...da, value: va }, { ...db, value: vb }];
-                const got = await probe(changes);
-                if (got?.b) judge(changes, got);
-                if (got?.b && !found && !ahead && sideOf(got) === 'early') await escort(changes, got);
-              }
-            }
-          }
-        }
-      }
-      halve.sort((x, y) => x.prio - y.prio);
-      for (const h of halve) await halving(h);
-      for (const d of swept) {
-        if (found || ahead || !affordable()) break;
-        if (d.alive.length) await tryValue(d, d.alive[(d.alive.length - 1) >> 1]);
-      }
-    };
-    // When the hit knocked its target out, changing the attack can
-    // leave the user's recoil or drain exactly where it was. Try the
-    // upper end of the fallen target's HP range before the usual sweep.
-    // This only orders probes. Showdown must still play the turn.
-    if (openSheet && hpDiff && !order && /^(recoil|drain)$/i.test(tagsOf(diff.expected).from || '')) {
-      const fallen = names(place.action.filter(line => kind(line) === 'faint'));
-      for (const d of dims) {
-        if (d.stat !== 'hp' || !fallen.has(d.id) || d.alive.length < 2) continue;
-        if (found || ahead || !affordable()) break;
-        await tryValue(d, d.alive.at(-1));
-      }
-    }
-    const groups = order
-      ? [dims.filter(d => d.stat === 'spe'), dims.filter(d => d.stat !== 'spe' && rank(d) <= 5), dims.filter(d => d.stat !== 'spe' && rank(d) > 5)]
-      : [dims.filter(d => rank(d) <= 5), dims.filter(d => rank(d) > 5)];
-    for (const group of groups) {
-      if (group.length && !found && !ahead && affordable()) await sweepDims(group);
-    }
-
-    // 1D-first subdivision of moved stats (and moved pairs / survival pairs)
-    // before multi-stat `runCoupledBatch`.
-    const bisectOrder = (arr) => {
-      const out = [];
-      const q = [[0, arr.length - 1]];
-      while (q.length) {
-        const [lo, hi] = q.shift();
-        if (lo > hi) continue;
-        const mid = (lo + hi) >> 1;
-        out.push(arr[mid]);
-        q.push([lo, mid - 1], [mid + 1, hi]);
-      }
-      return out;
-    };
-    const furthest = (a, b) => (closer(b.best.b, a.best.b) ? 1 : closer(a.best.b, b.best.b) ? -1 : 0);
-    const moved = dims.filter(d => d.moved && d.best).sort(furthest);
-    const rests = new Map(moved.map(d => [d, bisectOrder(d.alive).filter(v => v !== d.now && !d.sides.has(v))]));
-    const atLine = moved.filter(d => !further(baseReach, reach(d.best.b)));
-    const earlyMoved = moved.filter(d => further(baseReach, reach(d.best.b)));
-    const coarseCap = atLine.length >= 2 ? 3 : Infinity;
-    for (const d of atLine) {
-      for (const value of rests.get(d).slice(0, coarseCap)) {
-        if (found || ahead || !affordable()) break;
-        await tryValue(d, value, { escorted: false });
-      }
-    }
-    for (let x = 0; x < atLine.length && !found && !ahead; x++) {
-      for (let y = x + 1; y < atLine.length && !found && !ahead; y++) {
-        const [a, b] = [atLine[x], atLine[y]];
-        for (const va of new Set([a.best.value, ...spots(a)])) {
-          for (const vb of new Set([b.best.value, ...spots(b)])) {
-            if (found || ahead || !affordable()) break;
-            const changes = [{ ...a, value: va }, { ...b, value: vb }];
-            const got = await probe(changes);
-            if (got?.b) judge(changes, got);
-          }
-        }
-      }
-    }
-    if (coarseCap < Infinity) {
-      for (const d of atLine) {
-        for (const value of rests.get(d).slice(coarseCap)) {
-          if (found || ahead || !affordable()) break;
-          await tryValue(d, value, { escorted: false });
-        }
-      }
-    }
-    for (const d of earlyMoved) {
-      for (const value of rests.get(d)) {
-        if (found || ahead || !affordable()) break;
-        await tryValue(d, value, { escorted: false });
-      }
-    }
-    const atSet = new Set(atLine);
-    for (let x = 0; x < moved.length && !found && !ahead; x++) {
-      for (let y = x + 1; y < moved.length && !found && !ahead; y++) {
-        const [a, b] = [moved[x], moved[y]];
-        if (atSet.has(a) && atSet.has(b)) continue;
-        for (const va of new Set([a.best.value, ...spots(a)])) {
-          for (const vb of new Set([b.best.value, ...spots(b)])) {
-            if (found || ahead || !affordable()) break;
-            const changes = [{ ...a, value: va }, { ...b, value: vb }];
-            const got = await probe(changes);
-            if (got?.b) judge(changes, got);
-          }
-        }
-      }
-    }
-    if (survival && !found && !ahead && affordable()) {
-      const heldUp = SURVIVAL.test(diff.actual);
-      const endsOf = (d) => {
-        const ends = [...new Set([d.alive[0], d.alive[d.alive.length - 1]])];
-        return (near[0].has(d.id) ? heldUp : !heldUp) ? ends.reverse() : ends;
-      };
-      const pairDims = dims.filter(d => d.alive.length > 1
-        && (near[0].has(d.id) ? ['hp', 'def', 'spd'].includes(d.stat) : rank(d) <= 2 && ['atk', 'spa'].includes(d.stat)));
-      for (let x = 0; x < pairDims.length && !found && !ahead; x++) {
-        for (let y = x + 1; y < pairDims.length && !found && !ahead; y++) {
-          const [a, b] = [pairDims[x], pairDims[y]];
-          for (const va of endsOf(a)) {
-            for (const vb of endsOf(b)) {
-              if (found || ahead || !affordable()) break;
-              const changes = [{ ...a, value: va }, { ...b, value: vb }];
-              const got = await probe(changes);
-              if (got?.b) judge(changes, got);
-            }
-          }
-        }
-      }
-    }
-    // When a Pokemon's nature is unknown, the +10% and -10% ends of each stat
-    // lie outside any neutral nature's Stat Points: try one surviving boosting
-    // and lowering nature per stat when no spread under the current nature
-    // moved past the line.
-    if (!found && !ahead) {
-      const statSeq = order ? ['spe', 'atk', 'spa', 'def', 'spd'] : ['atk', 'spa', 'def', 'spd', 'spe'];
-      for (const u of cast) {
-        const kn = knowledge.get(u.id);
-        if (!kn?.natures || found || ahead || !affordable()) continue;
-        const ordered = natureOrder.get(u.id) || [...kn.natures.keys()];
-        for (const stat of statSeq) {
-          if (found || ahead || !affordable()) break;
-          for (const dir of ['plus', 'minus']) {
-            if (found || ahead || !affordable()) break;
-            const nat = ordered.find((n) => {
-              if (dex.natures.get(n)[dir] !== stat) return false;
-              const sub = kn.natures.get(n);
-              return sub && sub.keys.includes(1) && FLAT.every(x => sub.dom[x].includes(1));
-            });
-            if (!nat) continue;
-            const sub = kn.natures.get(nat);
-            const vals = aliveOf(valuesOf(maskKeys(sub.keys), sub.dom, sub.spent, sub.ties).values[stat]);
-            if (!vals.length) continue;
-            const extreme = dir === 'plus' ? vals[vals.length - 1] : vals[0];
-            for (const value of new Set([extreme, vals.includes(start[u.s][u.i][stat]) ? start[u.s][u.i][stat] : extreme])) {
-              if (found || ahead || !affordable()) break;
-              const changes = [{ ...u, stat, value, nature: nat }];
-              const got = await probe(changes);
-              if (got?.b) judge(changes, got);
-            }
-          }
-        }
-      }
-    }
-    if (!found && !ahead && affordable()) {
-      const wantTurns = splitTurns(through.filter(l => typeof l === 'string'));
-      const basePlain = await replayWith(base.inputLog, packOf(start), Math.max(t, 1), channel, nearNames);
-      const basePlainStr = basePlain ? JSON.stringify(basePlain) : null;
-      const runCoupledBatch = async (rawChanges, limit) => {
-        const queued = [];
-        const queuedSigs = new Set();
-        for (const changes of rawChanges) {
-          if (queued.length >= limit) break;
-          const chosen = build(changes, knowledge);
-          if (!chosen) continue;
-          const sig = signature(chosen);
-          if (done.has(sig) || queuedSigs.has(sig)) continue;
-          queuedSigs.add(sig);
-          queued.push({ changes, chosen });
-        }
-        const scored = [];
-        for (const item of queued) {
-          if (overBudget()) break;
-          const simLines = await replayWith(base.inputLog, packOf(item.chosen), Math.max(t, 1), channel, nearNames);
-          if (basePlainStr && !needsRebuild(item.changes, item.chosen) && JSON.stringify(simLines) === basePlainStr) {
-            done.set(signature(item.chosen), { chosen: item.chosen, b: null, same: true, fresh: false, resampled: false, changes: item.changes, level: 0 });
-            continue;
-          }
-          scored.push({ ...item, score: scoreSimLines(simLines, wantTurns) });
-        }
-        scored.sort((x, y) => betterSimScore(x.score, y.score));
-        let improvedBeam = false;
-        for (const item of scored) {
-          if (found || ahead || !affordable()) break;
-          const bestBefore = beam[0]?.abs ?? Infinity;
-          const got = await probe(item.changes);
-          if (got?.b) {
-            judge(item.changes, got);
-            if ((beam[0]?.abs ?? Infinity) < bestBefore) improvedBeam = true;
-          }
-        }
-        return improvedBeam;
-      };
-
-      const candidates = [];
-      for (const u of cast) {
-        if (rank(u) > 2) continue;
-        const spentNow = STAT_IDS.reduce((s, x) => s + start[u.s][u.i][x], 0);
-        if (spentNow < BUDGET - 8) continue;
-        const uDims = dims.filter(d => d.id === u.id && !deadOff(d) && d.alive.length > 1);
-        for (const d1 of uDims) {
-          for (const v1 of [...new Set([d1.best?.value, d1.alive[d1.alive.length - 1], d1.alive[(d1.alive.length - 1) >> 1]])]) {
-            if (v1 === undefined || !(v1 > d1.now) || spentNow + (v1 - d1.now) <= BUDGET) continue;
-            const need = spentNow + (v1 - d1.now) - BUDGET;
-            for (const d2 of uDims) {
-              if (d2.stat === d1.stat || d2.now <= d2.alive[0]) continue;
-              const v2 = d2.alive.find(v => v >= Math.max(d2.alive[0], d2.now - need)) ?? d2.alive[0];
-              if (v2 < d2.now) candidates.push([{ ...d1, value: v1 }, { ...d2, value: v2 }]);
-            }
-          }
-        }
-      }
-      const earlyDims = dims.filter(d => !d.moved && (rank(d) <= 1 || d.stat === 'spe') && [...d.sides.values()].includes('early'));
-      for (const a of earlyDims) {
-        const mates = dims.filter(b => b !== a && b.id === a.id && b.alive.length > 1 && (b.alive.length < SPAN || b.stat === 'hp'));
-        for (const b of mates) {
-          for (const va of spots(a).filter(v => v !== a.now)) {
-            for (const vb of spots(b).filter(v => v !== b.now)) {
-              candidates.push([{ ...a, value: va }, { ...b, value: vb }]);
-            }
-          }
-        }
-      }
-      if (clamped) {
-        const paired = dims.filter(d => rank(d) >= 0 && rank(d) <= 1 && d.stat !== 'spe' && !deadOff(d) && d.alive.length > 1);
-        for (let x = 0; x < paired.length; x++) {
-          for (let y = x + 1; y < paired.length; y++) {
-            const [a, b] = [paired[x], paired[y]];
-            for (const va of [a.alive[a.alive.length - 1], a.alive[0]]) {
-              for (const vb of [b.alive[b.alive.length - 1], b.alive[0]]) {
-                candidates.push([{ ...a, value: va }, { ...b, value: vb }]);
-              }
-            }
-          }
-        }
-      }
-      const active = dims.filter(d => !deadOff(d) && d.alive.length > 1
-        && (d.moved || (rank(d) <= 5 && [...d.sides.values()].some(s => s && s !== baseSide))))
-        .sort((a, b) => (b.moved - a.moved) || (rank(a) - rank(b)))
-        .slice(0, 10);
-      const valsOf = d => [...new Set([d.best?.value, ...spots(d)])].filter(v => v !== undefined && v !== d.now).slice(0, 4);
-      for (const bm of beam.slice(0, 2)) {
-        for (const d of active) {
-          if (bm.changes.some(c => c.id === d.id && c.stat === d.stat)) continue;
-          for (const vd of valsOf(d)) candidates.push([...bm.changes, { ...d, value: vd }]);
-        }
-      }
-      const pairList = [];
-      for (let x = 0; x < active.length; x++) {
-        for (let y = x + 1; y < active.length; y++) pairList.push([active[x], active[y]]);
-      }
-      pairList.sort(([a1, b1], [a2, b2]) => ((a1.id === b1.id) - (a2.id === b2.id)));
-      for (const [a, b] of pairList) {
-        for (const va of valsOf(a)) {
-          for (const vb of valsOf(b)) candidates.push([{ ...a, value: va }, { ...b, value: vb }]);
-        }
-      }
-      const improved = await runCoupledBatch(candidates, 28 * W);
-      if (improved && !found && !ahead && affordable() && beam.length) {
-        const ext = [];
-        const top = beam[0];
-        for (const d of active) {
-          if (top.changes.some(c => c.id === d.id && c.stat === d.stat)) continue;
-          for (const vd of valsOf(d)) ext.push([...top.changes, { ...d, value: vd }]);
-        }
-        await runCoupledBatch(ext, 12 * W);
-      }
-    }
-    if (!found && !ahead && /^\|-(damage|heal|sethp)\|/.test(String(diff.expected || '')) && affordable()) {
-      for (const entry of [...done.values()]) {
-        if (found || ahead || !affordable()) break;
-        if (!entry?.b || entry.b.report.complete) continue;
-        const r = reach(entry.b);
-        if (r[0] !== t || r[1] !== diff.index) continue;
-        const alt = await rebuild(entry.chosen, budget, { resample: 1 });
-        if (further(reach(alt), r)) {
-          entry.b = alt;
-          entry.resampled = true;
-          judge(entry.changes, entry);
-        }
-      }
-    }
-
-    // A spread found under the dice of the turns before can owe the line to
-    // dice that land differently under it; the guess itself, with those dice
-    // searched again, says whether it does.
-    let preSame = t <= 1;
-    if ((found || ahead) && hasHanded()) {
-      const cand = found || ahead;
-      const subsKept = !cand.got.fresh && !cand.got.resampled
-        && Object.entries(handed.subs).every(([k, v]) => cand.got.b.pins?.subs?.[k] === v)
-        && handed.variants.every((v, k) => (cand.got.b.pins?.variants?.[k] || 0) === (v || 0));
-      preSame = false;
-      if (subsKept && t > 1) {
-        const r1 = await replayWith(scaffoldLog, packOf(cand.got.chosen), t - 1, -1);
-        const r2 = r1 !== null ? await replayWith(scaffoldLog, packOf(start), t - 1, -1) : null;
-        preSame = r1 !== null && r2 !== null && JSON.stringify(r1) === JSON.stringify(r2);
-      }
-      if (!preSame) {
-        const fresh = await rebuild(start, retryBudget(), { given: null });
-        if (fresh.report.complete || further(reach(fresh), goalReach)) {
-          onProgress(`  fallback on turn ${t}: the guess alone gets past the line with the dice before it searched again, ${clock()}`);
-          const upTo = fresh.report.complete ? Math.max(t, 1) : (fresh.report.diffs[0]?.turn ?? 0) - 1;
-          return stays(prefixPins(fresh.pins, upTo), levelOf(retryBudget()), fresh);
-        }
-      }
-    }
-    const win = found || ahead;
-    if (win) {
-      const passed = dims.filter(d => d.passed);
-      const by = passed.length ? passed : win.by;
-      const text = `${what} (moved by ${named(by)})`;
-      if (!gaps.get(mark)?.found) {
-        const diceLimits = dice.cost?.limits || dice.report.limits || [];
-        const diceStoppedByCap = activeDiceBudget !== budgets[maxNonResample]
-          && (dice.report.stop === 'probes' || dice.report.stop === 'backtracks'
-            || diceLimits.some(l => ['probes', 'redrawProbes', 'backtracks'].includes(l)));
-        const diceHitProbes = diceLimits.some(l => ['probes', 'redrawProbes', 'variants'].includes(l));
-        const diceHitProbeCap = diceLimits.some(l => ['probes', 'redrawProbes'].includes(l));
-        const read = further(reach(dice), target);
-        if (!read) {
-          const forcedNow = built.forced;
-          const seedNow = roundSeed;
-          const sampleNow = roundSample;
-          const handedNow = handed;
-          const startNow = start;
-          const entry = { turn: t, what: text, who: whoIn(text, by), reason: 'no evidence hook reads this line, and the fallback found a spread that reproduces it' };
-          gap(mark, entry, true, async () => {
-            if (overBudget()) return false;
-            const runCheck = async (chosen, given, ex, maxP, maxB) => {
-              const from = eventsNow();
-              // This check explains a fallback after the inference has
-              // finished. It cannot change the rebuild or its evidence.
-              // Give it at most a second-round search on an open sheet.
-              const check = openSheet ? budgets[maxB ? 1 : 0] : null;
-              const b = counted(await reconstruct({
-                formatid, packedTeams: packOf(chosen), playerNames, observed, throughTurn, channel, exact: ex, forced: forcedNow,
-                seed: seedNow, pins: given, sampleSeed: sampleNow,
-                maxProbes: check ? Math.min(check.maxProbes, maxP) : maxP,
-                maxBacktracks: check ? Math.min(check.maxBacktracks, maxB) : maxB,
-                threads, deadline, ...(check ? searchAt(check) : searchLimits),
-              }), true, ex);
-              count('fallback diagnostics');
-              count('fallback diagnostics events', eventsNow() - from);
-              if (check && b.report.limits.length) {
-                entry.reason = 'a different spread reproduced this line. The search for another roll with the earlier spread reached its limit';
-              }
-              return b.report.complete || further(reach(b), target);
-            };
-            if (proven?.exact) {
-              if (await runCheck(proven.picks, proven.pins ?? handedNow, proven.exact, budget.maxProbes, 0)) return true;
-              const capP = t <= 3 ? Math.min(maxProbes, 4000) : Math.min(maxProbes, 1200);
-              const capB = t <= 3 ? 6 : 2;
-              if (await runCheck(proven.picks, proven.pins ?? handedNow, proven.exact, capP, capB)) return true;
-            }
-            if (diceStoppedByCap) {
-              const capP = t <= 3 ? Math.min(maxProbes, 4000) : Math.min(maxProbes, 1200);
-              const capB = t <= 3 ? 6 : preSame && !diceHitProbes ? 1 : 2;
-              const alreadyCovered = capB <= activeDiceBudget.maxBacktracks && (capP <= activeDiceBudget.maxProbes || !diceHitProbeCap);
-              if (!alreadyCovered && await runCheck(startNow, handedNow, null, capP, capB)) return true;
-            }
-            return false;
-          });
-        }
-      }
-      onProgress(`  fallback on turn ${t}: ${found ? 'reproduced' : `past the line, stopping at ${reach(ahead.got.b).join('.')}`} in ${spent} rebuilds, ${clock()}`);
-      used.set(fixSig(win.by), (used.get(fixSig(win.by)) || 0) + 1);
-      usedFixes.set(mark, used);
-      const fullNorm = list => list && list.map(l => l.replace(/\|(\d+)\/\1(?=[|\s]|$)/g, '|100/100'));
-      const chosenPicks = win.got.chosen.map(team => team.map(e => ({ ...e })));
-      const winTurn = Math.max(t, 1);
-      const winBase = fullNorm(await replayWith(win.got.b.inputLog, packOf(chosenPicks), winTurn, -1));
-      const spreads = new Map();
-      const natures = new Map();
-      const byId = new Map();
-      for (const c of win.by) byId.set(c.id, [...(byId.get(c.id) || []), c]);
-      for (const [id, list] of byId) {
-        const { s, i } = list[0];
-        const orig = start[s][i];
-        const cur = chosenPicks[s][i];
-        const kn = knowledge.get(id);
-        const asked = new Set(list.map(c => c.stat));
-        const movedNat = Boolean(cur.nature && cur.nature !== orig.nature);
-        if (winBase) {
-          for (const stat of [...asked, ...STAT_IDS.filter(x => !asked.has(x))]) {
-            if (cur[stat] === orig[stat]) continue;
-            const cand = { ...cur, [stat]: orig[stat] };
-            if (!containsSpread(kn, cand, cand.nature)) continue;
-            const trial = chosenPicks.map(team => team.map(e => ({ ...e })));
-            trial[s][i] = cand;
-            const gotLog = fullNorm(await replayWith(win.got.b.inputLog, packOf(trial), winTurn, -1));
-            if (gotLog && JSON.stringify(gotLog) === JSON.stringify(winBase)) cur[stat] = orig[stat];
-          }
-        }
-        const coords = new Map();
-        for (const stat of asked) {
-          if (cur[stat] !== orig[stat] || movedNat) coords.set(stat, cur[stat]);
-        }
-        if (coords.size) spreads.set(id, coords);
-        if (movedNat) natures.set(id, cur.nature);
-      }
-      const upTo = win.got.b.report.complete ? Math.max(t, 1) : (win.got.b.report.diffs[0]?.turn ?? 0) - 1;
-      const nextPins = win.got.resampled
-        ? prefixPins({ subs: win.got.b.pins.subs, turns: win.got.b.pins.turns, variants: win.got.b.pins.variants, seed: roundSeed }, upTo)
-        : prefixPins(win.got.b.pins, upTo);
-      return {
-        picks: chosenPicks,
-        pins: nextPins,
-        held: spreads,
-        heldNatures: natures,
-        level: win.got.level ?? (win.got.fresh ? levelOf(retryBudget()) : levelOf(budget)),
-        built: win.got.b,
-      };
-    }
-
-    // No surviving value gets past it: the values just past each range that
-    // moved it, or that the evidence narrowed, on a Pokemon the line or its
-    // action names.
-    const outside = dims.filter(d => d.moved || (rank(d) < 2 && d.alive.length && d.alive.length < SPAN));
-    let wrong = null;
-    for (const d of outside) {
-      const lo = d.alive[0];
-      const hi = d.alive[d.alive.length - 1];
-      for (const value of [...new Set([lo - 1, hi + 1, 0, SPAN - 1])].filter(v => v >= 0 && v < SPAN && !d.alive.includes(v))) {
-        if (wrong || !affordable()) break;
-        const got = await probe([{ ...d, value }], blank);
-        if (!got?.b?.report.complete) continue;
-        const full = evidenceTurn > t ? await rebuild(got.chosen, budget, { upToTurn: evidenceTurn }) : got.b;
-        if (full.report.complete) wrong = { d, value };
-      }
-    }
-    if (wrong) {
-      const text = `${what} (${wrong.d.name}'s ${wrong.d.stat} at ${wrong.value})`;
-      gap(mark, {
-        turn: t, what: text, who: whoIn(text, [wrong.d]),
-        reason: 'a spread the evidence removed reproduces every turn the evidence read, where no surviving one reproduces this line: a possible spread was removed',
-      });
-    } else {
-      const text = moved.length ? `${what} (moved by ${named(moved)})` : what;
-      gap(mark, {
-        turn: t, what: text, who: whoIn(text, moved),
-        reason: moved.length
-          ? 'no evidence hook reads this line, and no surviving value of the stats that move it reproduces it in the fallback\'s search'
-          : 'no evidence hook reads this line, and no value the fallback tried of a Stat Point of a Pokemon the turn names changes it',
-      });
-    }
-    onProgress(`  fallback on turn ${t}: nothing gets past the line in ${spent} rebuilds, ${clock()}`);
-    if (done.size > 1 && !budgetCut(built, base, dice)) {
-      if ((searched.get(sampleMark) || 0) >= 2) {
-        spend.fruitless.add(sampleMark);
-      } else {
-        failedAtKn.set(sampleMark, castKnSig);
-      }
-    }
-    return null;
-  };
-
-  const past = (a, b) => (a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1]);
-  let afterFallback = false;
-  let deepest = null;
-  let stalled = 0;
-  let stop = null;
-  // The Pokemon a round proved had no spread left under these sets.
-  let emptiedIds = [];
-  let lastMark = null;
-  const constrainHeld = (kn, id) => {
-    const coords = held.get(id);
-    if (!coords?.size) return { kn, active: null };
-    let at = kn;
-    const active = new Map();
-    for (const [stat, { value }] of coords) {
-      const restricted = restrictKnowledge(at, stat, value);
-      if (!emptied(restricted)) {
-        at = restricted;
-        active.set(stat, value);
-      }
-    }
-    return { kn: at, active: active.size ? active : null };
-  };
-  const guessWithNature = (kn, id, prev) => {
-    if (kn.natures) {
-      const pref = [heldNature.get(id)?.nature, prev?.nature, ...(natureOrder.get(id) || []), ...kn.natures.keys()].filter(Boolean);
-      const nat = pref.map(canonicalNatureName).find((n) => {
-        const sub = kn.natures.get(n);
-        return sub && sub.keys.includes(1) && FLAT.every(x => sub.dom[x].includes(1));
-      });
-      if (!nat) return null;
-      const sub = kn.natures.get(nat);
-      const aim = aimFor(sub, prev);
-      const sp = heldSpread(sub, id, aim) || closestSpread(sub, aim);
-      return sp ? { ...sp, nature: nat } : null;
-    }
-    const aim = aimFor(kn, prev);
-    return heldSpread(kn, id, aim) || closestSpread(kn, aim);
-  };
-  const repairOrders = (targetPicks, orderList) => {
-    if (ordersAllow(targetPicks)) return;
-    const rules = [...orders.values()];
-    const counts = new Map(orderList.map(([s, i]) => [`p${s + 1}:${i}`, spreadsLeft(knowledge.get(`p${s + 1}:${i}`))]));
-    const ranked = orderList.slice().sort((a, b) => {
-      const ia = `p${a[0] + 1}:${a[1]}`;
-      const ib = `p${b[0] + 1}:${b[1]}`;
-      return Number(held.has(ib)) - Number(held.has(ia)) || counts.get(ia) - counts.get(ib);
-    });
-    let cond = cloneKnowledge(knowledge);
-    for (const [k, [s, i]] of ranked.entries()) {
-      const id = `p${s + 1}:${i}`;
-      const kn = cond.get(id);
-      const pick = guessWithNature(kn, id, picks[s][i]);
-      if (!pick) continue;
-      targetPicks[s][i] = pick;
-      const step = cloneKnowledge(cond);
-      pinKnowledge(step.get(id), pick);
-      if (orderSpeeds(step, rules)) {
-        for (const rem of ranked.slice(k + 1)) tighten(step.get(`p${rem[0] + 1}:${rem[1]}`));
-      }
-      if (!ranked.slice(k + 1).some(([s2, i2]) => emptied(step.get(`p${s2 + 1}:${i2}`)))) cond = step;
-    }
-  };
-  // Every guess a round has rebuilt from.
-  const visited = new Set();
-  // The first mix of two guesses no round has rebuilt from: each Pokemon of
-  // `order` that differs takes its spread from `a` or `b`, then each stat that
-  // differs its value from one or the other, fewest taken from `b` first.
-  const mixOf = async (a, b, order, verifiedTurn = 0) => {
-    const allowed = (m, list) => list.every(([s, i]) => containsSpread(knowledge.get(`p${s + 1}:${i}`), m[s][i], m[s][i].nature)) && ordersAllow(m);
-    const label = ([s, i]) => sets[s][i].name || sets[s][i].species;
-    const differ = order.filter(([s, i]) => !sameGuess(a[s][i], b[s][i]));
-    const byCount = n => [...Array(2 ** n).keys()].slice(1, -1).sort((x, y) => bits(x) - bits(y) || x - y);
-    const bits = x => { let c = 0; for (; x; x &= x - 1) c++; return c; };
-    const cands = [];
-    if (differ.length > 1 && differ.length <= 6) {
-      for (const mask of byCount(differ.length)) {
-        const m = a.map(team => team.map(e => ({ ...e })));
-        differ.forEach(([s, i], j) => { if (mask & (1 << j)) m[s][i] = { ...b[s][i] }; });
-        if (!visited.has(signature(m)) && allowed(m, differ)) {
-          cands.push({ picks: m, what: differ.map((d, j) => `${label(d)} from the ${mask & (1 << j) ? 'last' : 'new'}`).join(', ') });
-          if (cands.length >= 16) break;
-        }
-      }
-    }
-    if (cands.length < 16) {
-      const cells = differ.flatMap(([s, i]) => STAT_IDS.filter(x => a[s][i][x] !== b[s][i][x]).map(x => [s, i, x]));
-      if (cells.length > 1 && cells.length <= 10) {
-        for (const mask of byCount(cells.length)) {
-          const m = a.map(team => team.map(e => ({ ...e })));
-          cells.forEach(([s, i, x], j) => { if (mask & (1 << j)) m[s][i][x] = b[s][i][x]; });
-          if (!visited.has(signature(m)) && allowed(m, differ)) {
-            const taken = cells.filter((_, j) => mask & (1 << j)).map(([s, i, x]) => `${label([s, i])}'s ${x} ${b[s][i][x]}`);
-            cands.push({ picks: m, what: `${taken.join(', ')} from the last` });
-            if (cands.length >= 16) break;
-          }
-        }
-      }
-    }
-    if (cands.length <= 1 || !(verifiedTurn >= 1) || !built?.inputLog) return cands[0] || null;
-    const wantTurns = splitTurns(cutAt(verifiedTurn).filter(l => typeof l === 'string'));
-    let best = cands[0];
-    let bestScore = null;
-    for (const cand of cands) {
-      if (overBudget()) break;
-      const simLines = await replayWith(built.inputLog, packOf(cand.picks), verifiedTurn, channel);
-      const sc = scoreSimLines(simLines, wantTurns);
-      if (!bestScore || betterSimScore(sc, bestScore) < 0) {
-        best = cand;
-        bestScore = sc;
-        if (sc[0] === Infinity) break;
-      }
-    }
-    return best;
-  };
-  if (playback) {
-    Object.assign(work, playback.work);
-    if (!playback.finalOnly) rounds = work.rounds = 1 + (playback.work.rounds || 0);
-    for (const limit of built.cost.limits) limits.add(limit);
-    if (!built.report.complete) stop = playback.capped ? 'trialTeams' : 'searches';
-  }
-  while (!playback && stalled < maxRounds && rounds < 4 * maxRounds && (!rounds || !overBudget())) {
-    rounds++;
-    work.rounds++;
-    visited.add(signature(picks));
-    const packedTeams = packOf(picks);
-    const searchStart = Date.now();
-    const resample = budgets[level].resample || 0;
-    roundSample = resample ? sampleSeed + (++resamples) : activeSample;
-    roundSeed = roundSample === activeSample ? seed : sampler(roundSample ^ 0x5eed).seed();
-    const validPins = !resample && pins && (!pins.seed || pins.seed === roundSeed) ? pins : null;
-    const roundExact = validPins ? exact : null;
-    const forcedNow = built?.forced ?? forced;
-    const rebuildWith = async (budget, limits, prefer = built) => counted(await reconstruct({
-      formatid, packedTeams, playerNames, observed, channel, exact: roundExact, forced: forcedNow,
-      preferredChoice: preferredChoice(prefer),
-      seed: roundSeed,
-      pins: validPins,
-      sampleSeed: roundSample,
-      maxProbes: budget.maxProbes,
-      maxBacktracks: budget.maxBacktracks,
-      lookahead: readsAhead,
-      threads,
-      deadline,
-      ...limits,
-    }), false, roundExact);
-    const rebuildAt = async lvl => {
-      const budget = budgets[lvl];
-      const first = await rebuildWith(budget, searchAt(budget));
-      if (!openSheet || lvl > 1 || first.report.complete || overBudget()) return first;
-      const diff = first.report.diffs[0];
-      if (switchReading(diff, first)) return first;
-      // A new HP amount is useful evidence for a new guess. A different
-      // action may simply mean we did not walk far enough through the
-      // invisible choices. Give that turn the ordinary search before the
-      // picker or fallback spends a round changing spreads to fit it.
-      if (diff && sameButHp(diff.expected, diff.actual) && (!reached || past(reachOf(first), reached))) return first;
-      const refusal = diff?.expected?.startsWith('|cant|') && diff.actual?.startsWith('|move|');
-      if (!lvl && (refusal || !reached || past(reachOf(first), reached))) {
-        if (diff?.expected?.startsWith('|switch|') && diff.actual?.startsWith('|switch|') &&
-            diff.expected.split('|')[2]?.slice(0, 3) !== diff.actual.split('|')[2]?.slice(0, 3)) return first;
-        const actor = line => /^\|(?:move|cant)\|(p[12][a-d]):/.exec(line)?.[1];
-        const a = actor(diff?.expected), b = actor(diff?.actual);
-        if (a && b && a !== b) return first;
-      }
-      if (!first.report.limits.some(l => ['probes', 'variants', 'dieBacktracks', 'redrawProbes'].includes(l))) return first;
-      const tried = await rebuildWith({ ...budget, maxProbes: Math.min(maxProbes, (lvl ? 256 : 150) * S) },
-        { ...searchLimits, redrawBudget: 48 * S }, first);
-      count('rounds retried for an unresolved choice or die');
-      return past(reachOf(first), reachOf(tried)) ? first : tried;
-    };
-    // Under a floor alone - no round of this guess has stalled - the cheapest
-    // search goes first, and the floor's only when it gets no further than
-    // the last round: the floor is there for the dice of a turn that needed
-    // more, which a guess drawing as many dice before it finds handed on.
-    // Paid every round, one hard turn made each later one cost tenfold.
-    const reachOf = b => (b.report.complete ? [Infinity, Infinity] : [b.report.diffs[0]?.turn ?? -1, b.report.diffs[0]?.index ?? -1]);
-    if (level > 0 && level === floor && !resample && reached && !afterFallback) {
-      built = await rebuildAt(0);
-      if (built.report.complete || past(reachOf(built), reached)) count('rounds past the last on the cheapest search, under a floor');
-      else {
-        count('rounds searched again at the floor');
-        built = await rebuildAt(level);
-      }
-    } else {
-      // Older recordings saved the winning guesses without their dice.
-      // Give that known play the second search budget to recover them.
-      built = await rebuildAt(pinPrior && rounds === 1 && !options.pinDice ? 1 : level);
-    }
-    let preparedHint = null;
-    if (openSheet && readsAhead && start === 'default' && !wide && !widest && !pin && !level &&
-        !held.size && !afterFallback) {
-      for (let n = 0; n < 4 && !overBudget(); n++) {
-        const diff = built.report.diffs[0];
-        const ahead = built.ahead;
-        if (!ahead?.hints || !diff || !sameButHp(diff.expected, diff.actual) || ahead.through < diff.turn) break;
-        // A hit that read the bench can still suggest a roll for the
-        // party this play chose. The suggestion has its own lookahead
-        // cache. The strict replay below still allows every party.
-        const fixedParty = partyHint || built.partyReads?.includes(diff.turn);
-        work.passes++;
-        const cond = cloneKnowledge(knowledge);
-        const options = {
-          inputLog: ahead.inputLog, observed: lines, channel, cache: passCache(ahead),
-          simCache, lenient: true, fixedParty,
-        };
-        preparedHint = await evidencePass({ ...options, knowledge: cond, guide: true });
-        const ask = preparedHint.guideGuess || (async (trial, rolls) => {
-          if (overBudget()) return null;
-          work.passes++;
-          count('lookahead guesses read without a trace');
-          const pass = await evidencePass({ ...options, knowledge: trial, guide: rolls ? 'rolls' : false });
-          return rolls ? pass.rolls : pass.recs;
-        });
-        const hint = await followHint(preparedHint, ask);
-        if (!hint || overBudget()) { count('lookaheads without a joint guess'); break; }
-        const attempt = counted(await reconstruct({
-          formatid, packedTeams: packOf(hint.trial), playerNames, observed, channel, forced: forcedNow,
-          seed: roundSeed, sampleSeed: roundSample, pins: hint.given, threads, deadline, lookahead: true,
-          ...budgets[0], ...searchAt(budgets[0]),
-        }));
-        if (!past(reachOf(attempt), reachOf(built))) { count('lookahead guesses that stalled'); break; }
-        count('lookahead guesses that advanced');
-        if (fixedParty) count('party lookahead guesses that advanced');
-        preparedHint = null;
-        built = attempt;
-        picks = hint.trial;
-        visited.add(signature(picks));
-        exact = pins = null;
-        if (built.report.complete) break;
-      }
-    }
-    afterFallback = false;
-    const diff = built.report.diffs[0];
-    const at = built.report.complete ? [Infinity, Infinity] : [diff?.turn ?? -1, diff?.index ?? -1];
-    if (roundSample !== activeSample && (!reached || past(at, reached))) {
-      activeSample = roundSample;
-      seed = roundSeed;
-    }
-    // A harder search that got a turn further is not kept for the turns after
-    // it: each later turn starts again at the cheapest level, and climbs only
-    // if a round of it gets no further. Kept, one turn needing a wider search
-    // made every later round pay for it.
-    reached = at;
-    const advanced = !deepest || past(at, deepest);
-    if (advanced) deepest = at;
-    else stalled++;
-    onProgress(`round ${rounds}${level ? ` (search ${level + 1})` : ''}, ${((Date.now() - searchStart) / 1000).toFixed(1)}s: ${built.report.complete ? 'the whole log reproduces'
-      : `reproduces through turn ${built.report.verifiedThroughTurn} - wanted ${diff?.expected}, got ${diff?.actual}`}`);
-    if (built.report.complete && (!pinPrior || sameSpread(evOf(picks, pin.id), pin.evs))) {
-      pinVerified = true;
-      break;
-    }
-    // Spend at most one picker round here. On any failure the regular
-    // search starts with its original knowledge, choices and budgets.
-    if (pinPrior && (rounds > 1 || !built.report.complete || overBudget())) return null;
-    if (overBudget()) { stop = Date.now() >= deadline ? 'deadline' : 'eventCap'; break; }
-
-    const cache = passCache(built);
-    if (pinPrior) pinScaffold = { inputLog: built.inputLog, cache };
-    const evidenceStart = Date.now();
-    const passesBefore = work.passes;
-    evidenceTurn = Math.max(evidenceTurn, diff?.turn ?? 0);
-    const { seen, lent: lentNow, partners, passes: read, scaffoldOrders, cutoffSpeeds, noTrace } = await settle(built.inputLog, knowledge, cache, false, true, [], Infinity, 'round');
-    lent = lentNow;
-    // A guess picker's settle after pinning a Pokemon narrows the others
-    // through what shares a hit or an HP with it (`partners`, from this
-    // round's evidence), and with both sides guessed through a speed order
-    // too. A Pokemon with no such partner left unpinned has its settle left
-    // out. With one side guessed, on 2026-11-28's full tier none of the
-    // ~4,800 such settles moved anything. With both, counting partners by hits
-    // alone moved guesses; with orders counted too, on 2026-11-30's spectator
-    // cases 5,340 of ~39,000 settles were left out and no guess, round or
-    // spread changed. The guess is proved at the leaf on every hit anyway,
-    // so a pick's settle reads the evidence once and does not go on to where
-    // nothing moves: on 2026-12-01's spectator cases that left out a quarter
-    // of the evidence passes, with no spread changed and the same rounds in
-    // all but 11 of 392.
-    const loneIn = (id, map) => {
-      if (partyHint && steered) return false;
-      const open = o => o !== id && map.get(o) && !map.get(o).known && spreadsLeft(map.get(o)) > 1;
-      if ((partners?.get(id) || []).some(open)) return false;
-      if (oneSide) return true;
-      for (const o of [...orders.values(), ...keep]) {
-        if ((o.fast === id && open(o.slow)) || (o.slow === id && open(o.fast))) return false;
-      }
-      return true;
-    };
-    if ((pin || sets.some((team, s) => !known?.[s] && team.some(x => x?.boxes)))
-      && [...knowledge.values()].some(kn => !kn.known && emptied(kn))) {
-      stop = 'impossible';
-      emptiedIds = [...knowledge].filter(([, kn]) => !kn.known && emptied(kn)).map(([id]) => id);
-      break;
-    }
-    for (const [id, hn] of [...heldNature]) {
-      const sub = knowledge.get(id)?.natures?.get(canonicalNatureName(hn.nature));
-      if (!sub || emptied(sub)) heldNature.delete(id);
-    }
-    // A round that stops on an HP figure leaves the turns after it unread,
-    // though the rebuild played on through them (its best effort). Read on
-    // past every line that differs only in an HP figure, up to the first that
-    // differs in anything else, the next guess is picked to fit those hits
-    // too, and one round settles what took one round per hit. That reading
-    // stands on HP the real battle did not, so it only steers the guess: what
-    // is still possible is never narrowed by it, and the guess is still proved
-    // on the verified turns alone.
-    // The party the rebuild chose can guide guesses immediately. A
-    // verified pass still has to allow every possible party and order.
-    if (openSheet && readsAhead && start === 'default' && !wide && !widest &&
-        built.partyReads?.includes(diff?.turn)) partyHint = true;
-    const hint = await lookahead(diff, preparedHint);
-    for (const [id, coords] of [...held]) {
-      const kn = knowledge.get(id);
-      if (!kn) continue;
-      for (const [stat, { value }] of [...coords]) {
-        if (emptied(restrictKnowledge(kn, stat, value))) coords.delete(stat);
-      }
-      if (!coords.size) held.delete(id);
-    }
-
-    const ordered = new Set([...orders.values()].flatMap(o => [o.fast, o.slow]));
-    const order = [];
-    for (const [s, team] of sets.entries()) {
-      if (known[s]) continue;
-      for (const i of team.keys()) {
-        const id = `p${s + 1}:${i}`;
-        if (seen.has(id) || ordered.has(id) || !containsSpread(knowledge.get(id), picks[s][i], picks[s][i].nature)
-          || (openSheet && hint && !containsSpread(hint.get(id), picks[s][i]))) order.push([s, i]);
-      }
-    }
-    const lentIds = new Set([...lent.entries()].flatMap(([k, ls]) => (ls.length ? [k, ...ls] : [])));
-    const unconstrained = new Set(order.map(([s, i]) => `p${s + 1}:${i}`).filter(id =>
-      !ordered.has(id) && !lentIds.has(id) && spreadsLeft(knowledge.get(id)) === spreadsLeft(blank.get(id))));
-    const baseOrder = [
-      ...order.filter(([s, i]) => !unconstrained.has(`p${s + 1}:${i}`)),
-      ...order.filter(([s, i]) => unconstrained.has(`p${s + 1}:${i}`)),
-    ];
-    const byHeld = list => (list.some(([s, i]) => hasHeldSpe(`p${s + 1}:${i}`))
-      ? list.slice().sort((a, b) => Number(hasHeldSpe(`p${b[0] + 1}:${b[1]}`)) - Number(hasHeldSpe(`p${a[0] + 1}:${a[1]}`)))
-      : list.slice());
-    let next = picks.map(team => team.map(e => ({ ...e })));
-    const repeat = openSheet && !wide && !widest && !advanced && failed.has(markOf(diff));
-    // Without a trace every pin can replay the entire log several times.
-    // Try two walks before changing the guess. The wide search still has
-    // the full allowance, and the final pass never uses the picker budget.
-    const short = noTrace && openSheet && !oneSide && !wide && !widest && start === 'default';
-    const tryBudget = (short ? Math.max(16, 2 * order.length)
-      : Math.max(32, (repeat ? 4 : 16) * order.length)) * S * W;
-    let tries = tryBudget;
-    let checks = 128 * S * W;
-    const hintCounts = partyHint && hint
-      ? new Map(baseOrder.map(([s, i]) => [`${s}:${i}`, spreadsLeft(hint.get(`p${s + 1}:${i}`))]))
-      : null;
-    if (hintCounts) {
-      baseOrder.sort(([s, i], [p, j]) => hintCounts.get(`${s}:${i}`) - hintCounts.get(`${p}:${j}`));
-    }
-    const seq = byHeld(baseOrder);
-    // Through a run of hits the same defender has to fit every displayed
-    // HP. Its individual defences may still span the whole range while
-    // only a few pairings with the attacker's stat fit the entire run.
-    // Pick that key first so its rows guide all the attackers at once.
-    let repeatedTarget = null;
-    if (openSheet && !oneSide && !wide && !widest && start === 'default' && diff?.expected?.startsWith('|-damage|')) {
-      const who = diff.expected.split('|')[2];
-      const turn = splitTurns(lines)[diff.turn] || [];
-      if (turn.filter(l => l.startsWith(`|-damage|${who}|`)).length > 1) {
-        const index = seq.findIndex(([s, i]) => who.startsWith(`p${s + 1}`) && identName(who) === (sets[s][i].name || sets[s][i].species));
-        if (index >= 0) {
-          const [s, i] = seq[index];
-          repeatedTarget = `p${s + 1}:${i}`;
-          seq.unshift(...seq.splice(index, 1));
-        }
-      }
-    }
-    const blocked = new Map();
-    const isDead = map => [...map.values()].some(kn => !kn.known && emptied(kn));
-    const blocks = (map, n) => {
-      for (const [s2, i2] of seq.slice(n > 0 ? n : 1)) {
-        if (emptied(map.get(`p${s2 + 1}:${i2}`))) blocked.set(`${s2}:${i2}`, (blocked.get(`${s2}:${i2}`) || 0) + 1);
-      }
-      return seq.some(([s2, i2]) => emptied(map.get(`p${s2 + 1}:${i2}`)));
-    };
-    // The projected ranges of a lookahead lose how the candidates depend on
-    // one another. Read the same scaffold after pinning a guess, with its own
-    // cache: neither these cuts nor its party choice are evidence.
-    const aheadCache = partyHint && hint ? passCache(built.ahead || built) : null;
-    const settlePicker = (cond, beforeTurn, who, onePass = false) => (
-      aheadCache && steered && beforeTurn === Infinity
-        ? settle(built.ahead?.inputLog || built.inputLog, cond, aheadCache, false, false, keep, Infinity, who, true, true)
-        : settle(built.inputLog, cond, cache, false, false, keep, beforeTurn, who, false, onePass)
-    );
-    let batch = false;
-    let reserve = 0;
-    const choose = async (n, cond, beforeTurn = Infinity, preferPrev = null) => {
-      if (n === seq.length) {
-        tries--;
-        work.passes++;
-        const proof = await evidencePass({ inputLog: built.inputLog, observed: lines, channel, knowledge: cond, cache, simCache, exact: true, beforeTurn, hidden });
-        return proof.exact ? { ...proof, beforeTurn } : null;
-      }
-      const [s, i] = seq[n];
-      const id = `p${s + 1}:${i}`;
-      const kn = cond.get(id);
-      if (spreadsLeft(kn) === 1) {
-        const only = closestSpread(kn, picks[s][i]);
-        if (!only) return null;
-        const pinnedCond = cloneKnowledge(cond);
-        pinKnowledge(pinnedCond.get(id), only);
-        const found = await choose(n + 1, pinnedCond, beforeTurn, preferPrev);
-        if (found) next[s][i] = only;
-        return found;
-      }
-      const evKn = knowledge.get(id);
-      const tried = [];
-      const byKey = new Map();
-      // The key's own settle (`settleKeys`): what the evidence leaves under
-      // the key, so the pick on it is drawn from that.
-      const settleKey = async (entry) => {
-        tries--;
-        const settled = loneIn(id, entry.keyed) ? (count('picker key settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(entry.keyed, beforeTurn, 'picker key');
-        if (!settled.passes) tries++;
-        entry.flatFixed = FLAT.every(x => aliveOf(entry.pinned.dom[x]).length === 1);
-        entry.blocked = blocks(entry.keyed, n) || isDead(entry.keyed);
-      };
-      const keptOrders = beforeTurn < Infinity ? keep.filter(o => !(o.turn >= beforeTurn)) : keep;
-      if (kn.natures) {
-        const pref = [heldNature.get(id)?.nature, picks[s][i]?.nature, ...(natureOrder.get(id) || []), ...kn.natures.keys()].filter(Boolean);
-        const candNatures = [...new Set(pref.map(canonicalNatureName))].filter((nat) => {
-          const sub = kn.natures.get(nat);
-          return sub && sub.keys.includes(1) && FLAT.every(x => sub.dom[x].includes(1));
-        });
-        for (const [ni, nat] of candNatures.entries()) {
-          const baseSub = kn.natures.get(nat);
-          const evSub = evKn.natures?.get(nat) || evKn;
-          const heldPass = (!heldNature.has(id) || canonicalNatureName(heldNature.get(id).nature) === nat) ? constrainHeld(baseSub, id) : { kn: baseSub, active: null };
-          const subPasses = heldPass.active ? [[heldPass.kn, heldPass.active], [baseSub, null]] : [[baseSub, null]];
-          for (const [subKn, activeHeld] of subPasses) {
-            const triedAims = [];
-            const mid = aimFor(subKn, picks[s][i]);
-            if (keptOrders.length && !evSub.dom.spe.includes(0) && subKn.dom.spe[picks[s][i].spe]) mid.spe = picks[s][i].spe;
-            const withHeldAim = (a) => {
-              if (!activeHeld) return a;
-              const copy = { ...a };
-              for (const [st, val] of activeHeld) copy[st] = val;
-              return copy;
-            };
-            const core = preferPrev?.(id) && picks[s][i]?.nature === nat ? [picks[s][i], mid] : [mid, picks[s][i]];
-            const aims = (ni === 0
-              ? [...core, aimFor(subKn, picks[s][i], 0.25), aimFor(subKn, picks[s][i], 0.75)]
-              : core
-            ).map(withHeldAim);
-            for (const aim of aims) {
-              if (overBudget()) { markBudgetLimit(); return null; }
-              if (triedAims.some(a => sameSpread(a, aim))) continue;
-              triedAims.push(aim);
-              if (tries <= 0 || checks <= 0) { limits.add('guessTries'); return null; }
-              checks--;
-              const first = closestSpread(subKn, aim);
-              if (!first) continue;
-              const k = keyOf(first.hp, first.def, first.spd);
-              const entryKey = `${nat}|${activeHeld ? 'h' : 'f'}|${k}`;
-              let entry = byKey.get(entryKey);
-              if (!entry) {
-                const keyed = cloneKnowledge(cond);
-                const pinned = cloneKnowledge(new Map([['x', subKn]])).get('x');
-                pinned.nature = nat;
-                pinned.keys.fill(0);
-                pinned.keys[k] = 1;
-                keyed.set(id, pinned);
-                if (tighten(pinned) && orderSpeeds(keyed, [...orders.values(), ...keptOrders])) {
-                  for (const [oid, okn] of keyed) if (oid !== id && !okn.known) tighten(okn);
-                }
-                if (emptied(pinned) || blocks(keyed, n) || isDead(keyed)) {
-                  entry = { keyed, pinned, flatFixed: false, blocked: true };
-                  byKey.set(entryKey, entry);
-                  continue;
-                }
-                // Not settled, but after a picker found nothing without: the
-                // pick on this key settles, and reads the key with it (see the
-                // other kind of Pokemon below).
-                entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
-                if (settleKeys) await settleKey(entry);
-                byKey.set(entryKey, entry);
-              }
-              if (entry.blocked) continue;
-              const rawPick = closestSpread(entry.pinned, aim);
-              if (!rawPick) continue;
-              const pick = { ...rawPick, nature: nat };
-              if (tried.some(t => sameGuess(t, pick))) continue;
-              tried.push(pick);
-              const narrowed = cloneKnowledge(entry.keyed);
-              pinKnowledge(narrowed.get(id), pick);
-              if (n < seq.length - 1 && !entry.flatFixed) {
-                if (orderSpeeds(narrowed, [...orders.values(), ...keptOrders])) {
-                  for (const [oid, okn] of narrowed) if (oid !== id && !okn.known) tighten(okn);
-                }
-                if (blocks(narrowed, n) || isDead(narrowed)) continue;
-                tries--;
-                const settled = loneIn(id, narrowed) ? (count('picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
-                if (!settled.passes) tries++;
-                if (blocks(narrowed, n) || isDead(narrowed)) continue;
-              }
-              const found = await choose(n + 1, narrowed, beforeTurn, preferPrev);
-              if (found) { next[s][i] = pick; return found; }
-            }
-          }
-        }
-        return null;
-      }
-      const heldPass = constrainHeld(kn, id);
-      const passesForId = heldPass.active ? [[heldPass.kn, heldPass.active], [kn, null]] : [[kn, null]];
-      for (const [curKn, activeHeld] of passesForId) {
-        const triedAims = [];
-        const mid = aimFor(curKn, picks[s][i]);
-        if (id === repeatedTarget && beforeTurn === Infinity) {
-          // aimFor normally keeps the old value on an untouched axis.
-          // Explore the middle as well. closestSpread still fits the
-          // entire spread to the actual surviving keys and point budget.
-          const { values } = valuesOfKnowledge(curKn);
-          for (const [stat, other] of [['def', 'spd'], ['spd', 'def']]) {
-            if (!values[stat].includes(0)) mid[stat] = Math.min(SPAN >> 1, BUDGET - mid.hp - mid[other]);
-          }
-        }
-        if (keptOrders.length && !evKn.dom.spe.includes(0) && curKn.dom.spe[picks[s][i].spe]) mid.spe = picks[s][i].spe;
-        const withHeldAim = (a) => {
-          if (!activeHeld) return a;
-          const copy = { ...a };
-          for (const [st, val] of activeHeld) copy[st] = val;
-          return copy;
-        };
-        const core = preferPrev?.(id) ? [picks[s][i], mid] : [mid, picks[s][i]];
-        // Most guesses succeed on the first aim. The four others each
-        // scan every HP / defence key, so form them only on backtracking.
-        for (const goal of [...core, 0.25, 0.75, 0, 1]) {
-          if ((batch && triedAims.length) || (reserve && tries <= reserve)) return null;
-          if (overBudget()) { markBudgetLimit(); return null; }
-          const aim = withHeldAim(typeof goal === 'number' ? aimFor(curKn, picks[s][i], goal) : goal);
-          if (triedAims.some(a => sameSpread(a, aim))) continue;
-          triedAims.push(aim);
-          if (tries <= 0 || checks <= 0) { limits.add('guessTries'); return null; }
-          checks--;
-          const first = closestSpread(curKn, aim);
-          if (!first) continue;
-          const k = keyOf(first.hp, first.def, first.spd);
-          const cacheKey = `${activeHeld ? 'h' : 'f'}|${k}`;
-          let entry = byKey.get(cacheKey);
-          if (!entry) {
-            if (!activeHeld && curKn.keys.indexOf(1) === k && !curKn.keys.includes(1, k + 1)) {
-              entry = { keyed: cond, pinned: curKn, flatFixed: FLAT.every(x => aliveOf(curKn.dom[x]).length === 1), blocked: false };
-            } else {
-              const keyed = cloneKnowledge(cond);
-              if (activeHeld) keyed.set(id, cloneKnowledge(new Map([[id, curKn]])).get(id));
-              const pinned = keyed.get(id);
-              pinned.keys.fill(0);
-              pinned.keys[k] = 1;
-              if (tighten(pinned) && orderSpeeds(keyed, [...orders.values(), ...keptOrders])) {
-                for (const [oid, okn] of keyed) if (oid !== id && !okn.known) tighten(okn);
-              }
-              if (emptied(pinned) || blocks(keyed, n) || isDead(keyed)) {
-                entry = { keyed, pinned, flatFixed: false, blocked: true };
-                byKey.set(cacheKey, entry);
-                continue;
-              }
-              // A key is not settled on its own: the pick on it settles, in
-              // one pass, and reads the key with it. Of ~22,000 key settles on
-              // 2026-11-30's spectator cases two thirds moved nothing, and
-              // leaving them all out took a third of the evidence passes with
-              // no spread changed and the same rounds but in 7 cases. Once a
-              // picker finds no guess that way, keys are settled again
-              // (`settleKeys`): a pick drawn from the key as pinned can be
-              // blocked every time where one drawn from what the evidence
-              // leaves under it is not.
-              entry = { keyed, pinned, flatFixed: false, blocked: blocks(keyed, n) || isDead(keyed) };
-              if (!batch && settleKeys) await settleKey(entry);
-            }
-            byKey.set(cacheKey, entry);
-          }
-          if (entry.blocked) continue;
-          const pick = closestSpread(entry.pinned, aim);
-          if (!pick || tried.some(t => sameSpread(t, pick))) continue;
-          tried.push(pick);
-          const narrowed = cloneKnowledge(entry.keyed);
-          pinKnowledge(narrowed.get(id), pick);
-          if (n < seq.length - 1 && !entry.flatFixed) {
-            if (orderSpeeds(narrowed, [...orders.values(), ...keptOrders])) {
-              for (const [oid, okn] of narrowed) if (oid !== id && !okn.known) tighten(okn);
-            }
-            if (blocks(narrowed, n) || isDead(narrowed)) continue;
-            tries--;
-            const defer = batch ? s === seq[n + 1][0] : loneIn(id, narrowed);
-            const settled = defer ? (count(batch ? 'picker settles batched' : 'picker pick settles left out, nothing shares a hit'), { passes: 1 }) : await settlePicker(narrowed, beforeTurn, 'picker pick', true);
-            if (!settled.passes) tries++;
-            if (blocks(narrowed, n) || isDead(narrowed)) continue;
-          }
-          const found = await choose(n + 1, narrowed, beforeTurn, preferPrev);
-          if (found) { next[s][i] = pick; return found; }
-        }
-      }
-      return null;
-    };
-
-    const mark = markOf(diff);
-    let keep = advanced && !failed.has(mark) ? scaffoldOrders : [];
-    let steered = !!hint;
-    const within = (beforeTurn = Infinity) => {
-      const cond = cloneKnowledge(steered && beforeTurn === Infinity ? hint : knowledge);
-      const activeKeep = beforeTurn < Infinity ? keep.filter(o => !(o.turn >= beforeTurn)) : keep;
-      if (activeKeep.length) {
-        orderSpeeds(cond, [...orders.values(), ...activeKeep]);
-        for (const kn of cond.values()) tighten(kn);
-        const losesHeld = [...held].some(([id, coords]) => coords.size && cond.has(id) && !holdsIn(cond.get(id), coords))
-          || [...heldNature].some(([id, hn]) => {
-            const sub = cond.get(id)?.natures?.get(canonicalNatureName(hn.nature));
-            return cond.get(id)?.natures && (!sub || emptied(sub));
-          });
-        if (losesHeld || [...cond.values()].some(emptied)) { keep = []; return cloneKnowledge(steered && beforeTurn === Infinity ? hint : knowledge); }
-      }
-      return cond;
-    };
-    const pickGuessesOnce = async (beforeTurn, preferPrev) => {
-      // Avoid spending every trial on the last few slots under one
-      // guess for the first. After two walks' worth of failed pins,
-      // put the most constrained Pokemon first and let its hits steer
-      // the rest. No pin survives a change of order.
-      const cond = within(beforeTurn);
-      if (openSheet && !oneSide && !partyHint && !wide && !widest && seq.length >= 3) {
-        reserve = Math.max(0, tries - Math.max(12, 2 * seq.length));
-      }
-      let found = await choose(0, cond, beforeTurn, preferPrev);
-      if (!found && reserve && tries <= reserve && tries > 0 && checks > 0 && !overBudget()) {
-        reserve = 0;
-        const weight = new Map(seq.map(([s, i]) => {
-          const id = `p${s + 1}:${i}`;
-          const size = spreadsLeft(cond.get(id));
-          return [id, size === 1 ? Infinity : size];
-        }));
-        seq.sort(([s, i], [p, j]) => weight.get(`p${s + 1}:${i}`) - weight.get(`p${p + 1}:${j}`));
-        blocked.clear();
-        found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
-        count(found ? 'picker reversed a block by spread count' : 'picker blocked after reordering by spread count');
-      }
-      reserve = 0;
-      const moved = new Set();
-      while (!found && tries > 0 && checks > 0 && !overBudget()) {
-        const key = [...blocked].filter(([k]) => !moved.has(k)).sort((a, b) => b[1] - a[1])[0]?.[0];
-        if (key === undefined) break;
-        moved.add(key);
-        blocked.clear();
-        seq.unshift(...seq.splice(seq.findIndex(([s, i]) => `${s}:${i}` === key), 1));
-        found = await choose(0, within(beforeTurn), beforeTurn, preferPrev);
-      }
-      return found;
-    };
-    // A picker that finds no guess without key settles looks again with them,
-    // its budget anew, and every picker after it in this inference settles keys.
-    const pickGuesses = async (beforeTurn = Infinity, preferPrev = null) => {
-      const found = await pickGuessesOnce(beforeTurn, preferPrev);
-      if (found || settleKeys || overBudget()) return found;
-      settleKeys = true;
-      count('picker settles keys from here on, none found without');
-      tries = tryBudget;
-      checks = 128 * S * W;
-      blocked.clear();
-      return pickGuessesOnce(beforeTurn, preferPrev);
-    };
-    // First try pinning several team-mates together. Speed orders still
-    // propagate on every pick. The other side reads all these hits at
-    // once, and the leaf must pass the same exact evidence check. If the
-    // choices did depend on one another, start the ordinary picker afresh.
-    let proof = null;
-    if (openSheet && !oneSide && !partyHint && seq.length >= 3) {
-      batch = true;
-      proof = await choose(0, within());
-      batch = false;
-      count(proof ? 'picker team guesses proved' : 'picker team guesses needing individual settles');
-      tries = tryBudget;
-      checks = 128 * S * W;
-      blocked.clear();
-    }
-    if (!proof) proof = await pickGuesses();
-    if (pinPrior && (!proof || !sameSpread(evOf(next, pin.id), pin.evs))) return null;
-    if (steered) {
-      count(proof ? 'guesses steered by a lookahead' : 'lookaheads no proved guess fits');
-      if (!proof) {
-        steered = false;
-        next = picks.map(team => team.map(e => ({ ...e })));
-        tries = tryBudget;
-        checks = 128 * S * W;
-        seq.splice(0, seq.length, ...byHeld(baseOrder));
-        blocked.clear();
-        proof = await pickGuesses();
-      }
-    }
-    const isUnchanged = () => next.every((team, s) => team.every((e, i) => sameGuess(e, picks[s][i])));
-    if (keep.length && !overBudget() && (!proof
-      || ((isUnchanged() || visited.has(signature(next))) && (failed.has(mark) || !built.report.limits.length)))) {
-      keep = [];
-      next = picks.map(team => team.map(e => ({ ...e })));
-      tries = tryBudget;
-      checks = 128 * S * W;
-      seq.splice(0, seq.length, ...byHeld(baseOrder));
-      blocked.clear();
-      proof = await pickGuesses();
-    }
-    const failTurn = diff?.turn ?? 0;
-    const onFailingTurn = (() => {
-      if (!(failTurn >= 1)) return new Set();
-      const turns = splitTurns(lines);
-      const stood = new Map();
-      for (const l of turns.slice(0, failTurn).flat()) {
-        const [, kind, ident] = String(l).split('|');
-        if (['switch', 'drag', 'replace'].includes(kind) && /^p[1-4][a-d]: /.test(ident || '')) stood.set(ident.slice(0, 3), `|switch|${ident}`);
-      }
-      const out = new Set();
-      for (const line of [...(turns[failTurn] || []), ...stood.values()]) {
-        for (const part of String(line || '').split('|')) {
-          const m = /^(?:\[\w+\]\s*)?(p[1-4])[a-d]?: (.+)$/.exec(part.trim());
-          if (!m) continue;
-          const s = Number(m[1].slice(1)) - 1;
-          if (!sets[s] || known[s]) continue;
-          for (const [i, set] of sets[s].entries()) {
-            if ((set.name || set.species) === m[2]) out.add(`p${s + 1}:${i}`);
-          }
-        }
-      }
-      for (const id of [...out]) for (const l of lent.get(id) || []) out.add(l);
-      return out;
-    })();
-    const preferPrev = id => !onFailingTurn.has(id) || failed.has(mark);
-    const prefixBudget = Math.max(16, 4 * order.length) * S * W;
-    if (!proof && failTurn >= 1) {
-      keep = scaffoldOrders.filter(o => !(o.turn >= failTurn));
-      next = picks.map(team => team.map(e => ({ ...e })));
-      tries = prefixBudget;
-      checks = 128 * S * W;
-      seq.splice(0, seq.length, ...byHeld(baseOrder));
-      blocked.clear();
-      proof = await pickGuesses(failTurn, preferPrev);
-      if (!proof && keep.length) {
-        keep = [];
-        next = picks.map(team => team.map(e => ({ ...e })));
-        tries = prefixBudget;
-        checks = 128 * S * W;
-        seq.splice(0, seq.length, ...byHeld(baseOrder));
-        blocked.clear();
-        proof = await pickGuesses(failTurn, preferPrev);
-      }
-    }
-    if (proof) {
-      for (const [s, i] of order) {
-        const id = `p${s + 1}:${i}`;
-        if (heldNature.has(id) && next[s][i].nature !== heldNature.get(id).nature) heldNature.delete(id);
-        const coords = held.get(id);
-        if (!coords) continue;
-        for (const [stat, { value }] of [...coords]) {
-          if (next[s][i][stat] !== value) coords.delete(stat);
-        }
-        if (!coords.size) held.delete(id);
-      }
-      const unprovedTurn = (proof.beforeTurn ?? Infinity) < Infinity
-        ? ([...proof.exact.entries()].find(([, v]) => v.partial || v.proved !== undefined)?.[0] ?? Infinity)
-        : Infinity;
-      let maxTurn = Math.min(proof.beforeTurn ?? Infinity, proof.coupled ?? Infinity, unprovedTurn);
-      for (const [s, i] of order) {
-        if (next[s][i].nature !== picks[s][i].nature && /getNature/.test(String(dex.items.get(sets[s][i].item).onEat || ''))) {
-          maxTurn = 0;
-        }
-      }
-      const coupledAt = scaffoldLimit(next, scaffoldOrders, maxTurn);
-      exact = clipExactToScaffold(proof.exact, built);
-      if (exact && coupledAt < Infinity) {
-        for (const k of [...exact.keys()]) if (k >= coupledAt) exact.delete(k);
-        if (!exact.size) exact = null;
-      }
-      pins = exact ? handOn(built, proof.rolls, coupledAt) : null;
-    } else {
-      if (!advanced) {
-        for (const [id, hn] of [...heldNature]) {
-          if (rounds > hn.round + 1) heldNature.delete(id);
-        }
-        for (const [id, coords] of [...held]) {
-          for (const [stat, h] of [...coords]) {
-            if (rounds > h.round + 1) coords.delete(stat);
-          }
-          if (!coords.size) held.delete(id);
-        }
-      }
-      for (const [s, i] of order) {
-        const id = `p${s + 1}:${i}`;
-        const kn = knowledge.get(id);
-        if (failTurn >= 1 && !held.has(id) && !heldNature.has(id) && preferPrev(id) && containsSpread(kn, picks[s][i], picks[s][i].nature)) {
-          next[s][i] = { ...picks[s][i] };
-        } else {
-          next[s][i] = guessWithNature(kn, id, picks[s][i]) || next[s][i];
-        }
-      }
-      repairOrders(next, order);
-      if (failTurn >= 1) {
-        ({ exact, pins } = await certifyPrefix(built, next, scaffoldOrders, failTurn, cache, picks));
-      } else {
-        exact = null;
-        pins = null;
-      }
-    }
-    onProgress(`  evidence and new guesses, ${((Date.now() - evidenceStart) / 1000).toFixed(1)}s, ${work.passes - passesBefore} passes${exact ? `, ${exact.size} turns exact` : ''}${pins ? `, ${Object.keys(pins.subs).length} dice handed on` : ''}`);
-    let unchanged = next.every((team, s) => team.every((e, i) => sameGuess(e, picks[s][i])));
-    const sameMark = mark !== null && mark === lastMark;
-    lastMark = mark;
-    const again = failed.has(mark);
-    failed.add(mark);
-    // At an ambiguous switch, changing the incoming Pokemon can change
-    // which HP history the simulator displays. On a repeated mismatch
-    // try the other readings before more dice or spread searches. The
-    // verified prefix of this reading is still included in the union.
-    if (again && switchReading(diff)) { stop = 'switchReading'; break; }
-    // Retry from the party-dependent prefix. If the next mismatch is visibly
-    // different (such as an effect out of order), start with the whole guess
-    // that reached it. Replacing stats can lose the earlier hits it matched.
-    const partyPrefix = partyHint && built.partyReads?.some(turn => turn < failTurn);
-    const newWitness = openSheet && advanced && !unchanged && exact?.has(failTurn) && !visited.has(signature(next));
-    if (!pinPrior && (unchanged || again || ((read < 2 || partyPrefix) && !newWitness))) {
-      const rawStart = picks.map((team, s) => team.map((e, i) => (containsSpread(knowledge.get(`p${s + 1}:${i}`), e, e.nature) ? e : next[s][i])));
-      const start = partyPrefix && !hpTokenOf(diff?.expected)
-        ? picks : !ordersAllow(rawStart) && ordersAllow(next) ? next : rawStart;
-      const found = await fallback(seen, start, exact ? { picks: next, exact, pins } : null, cutoffSpeeds);
-      if (found) {
-        activeSample = roundSample;
-        seed = roundSeed;
-        for (const [id, coords] of found.held) {
-          const map = held.get(id) || new Map();
-          for (const [stat, value] of coords) map.set(stat, { value, at, round: rounds });
-          if (map.size) held.set(id, map);
-        }
-        for (const [id, nat] of found.heldNatures || []) {
-          heldNature.set(id, { nature: nat, round: rounds });
-        }
-        picks = found.picks;
-        const foundBeforeTurn = found.built
-          ? (found.built.report.complete ? Math.max(failTurn, 1) + 1 : found.built.report.diffs[0]?.turn ?? failTurn)
-          : 0;
-        if (found.built && foundBeforeTurn >= 1 && ordersAllow(found.picks)) {
-          const cert = await certifyPrefix(found.built, found.picks, [], foundBeforeTurn, passCache(found.built), found.picks);
-          exact = cert.exact;
-          if (cert.exact && found.pins) {
-            const samePrefix = Object.entries(cert.pins.subs).every(([k, v]) => found.pins.subs[k] === v)
-              && Object.keys(found.pins.subs).every(k => !(found.pins.turns[k] < cert.coupledAt) || k in cert.pins.subs);
-            pins = samePrefix ? { ...found.pins, proof: cert.pins?.proof } : cert.pins;
-          } else {
-            pins = found.pins ?? cert.pins;
-          }
-        } else {
-          exact = null;
-          pins = found.pins;
-        }
-        level = Math.max(found.level, floor);
-        floor = Math.max(floor, found.level);
-        afterFallback = true;
-        continue;
-      }
-    }
-    if (unchanged && level + 1 >= budgets.length && (held.size || heldNature.size) && !releasedAt.has(mark)) {
-      releasedAt.add(mark);
-      held.clear();
-      heldNature.clear();
-      for (const [s, i] of order) {
-        const id = `p${s + 1}:${i}`;
-        const kn = knowledge.get(id);
-        next[s][i] = guessWithNature(kn, id, picks[s][i]) || next[s][i];
-      }
-      repairOrders(next, order);
-      unchanged = next.every((team, s) => team.every((e, i) => sameGuess(e, picks[s][i])));
-      if (!unchanged) {
-        exact = null;
-        pins = null;
-      }
-    }
-    const revisited = !unchanged && visited.has(signature(next));
-    if (unchanged || (revisited && sameMark)) {
-      if (++level >= budgets.length) { stop = 'searches'; break; }
-    } else if (again || (read < 2 && !newWitness)) {
-      level = Math.min(level + 1, budgets.length - 1);
-    } else {
-      level = floor;
-    }
-    if (revisited) {
-      const mix = await mixOf(next, picks, order, built.report.verifiedThroughTurn);
-      if (mix) {
-        onProgress(`  back to a guess already tried; mixing it with the last one: ${mix.what}`);
-        next = mix.picks;
-        ({ exact, pins } = await certifyPrefix(built, next, scaffoldOrders, failTurn, cache, picks));
-      }
-    }
-    picks = next;
-  }
-  if (pinPrior && !pinVerified) return null;
-  // Why the rounds ended: the log reproduces; every search budget was tried on
-  // a guess the evidence did not move (`searches`); `maxRounds` rounds got no
-  // further (`stalled`); four times that many ran in all (`rounds`); the
-  // deadline. Each but the first is a limit.
-  if (!stop) {
-    stop = built.report.complete ? 'complete' : stalled >= maxRounds ? 'stalled' : rounds >= 4 * maxRounds ? 'rounds' : (Date.now() >= deadline ? 'deadline' : 'eventCap');
-  }
-  if (stop !== 'complete' && stop !== 'impossible') limits.add(stop);
-
-  // A side with an Illusion user can have sent it in disguised as a teammate,
-  // and the line that gives it away can be one only its own Stat Points
-  // explain - a Speed no Stat Point of the teammate reaches. The rebuild alone
-  // cannot prefer that reading before its Stat Points are narrowed under it,
-  // so a battle that did not rebuild is inferred again under each reading of a
-  // switch-in as the Illusion user, and the first that rebuilds is kept. The
-  // plain reading's search ran out without proving it wrong (audit A50), so
-  // every Pokemon also keeps what the plain reading left it.
-  const triedReadings = new Map();
-  if (built.report.complete) pauseAt = Infinity;
-  if (!built.report.complete && readings && !overBudget()) {
-    const packed = packOf(picks);
-    const given = [...(forced || [])];
-    const stays = disguisableStays(formatid, packed, channel, observed, guessed);
-    const plainValid = !stays.valid || stays.valid(given);
-    const failing = Math.max(built.report.diffs[0]?.turn ?? 0, deepest?.[0] ?? 0) || Infinity;
-    for (const { at, turn } of stays) {
-      if ((plainValid && turn > failing) || (built.forced || []).includes(at)) continue;
-      const nextForced = [...given, at];
-      if (stays.canExtend && !stays.canExtend(nextForced)) continue;
-      onProgress(`reading the switch-in at line ${at} as the Illusion user`);
-      const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
-      const other = absorb(await inferSpreads({
-        ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true,
-        readingHint: guessBefore(turn),
-      }));
-      triedReadings.set([...nextForced].sort((a, b) => a - b).join(','), other);
-      if (!other.complete) continue;
-      const plainImpossible = [...knowledge.values()].some(kn => !kn.known && emptied(kn));
-      if (plainValid && !plainImpossible) {
-        // A fixed open reading has already contributed all its prefix
-        // constraints to the union below. Replaying a second search on
-        // the same reading cannot establish a second identity, and a
-        // failure cannot take any of that union away.
-        if (openSheet && fixedReadings) {
-          triedReadings.set([...given].sort((a, b) => a - b).join(','), { knowledge, orders: [...orders.values()] });
-        }
-        other.joints = [];
-        other.orders = commonOrders(other.orders, [...orders.values()]);
-        for (const p of other.pokemon) {
-          if (p.known) continue;
-          const okn = other.knowledge.get(p.id);
-          uniteKnowledge(okn, knowledge.get(p.id));
-          tighten(okn);
-          Object.assign(p, summarise(okn), { contains: (evs, nature = null) => containsSpread(okn, evs, nature) });
-        }
-      }
-      ahead?.cancel();
-      return spareDisguises(Object.assign(other, { work, warnings, lost }), triedReadings);
-    }
-  }
-
-  const last = built.report.diffs[0];
-  const rebuiltPast = at => built.report.complete || (last && (last.turn !== at[0] ? last.turn > at[0] : last.index > at[1]));
-
-  // The final reading starts from what the rounds kept, every spread of it
-  // ruled out by a line the battle printed as the replay did: what the whole
-  // log rules out on top is the same from there as from nothing, and reading
-  // only what is left costs a pass less.
-  // With items or abilities the log never showed, the rounds read the evidence
-  // under the sets given only: the final reading starts from nothing, reads
-  // under every alternative (`hidden`), and takes no order the rounds read.
-  // No order or spread read during search can cross this boundary,
-  // even when all equipment was shown and hiddenFinal is null.
   const before = finalBefore < Infinity ? Math.min(finalBefore, forcedBefore(lines, built.forced)) : Infinity;
-  hidden = hiddenFinal || (before < Infinity ? {} : null);
-  // With `sources` it starts from nothing too, so that every line that proves
-  // something is recorded, whichever round first read it.
-  const final = cloneKnowledge(hidden || sources ? blank : knowledge);
-  watched = final;
-  wantJoints = joints === true || joints === 'final';
-  // The earlier verified scaffold was read under this pin. Its trace
-  // belongs to that input alone, even after proving the new witness.
-  const finalCache = givenFinalCache || pinScaffold?.cache || passCache(built);
-  const finalInput = pinScaffold?.inputLog ?? built.inputLog;
-  const skipFinalNow = skipFinal || before === 0 || (!built.report.complete && (finalIfRebuilt || Boolean(focusId && overBudget())));
-  const result = skipFinalNow
+  if (!hidden && before < Infinity) hidden = {};
+  const final = blankOf(options);
+  for (const [id, p] of pinStart || []) if (id !== pin.id) final.set(id, unpackKnowledge(p.knowledge));
+  const cache = options.finalCache || new Map(built.rawLog ? [['scaffold', built]] : []);
+  const readFrom = eventsNow();
+  const result = before === 0 || !built.report.complete && finalIfRebuilt
     ? { events: [], orders: [], checks: [], cutoff: null, seen: new Set(), passes: 0, joints: [], afterFirst: null }
-    : await settle(finalInput, final, finalCache, !focusId && !pinPrior, false, [], before, 'final');
-  const finalOrderMap = new Map([...(hidden ? [] : orders.values()), ...(result.orders || [])].map(o => [orderKey(o), o]));
+    : await settle(built.inputLog, final, cache, !pinStart, before);
+  if (result.passes) {
+    count('settle final');
+    count('settle final passes', result.passes);
+    count('settle final events', eventsNow() - readFrom);
+  }
+  const finalOrderMap = new Map(result.orders.map(o => [orderKey(o), o]));
   let finalOrders = [...finalOrderMap.values()];
   orderSpeeds(final, finalOrders);
   for (const kn of final.values()) tighten(kn);
@@ -9663,8 +5428,8 @@ async function inferOnce({
   if (jointCut && ![...final.values()].some(kn => !kn.known && kn.natures)) {
     for (let n = 0; n < 2; n++) {
       const pass = await evidencePass({
-        inputLog: finalInput, observed: lines, channel, knowledge: final,
-        cache: finalCache, simCache, record: false, joints: 'deferred', traceOnly: true, hidden,
+        inputLog: built.inputLog, observed: lines, channel, knowledge: final,
+        cache, simCache, record: false, joints: 'deferred', traceOnly: true, hidden,
       });
       if (!pass) break;
       result.passes++;
@@ -9710,25 +5475,14 @@ async function inferOnce({
     }
   }
 
-  const resolvePlainChecks = async (res) => {
-    const confirmed = [];
-    for (const g of gaps.values()) {
-      if (g.found) {
-        if (!(await g.verify?.())) confirmed.push(g.entry);
-      } else if (!rebuiltPast(g.at)) {
-        confirmed.push(g.entry);
-      }
-    }
-    if (confirmed.length) res.checks = [...result.checks, ...confirmed, ...res.checks.slice(result.checks.length)];
-    res.limits = [...limits].sort();
-    return res;
-  };
-
   const itemConflict = built.report.complete && (pin || ((expandedFormat(formatid) || closedPlayerView(formatid, channel)) && sets.some(team => team.some(set => set?.boxes))))
     && sets.some(team => itemClauseProblems(formatid, team)?.length);
-  const plain = await spareDisguises({
+  // With a pin, what the battle proves up to where it got can leave another nothing.
+  const stop = itemConflict ? 'item-clause' : built.report.complete ? 'complete' : [...final.values()].some(kn => !kn.known && emptied(kn)) ? 'impossible' : playback.capped ? 'trialTeams' : 'searches';
+  if (stop === 'trialTeams' || stop === 'searches') limits.add(stop);
+  return spareDisguises({
     complete: built.report.complete && !itemConflict,
-    rounds,
+    rounds: work.rounds,
     seconds: Number(((Date.now() - started) / 1000).toFixed(1)),
     built,
     sets,
@@ -9742,120 +5496,13 @@ async function inferOnce({
     knowledge: final,
     joints: finalJoints,
     work,
-    warnings,
+    warnings: [],
     lost,
-    stop: itemConflict ? 'item-clause' : stop,
-    emptiedIds,
+    stop,
     partners: result.partners,
     hitPartners: result.hitPartners,
     coupled: result.coupled ?? Infinity,
-  }, triedReadings);
-
-  // Where the search starts decides, more than anything, whether a hard battle
-  // rebuilds: the same battle can give up from one start and rebuild from
-  // another. So a search that gave up starts once more, from bulk and the stat
-  // each nature boosts (`plain`), with a budget of its own; and one that gave up from both
-  // once more from the first guess, with the fallback and the joint guesses
-  // `WIDE` times wider (`wide`). More of either is no better everywhere - the
-  // fallback can hold a guess that gets past one line and leads nowhere - so
-  // it is a start of its own, after the two, not a wider first one: a battle
-  // either rebuilds takes the path it always took. Every spread any of them
-  // removed was removed by evidence, so each Pokemon keeps only what all
-  // left, and the rebuild is the one that reproduced the log, if one did:
-  // never worse than the first search alone. With both sides guessed, one
-  // that gave up from all three tries the opposite HP lookahead setting
-  // (`ahead`). One that gave up from all of them
-  // runs them all once more with every limit `WIDE` times wider (`widest`),
-  // as `--budget` widens them, and no wider after that: a battle any earlier
-  // start rebuilds never gets there.
-  const provedImpossible = plain.stop === 'impossible' && [...plain.knowledge.values()].some(kn => !kn.known && emptied(kn));
-  if (plain.complete || itemConflict || provedImpossible || (alternativeReading && stop === 'switchReading')
-    || noRestarts || wide || readAhead || partyLookahead || start !== 'default' || Date.now() >= deadline) {
-    ahead?.cancel();
-    if (plain.complete || (!wide && !readAhead && start === 'default' && readings)) await resolvePlainChecks(plain);
-    return plain;
-  }
-  const starts = [plain];
-  const partyStop = !widest && sets.every(team => team.every(set => set.nature && !set.boxes))
-    && plain.built.partyReads?.includes(plain.built.report.diffs[0]?.turn);
-  for (const next of restarts(partyStop)) {
-    if (next.key !== 'plain' && (starts.some(r => r.complete) || Date.now() >= deadline)) break;
-    onProgress(next.note);
-    starts.push(absorb(await (ahead?.take(next.key) ?? inferSpreads(next.options))));
-  }
-  ahead?.cancel();
-  const kept = starts.find(r => r.complete) || plain;
-  if (kept === plain) await resolvePlainChecks(plain);
-  let narrowed = false;
-  for (const partner of starts) {
-    if (partner === kept) continue;
-    for (const p of kept.pokemon) {
-      if (p.known) continue;
-      const kn = kept.knowledge.get(p.id);
-      const other = partner.knowledge.get(p.id);
-      if (!kn || !other) continue;
-      narrowed = intersectKnowledge(kn, maskKeys(other.keys), other.dom, other.ties, other.natures) || narrowed;
-    }
-  }
-  if (narrowed) {
-    settleJointSupport(kept.knowledge, kept.joints, kept.orders);
-    for (const p of kept.pokemon) {
-      if (p.known) continue;
-      const kn = kept.knowledge.get(p.id);
-      Object.assign(p, summarise(kn), { contains: (evs, nature = null) => containsSpread(kn, evs, nature) });
-    }
-  }
-  return Object.assign(kept, { work, warnings, lost, limits: [...limits].sort() });
-
-  /**
-   * The starts a search that gives up runs next, in order, each run only while
-   * none before it rebuilt the log (above): from bulk and the stat each nature
-   * boosts, where that is another start; the fallback and the joint guesses wider;
-   * the opposite HP lookahead setting with both sides guessed; every limit wider. `need` is how many starts each runs next in turn.
-   */
-  function restarts(partyStop = false) {
-    const from = { first: firstGuesses('default'), plain: firstGuesses('plain') };
-    const differs = sets.some((team, s) => team.some((set, i) => !sameGuess(from.first[s][i], from.plain[s][i])));
-    const list = [];
-    if (differs) {
-      list.push({
-        key: 'plain', need: 0, note: 'the search gave up; searching again from bulk and the stat each nature boosts',
-        options: { ...options, start: 'plain', spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
-      });
-    }
-    // Not for the inferences run again under another reading of an Illusion
-    // (`readings: false`): a battle that rebuilds keeps its path.
-    if (!readings) return list;
-    // The widest search runs this start too, on its wider limits: of the 18
-    // spectator cases of the 2026-11-29 corpus that gave up from every start,
-    // at least 12 rebuild from it, and the benchmark's one give-up too.
-    list.push({
-      key: 'wide', need: 0, note: `the search gave up; searching once more with ${WIDE} times the fallback's rebuilds and the joint guess tries`,
-      options: { ...options, wide: true, spend: { rebuilds: FALLBACK_TOTAL * WIDE * budgetScale, fruitless: new Set() } },
-    });
-    // Both sides guessed: also try the opposite choice of HP lookahead.
-    if (sets.filter((_, s) => !known[s]).length > 1) {
-      list.push({
-        key: 'ahead', need: 0, note: openSheet && !widest
-          ? 'the search gave up; searching again without reading past HP figures'
-          : 'the search gave up; searching again reading on past the HP figures it stops on',
-        options: { ...options, readAhead: true, spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
-      });
-    }
-    if (partyStop) {
-      list.push({
-        key: 'party', need: 0, note: 'the search gave up where a hit read the hidden party; searching again with its chosen party in the lookahead',
-        options: { ...options, partyLookahead: true, spend: { rebuilds: FALLBACK_TOTAL * budgetScale, fruitless: new Set() } },
-      });
-    }
-    if (!widest) {
-      list.push({
-        key: 'widest', need: differs ? 1 : 0, note: `the search gave up from every start; searching from each again with every limit ${WIDE} times wider`,
-        options: { ...options, widest: true, budgetScale: budgetScale * WIDE, spend: { rebuilds: FALLBACK_TOTAL * WIDE * budgetScale, fruitless: new Set() } },
-      });
-    }
-    return list;
-  }
+  });
 
   /**
    * A switch-in nothing settles could have been the Illusion user in disguise
@@ -9871,14 +5518,14 @@ async function inferOnce({
    * rebuilds, and one the deadline cut short widens every Pokemon to every
    * spread.
    */
-  async function spareDisguises(res, memo = new Map()) {
+  async function spareDisguises(res) {
     // The readings below add to `limits`, which `res` carries a copy of.
     const done = () => Object.assign(res, { limits: [...limits].sort() });
     // A closed prefix ends before the identities branch. Alternate
     // readings can still help a search that has not rebuilt the log.
     if (!readings || (res.complete && finalBefore < Infinity)) return done();
-    const packed = packOf(picks);
-    const given = [...(forced || [])];
+    const packed = sets.map((team, s) => Teams.pack(team.map((set, i) => startingForme(formatid, { ...set, ...(set.nature ? {} : { nature: picks[s][i].nature || 'Serious' }), evs: picks[s][i] }))));
+    const given = forced || [];
     const base = res.built.forced || [];
     const late = () => {
       if (Date.now() < deadline) return false;
@@ -9907,8 +5554,6 @@ async function inferOnce({
     const open = [...chosen, ...unsettled.map(x => x.at)];
     let seeded = !stays.valid || stays.valid(base);
     const merge = (from, sides, fromOrders = [], spare = null) => {
-      // Another reading, or every spread, leaves every Pokemon a spread.
-      res.emptiedIds = [];
       res.orders = seeded ? commonOrders(res.orders, fromOrders) : fromOrders.slice();
       if (!seeded) {
         for (const s of sides) {
@@ -9939,16 +5584,11 @@ async function inferOnce({
     }
     const read = async (ats) => {
       const nextForced = [...given, ...ats];
-      const key = [...nextForced].sort((a, b) => a - b).join(',');
-      if (memo.has(key)) return memo.get(key);
       const forcedSets = setsForForced(sets, known, lines, formatid, nextForced, pin?.id, channel);
-      const changed = open.filter(at => base.includes(at) !== nextForced.includes(at));
-      const out = absorb(await inferSpreads({
-        ...options, sets: forcedSets, forced: nextForced, readings: false, fixedReadings: true, alternativeReading: res.complete,
-        readingHint: guessBefore(Math.min(...changed.map(turnOf)), res),
+      return absorb(await inferSpreads({
+        ...options, sets: forcedSets, playback: null, pinStart: null, forced: nextForced, readings: false, deferSharedAttacks: true,
+        maxTrials: OTHER_READING_TRIALS,
       }));
-      memo.set(key, out);
-      return out;
     };
     const has = new Set(base);
     const resImpossible = [...res.knowledge.values()].some(kn => !kn.known && emptied(kn));
@@ -9966,7 +5606,7 @@ async function inferOnce({
           merge(other ? other.knowledge : blank, [0, 1], other?.orders);
         }
         if (other?.complete && !res.complete) {
-          Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop, emptiedIds: other.emptiedIds });
+          Object.assign(res, { complete: true, built: other.built, sets: other.sets, picks: other.picks, stop: other.stop });
           for (const p of res.pokemon) p.used = other.pokemon.find(q => q.id === p.id)?.used ?? p.used;
         }
       }
@@ -10178,20 +5818,10 @@ export async function inferSpreads(options) {
   if (!inferring++) clearCensus();
   let res;
   try {
-    if (options.pinStart) {
-      res = await inferOnce({ ...options, noRestarts: true, readings: false });
-      if (!res?.complete || res.pokemon.some(p => !p.spreads || !p.contains(p.used))) res = null;
-      options = { ...options, pinStart: null };
-    }
-    // With open sheets only spreads are hidden. The search finds those with which the whole battle plays
-    // again, and the inference reads that one play. Where it finds none, the rounds of guesses go on.
-    if (!res && !options.playback && !options.pin && !options.deferSharedAttacks && options.sets.every(team => team.every(set => set.nature && !set.boxes))) {
-      const trial = await searchReplay(options), { complete } = trial.built.report;
-      count(complete ? 'open sheets rebuilt by the search' : 'open sheets the search left to the rounds');
-      if (complete) options = { ...options, playback: trial, forced: trial.built.forced };
-    }
-    res ??= expandedFormat(options.formatid) && trainingFor(options.formatid).evs
-      ? await inferClosed(options, {}) : await inferOnce(options);
+    const evs = expandedFormat(options.formatid) && trainingFor(options.formatid).evs;
+    if (options.pin && !evs) options = { ...options, sets: setsWithPinnedItem(options.sets, options.formatid, options.pin) };
+    const closed = evs || !options.playback && options.sets.some((team, s) => !options.known?.[s] && team.some(set => set?.boxes));
+    res = await (closed ? inferClosed(options) : readPlay(options));
     if (!options.deferSharedAttacks && res.complete && !options.hidden && res.joints?.length) {
       const moved = projectSharedAttacks(res.knowledge, res.joints, res.orders);
       for (const id of projectTeamConsistency(res.knowledge, res.joints, res.orders)) moved.add(id);

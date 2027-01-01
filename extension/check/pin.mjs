@@ -42,9 +42,9 @@ async function previewBattle(formatid, teams, orders, keepPlayerMetadata = false
   return [0, 1].map(channel => battleLines(views[channel], { keepPlayerMetadata }));
 }
 
-async function checkLegacyCertification(result, options) {
+async function checkCertification(result, options) {
   assert(result.complete);
-  assert(itemClauseProblems(options.formatid, result.sets[1])?.length);
+  assert(!itemClauseProblems(options.formatid, result.sets[1])?.length);
   const certificate = await certifyRanges(result, { ...options, maxProbes: 0 });
   assert(Object.values(certificate).some(stats => Object.values(stats).some(range => range.min || range.max)));
 }
@@ -77,11 +77,7 @@ async function checkIllusion() {
   const conflicting = read.map((set, i) => i === 0 ? { ...set, boxes: { ...set.boxes, item: 'read' } } : set);
   for (const view of [{}, { channel: 1, observed: playerLog, pin: null }]) {
     const illegal = { ...options, ...view, sets: [teams[0], conflicting], readings: false };
-    const invalid = await inferSpreads(illegal);
-    assert(invalid.built.report.complete, 'The simulator alone can replay the illegal team');
-    assert.equal(invalid.complete, false);
-    assert.equal(invalid.stop, 'item-clause');
-    if (illegal.channel === 1) assert.deepEqual(await certifyRanges(invalid, { ...illegal, outside: true }), {});
+    await assert.rejects(inferSpreads(illegal), error => error.conflict && /Item Clause/.test(error.message));
   }
   console.log('  [PASS] the closed-sheet Illusion pin drops the conflicting guess and refuses an Item Clause violation');
 
@@ -137,9 +133,9 @@ async function checkOtherFormat() {
     observed, channel: 1, battleDate: '2026-12-07', threads: 1,
   };
   const result = await inferSpreads(options);
-  assert.deepEqual(result.sets[1].map(set => set.item), ['Air Balloon', '', 'Air Balloon', '', '', '']);
-  await checkLegacyCertification(result, options);
-  console.log('  [PASS] a dated non-Champions player view preserves the no-sheet Illusion scaffold and certification');
+  assert.equal(result.sets[1].filter(set => set.item === 'Air Balloon').length, 1);
+  await checkCertification(result, options);
+  console.log('  [PASS] a dated non-Champions player view gives the one Air Balloon to one holder and certifies its ranges');
 }
 
 async function checkEquipmentCut() {
