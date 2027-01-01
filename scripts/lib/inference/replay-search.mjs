@@ -2158,6 +2158,7 @@ function connectedHistory(read, diff) {
   const later = diff && (end.step || read.recipients) && end.turn === diff.turn && end.index > diff.index;
   const residual = later || fixedDamage(end, read.hits) || !!end.gains?.read || end.step && (!!end.last?.gains?.read ||
     ['switch', 'drag'].includes(end.kind) && end.by > 0 ||
+    end.last?.hit && (end.last.turn < end.turn || end.last.last?.kind === '-heal') ||
     end.step > 1 && (end.last?.turn < end.turn || ['switch', 'drag'].includes(end.last?.kind)) ||
     end.kind === '-heal' && end.now < end.max && end.line && /^(\d+)\/\1$/.test(hpToken(end.line.split('|'))));
   // Hits on one target can need different inputs, from two attackers
