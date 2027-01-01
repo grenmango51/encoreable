@@ -39,6 +39,7 @@ export default async () => {
     ['planted:gen9championsnationaldex:dev:85', 'what Download raises is no answer to a Healing Wish'],
     ['planted:gen9championsdoublesou:dev:40', 'whether there is enough left for a Substitute goes by its HP'],
     ['planted:gen3ou:dev:71', 'an Endeavor can fail by the HP of both'],
+    ['fuzz:gen3ou:dev:97', 'a Dive that asks for its HP as well still goes under first'],
   ]) {
     const [kind, formatid, , n] = id.split(':'), recipe = plantRecipe({ formatid, n: id, varied: kind === 'fuzz', cap: plantOf(id).cap });
     const { inputLog } = await playFuzz(recipe), { budget, cap } = trainingFor(formatid), rng = new PRNG(seedFor(BigInt(n), 77));

@@ -74,6 +74,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       if (asked.size && items.length && now.item === toID(set.item)) {
         // Some effects only look at what it holds, and then print that.
         const printed = set.item && d.actual.includes(`|${set.item}`) && d.actual.split('|').some(x => again.whose(x) === pid);
+        const freed = !held.includes(`${pid}:ability`) && now.ability === toID(set.ability) && again.freeing(side, i, abilities);
         const own = Math.min(since('item', set.item), asked.get('#item:*') ?? Infinity, printed ? soonest : Infinity), likes = new Set();
         // Then the replay names the one to have.
         const told = printed ? items.find(item => item && item !== set.item && d.expected.split('|').includes(item)) : undefined;
@@ -82,7 +83,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           const at = item && item !== set.item ? since('item', item) : Infinity;
           if (at === Infinity) continue;
           const kind = workings(dex.items.get(item));
-          offer('item', Math.min(at, own), item, undefined, likes.has(kind) && !asked.has(`#item:${toID(item)}`));
+          const late = likes.has(kind) && !asked.has(`#item:${toID(item)}`);
+          offer('item', Math.min(at, own), item, undefined, late);
+          // Its ability can keep every item from doing a thing.
+          if (freed && !held.includes(`${pid}:item`)) free.push({ step: Math.min(at, own), late, changes: [{ side, i, field: 'ability', value: freed }, { side, i, field: 'item', value: item }] });
           likes.add(kind);
         }
       }

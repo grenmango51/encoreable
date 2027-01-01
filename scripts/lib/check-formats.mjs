@@ -5769,7 +5769,7 @@ if (mine()) {
   const own = read.paces.filter(({ fast, slow }) => fast.slot === slots[0] && slow.slot === slots[1]);
   assert.equal(own.length, 1, JSON.stringify(read.paces));
   const sets = [[{ species: 'Dragonite', level: 100, nature: 'Serious', evs: bare(guess) }], [{ species: 'Hippowdon', level: 100, nature: 'Serious', evs: bare({ hp: 252, def: 252 }) }]];
-  const model = new Battle({ formatid }), fit = paces => fitHits(model, read.hits, sets, { training, fixed: () => true, paces });
+  const model = new Battle({ formatid }), fit = paces => fitHits(model, read.hits, sets, { training, fixed: () => true, paces, maxima: new Map([[slots[0], 252]]) });
   // As much of it as the roll shown needs has to be in Attack, whatever that leaves for Speed.
   const strong = read.hits.find(hit => hit.raises.slot === slots[0]);
   strong.takes = [strong.top / strong.max * 1.2, strong.takes[1] * 1.3];

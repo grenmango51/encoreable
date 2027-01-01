@@ -127,10 +127,9 @@ export async function playedAgain({ built }, teams, turns, channel, held) {
   // What a draw stood for: a chance that is another one now still comes out the same way.
   const chance = /\|chance\|(\d+)\|(\d+)/, bare = key => key.replace(chance, '|chance|'), known = new Map(), loose = new Map();
   for (const row of thrownIn.get(inputLog)) {
-    // Nobody chose how hard a hit is where the battle was held to the HP it left.
-    const told = pins.subs[row.i], own = told >= row.low && told < row.end;
-    if (built.held && !own && row.end - row.low === 16) continue;
-    const draws = row.from === undefined && own ? [told] : row.draws.map(x => x - (row.from || 0)), [, n] = chance.exec(row.key) || [], entry = { value: n ? draws[0] < n : draws, used: false };
+    // Nobody chose how hard a hit is where the battle was held to the HP it left. It still has its place among the others.
+    const told = pins.subs[row.i], own = told >= row.low && told < row.end, open = built.held && !own && row.end - row.low === 16;
+    const draws = row.from === undefined && own ? [told] : row.draws.map(x => x - (row.from || 0)), [, n] = chance.exec(row.key) || [], entry = { value: n ? draws[0] < n : draws, open, used: false };
     for (const [map, key] of [[known, row.key], [loose, bare(row.key)]]) map.set(key, [...map.get(key) || [], entry]);
   }
   const next = key => [known.get(key), loose.get(bare(key))].map(list => list?.find(x => !x.used)).find(Boolean);
@@ -139,6 +138,7 @@ export async function playedAgain({ built }, teams, turns, channel, held) {
     const entry = next(key);
     if (!entry) return;
     entry.used = true;
+    if (entry.open) return;
     const [, , of] = chance.exec(key) || [];
     if (of) { if (entry.value !== value) tell(i, by, draws, [entry.value ? 0 : of - 1]); return entry.value; }
     tell(i, by, draws, entry.value.map(x => x + from));
@@ -421,12 +421,20 @@ export async function turnsAgain(trial, turns, first, last, channel) {
   };
   /** What this Pokemon was as the first of these turns began, which can be other than its set says. */
   const now = (side, i) => steps[0].state.sides.flatMap(side => side.pokemon)[steps[0].places.indexOf(`${side}:${i}`)];
+  /** Of these abilities one under which its item does something, where under its own Showdown passes it over (Klutz). */
+  const freeing = (side, i, abilities) => {
+    const step = steps.findLast(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)].isActive);
+    if (!step || abilities.length < 2) return;
+    const battle = reopen(step), mon = battle.sides.flatMap(side => side.pokemon)[step.places.indexOf(`${side}:${i}`)];
+    const passes = ability => { if (ability) swapped(battle, mon, 'ability', ability); return mon.ignoringItem(); };
+    try { return passes() ? abilities.find(ability => !passes(ability)) : undefined; } finally { battle.destroy(); }
+  };
   /** Whether something that began on these turns puts another move in the place of the one it chose. */
   const overridden = (side, i) => {
     const [first, now] = [steps[0], steps.at(-1)].map(({ state, places }) => state.sides.flatMap(side => side.pokemon)[places.indexOf(`${side}:${i}`)]?.volatiles || {});
     return Object.keys(now).some(id => !first[id] && Dex.conditions.get(id).onOverrideAction);
   };
-  return { start, first, last, steps: steps.length, wanted, asked, dice, whose, play, offers, now, overridden };
+  return { start, first, last, steps: steps.length, wanted, asked, dice, whose, play, offers, now, freeing, overridden };
 }
 
 /** Where the lines of a battle part from the replay's, which come by turn, in more than HP. */

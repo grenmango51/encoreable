@@ -89,6 +89,13 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     told.set(mon, { hp: as, text });
     return as;
   };
+  // The least and the most HP that show as what it has, or the next beyond: out of another maximum the share can lie in between.
+  const span = mon => [-1, 1].map(by => {
+    let { hp } = mon;
+    const text = shown(mon, hp);
+    while (hp + by > 0 && hp + by <= mon.maxhp && shown(mon, hp + by) === text) hp += by;
+    return hp + by > 0 && hp + by < mon.maxhp ? hp + by : hp;
+  });
   const told = new Map();
   for (const mon of battle.sides.flatMap(side => side.pokemon)) {
     const { damage, heal, sethp, getBestStat, getHealth, getStat } = mon;
@@ -130,7 +137,8 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
     mon.sethp = function (to) {
       // One that is revived shows it as a heal.
       const hp = this.hp && nearest(this, next('-sethp', 2) || next('-heal'), to);
-      if (hp) naturals.sets.set(battle.log.length, to);
+      // Showdown cuts it to a whole number there.
+      if (hp) naturals.sets.set(battle.log.length, Math.trunc(to));
       return sethp.call(this, hp || to);
     };
   }
@@ -149,16 +157,19 @@ export function holdTo(battle, sofar, channel, off, ties = false) {
   // handler makes the same of it when one of those stats is far larger.
   battle.singleEvent = function (event, effect, state, user, target, move, ...rest) {
     const ask = () => singleEvent.call(this, event, effect, state, user, target, move, ...rest);
-    // Whether one goes on at all can be up to the HP of its user and its target (Endeavor, Substitute).
+    // Whether one goes on at all can be up to the HP of its user (Substitute), which shows as a share of the
+    // maximum, or to who of two has more (Endeavor), where the maxima that nobody sees count as well.
     if (event.startsWith('Try') && /\.hp\b/.test(String(effect?.[`on${event}`])) && user?.hp && ahead().length) {
       const at = this.log.length, mons = [user, target].filter(mon => mon?.hp), line = ahead()[0];
       const refused = /^\|-(?:immune|fail)\|/.test(line) && mons.some(mon => line.split('|')[2] === `${mon}`);
-      for (const [mon, as] of [[user, user.hp], ...mons.flatMap(mon => [[mon, 1], [mon, mon.maxhp]])]) {
+      const ends = mon => (mons.some(other => other !== mon) ? [1, mon.maxhp] : span(mon));
+      for (const [mon, as] of [[user, user.hp], ...mons.flatMap(mon => ends(mon).map(as => [mon, as]))]) {
         const { hp } = mon;
         mon.hp = as;
         let gives;
         try { gives = ask(); } finally { mon.hp = hp; }
-        if (refused === !(gives || gives === undefined)) return gives;
+        // What it prints itself tells (Dive); where it prints nothing, whether the move then failed.
+        if (this.log.length > at ? ahead().length : refused === !(gives || gives === undefined)) return gives;
         this.log.length = at;
       }
     }
