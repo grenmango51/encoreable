@@ -2668,7 +2668,9 @@ function readTraining(context) {
   const stableHP = rec => {
     const p = rec.pokemon;
     if (!currentForme(rec) || p.baseMaxhp !== p.maxhp) return;
-    if (rec.kn.known) return p.species === rec.startSpecies ? { values: [p.maxhp] } : null;
+    // priorHealth stops at a forme change. The known side needs
+    // only its current maximum, with no initial inputs to project.
+    if (rec.kn.known) return { values: [p.maxhp] };
     const space = spaceOf(rec, 'hp');
     if (p.species === rec.startSpecies || currentMaxima(rec, space)?.every((max, i) => max === space.values[i])) return space;
   };
