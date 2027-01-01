@@ -8815,7 +8815,16 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       const effect = conditionName && validator.dex.conditions.get(conditionName);
       const affected = (effect?.onSwitchIn || effect?.effectType === 'Terrain' && effect.onResidual) && shownBy(want[2]);
       const immune = got[1] === '-immune' && got[2] === want[2] && want[1] !== got[1] && shownBy(got[2]);
-      const move = immune ? turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|')[3] : want[3];
+      const action = immune && turns[diff.turn].slice(0, diff.index).findLast(l => l.startsWith('|move|'))?.split('|');
+      const move = immune ? action?.[3] : want[3];
+      // Try a modifier on this attack before giving its target an
+      // item that would let other attacks through as well.
+      const user = action && shownBy(action[2]);
+      if (user && !user.pinned) {
+        const edits = user.abilities.filter(a => a !== best.sets[user.s][user.i].ability && validator.dex.abilities.get(a).onModifyMove)
+          .map(ability => replace(best.sets, user, { ability }));
+        if (await trySecondaries(best, edits)) break experiments;
+      }
       const target = affected || immune;
       for (const slot of target ? [target] : spreadParticipants(diff, turns, slots)) {
         if (slot.pinned || !slot.items.length) continue;
