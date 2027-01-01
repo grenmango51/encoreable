@@ -286,8 +286,8 @@ export async function run({ root, dist, headful, screenshotDir }) {
     await assert.rejects(ask({ ...pin, evs: fullEvs({ hp: 32, atk: 32, def: 3 }) }, incomplete), /Stat Points total/);
     console.log('  [PASS] incomplete bounds cannot reject a valid pin and illegal points are still rejected');
 
-    // The first trial is held to the replay, which is never a witness.
-    const exhausted = await ask(pin, rec.inference, { maxTrials: 1 });
+    // No play has the excluded spread. Without bounds to say so only the search is left, which one trial ends.
+    const exhausted = await ask({ ...pin, evs: { ...pin.evs, hp: 0 } }, incomplete, { maxTrials: 1 });
     assert.equal(exhausted.status, 'unverified');
     assert.match(exhausted.message, /search stopped/);
     assert(!exhausted.pokemon);
