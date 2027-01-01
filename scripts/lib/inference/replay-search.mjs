@@ -6028,12 +6028,6 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
       // Earlier gains in the same component may have fitted only with
       // an assumed healing item. Remove it and read the complete chain
       // again. The donor can also have received HP from somebody else.
-      // A later residual may be the first display to distinguish a
-      // larger drain on a larger maximum. Refit both together.
-      if (!done() && end.step && end.slot && end.kind === '-damage' && parseInt(want[3]) > parseInt(got[3])) {
-        const gain = history.findLast(line => line.slot === end.slot && line.transfer && !line.delayed);
-        if (gain && await tryMoreHealing(end.slot, gain.turn, diff.index)) return true;
-      }
       if (end.meets) {
         for (const slot of new Set([end.slot, end.meets.other.slot])) {
           if (!done() && guessedHeal(slot, best.sets) && await refitHeld([slot], '')) return true;
@@ -6054,6 +6048,13 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         if (end.meets) await solveHits(best, known.some(Boolean) ? [[true, true], [true, false]] : [[false, true], [true, true]]);
         else await solveHits(best);
         if (further() || done()) return true;
+      }
+      // A later residual may be the first display to distinguish a
+      // larger drain on a larger maximum. Rounding can move the
+      // display either way. Try refitting both if the rolls failed.
+      if (!done() && end.step && end.slot && end.kind === '-damage') {
+        const gain = history.findLast(line => line.slot === end.slot && line.transfer && !line.delayed);
+        if (gain && await tryMoreHealing(end.slot, gain.turn, diff.index)) return true;
       }
       if (!end.transfer || !(parseInt(got[3]) > parseInt(want[3]))) return false;
       for (const [slot, turn] of otherRecipients(history, end)) if (await tryMoreHealing(slot, turn)) return true;
