@@ -50,8 +50,10 @@ export function heldSearch({ options, slots, training, validator, turns, visible
     const { dex } = validator, free = [], bare = [];
     // One that flinched never showed what it chose, and neither does the log of the player who chose it.
     const quiet = ({ side, i, name }, now) => now?.isActive && (unsaid(d.turn, `${side}${'abcd'[now.position]}: ${name}`) || again.overridden(side, i));
+    // One that turned into another chooses among the moves of that one.
+    const choosable = (now, moves) => (now.transformed ? now.moveSlots.map(({ move }) => move) : moves);
     for (const { i, side, name, moves } of supplied) if (!held.includes(`${side}:${i}:moves`) && quiet({ side, i, name }, again.now(side, i))) {
-      for (const choice of moves) free.push({ step: 0, changes: [{ side, i, field: 'moves', choice }] });
+      for (const choice of choosable(again.now(side, i), moves)) free.push({ step: 0, changes: [{ side, i, field: 'moves', choice }] });
     }
     for (const slot of slots) {
       const { s, i, side, abilities, items } = slot, set = base.sets[s][i], now = again.now(side, i), pid = `${side}:${i}`;
@@ -111,7 +113,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
       const hidden = quiet(slot, now);
       if (hidden || read !== undefined) {
         const step = hidden ? 0 : read, chosen = name => (hidden ? name : undefined);
-        if (hidden) for (const name of set.moves) {
+        if (hidden) for (const name of choosable(now, set.moves)) {
           offer('moves', step, undefined, name);
           // A crystal opens even a move that is barred.
           for (const item of !held.includes(`${pid}:item`) && items.length ? crystalsFor(set, name) : []) free.push({ step, late: true, changes: [{ side, i, field: 'item', value: item }, { side, i, field: 'moves', choice: name, powered: true }] });
@@ -560,7 +562,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
           const parted = parts || partsAt((await read(again, end)).log, visible, channel, end.turn);
           if (parted && (parts || parted.turn < end.turn || parted.index < end.index)) {
             // It hides what comes after it, so a second change has to go with it.
-            if (helps && parting.length < 6) parting.push({ sets, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: farOff(patches) + 0.5 });
+            if (helps && parting.length < 6) parting.push({ sets, from: { ...trial, built: { ...choosing(trial.built, picks), said } }, kept: changes.map(({ side, i, field }) => `${side}:${i}:${field}`), likely: farOff(patches) + 0.5 });
           } else if (await consider(again, end, training.evs && changes.some(x => x.patch?.moves || x.patch?.hpType) && slots.find(x => x.side === changes[0].side && x.i === changes[0].i))) return made;
         }
       }
@@ -574,7 +576,7 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         let now = await reading(trial), least = now, astray = 0;
         const open = [], met = new Set([toldBy(now.patches)]);
         for (let more = 0; more < 6 && amiss(now.patches) && !done(); more++) {
-          for (const other of await otherwise(now.trial, now.hits, now.patches, end)) open.push({ ...other, from: now.trial });
+          for (const other of await otherwise(now.trial, now.hits, now.patches, end)) open.push({ from: now.trial, ...other });
           open.sort((a, b) => a.likely - b.likely);
           now = null;
           while (!now && open.length && !done()) {
@@ -592,8 +594,16 @@ export function heldSearch({ options, slots, training, validator, turns, visible
         const { hits, patches } = least;
         trial = least.trial;
         count('held trials solved');
-        const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
-        const { pins, dice } = trial.built, rolls = pins && rollsFor(model, hits, dice, sets, trial.sets, training);
+        const { pins, dice } = trial.built, rolled = patches => {
+          const sets = patches.reduce((sets, { slot, patch }) => replace(sets, slot, patch), trial.sets);
+          return { sets, rolls: pins && rollsFor(model, hits, dice, sets, trial.sets, training) };
+        };
+        let { sets, rolls } = rolled(patches);
+        // Every line can fit by itself where no rolls lead through them all. Other spreads that fit as well can have some.
+        for (let seed = 2; pins && !rolls && !amiss(patches) && seed < 10; seed++) {
+          const other = fit(hits, trial.sets, [[seed % 3 > 0, seed]]), next = !amiss(other) && rolled(other);
+          if (next?.rolls) ({ sets, rolls } = next);
+        }
         const from = rolls ? { ...trial, built: { ...trial.built, pins: withRolls(pins, rolls) } } : trial;
         const played = await play(sets, from, { again: true });
         const won = played && (!real || better(played.score, real.score));

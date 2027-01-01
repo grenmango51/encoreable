@@ -113,6 +113,8 @@ function shareOf(token, printed) {
  */
 export async function readHits(trial, slots, turns, channel, { turn: lastTurn, index, through: lastIndex = index }, halves = {}, shown = turns) {
   const hits = [], owners = new Map(), copied = new Map(), compared = new Map(), healed = new Map(), reversedDrains = new Set(), speeds = new Map(), sorted = [], portions = new Map(), weighed = [], tasted = new Map();
+  // Whose set the stats of one are made from: its own, or that of the one it turned into.
+  const modelOf = mon => mon.transformed && copied.get(mon) || { slot: owners.get(mon), set: mon.set };
   const stream = new BattleStream({ keepAlive: true });
   const drain = (async () => { for await (const chunk of stream) void chunk; })();
   const choices = new WeakMap(), entered = [], rested = new Map();
@@ -315,11 +317,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return { mon, own, speed, who: mon.fullname, turned: Math.abs(own - speed) >= 1, stat: mon.storedStats.spe, from: whose(mon) };
         };
         // A Speed can be that of somebody else by now (Transform, Speed Swap). One that is nobody's here says nothing.
-        const given = mon => this.spreadModify(mon.species.baseStats, mon.set).spe;
+        const given = mon => this.spreadModify(mon.species.baseStats, modelOf(mon).set).spe;
         const whose = mon => {
-          if (mon.transformed && copied.has(mon)) return { slot: copied.get(mon), species: mon.species.name };
-          const { spe } = mon.storedStats, from = mon.transformed || given(mon) === spe ? mon : this.getAllActive().find(x => x !== mon && !x.transformed && given(x) === spe);
-          return from && { slot: owners.get(from), species: from.species.name };
+          const { spe } = mon.storedStats, from = given(mon) === spe ? mon : this.getAllActive().find(x => x !== mon && !x.transformed && given(x) === spe);
+          return from && { slot: modelOf(from).slot, species: from.species.name };
         };
         const pairOf = (first, second) => {
           if ((first.order || 0) !== (second.order || 0) || (first.priority || 0) !== (second.priority || 0)) return;
@@ -442,7 +443,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
           return heal.call(this, amount, ...args);
         };
         mon.transformInto = function (other, ...args) {
-          const from = copied.get(other) || owners.get(other);
+          const from = modelOf(other);
           const done = transformInto.call(this, other, ...args);
           if (done) copied.set(mon, from);
           return done;
@@ -450,7 +451,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         mon.getStat = function (stat, ...args) {
           const value = getStat.call(this, stat, ...args);
           if (stat === 'spe' && current?.used?.basePowerCallback) {
-            (current.pace ??= new Map()).set(this, { slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value: this.storedStats[stat], speed: value, species: this.species.name });
+            (current.pace ??= new Map()).set(this, { slot: modelOf(mon).slot, stat, value: this.storedStats[stat], speed: value, species: this.species.name });
           }
           if (!current && b.activeMove) read = { move: b.activeMove, of: this, stat, value };
           if (!current && b.event && b.effect?.id) {
@@ -460,7 +461,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             if (b.event.id === 'ModifyMove' && b.effect === b.activeMove && stats.some(x => x.slot !== slot)) {
               choices.set(b.activeMove, stats);
             }
-            stats.push({ slot: mon.transformed && copied.has(mon) ? copied.get(mon) : slot, stat, value,
+            stats.push({ slot: modelOf(mon).slot, stat, value,
               by: value / this.storedStats[stat], species: this.species.name });
           }
           return value;
@@ -473,10 +474,10 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
             // A stored stat written by an earlier effect need not be
             // the holder's investment. Keep the observed input for a
             // trial rather than replacing it on an unrelated HP edit.
-            const stored = this.storedStats[stat], alike = mon.transformed && copied.has(mon), its = b.spreadModify(this.species.baseStats, this.set);
+            const stored = this.storedStats[stat], { slot, set } = modelOf(mon), its = b.spreadModify(this.species.baseStats, set);
             // It can be another stat of its own (Power Trick).
-            if (!alike && its[stat] !== stored) stat = STAT_IDS.find(s => s !== 'hp' && its[s] === stored) || stat;
-            const owner = alike ? copied.get(mon) : stored === its[stat] ? slot : null;
+            if (its[stat] !== stored) stat = STAT_IDS.find(s => s !== 'hp' && its[s] === stored) || stat;
+            const owner = stored === its[stat] ? slot : null;
             asker.reads.push({ slot: owner, written: owner === null ? slot : undefined, stat, value: stored, species: this.species.name,
               made: [{ value, made: value, apply: x => x }] });
           }
@@ -974,7 +975,7 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     // HP it meets. Of one whose set is known it is a number that nothing changes.
     for (const line of lines) {
       const { turn, index, last, own, who, max, healed: { by, amount, raised } = {} } = line;
-      const was = by && last && behind(last.own), is = by && behind(own), slot = by && (by.of.transformed && copied.get(by.of) || owners.get(by.of));
+      const was = by && last && behind(last.own), is = by && behind(own), slot = by && modelOf(by.of).slot;
       if (!was || !is) continue;
       const raises = slot && { slot, stat: by.stat, value: by.of.storedStats[by.stat], species: by.of.species.name };
       const gained = line.kind === '-heal', gives = raises && becomes(raises.value, by.value);
@@ -1098,33 +1099,37 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
         line.remainder.maker = { who, max, slot, body: bodyAt(slot, max) };
       }
     }
-    // A single recovery paid for by several hits depends on every
+    // A single recovery paid for by several hits, and a recoil off them, depends on every
     // target's maximum. A knockout contributes only the HP it had left.
     for (const line of lines) {
-      const sum = line.healed?.sum;
+      const { shared, part } = line, all = shared?.before?.length && part && [...shared.before, shared.hit];
+      const sum = line.healed?.sum || all && { dealt: all, totalDamage: all.reduce((n, hit) => n + tookBy(hit), 0) };
       if (!sum || !line.shown || line.shown[1] === 1) continue;
       const losses = lines.filter(x => x.hit && sum.dealt.includes(x.hit));
       if (losses.length !== sum.dealt.length || losses.reduce((n, x) => n + (x.last?.now ?? 0) - x.now, 0) !== sum.totalDamage) continue;
-      const group = [line, ...losses];
       // One of them can have a set that is known, and then only this maximum.
-      if (!group.some(x => x.slot) || !group.every(x => x.last?.shown && x.shown && x.last.max === x.max)) continue;
+      if (![line, ...losses].some(x => x.slot) || ![line, ...losses].every(x => x.last?.shown && x.shown && x.last.max === x.max)) continue;
+      // Hits on one target in a row took what lies between the HP before the first and after the last.
+      const group = [line, ...losses.filter(x => !losses.some(next => next.last === x))];
       const changes = group.map((x, i) => {
-        const cache = new Map(), between = changeRange(!i);
+        const cache = new Map(), between = changeRange(!i && !all);
+        let from = x.last;
+        while (i && losses.includes(from)) from = from.last;
         return max => {
           if (!cache.has(max)) {
-            const before = wholes(x.last, max), after = x.shown[1] ? wholes(x, max) : [0, 0];
+            const before = wholes(from, max), after = x.shown[1] ? wholes(x, max) : [0, 0];
             cache.set(max, before && after && between(before, after));
           }
           return cache.get(max);
         };
       });
-      const step = raisedStep(line.healed.raised, sum.totalDamage, line.healed.amount, sum);
+      const step = all ? part : raisedStep(line.healed.raised, sum.totalDamage, line.healed.amount, sum);
       const shortfall = maxima => {
         const ranges = changes.map((read, i) => read(maxima[i]));
         if (!ranges.every(Boolean)) return 1;
         const [[low, high], ...lost] = ranges;
-        const gain = k => step(lost.reduce((n, loss) => n + loss[k], 0));
-        return Math.max(0, gain(0) - high, low - gain(1)) / maxima[0];
+        const gain = k => [step(lost.reduce((n, loss) => n + loss[k], 0))].flat().map(Math.abs);
+        return Math.max(0, Math.min(...gain(0)) - high, low - Math.max(...gain(1))) / maxima[0];
       };
       splits.push(Object.assign(group, { shortfall, key: `${line.turn}|${line.index}` }));
       line.pays = { losses, step };
@@ -1560,8 +1565,8 @@ function fittingRolls(lines, dice, { max: maxOf, change: changeOf, flex }) {
         const end = !die ? 1 : fixed == null ? die.count ?? ROLLS : fixed + 1;
         for (let face = fixed ?? 0; face < end; face++) {
           const changes = state.changes + Number(!!die && fixed == null && face !== die.value);
-          const power = lender >= 0 && state.hps[lender], paid = line.pays && state.sum > 0 && line.pays.step(state.sum);
-          const only = paid || power && (line.goes ? -line.goes.gives(power) : flex(line.hit, face, power)), [least, most] = only ? [only, only] : span(line, face, hp);
+          const power = lender >= 0 && state.hps[lender], paid = line.pays && state.sum > 0 && [line.pays.step(state.sum)].flat();
+          const only = paid || power && [line.goes ? -line.goes.gives(power) : flex(line.hit, face, power)], [least, most] = only?.[0] ? [Math.min(...only), Math.max(...only)] : span(line, face, hp);
           // A proposed spread can reproduce a recorded knockout
           // even when the trial left the target alive.
           if ((!now || room?.[1] === 0) && hp + least <= 0) {

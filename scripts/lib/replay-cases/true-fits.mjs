@@ -66,13 +66,16 @@ const BATTLES = [
       [{ species: 'Ninetales', ability: 'Drought', moves: ['Calm Mind'] }, { species: 'Flamigo', ability: 'Costar', evs: { spe: 252 }, moves: ['Bulk Up'] }]] },
   { why: 'A Bide that comes to nothing shows only its end', formatid: 'gen3ou', choices: Array(4).fill(['move 1', 'move 1']),
     teams: [[{ species: 'Rhydon', ability: 'Rock Head', evs: { hp: 4 }, moves: ['Swords Dance'] }], [{ species: 'Swampert', ability: 'Torrent', evs: { spe: 252 }, moves: ['Bide'] }]] },
+  { why: 'A copy has the Speed that the one it copied had been given', formatid: 'gen9championsdoublesou', full: true, choices: [['move 1, move 1', 'move 1, move 1 1'], ['move 1, move 1', 'move 1, switch 3'], ['move 1, move 1', 'move 1, move 1']],
+    teams: [[{ species: 'Snorlax', ability: 'Thick Fat', evs: { hp: 32 }, moves: ['Amnesia'] }, { species: 'Umbreon', ability: 'Inner Focus', evs: { spe: 32 }, moves: ['Calm Mind'] }],
+      [{ species: 'Milotic', ability: 'Marvel Scale', evs: { hp: 32 }, moves: ['Safeguard'] }, { species: 'Alakazam', ability: 'Inner Focus', evs: { spe: 32 }, moves: ['Speed Swap'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 32 }, moves: ['Transform'] }]] },
   { why: 'A power that goes by the Speed of a copy goes by that of the one it copied', formatid: 'gen9ou', choices: [['move 1', 'switch 2'], ['move 1', 'move 1']],
     teams: [[{ species: 'Bronzong', ability: 'Levitate', evs: { spe: 120 }, moves: ['Gyro Ball'] }], [{ species: 'Blissey', ability: 'Natural Cure', moves: ['Calm Mind'] }, { species: 'Ditto', ability: 'Imposter', evs: { hp: 252, spe: 252 }, moves: ['Transform'] }]] },
 ];
 
 export default async ({ played, bench, heldTo, refused }) => {
   for (const { why, formatid, teams: shown, full, choices, channel = 0, seeds = ['1,2,3,4'] } of BATTLES) for (const seed of seeds) {
-    const teams = shown.map(team => (full ? [...team, ...bench] : team)), all = teams.map(team => `team ${team.map((_, i) => i + 1).join('')}`);
+    const teams = shown.map(team => (full ? [...team, ...bench].slice(0, 6) : team)), all = teams.map(team => `team ${team.map((_, i) => i + 1).join('')}`);
     const game = played(formatid, teams, Dex.formats.getRuleTable(Dex.formats.get(formatid)).has('teampreview') ? all : [], choices, channel, seed);
     const read = await heldTo(game, game.sets), still = text => text.filter(line => !line.startsWith('|t:|'));
     assert.deepEqual(still(extractChannelMessages(read.log.join('\n'), [-1])[-1]), still(read.held), why);

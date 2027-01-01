@@ -119,7 +119,8 @@ export const sameDice = async (...trial) => (await playedAgain(...trial)).pins;
 /**
  * This trial with other teams: the `pins` of its dice, and the `log`. A die goes by the turn and by
  * what throws it: another Speed or another item can add one or leave one out, and all after it then have
- * other numbers. Of two as fast as one another the first is the one the replay shows first.
+ * other numbers. Of two as fast as one another the first is the one the replay shows first. What was
+ * `said` in place of a command, by its number, can change that as well.
  */
 export async function playedAgain({ built }, teams, turns, channel, held) {
   const { inputLog, pins } = built, hold = battle => holdAgain(battle, turns, channel), holding = held ? hold : battle => holdAgain(battle, turns, channel, true);
@@ -137,7 +138,9 @@ export async function playedAgain({ built }, teams, turns, channel, held) {
   }
   const next = key => [known.get(key), loose.get(bare(key))].map(list => list?.find(x => !x.used)).find(Boolean);
   const subs = {}, marks = {}, tell = (i, by, draws, wanted) => wanted.forEach((x, k) => { delete subs[i + k]; if (x !== draws[k]) { subs[i + k] = x; marks[i + k] = by; } });
-  const log = await throughout(inputLog.filter(line => !line.startsWith('>rng ')), teams, holding, ({ key, i, by, value, draws, was, from = 0 }) => {
+  const commands = inputLog.slice();
+  for (const [i, command] of built.said || []) commands[i] = command;
+  const log = await throughout(commands.filter(line => !line.startsWith('>rng ')), teams, holding, ({ key, i, by, value, draws, was, from = 0 }) => {
     const entry = next(key);
     if (!entry) return;
     entry.used = true;

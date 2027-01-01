@@ -728,7 +728,7 @@ async function searchFrom(options, { teams, slots, training, valid, turns, visib
     if (!again && !full && tried.has(key)) return;
     tried.add(key);
     let pins = base?.built.pins;
-    if (pins && (sets !== base.sets || base.built.held && !hold)) {
+    if (pins && (sets !== base.sets || base.built.said?.length || base.built.held && !hold)) {
       pins = await sameDice(base, packedTeams, visible, channel, hold);
       work.probes++;
     }
