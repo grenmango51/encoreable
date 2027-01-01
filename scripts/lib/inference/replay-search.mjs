@@ -3454,9 +3454,15 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
         finally { model.destroy(); }
         if (further()) return true;
       }
-      const actual = String(d.actual), [, , who = ''] = actual.split('|'), { from } = tagsOf(actual);
-      if (!better(best.score, trial.score) || !from || !slot.items.length ||
+      const actual = String(d.actual), [, kind, who = '', item] = actual.split('|'), { from } = tagsOf(actual);
+      if (!better(best.score, trial.score) || !slot.items.length ||
         identSide(who) !== slot.side || identName(who) !== slot.name) return false;
+      // Changing ability can enable a guessed item that was silent
+      // earlier. Keep the ability and try that slot empty.
+      if (kind === '-enditem' && item === trial.sets[slot.s][slot.i].item && slot.items.includes('')) {
+        return tryChange(slot, { item: '' }, trial);
+      }
+      if (!from) return false;
       // The discarded ability may also have hidden the recoil of a
       // guessed item. Keep the new ability while refitting that hit.
       if (from.startsWith('item: ')) return want[1] === '-damage' && solveWithout(trial, slot, 'ability');
