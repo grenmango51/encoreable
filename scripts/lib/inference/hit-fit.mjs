@@ -966,10 +966,12 @@ export async function readHits(trial, slots, turns, channel, { turn: lastTurn, i
     }
     // Two lines that set HP together leave both with the same HP, each shown out of its
     // own maximum: one shown as full can have been given more than it takes.
+    // A supplied team has no editable slot. Its HP still enters both
+    // the simulator's callback and the check against the two displays.
     const splits = [];
     for (const [i, line] of lines.entries()) {
       const pair = [lines[i - 1], line];
-      if (!pair.every(x => x?.kind === '-sethp' && x.line && holders.get(x.who)) || pair[0].who === line.who || pair[0].turn !== line.turn) continue;
+      if (!pair.every(x => x?.kind === '-sethp' && x.line) || pair[0].who === line.who || pair[0].turn !== line.turn) continue;
       const key = `${line.turn}|${line.index}`, both = sharing(log[line.at], stream.battle.dex), left = both && pair.every(x => x.last?.now) && both(...pair.map(x => x.last.now));
       splits.push(Object.assign(pair.map(x => {
         const [low, high] = shareOf(tokenOf(x.line), printed);
@@ -1800,7 +1802,7 @@ export function fitHits(model, hits, sets, { training, fixed, seed = 1, health =
   const maxOf = (state, side, { evs, nature } = state) => Math.round(Math.exp(tableOf(state, 'hp', side.body)(evs, nature)));
   const meeting = new Map();
   if (health) for (const split of shared) {
-    const ends = split.map(side => ({ state: side.slot.max ? null : stateOf(side.slot), stat: 'hp', sign: 1, value: Math.log(side.max) }));
+    const ends = split.map(side => ({ state: side.slot?.max ? null : stateOf(side.slot), stat: 'hp', sign: 1, value: Math.log(side.max) }));
     const part = { wrong: 0, ends: ends.filter(end => end.state) };
     if (split.shortfall) part.shortfall = () => split.shortfall(split.map((side, k) => ends[k].state ? maxOf(ends[k].state, side) : side.max));
     else part.split = split.map((side, k) => [side, ends[k].state]);

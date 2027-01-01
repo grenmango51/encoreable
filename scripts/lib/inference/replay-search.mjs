@@ -2924,7 +2924,7 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
   const inspectStats = trial => statHints(trial, slots, channel, difference(trial));
   const tried = new Set(), halves = {}, readings = new WeakMap();
   const pairedEffect = turns.some(turn => turn.some(l => l.startsWith('|-activate|') && l.includes('|[of] ')));
-  const callback = turns.some(turn => turn.some(line =>
+  const sharedHP = turns.some(turn => turn.some(line => line.startsWith('|-sethp|') ||
     line.startsWith('|move|') && validator.dex.moves.get(line.split('|')[3]).damageCallback));
   // Several fits start at the very same trial, with the same dice
   // and first difference. A later drain or recoil can teach us how a
@@ -5984,11 +5984,11 @@ async function searchOrder(options, { teams, slots, training, valid, misses, sha
           }
         }
       }
-      if (direct && (callback || diff.turn > 1 && pairedEffect)) {
+      if (direct && (sharedHP || diff.turn > 1 && pairedEffect)) {
         const read = await hitsOf(best, diff), { hits } = read, end = read.lines.at(-1);
-        // A callback that copied another Pokémon's exact HP ties
-        // the next hit to that copy, even across a change of attacker.
-        if (end?.hit && end.last?.equal && await tryHistory({ ...read, twoAttackers: true })) return true;
+        // A copy or shared reset ties the next hit to both HP values,
+        // even across a change of attacker.
+        if (end?.hit && (end.last?.equal || end.last?.meets) && await tryHistory({ ...read, twoAttackers: true })) return true;
         if (diff.turn > 1 && pairedEffect && writtenPair(hits, hits.find(h => h.turn === diff.turn && h.index === diff.index))) {
           await solveHits(best, [[false, true]]);
           if (done() || further()) return true;
